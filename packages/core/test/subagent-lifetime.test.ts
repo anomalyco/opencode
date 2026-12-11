@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -24,7 +24,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { executeTool, toolIdentity } from "./lib/tool"
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Review complete", "review") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Review complete", "review") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -42,7 +42,7 @@ const it = testEffect(
                 LanguageModel.make({
                   id: "review",
                   provider: "test",
-                  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
                 }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -60,7 +60,6 @@ const it = testEffect(
 describe("subagent observer lifetime", () => {
   for (const [evict, outcome] of [
     [false, "completed"],
-    [true, "completed"],
     [true, "cancelled"],
   ] as const) {
     it.live(

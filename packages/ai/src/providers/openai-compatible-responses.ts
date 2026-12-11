@@ -5,16 +5,16 @@ import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open
 export type { OpenResponsesOptionsInput, OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 /** A host that serves Open Responses at `baseURL`. */
-export const openaiCompatibleResponses = ({
-  provider,
-  ...settings
-}: Provider.Settings<OpenResponsesNativeOptionsInput> & {
-  readonly baseURL: string
-  /** The provider models report and `native` is keyed by. */
-  readonly provider?: string
-}) =>
+export const openaiCompatibleResponses = (
+  settings: Provider.Settings<OpenResponsesNativeOptionsInput> & {
+    readonly baseURL: string
+    /** The provider models report and `native` is keyed by. */
+    readonly provider?: string
+  },
+) =>
   Provider.make({
-    id: provider ?? "openai-compatible",
+    id: "openai-compatible",
+    idFromSettings: true,
     auth: Provider.apiKey([]),
     apis: {
       language: OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),

@@ -486,7 +486,6 @@ fn parts_harness() -> Harness {
         "/api/session" => (200, serde_json::json!({ "data": [], "cursor": {} })),
         "/api/session/ses_p" => (200, serde_json::json!({ "data": session })),
         "/api/session/ses_p/message" => (200, serde_json::json!({ "data": messages, "cursor": {} })),
-        "/api/session/ses_p/permission" => (200, serde_json::json!({ "data": [] })),
         _ => support::not_found(),
     });
     let deps = Deps {
@@ -898,7 +897,6 @@ fn a_theme_change_keeps_every_surface_mounted() {
             "/api/session" => (200, serde_json::json!({ "data": [session], "cursor": {} })),
             "/api/session/ses_t" => (200, serde_json::json!({ "data": session })),
             "/api/session/ses_t/message" => (200, serde_json::json!({ "data": [], "cursor": {} })),
-            "/api/session/ses_t/permission" => (200, serde_json::json!({ "data": [] })),
             _ => support::base(seen, support::DIRECTORY),
         })
     };

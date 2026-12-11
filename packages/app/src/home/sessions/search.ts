@@ -4,6 +4,8 @@ import { useServers } from "@/runtime/server/registry"
 import { displayName } from "@opencode/ui/project-avatar"
 import { sessionLabel } from "@/session/title"
 import { makeEventListener } from "@solid-primitives/event-listener"
+import { useQuery } from "@tanstack/solid-query"
+import { useSettings } from "@/settings/model"
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type { HomeController } from "../model"
 import {
@@ -12,6 +14,7 @@ import {
   type HomeSessionRecord,
   type HomeSessionsController,
 } from "./controller"
+import { homeSessionSearchQuery } from "./queries"
 import {
   INITIAL_HOME_SESSION_SEARCH_STATE,
   selectSearchExact,
@@ -19,6 +22,8 @@ import {
   selectSearchLookingUp,
   selectSearchOpen,
   selectSearchQuery,
+  selectSearchRemote,
+  selectSearchRemotePending,
   selectSearchValue,
   transitionHomeSessionSearch,
   type HomeSessionSearchEffect,
@@ -38,9 +43,11 @@ export function createHomeSessionSearchController(
   const command = useCommand()
   const language = useLanguage()
   const servers = useServers()
+  const settings = useSettings()
 
   const [searchState, setSearchState] = createSignal(INITIAL_HOME_SESSION_SEARCH_STATE)
   let lookup: PendingLookup | undefined
+  let remoteTimer: ReturnType<typeof setTimeout> | undefined
   let root: HTMLDivElement | undefined
   let input: HTMLInputElement | undefined
   let list: HTMLDivElement | undefined
@@ -57,6 +64,16 @@ export function createHomeSessionSearchController(
     })
 
   function run(effect: HomeSessionSearchEffect) {
+    if (effect.type === "remote.schedule" || effect.type === "remote.cancel") {
+      clearTimeout(remoteTimer)
+
+      if (effect.type === "remote.cancel") return
+      const query = effect.query
+      remoteTimer = setTimeout(() => dispatch({ type: "remote.due", query }), effect.delayMs)
+
+      return
+    }
+
     clearTimeout(lookup?.timer)
     lookup?.controller.abort()
     lookup = undefined
@@ -80,13 +97,26 @@ export function createHomeSessionSearchController(
     )
   }
 
+  const archived = createMemo(() => settings.general.newNavigation() && settings.navigation.get().archived)
+
+  const remote = useQuery(() =>
+    homeSessionSearchQuery(home.server.focused(), home.server.focusedContext(), {
+      search: selectSearchRemote(searchState()),
+      directories: sessions.data.searchDirectories(),
+      archived: archived(),
+    }),
+  )
+
+  const remotePending = () => selectSearchRemotePending(searchState()) || remote.isFetching
+
   const results = createMemo(() => {
     const value = query().toLowerCase()
 
     if (!value) return []
 
     const records = sessions.data
-      .searchRecords()
+      // Reading a pending query's data suspends, which remounts Home and clears what was typed.
+      .searchRecords(remote.isPending ? [] : (remote.data?.() ?? []), archived())
       .filter((record) => `${sessionLabel(record.session)} ${record.projectName}`.toLowerCase().includes(value))
 
     const exact = selectSearchExact(searchState())
@@ -184,7 +214,10 @@ export function createHomeSessionSearchController(
       close,
     },
     result: {
-      loading: () => sessions.data.loading() || selectSearchLookingUp(searchState()),
+      loading: () =>
+        sessions.data.loading() ||
+        selectSearchLookingUp(searchState()) ||
+        (results().length === 0 && remotePending()),
       list: results,
       groups,
       active,

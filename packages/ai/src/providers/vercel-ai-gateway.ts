@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
@@ -191,7 +192,7 @@ export const vercelAIGateway = Provider.make({
         options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
         // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
         compatibility: (modelID) => ({ requireSignature: modelID.startsWith("anthropic/") }),
-        cachePolicy: "gateway",
+        capabilities: (modelID) => ({ cache: { explicit: gatewayCache(modelID) } }),
       }),
       api({
         name: "responses",

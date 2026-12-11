@@ -106,7 +106,7 @@ describe("media models", () => {
         query: { v: "2" },
         headers: { "x-pin": "host" },
       })
-      const model = bind(api, "proxy", { id: "sonic", transport: { http: { headers: { "x-model": "1" } } } })
+      const model = bind(api, "proxy", { id: "sonic", options: { http: { headers: { "x-model": "1" } } } })
       const calls = yield* sent(model)
       expect(new URL(calls[0]?.url ?? "").searchParams.get("v")).toBe("2")
       expect(calls[0]?.headers).toMatchObject({ "cartesia-version": "api", "x-pin": "host", "x-model": "1" })

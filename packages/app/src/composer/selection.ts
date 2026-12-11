@@ -233,6 +233,9 @@ export function createComposerModelSelection(input: {
     favorite: { list: favoriteModels, toggle: models.favorite.toggle },
     list: models.listed,
     speed: {
+      available: (item: ModelKey) => models.speed.list(item),
+      resolve: (item: ModelKey) => models.speed.resolve(item),
+      favorite: (item: ModelKey) => models.speed.favorite(item),
       list() {
         const item = currentKey()
 

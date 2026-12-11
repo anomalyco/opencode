@@ -202,7 +202,7 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial?.text).toBe('{"value":"not-a-number"}')
     }),
   )
 })
@@ -269,14 +269,14 @@ describe("ai.generate with a Standard Schema", () => {
         .pipe(Effect.provide(answering('{"value":"not-a-number"}', [])), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial?.text).toBe('{"value":"not-a-number"}')
     }),
   )
 })
 
 describe("schema on ai.stream and ai.loop", () => {
   const City = Schema.Struct({ city: Schema.String })
-  const scripted = testEffect(TestLLM.testLayer())
+  const scripted = testEffect(TestLLM.layer())
   const echo = tool({
     name: "echo",
     description: "Echo a value.",
@@ -284,21 +284,34 @@ describe("schema on ai.stream and ai.loop", () => {
     execute: ({ value }) => Effect.succeed(value),
   })
 
-  scripted.effect("reports the token limit instead of a decode error when output is cut off", () =>
+  scripted.effect("ai.object names why it has no answer instead of a decode error", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.complete(
-          { reason: "length" },
-          StreamEvent.toolCall({ id: "call-1", name: "generate_object", input: {} }),
-        ),
-      )
-
-      const error = yield* ai.generate({ model, prompt: "Pick a city.", schema: City, maxTokens: 1 }).pipe(Effect.flip)
-
-      expect(error.message).toContain("output hit the token limit")
-      expect(error.message).not.toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.name).toBe("generate_object")
+      const call = (input: unknown) => StreamEvent.toolCall({ id: "call-1", name: "generate_object", input })
+      const cases = [
+        {
+          finish: { reason: "length" },
+          events: [call({})],
+          reason: { _tag: "Incomplete", finish: { reason: "length" } },
+        },
+        {
+          finish: { reason: "content-filter", raw: "SAFETY" },
+          events: [],
+          reason: { _tag: "Incomplete", finish: { reason: "content-filter", raw: "SAFETY" } },
+        },
+        { finish: { reason: "stop" }, events: [], reason: { _tag: "StructuredOutput", problem: "missing" } },
+        {
+          finish: { reason: "tool-calls" },
+          events: [call({ city: 1 })],
+          reason: { _tag: "StructuredOutput", problem: "decode" },
+        },
+      ] as const
+      for (const item of cases) {
+        yield* client.push(TestLLM.complete(item.finish, ...item.events))
+        const error = yield* ai.object({ model, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject(item.reason)
+        expect(error.isRetryable).toBe(false)
+      }
     }),
   )
 
@@ -373,6 +386,37 @@ describe("schema on ai.stream and ai.loop", () => {
 
       expect(yield* ai.text({ model, prompt: "Say hello." })).toBe("Hello.")
       expect(yield* ai.object({ model, prompt: "Pick a city.", schema: City })).toEqual({ city: "Paris" })
+    }),
+  )
+
+  scripted.effect("ai.text returns only a complete answer, even an empty one, and fails on any other stop", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const text = (value: string) => [
+        StreamEvent.textStart({ id: "text-1" }),
+        StreamEvent.textDelta({ id: "text-1", text: value }),
+        StreamEvent.textEnd({ id: "text-1" }),
+      ]
+      for (const answer of ["Hello", ""]) {
+        yield* client.push(TestLLM.complete({ reason: "stop" }, ...(answer === "" ? [] : text(answer))))
+        expect(yield* ai.text({ model, prompt: "Say hello." })).toBe(answer)
+      }
+      const finishes = [
+        { reason: "length", raw: "max_tokens" },
+        { reason: "content-filter", raw: "content_filter" },
+        { reason: "content-filter", raw: "refusal" },
+        { reason: "tool-calls", raw: "tool_calls" },
+        { reason: "error", raw: "ERROR" },
+        { reason: "unknown", raw: "PAUSED" },
+      ] as const
+      for (const finish of finishes) {
+        yield* client.push(TestLLM.complete(finish, ...text("Hel")))
+        const error = yield* ai.text({ model, prompt: "Say hello." }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject({ _tag: "Incomplete", finish })
+        expect(error.partial?.text).toBe("Hel")
+        expect(error.isRetryable).toBe(false)
+        if (finish.raw === "refusal") expect(error.message).toBe("The model refused")
+      }
     }),
   )
 

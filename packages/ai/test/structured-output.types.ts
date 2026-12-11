@@ -41,7 +41,7 @@ const looped = ai.loop({ model, prompt: "Hello", tools: [], schema: User })
 type LoopObject = Assert<
   Equal<
     Extract<StreamEvent<typeof looped>, { readonly type: "finish" }>,
-    Finish & { readonly object?: { name: string; age: number } }
+    Finish & { readonly object: { name: string; age: number } }
   >
 >
 
@@ -56,6 +56,15 @@ void PromiseAPI.ai.object({ model, prompt: "Hello", schema: Weather }).then((obj
 
 // @ts-expect-error a schema is an Effect Schema, a Standard Schema or a JSON Schema.
 ai.generate({ model, prompt: "Hello", schema: "object" })
+
+// @ts-expect-error `object` makes one call whose answer is the hidden tool's, so it takes no other tools.
+ai.object({ model, prompt: "Hello", tools: [], schema: Weather })
+// @ts-expect-error the Promise `object` takes no tools either.
+void PromiseAPI.ai.object({ model, prompt: "Hello", tools: [], schema: Weather })
+
+const events = PromiseAPI.ai.stream({ model, prompt: "Hello" })
+// @ts-expect-error `collect` makes no request, so it takes no middleware; the call that made `events` takes it.
+void PromiseAPI.ai.collect(events, { middleware: undefined })
 
 void (true satisfies ZodObject)
 void (true satisfies ValibotObject)

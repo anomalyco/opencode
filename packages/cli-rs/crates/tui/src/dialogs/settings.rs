@@ -50,6 +50,8 @@ pub struct Setting {
     pub labels: &'static [&'static str],
     pub range: Option<Range>,
     pub keywords: &'static [&'static str],
+    /// The default under the `rich_media` flag, when it differs.
+    pub rich_media_default: Option<Lit>,
 }
 
 impl Setting {
@@ -76,7 +78,22 @@ const fn choice(
     labels: &'static [&'static str],
     keywords: &'static [&'static str],
 ) -> Setting {
-    Setting { title, category, path, description, default, values, labels, range: None, keywords }
+    Setting {
+        title,
+        category,
+        path,
+        description,
+        default,
+        values,
+        labels,
+        range: None,
+        keywords,
+        rich_media_default: None,
+    }
+}
+
+const fn rich_media_default(setting: Setting, default: Lit) -> Setting {
+    Setting { rich_media_default: Some(default), ..setting }
 }
 
 const fn toggle(
@@ -109,6 +126,7 @@ const fn number(
         labels: &[],
         range: Some(range),
         keywords,
+        rich_media_default: None,
     }
 }
 
@@ -214,13 +232,16 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &["detail", "activity", "summary", "transcript"],
     ),
-    toggle(
-        "Transcript images",
-        "Session",
-        &["session", "image_preview"],
-        "Whether images are shown in the chat",
-        false,
-        &["attachments", "images", "tool output"],
+    rich_media_default(
+        toggle(
+            "Transcript images",
+            "Session",
+            &["session", "image_preview"],
+            "Whether images are shown in the chat",
+            false,
+            &["attachments", "images", "tool output"],
+        ),
+        Lit::Bool(true),
     ),
     toggle(
         "TPS",
@@ -234,19 +255,9 @@ pub const SETTINGS: &[Setting] = &[
         "Session cost",
         "Session",
         &["session", "footer_cost"],
-        "Whether the session's cost is shown in the footer (Quiet chrome)",
+        "Whether the session's cost is shown in the footer",
         false,
         &["spend", "cost", "price", "footer", "money"],
-    ),
-    choice(
-        "Context ring",
-        "Session",
-        &["session", "context_ring"],
-        "How the footer's context ring is drawn (Quiet chrome); slices need a Nerd Font, pixels kitty graphics",
-        S("quarters"),
-        &[S("quarters"), S("slices"), S("pixels")],
-        &[],
-        &["pie", "context", "footer", "nerd font", "graphics"],
     ),
     choice(
         "New session location",
@@ -380,13 +391,16 @@ pub const SETTINGS: &[Setting] = &[
         &[],
         &["paste summary", "clipboard", "pasted content"],
     ),
-    toggle(
-        "Image previews",
-        "Input",
-        &["prompt", "image_preview"],
-        "Whether attached images are previewed in the prompt",
-        false,
-        &["attachments", "clipboard", "images", "prompt"],
+    rich_media_default(
+        toggle(
+            "Image previews",
+            "Input",
+            &["prompt", "image_preview"],
+            "Whether attached images are previewed in the prompt",
+            false,
+            &["attachments", "clipboard", "images", "prompt"],
+        ),
+        Lit::Bool(true),
     ),
     toggle(
         "Shortcut hints",
@@ -673,7 +687,7 @@ pub fn value(tui: &Tui, setting: &Setting) -> Value {
         setting.path.iter().try_fold(&config, |node, key| node.get(*key)).filter(|value| !value.is_null()).cloned();
     match current {
         Some(value) => value,
-        None => setting.default.value(),
+        None => setting.rich_media_default.filter(|_| tui.rich_media()).unwrap_or(setting.default).value(),
     }
 }
 

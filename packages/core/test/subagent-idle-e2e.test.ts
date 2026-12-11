@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { sql } from "drizzle-orm"
 import { AI, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -106,7 +106,7 @@ const modelLayer = Layer.succeed(
           LanguageModel.make({
             id: request.agent,
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -118,7 +118,7 @@ const modelLayer = Layer.succeed(
   }),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("parent ack", "parent-ack") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("parent ack", "parent-ack") })
 
 /** Dies on the first synthetic admission, as if the process died after the child's terminal commit. */
 const crashInbox = (crashed: Deferred.Deferred<void>) =>

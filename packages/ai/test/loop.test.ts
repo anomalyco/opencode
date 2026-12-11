@@ -7,7 +7,6 @@ import {
   type LLMLoopInput,
   type LLMRequestInput,
   StreamEvent,
-  ProviderInternalError,
   tool,
   ToolFailure,
   Message,
@@ -18,7 +17,7 @@ import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
 
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
-const it = testEffect(TestLLM.testLayer())
+const it = testEffect(TestLLM.layer())
 
 const read_file = tool({
   name: "read_file",
@@ -130,16 +129,9 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("runs Promise tools, validating output and projecting toModelOutput", () =>
+  it.effect("runs Promise tools, projects toModelOutput and fails on a value that breaks the output schema", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.toolCalls(
-          StreamEvent.toolCall({ id: "call-1", name: "add", input: { a: 2, b: 3 } }),
-          StreamEvent.toolCall({ id: "call-2", name: "add", input: { a: -1, b: 0 } }),
-        ),
-        TestLLM.text("Done.", "text-1"),
-      )
       const add = PromiseAPI.tool({
         name: "add",
         description: "Add two numbers.",
@@ -148,15 +140,20 @@ describe("ai.loop", () => {
         execute: async ({ a, b }) => (a < 0 ? "negative" : a + b) as number,
         toModelOutput: ({ output }) => [{ type: "text", text: `sum=${output}` }],
       })
+      yield* client.push(TestLLM.toolCall("call-1", "add", { a: 2, b: 3 }), TestLLM.text("Done.", "text-1"))
 
       const events = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect)
-
       expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "sum=5" } }),
-        expect.objectContaining({
-          result: { type: "error", value: expect.stringContaining("invalid value for its output schema") },
-        }),
       ])
+
+      yield* client.push(TestLLM.toolCall("call-2", "add", { a: -1, b: 0 }), TestLLM.text("Done.", "text-2"))
+      const error = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect, Effect.flip)
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.message).toContain("Tool add returned a value that doesn't match its output schema")
+      expect(error.isRetryable).toBe(false)
+      // The broken value never reaches the model.
+      expect(yield* client.requests()).toHaveLength(3)
     }),
   )
 
@@ -307,7 +304,7 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.failAfter(
-          new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) }),
+          new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) }),
           StreamEvent.stepStart({ index: 0 }),
           StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
@@ -317,7 +314,7 @@ describe("ai.loop", () => {
 
       expect(yield* client.requests()).toHaveLength(1)
       expect(error.reason.message).toBe("Overloaded")
-      expect(error.partial && Message.toolCalls(error.partial.message).map((call) => call.id)).toEqual(["call-1"])
+      expect(error.partial).toEqual({ text: "" })
     }),
   )
 
@@ -461,7 +458,7 @@ describe("ai.collect", () => {
   it.effect("fails when the stream ends without a finish event", () =>
     Effect.gen(function* () {
       const error = yield* ai.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
 })

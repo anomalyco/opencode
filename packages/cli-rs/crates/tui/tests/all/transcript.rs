@@ -281,7 +281,7 @@ fn long_session() -> View {
         .collect();
     // Use single-row wheel steps so every viewport movement is observable.
     let info = Info { scroll: Some(Scroll { speed: Some(Bounded(1.0)), ..Scroll::default() }), ..Info::default() };
-    open(80, 20, "ses_w", messages, info)
+    open(80, 19, "ses_w", messages, info)
 }
 
 /// Scrolls up one wheel step at a time until `turn`'s question shows. Every step keeps the
@@ -409,8 +409,10 @@ fn a_plugins_jump_to_the_top_backfills_each_time() {
     mini(&h, "mini.top");
     let second = read(&h);
     let asked = || h.older.load(Ordering::SeqCst) > first.1;
+    // A page the first jump asked for ahead of the reader is the one the second waits for, with the history hint.
+    let waits = second.1 > 0 && h.app.text().contains("Loading session history…");
     assert!(
-        second.0 < first.0 || h.app.wait_until(WAIT, asked),
+        second.0 < first.0 || waits || h.app.wait_until(WAIT, asked),
         "the second jump revealed nothing: {first:?}, {second:?}"
     );
 }
@@ -466,8 +468,8 @@ fn a_plugin_moves_the_transcript_through_its_own_scroll_path() {
 fn the_tail_mounts_first_and_older_pages_load_near_the_top() {
     let h = long_session();
     scroll_up_to(&h, 1);
-    // The first page plus four older ones.
-    assert_eq!(h.older.load(Ordering::SeqCst), 4);
+    // The first page of 20 plus two older ones of `PAGE_SIZE`.
+    assert_eq!(h.older.load(Ordering::SeqCst), 2);
 }
 
 /// Ten turns whose replies wrap at every width, all on the first page, one row per wheel step.

@@ -297,7 +297,7 @@ describe("leading declaration", () => {
 })
 
 describe("ai.loop", () => {
-  const loopIt = testEffect(TestLLM.testLayer())
+  const loopIt = testEffect(TestLLM.layer())
 
   loopIt.effect("runs an executable tool added mid-conversation and not one removed later", () =>
     Effect.gen(function* () {
@@ -845,7 +845,13 @@ describe("OpenAI Responses tool updates", () => {
         tools: [plain.body.tools?.[1]],
       })
       expect(plain.body.tools?.[1]?.type).toBe("custom")
-      expect(prepared.body.input[4]).toEqual({ type: "custom_tool_call", call_id: "call_1", name: "run", input: "ls" })
+      expect(prepared.body.input[4]).toEqual({
+        type: "custom_tool_call",
+        call_id: "call_1",
+        name: "run",
+        input: "ls",
+        status: "completed",
+      })
     }),
   )
 

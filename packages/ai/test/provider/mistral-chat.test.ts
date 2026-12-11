@@ -651,8 +651,8 @@ describe("Mistral Chat", () => {
       }
 
       for (const [raw, tag] of [
-        ["error", "UnknownProvider"],
-        ["network_error", "ProviderInternal"],
+        ["error", "Provider"],
+        ["network_error", "Provider"],
       ] as const) {
         const event = { ...chunk({}, raw), diagnostics: { trace: "failure" } }
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)

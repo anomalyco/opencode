@@ -6,7 +6,7 @@ import path from "path"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
 import { AI, LanguageModel, StreamEvent, type LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
@@ -62,7 +62,7 @@ const model = SessionRunnerModel.node.replace(
           LanguageModel.make({
             id: "restart",
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -92,7 +92,7 @@ const makeWorld = (fullCodemode = true) =>
       repos: path.join(data, "repos"),
     })
     const database = yield* Layer.build(Database.layer())
-    const llm = yield* Layer.build(TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") }))
+    const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
     const project = (yield* tmpdirScoped()).path
     // Every command the servers spawn instead of handing to the daemon.
     const spawns: ChildProcess.Command[] = []
@@ -1568,7 +1568,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         })
         const [finished] = (yield* resumed.list({ parentID: session.id })).data
         expect(CodeModeAgents.isClosedWorker(finished!.id, finished!.metadata)).toBe(true)
-        yield* Effect.sleep(100)
+        yield* Effect.sleep(25)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
       }),
     30_000,
@@ -1675,7 +1675,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         ])
         const [finished] = (yield* resumed.list({ parentID: session.id })).data
         expect(CodeModeAgents.isClosedWorker(finished!.id, finished!.metadata)).toBe(true)
-        yield* Effect.sleep(100)
+        yield* Effect.sleep(25)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
       }),
     30_000,
@@ -1888,7 +1888,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         // The wait has read the interim turn by now. Without waiting for the child's job it closes the child here,
         // cancelling the script that is still running.
         yield* sessions.wait(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-        yield* Effect.sleep(250)
+        yield* Effect.sleep(25)
         expect(tool.cancels).toEqual([])
         yield* Deferred.succeed(gate, undefined)
         yield* waitFor(() => Effect.map(codeModeNotices(resumed, session.id), (notices) => notices.length > 0))

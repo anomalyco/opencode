@@ -14,6 +14,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { session, unused } from "../lib/websocket.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
@@ -45,8 +46,9 @@ it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", 
           model: Meta.meta({ apiKey: "fixture", baseURL }).model("muse-spark-1.3"),
           prompt: "Hello",
         }),
-        { webSocket: { execute: () => Effect.die("Meta must not execute WebSocket requests") } },
+        { webSocket: session },
       ).pipe(
+        Effect.provideContext(unused("Meta must not execute WebSocket requests")),
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {

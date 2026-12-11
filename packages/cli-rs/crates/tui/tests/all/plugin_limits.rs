@@ -115,8 +115,7 @@ fn open() -> Harness {
 }
 
 /// Stops the plugin monitor's clock: a frame and its twin are compared, and a slow runner's real time could find a
-/// built-in slow between them, whose toast covers one of the two (preview 44303912167, Windows). A row that measures
-/// host time puts the real clock back.
+/// plugin slow between them, whose toast covers one of the two. A row that measures host time puts the real clock back.
 fn still(harness: &Harness) {
     let now = std::time::Instant::now();
     harness.tui.plugins.monitor().set_clock(move || now);

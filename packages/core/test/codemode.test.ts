@@ -218,11 +218,11 @@ describe("CodeMode", () => {
       expect(
         yield* run(["// @input: script <<'EOF'", "cat <<EOF", "hi", "EOF", "echo done", "EOF", "return 1"].join("\n")),
       ).toBe(
-        "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 6 equals the tag of the input block opened at line 1; if the block ended early before line 6, pick a tag the text doesn't contain.\n    at <program>:5:6",
+        "SyntaxError: Unexpected identifier 'done'. Code must be plain JavaScript written as a program body. Line 6 equals the tag of the input block opened at line 1; if the block ended early before line 6, pick a tag the text doesn't contain.\n    at <program>:5:6\n\n  4 | \n> 5 | echo done\n    |      ^",
       )
       expect(
         yield* run(["// @input: x <<'EOF'", "1", "EOF", "const t = `", "EOF", "`", "const y = ;"].join("\n")),
-      ).toEndWith("\n    at <program>:7:11")
+      ).toContain("\n    at <program>:7:11\n\n  6 | `\n> 7 | const y = ;\n")
       // A program that parses never has a collision.
       expect(
         yield* run(["// @input: x <<'result'", "1", "result", "const result = inputs.x", "result"].join("\n")),

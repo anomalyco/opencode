@@ -12,8 +12,9 @@ const current: NavigationSettings = {
   rowLayout: {
     line1: ["title"],
     line2: [],
-    hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
-    forms: { branch: "icon", server: "icon" },
+    line3: [],
+    hidden: ["time", "projectName", "branch", "worktree", "server", "subagents"],
+    forms: { branch: "icon", worktree: "icon", server: "icon", projectName: "name" },
   },
   show: "all",
   rowActions: ["pin", "markRead"],

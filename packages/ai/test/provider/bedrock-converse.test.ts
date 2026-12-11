@@ -1,7 +1,7 @@
 import { EventStreamCodec } from "@smithy/eventstream-codec"
 import { fromUtf8, toUtf8 } from "@smithy/util-utf8"
 import { describe, expect } from "bun:test"
-import { Effect, Ref, Schema, Stream } from "effect"
+import { ConfigProvider, Effect, Ref, Schema, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClientRequest } from "effect/http"
 import {
@@ -881,7 +881,7 @@ describe("Bedrock Converse route", () => {
           )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+          reason: { _tag: "Provider", problem: "incomplete-stream" },
           message: `Incomplete Bedrock Converse event-stream frame: ${partial.length} buffered bytes remain at end of stream`,
         })
         expect(error.reason.body).toBe(Base64.encode(partial))
@@ -932,7 +932,7 @@ describe("Bedrock Converse route", () => {
         )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput" },
+          reason: { _tag: "InvalidOutput" },
           message: `Bedrock Converse stopped with ${reason}`,
         })
         expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1017,8 +1017,8 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
-        classification: "incomplete-stream",
+        _tag: "Provider",
+        problem: "incomplete-stream",
         http: {
           status: 200,
           headers: { "content-type": "application/vnd.amazon.eventstream" },
@@ -1602,7 +1602,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1635,7 +1635,7 @@ describe("Bedrock Converse route", () => {
       ])
       const error = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "A future provider failure" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "A future provider failure" })
     }),
   )
 
@@ -1676,7 +1676,7 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "Input is too long for requested model",
       })
     }),
@@ -1707,7 +1707,7 @@ describe("Bedrock Converse route", () => {
         Effect.flip,
       )
 
-      expect(serverError).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "Upstream model failed" })
+      expect(serverError).toMatchObject({ reason: { _tag: "Provider" }, message: "Upstream model failed" })
       expect(clientError).toMatchObject({ reason: { _tag: "InvalidRequest" }, message: "Upstream rejected request" })
     }),
   )
@@ -1719,7 +1719,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "BadStream: Stream failed",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1739,7 +1739,7 @@ describe("Bedrock Converse route", () => {
       const error = yield* ai
         .generate(baseRequest)
         .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)
@@ -1856,15 +1856,9 @@ describe("Bedrock Converse route", () => {
         expect(headers.get("authorization")).toContain("Credential=AKIACHAINEXAMPLE/")
         expect(headers.get("authorization")).toContain("/ap-southeast-2/bedrock/aws4_request")
       }
-      const rejected = yield* ai
-        .generate({
-          ...baseRequest,
-          model: AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model(
-            "anthropic.claude-3-5-sonnet-20240620-v1:0",
-          ),
-        })
-        .pipe(Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))), Effect.flip)
-      expect(String(rejected.message)).toContain("Amazon Bedrock SigV4 auth does not accept apiKey")
+      expect(() =>
+        AmazonBedrock.amazonBedrock({ auth: "sigv4", apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0"),
+      ).toThrow("Amazon Bedrock SigV4 auth does not accept apiKey")
     }).pipe(
       withProcessEnv({
         ...noAmbientAWS,
@@ -1878,13 +1872,36 @@ describe("Bedrock Converse route", () => {
 
   it.effect("derives the endpoint region from AWS_REGION then AWS_DEFAULT_REGION", () =>
     Effect.gen(function* () {
-      const target = AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
-      const fromRegion = yield* captureRequest(target)
+      const target = () =>
+        AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const fromRegion = yield* captureRequest(target())
       expect(new URL(fromRegion.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
 
-      const fromDefault = yield* captureRequest(target).pipe(withProcessEnv({ AWS_REGION: undefined }))
+      const fromDefault = yield* Effect.suspend(() => captureRequest(target())).pipe(
+        withProcessEnv({ AWS_REGION: undefined }),
+      )
       expect(new URL(fromDefault.url).origin).toBe("https://bedrock-runtime.us-gov-west-1.amazonaws.com")
     }).pipe(withProcessEnv({ ...noAmbientAWS, AWS_REGION: "eu-central-1", AWS_DEFAULT_REGION: "us-gov-west-1" })),
+  )
+
+  it.effect("signs for the region its URL was built for, whatever the request's ConfigProvider says", () =>
+    Effect.gen(function* () {
+      const target = AmazonBedrock.amazonBedrock().model("anthropic.claude-3-5-sonnet-20240620-v1:0")
+      const request = yield* captureRequest(target).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...process.env, AWS_REGION: "us-west-2" } })),
+        ),
+      )
+      expect(new URL(request.url).origin).toBe("https://bedrock-runtime.eu-central-1.amazonaws.com")
+      expect(request.headers.get("authorization")).toContain("/eu-central-1/bedrock/aws4_request")
+    }).pipe(
+      withProcessEnv({
+        ...noAmbientAWS,
+        AWS_REGION: "eu-central-1",
+        AWS_ACCESS_KEY_ID: "AKIACHAINEXAMPLE",
+        AWS_SECRET_ACCESS_KEY: "chain-secret",
+      }),
+    ),
   )
 
   it.effect("emits cachePoint markers after system, user-text, and assistant-text with cache hints", () =>

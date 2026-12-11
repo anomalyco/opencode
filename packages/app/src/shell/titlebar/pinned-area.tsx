@@ -614,6 +614,15 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
         active={pins.isCurrent(props.pin)}
         orientation={props.orientation}
         menu={menu}
+        selection={{
+          key: `pinned:${key()}`,
+          pin: {
+            pinned: () => true,
+            pin: () => {},
+            unpin: () => pins.unpin(props.pin),
+          },
+          canMute: true,
+        }}
       />
     </div>
   )

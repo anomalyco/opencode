@@ -160,3 +160,79 @@ test("shows what the workspace's limits leave and why a refused turn stopped", a
   expect(picker).not.toContain("usage ctrl+u")
   expect(picker).not.toContain("per 1M")
 })
+
+test("/usage lists the Go allowance above the Console limits once the workspace reports one", async () => {
+  const session = {
+    id: "ses_go_usage",
+    projectID: "proj_test",
+    location: { directory },
+    title: "Go usage",
+    agent: "build",
+    model: { providerID: "opencode-go", id: "glm-5-go" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+  }
+  const resetsAt = Date.parse("2026-11-01T00:00:00Z")
+  const go = {
+    rolling: { percent: 100, limited: true, resetsAt },
+    weekly: { percent: 61.6, limited: false, resetsAt },
+    monthly: { percent: 30, limited: false, resetsAt },
+  }
+  const open = async (withGo: boolean) => {
+    await using state = await tmpdir()
+    await using setup = await createAppFixture({
+      width: 110,
+      height: 30,
+      state: state.path,
+      args: { sessionID: session.id },
+      config: { animations: false, tabs: { mode: "off" }, experimental: { "new-designs": true } },
+      fetch: (url) => {
+        if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+        if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+        if (url.pathname === `/api/session/${session.id}/message`)
+          return json({
+            data: [{ id: "msg_user", type: "user", text: "Refactor the parser", time: { created: 1 } }],
+            cursor: {},
+          })
+        if ([`/api/session/${session.id}/inbox`, `/api/session/${session.id}/permission`].includes(url.pathname))
+          return json({ data: [] })
+        if (url.pathname === "/api/agent")
+          return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+        if (url.pathname === "/api/provider")
+          return json({ location, data: [{ id: "opencode-go", integrationID: "opencode", name: "OpenCode Go" }] })
+        if (url.pathname === "/api/model")
+          return json({ location, data: [{ ...model("glm-5-go", "GLM-5", 1), providerID: "opencode-go" }] })
+        if (url.pathname === "/api/experimental/usage/limits")
+          return json({
+            location,
+            data: {
+              workspace: { id: "wrk_1", name: "Acme", usageURL: "https://opencode.ai/wrk_1/activity/overview" },
+              ...(withGo ? { go } : {}),
+              budgets: [],
+            },
+          })
+        return undefined
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => frame.includes("Refactor the parser"))
+    await setup.mockInput.typeText("/usage")
+    setup.mockInput.pressEnter()
+    await setup.waitForFrame((frame) => frame.includes("Workspace: Acme"))
+    return setup.captureCharFrame()
+  }
+
+  const on = await open(true)
+  expect(on).toContain("OpenCode Go")
+  expect(on).toMatch(/5-hour resets .+100% used/)
+  expect(on).toMatch(/Weekly resets .+62% used/)
+  expect(on).toMatch(/Monthly resets .+30% used/)
+  expect(on).not.toContain("No limits apply")
+  // The prompt stays as it was: the allowance shows only in /usage.
+  expect(on).not.toMatch(/OpenCode Go +\d+% used/)
+
+  const off = await open(false)
+  expect(off).not.toContain("5-hour")
+  expect(off).toContain("No limits apply to your models")
+})

@@ -631,11 +631,11 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
       data: Buffer.from(media.base64, "base64").toString("utf8"),
     })
 
-  if (media.mime === "application/pdf")
+  if (media.mediaType === "application/pdf")
     return document({ type: "base64", media_type: "application/pdf", data: media.base64 })
-  if (!media.mime.startsWith("image/"))
+  if (!media.mediaType.startsWith("image/"))
     return yield* invalid(`Anthropic Messages does not support media type ${part.media.mediaType}`)
-  return image({ type: "base64", media_type: media.mime, data: media.base64 })
+  return image({ type: "base64", media_type: media.mediaType, data: media.base64 })
 })
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
@@ -661,7 +661,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
   if (signature === "") return false
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
-  const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
+  const baseURL = (request.model.api.baseURL ?? "").toLowerCase()
   if (
     provider === "kimi-for-coding" ||
     provider === "moonshotai" ||
@@ -885,7 +885,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 })
 
 // The model-ID checks below are fallbacks for models that leave `capabilities.reasoning.updates`,
-// `capabilities.systemUpdates` and `compatibility.supportsThinkingBlockBinding` unset.
+// `capabilities.systemUpdates` and `capabilities.reasoning.blockBinding` unset.
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
@@ -1576,7 +1576,7 @@ export const api = Api.http({
   path,
   transport: transport<AnthropicMessagesBody>(),
   headers: () => ({ "anthropic-version": "2023-06-01" }),
-  cachePolicy: "auto",
+  capabilities: { cache: { explicit: true } },
 })
 
 export * as AnthropicMessages from "./anthropic-messages.js"

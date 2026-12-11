@@ -2,9 +2,9 @@ import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
-import { DateTime, Effect } from "effect"
+import { Context, DateTime, Effect } from "effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -403,15 +403,14 @@ describe("OpenAIPlugin", () => {
       })
       yield* addPlugin()
       yield* addGithubCopilotPlugin()
-      const executor = { execute: () => Effect.die("unused WebSocket execution") }
       const transport = SessionModelTransport.Service.of({
-        bind: () => executor,
+        context: () => Context.empty(),
         close: () => Effect.void,
         closeAll: Effect.void,
       })
       const sessionID = Session.ID.make("ses_websocket_hooks")
       const agentID = Agent.ID.make("build")
-      const api = OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" })
+      const api = openai().model("gpt-5.5").api
       const prepare = (preference?: Provider.Transport) =>
         Effect.gen(function* () {
           const model = SessionRunnerModel.resolved(
@@ -449,7 +448,7 @@ describe("OpenAIPlugin", () => {
       const defaulted = yield* prepare()
       const disabled = yield* prepare("http")
 
-      expect(prepared.options.webSocket).toBe(executor)
+      expect(prepared.options.webSocket).toEqual({ session: sessionID, idleTimeout: 30 * 60 * 1000 })
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()

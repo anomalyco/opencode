@@ -1,6 +1,6 @@
 import path from "node:path"
 import { expect, test } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Duration, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { VideoStatus } from "@opencode/ai/effect"
 import { Database } from "@opencode/core/database/database"
@@ -33,6 +33,8 @@ const mp4 = Uint8Array.from([0, 0, 0, 0x14, ...new TextEncoder().encode("ftypmp4
 const provider = () => ({
   submitted: 0,
   status: new Map<string, VideoStatus>(),
+  refused: new Map<string, Generate.ProviderRequestError>(),
+  downloads: [] as string[],
   cancelled: [] as string[],
 })
 type State = ReturnType<typeof provider>
@@ -57,11 +59,15 @@ const app = (dir: string, state: State) =>
               video: {
                 start: () => Effect.sync(() => ({ id: `remote_${++state.submitted}` })),
                 status: (_, remote) => Effect.sync(() => state.status.get(remote) ?? { status: "running" }),
-                result: () =>
-                  Effect.succeed([
+                result: (_, remote) => {
+                  state.downloads.push(remote)
+                  const refused = state.refused.get(remote)
+                  if (refused) return Effect.fail(refused)
+                  return Effect.succeed([
                     { mime: "video/mp4", stream: Stream.make(mp4) },
                     { mime: "video/mp4", stream: Stream.make(mp4, mp4) },
-                  ]),
+                  ])
+                },
                 cancel: (_, remote) => Effect.sync(() => void state.cancelled.push(remote)),
               },
             }),
@@ -72,10 +78,10 @@ const app = (dir: string, state: State) =>
     ],
   )
 
-const settled = (id: VideoID) =>
+const settled = (id: VideoID, step: Duration.Input = "5 seconds") =>
   eventually(
     VideoGeneration.Service.pipe(
-      Effect.tap(() => TestClock.adjust("5 seconds")),
+      Effect.tap(() => TestClock.adjust(step)),
       Effect.flatMap((generations) => generations.get(id)),
     ),
     (job: VideoJob) => job.status !== "running",
@@ -109,7 +115,7 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
       const blobs = yield* BlobStore.Service
       expect(yield* generations.get(first.job.id)).toEqual(first.job)
       state.status.set("remote_2", { status: "completed" })
-      expect(yield* settled(first.slow)).toMatchObject({ status: "completed" })
+      expect(yield* settled(first.slow, "30 minutes")).toMatchObject({ status: "completed" })
       expect((yield* blobs.list({ sessionID })).data).toMatchObject([
         { sessionID, name: "snail-1.mp4" },
         { sessionID, name: "snail.mp4" },
@@ -118,13 +124,17 @@ it.effect("keeps video jobs across restarts and forgets them a day after they fi
       yield* TestClock.adjust("25 hours")
       // A poll already past its clock read when the day passes removes nothing, so keep advancing until one does.
       yield* eventually(
-        TestClock.adjust("5 seconds").pipe(Effect.andThen(records)),
+        TestClock.adjust("30 minutes").pipe(Effect.andThen(records)),
         (page) => page.entries.length === 0,
       )
       expect(yield* generations.get(first.job.id).pipe(Effect.flip)).toMatchObject({
         _tag: "VideoGeneration.NotFoundError",
       })
-    }).pipe(Effect.provide(app(dir, state)))
+    }).pipe(
+      Effect.provide(
+        app(dir, state).pipe(Layer.provide(Layer.succeed(VideoGeneration.PollInterval, Duration.minutes(30)))),
+      ),
+    )
   }),
 )
 
@@ -145,6 +155,16 @@ it.effect("waits for a job to finish and cancels a running one", () =>
       yield* generations.cancel(slow.id)
       expect(yield* generations.wait(slow.id)).toMatchObject({ status: "error", reason: "cancelled" })
       expect(state.cancelled).toEqual(["remote_2"])
+
+      // A refusal won't change on a second download, so it isn't retried.
+      const refused = yield* generations.start({ model, prompt: "a riot" })
+      state.refused.set(
+        "remote_3",
+        new Generate.ProviderRequestError({ providerID: "test", reason: "content_filter", message: "blocked" }),
+      )
+      state.status.set("remote_3", { status: "completed" })
+      expect(yield* settled(refused.id)).toMatchObject({ status: "error", reason: "failed", error: "blocked" })
+      expect(state.downloads.filter((remote) => remote === "remote_3")).toEqual(["remote_3"])
       expect(yield* generations.wait(VideoID.create()).pipe(Effect.flip)).toMatchObject({
         _tag: "VideoGeneration.NotFoundError",
       })

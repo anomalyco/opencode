@@ -36,11 +36,12 @@ const chatBody = sseEvents(
  * transcription with JSON or SSE text deltas, AssemblyAI transcripts that complete on the second poll, and `slow.test`
  * chat completions that send one text delta and never finish.
  */
-const executor = (seen: Array<string>) =>
+const executor = (seen: Array<string>, requested?: (url: string) => void) =>
   handlerFetch((input) =>
     Effect.gen(function* () {
       const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
       seen.push(web.url)
+      requested?.(web.url)
       if (web.url.endsWith("/images/generations"))
         return JSON.parse(input.text).stream === true
           ? input.respond(
@@ -132,6 +133,10 @@ const executor = (seen: Array<string>) =>
   )
 
 describe("AI promise client", () => {
+  test("the default client has no dispose to kill its shared runtime", () => {
+    expect("dispose" in ai).toBe(false)
+  })
+
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
@@ -214,7 +219,7 @@ describe("AI promise client", () => {
     expect(response.videos[0]).toBeInstanceOf(Media.Asset)
     expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation" },
+      reason: { _tag: "Unsupported" },
     })
 
     expect(seen).toEqual([
@@ -241,7 +246,7 @@ describe("AI promise client", () => {
     expect(reasons).toEqual(
       ["start", "status", "result", "cancel"].map((operation) =>
         expect.objectContaining({
-          reason: expect.objectContaining({ _tag: "UnsupportedOperation", operation: `image.${operation}` }),
+          reason: expect.objectContaining({ _tag: "Unsupported", operation: `image.${operation}` }),
         }),
       ),
     )
@@ -280,7 +285,7 @@ describe("AI promise client", () => {
     expect(await ai.transcription.status(assemblyai, job.id)).toEqual({ status: "completed" })
     expect((await ai.transcription.result(assemblyai, job.id)).text).toBe("Hello there.")
     expect(await ai.transcription.cancel(assemblyai, job.id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation", operation: "transcription.cancel" },
+      reason: { _tag: "Unsupported", operation: "transcription.cancel" },
     })
     await ai.dispose()
   })
@@ -428,8 +433,39 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an already aborted call rejects with no request, value or file", async () => {
+    const seen: Array<string> = []
+    const ai = AI.make({ fetch: executor(seen) })
+    const controller = new AbortController()
+    controller.abort()
+    const signal = controller.signal
+    const asset = Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")
+    const directory = await mkdtemp(join(tmpdir(), "ai-aborted-"))
+    try {
+      const results = await Promise.all(
+        [
+          ai.bytes(asset, { signal }),
+          ai.generate({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }, { signal }),
+          ai.write(asset, join(directory, "out.png"), { signal }),
+        ].map((call) =>
+          call.then(
+            () => "resolved",
+            (error: unknown) => error === signal.reason,
+          ),
+        ),
+      )
+      expect(results).toEqual([true, true, true])
+      expect(seen).toEqual([])
+      expect(await readdir(directory)).toEqual([])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+      await ai.dispose()
+    }
+  })
+
   test("aborted calls reject and aborted streams throw with the signal's reason", async () => {
-    const ai = AI.make({ fetch: executor([]) })
+    let requested = Promise.withResolvers<void>()
+    const ai = AI.make({ fetch: executor([], () => requested.resolve()) })
     const slow = OpenAI.openai({ apiKey: "test", baseURL: "https://slow.test/v1" }).model("gpt-4o-mini", {
       api: "chat-completions",
     })
@@ -444,10 +480,13 @@ describe("AI promise client", () => {
     expect(rejected).toMatchObject({ name: "AbortError" })
 
     const inFlight = new AbortController()
-    setTimeout(() => inFlight.abort(reason), 10)
-    expect(
-      await ai.generate({ model: slow, prompt: "Hello" }, { signal: inFlight.signal }).catch((error: unknown) => error),
-    ).toBe(reason)
+    requested = Promise.withResolvers<void>()
+    const pending = ai
+      .generate({ model: slow, prompt: "Hello" }, { signal: inFlight.signal })
+      .catch((error: unknown) => error)
+    await requested.promise
+    inFlight.abort(reason)
+    expect(await pending).toBe(reason)
 
     const preAborted = await Array.fromAsync(
       ai.speech.stream(
@@ -560,6 +599,42 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an abort during a tool rejects the loop instead of sending the tool's abort to the model", async () => {
+    const bodies: Array<string> = []
+    const ai = AI.make({
+      fetch: handlerFetch((input) => {
+        bodies.push(input.text)
+        return Effect.succeed(
+          input.respond(sseEvents(toolCallChunk("call-1", "wait", "{}"), finishChunk("tool_calls")), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        )
+      }),
+    })
+    const controller = new AbortController()
+    const wait = tool({
+      name: "wait",
+      description: "Wait until aborted.",
+      input: Schema.Struct({}),
+      execute: (_input, context) =>
+        new Promise((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => reject(context.signal.reason))
+          controller.abort()
+        }),
+    })
+
+    const rejected = await Array.fromAsync(
+      ai.loop(
+        { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Wait.", tools: [wait] },
+        { signal: controller.signal },
+      ),
+    ).catch((error: unknown) => error)
+
+    expect(rejected).toBe(controller.signal.reason)
+    expect(bodies).toHaveLength(1)
+    await ai.dispose()
+  })
+
   test("collects a stream and a loop into their final results", async () => {
     const ai = AI.make({
       fetch: handlerFetch((input) =>
@@ -576,15 +651,18 @@ describe("AI promise client", () => {
         ),
       ),
     })
+    const execute = async () => "hello"
     const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
-      execute: async () => "hello",
+      execute,
     })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
+    expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -659,7 +737,7 @@ describe("AI promise client", () => {
       // @ts-expect-error Untyped callers on routes without a compact endpoint must reject with AIError.
       .compact(ai.request({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }))
       .catch((error: unknown) => error)
-    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("UnsupportedOperation")
+    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("Unsupported")
     expect(paths).toHaveLength(2)
     await ai.dispose()
   })

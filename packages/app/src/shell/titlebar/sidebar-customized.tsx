@@ -6,6 +6,7 @@ import type { SessionInfo } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { Menu } from "@opencode/ui/menu"
 import { displayName } from "@opencode/ui/project-avatar"
 import { homeSessionsQuery } from "@/home/sessions/queries"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -15,6 +16,7 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import type { Project } from "@/runtime/server/types"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { useSettingsSurface } from "@/settings/surface"
 import { sessionStatus } from "@/shell/layout/project-avatar-state"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
@@ -132,6 +134,8 @@ export function SidebarCustomized(props: {
   const tabs = useTabs()
 
   const actions = createProjectSessionActions()
+
+  const settingsSurface = useSettingsSurface()
 
   createSidebarActivityListener()
 
@@ -258,6 +262,9 @@ export function SidebarCustomized(props: {
       if (!ctx) return []
       const recent = recentQueries[index]?.data?.() ?? []
 
+      // A closed project's recent sessions stay out of the list until it is used again.
+      const closed = new Set(ctx.projects.closed())
+
       // `apply` drops sessions being deleted or already deleted and projects live archive events onto cached indexes.
       const indexed = ctx.data.session
         .apply(mergeSidebarSessions(recent, ctx.data.session.known()))
@@ -272,6 +279,8 @@ export function SidebarCustomized(props: {
 
         if (openKeys.has(key)) return []
         const project = ctx.projects.forSession(session)
+
+        if (project && closed.has(project.id) && !isActive(server, session.id)) return []
 
         return [
           {
@@ -392,6 +401,7 @@ export function SidebarCustomized(props: {
             label={showLabel(value().row, group())}
             depth={rowProps.flat ? 0 : depthOf(value().row, rowByKey())}
             project={avatarOf(value().row, group())}
+            selectionKey={`row:${value().row.key}`}
             onOpen={() => openSession(value().row)}
           />
         )}
@@ -573,24 +583,48 @@ export function SidebarCustomized(props: {
       return value ? displayName(value) : language.t("sidebar.view.other")
     }
 
-    // A new session starts in the project on this group's server, or on the current server when it spans several.
+    const copy = (conn: ServerConnection.Any) =>
+      ctxOf(ServerConnection.key(conn))
+        ?.projects.list()
+        .find((item) => item.id === group().id)
+
+    const owners = () => connected().filter((conn) => copy(conn))
+
+    // Actions use the project on this group's server, or on the current server when it spans several.
+    const owner = () => {
+      const server = group().server
+
+      return (server ? connOf(server) : undefined) ?? owners().find(servers.current) ?? owners()[0]
+    }
+
     const newSession = () => {
       const value = project()
 
-      if (!value) return
+      const conn = owner()
 
-      const copy = (conn: ServerConnection.Any) =>
-        ctxOf(ServerConnection.key(conn))
-          ?.projects.list()
-          .find((item) => item.id === value.id)
+      if (value && conn) actions.openProjectNewSession(conn, copy(conn)?.worktree ?? value.worktree)
+    }
 
-      const owners = connected().filter((conn) => copy(conn))
+    const editProject = () => {
+      const value = project()
 
+      const conn = owner()
+
+      if (value && conn)
+        settingsSurface.openProject({ server: ServerConnection.key(conn), project: copy(conn)?.worktree ?? value.worktree })
+    }
+
+    // Closing takes the project off this group's server, or off every server it spans.
+    const closeProject = () => {
       const server = group().server
 
-      const conn = (server ? connOf(server) : undefined) ?? owners.find(servers.current) ?? owners[0]
+      owners()
+        .filter((conn) => !server || ServerConnection.key(conn) === server)
+        .forEach((conn) => {
+          const value = copy(conn)
 
-      if (conn) actions.openProjectNewSession(conn, copy(conn)?.worktree ?? value.worktree)
+          if (value) actions.closeProject(ServerConnection.key(conn), value)
+        })
     }
 
     return (
@@ -598,7 +632,7 @@ export function SidebarCustomized(props: {
         data-slot="sidebar-project-row"
         class="group/sidebar-group relative flex min-w-0 shrink-0 items-center rounded-[6px] pe-1"
         classList={{
-          "h-7 hover:bg-v2-overlay-simple-overlay-hover has-[:focus-visible]:bg-v2-overlay-simple-overlay-hover":
+          "h-7 hover:bg-v2-overlay-simple-overlay-hover has-[:focus-visible]:bg-v2-overlay-simple-overlay-hover has-[[data-expanded]]:bg-v2-overlay-simple-overlay-hover":
             !section(),
           "h-6 mt-2 first:mt-0": section(),
         }}
@@ -630,19 +664,39 @@ export function SidebarCustomized(props: {
             {label()}
           </span>
         </button>
+        <Show when={project()}>
+          <Menu gutter={4} modal={false} placement="bottom-end">
+            <Menu.Trigger
+              as={IconButton}
+              variant="ghost-muted"
+              size="small"
+              icon={<Icon name="outline-dots" />}
+              aria-label={language.t("common.moreOptions")}
+              class="hover-reveal shrink-0 group-hover/sidebar-group:opacity-100 focus-visible:opacity-100 data-[expanded]:opacity-100"
+            />
+            <Menu.Portal>
+              <Menu.Content>
+                <Menu.Item onSelect={editProject}>{language.t("dialog.project.edit.title")}</Menu.Item>
+                <Menu.Separator />
+                <Menu.Item onSelect={closeProject}>{language.t("common.close")}</Menu.Item>
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu>
+        </Show>
         <span class="relative flex size-5 shrink-0 items-center justify-center">
           <Show when={group().collapsed && group().open > 0}>
             <span
               class="text-[11px] leading-[var(--line-height-compact)] text-v2-text-text-faint"
               classList={{
-                "group-hover/sidebar-group:invisible group-has-[:focus-visible]/sidebar-group:invisible": !!project(),
+                "group-hover/sidebar-group:invisible group-has-[:focus-visible]/sidebar-group:invisible group-has-[[data-expanded]]/sidebar-group:invisible":
+                  !!project(),
               }}
             >
               {group().open}
             </span>
           </Show>
           <Show when={project()}>
-            <span class="hover-reveal absolute inset-0 flex items-center justify-center group-hover/sidebar-group:opacity-100 focus-within:opacity-100">
+            <span class="hover-reveal absolute inset-0 flex items-center justify-center group-hover/sidebar-group:opacity-100 group-has-[[data-expanded]]/sidebar-group:opacity-100 focus-within:opacity-100">
               <IconButton
                 icon={<Icon name="edit" />}
                 variant="ghost-muted"

@@ -24,8 +24,7 @@ export const digitalocean = Provider.make({
   apis: {
     language: [
       { ...OpenAIChat.api, protocol }.with<OpenAINativeOptionsInput>({
-        capabilities: { cache: { affinity: true } },
-        cachePolicy: "auto",
+        capabilities: { cache: { affinity: true, explicit: true } },
       }),
       OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],

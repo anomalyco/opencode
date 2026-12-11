@@ -136,6 +136,22 @@ fn server_flags_apply_where_declared() {
     assert!(!server(&["debug", "heap-dump"]).standalone);
 }
 
+/// Only a loopback host gets http://, whatever follows it, and a URL with a scheme stays as typed. `errors.json` has
+/// what TypeScript says to a value that is neither.
+#[test]
+fn a_bare_server_host_gets_a_scheme() {
+    let local = ["localhost", "a.localhost", "127.0.0.1", "[::1]"];
+    let remote = ["example.com", "localhost.example.com", "192.168.1.20", "[::ffff:127.0.0.1]"];
+    for (scheme, host) in local.map(|host| ("http", host)).into_iter().chain(remote.map(|host| ("https", host))) {
+        for rest in ["", ":4096", "/base/", ":8443/base"] {
+            let bare = format!("{host}{rest}");
+            assert_eq!(server(&["--server", &bare]).server, Some(format!("{scheme}://{bare}")));
+            let url = format!("http://{bare}");
+            assert_eq!(server(&["session", "list", "--server", &url]).server, Some(url));
+        }
+    }
+}
+
 /// machine.test.ts "accept the global --server flag in any position".
 #[test]
 fn machine_commands_take_server_anywhere() {

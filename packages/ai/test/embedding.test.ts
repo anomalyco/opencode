@@ -109,7 +109,7 @@ describe("Embedding", () => {
           values: ["caption", Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("embeds text only")
     }).pipe(Effect.provide(offline)),
   )
@@ -132,7 +132,7 @@ describe("Embedding", () => {
           values: ["one", "two"],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Expected 2 embeddings, got 1")
     }).pipe(Effect.provide(client((input) => Effect.succeed(json(input, { data: [{ index: 0, embedding: [0.1] }] }))))),
   )
@@ -313,12 +313,11 @@ describe("Embedding", () => {
   )
 
   it.effect("rejects Vertex Express Mode keys for embedContent", () =>
-    Effect.gen(function* () {
-      const error = yield* ai.embedding
-        .generate({ model: model("gemini-embedding-2", { apiKey: "vertex-key" }), values: ["text"] })
-        .pipe(Effect.flip)
-      expect(error.message).toContain("does not support Express Mode API keys")
-    }).pipe(Effect.provide(offline)),
+    Effect.sync(() => {
+      expect(() => model("gemini-embedding-2", { apiKey: "vertex-key" })).toThrow(
+        "does not support Express Mode API keys",
+      )
+    }),
   )
 
   it.effect("sends Vertex text embedding models through :predict with instances and parameters", () =>
@@ -438,7 +437,7 @@ describe("Embedding", () => {
           values: [Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("embeds text only")
     }).pipe(Effect.provide(offline)),
   )

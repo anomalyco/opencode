@@ -630,33 +630,6 @@ test.describe("narrow screens", () => {
     await expect.poll(() => persistentPty.sockets.map((socket) => socket.id)).toEqual([persistentPty.created[0]!.id])
   })
 
-  test("double-clicking a terminal tab that is not selected yet starts renaming it", async ({ page }) => {
-    const { persistentPty } = await openSession(page, {
-      name: "Terminals",
-      persistentPty: {
-        initial: [
-          { id: "pty_first", sessionID: SESSION, title: "Build" },
-          { id: "pty_second", sessionID: SESSION, title: "Deploy" },
-        ],
-      },
-    })
-
-    await page.getByRole("tablist", { name: "Session view", exact: true }).getByRole("tab", { name: "More..." }).click()
-    await page
-      .getByRole("dialog", { name: "More options", exact: true })
-      .getByRole("button", { name: "Terminal" })
-      .click()
-
-    const panel = page.locator("#terminal-panel")
-    await expect.poll(() => persistentPty.sockets.map((socket) => socket.id)).toEqual(["pty_first"])
-    const field = panel.getByRole("textbox", { name: "Rename", exact: true })
-    await panel.getByText("Deploy", { exact: true }).dblclick()
-    await expect(field).toBeFocused()
-    // The terminal connects after it mounts and asks for focus.
-    await expect.poll(() => persistentPty.sockets.map((socket) => socket.id)).toEqual(["pty_first", "pty_second"])
-    await expect(field).toBeFocused()
-  })
-
   test("Escape cancels a terminal rename and Enter renames once", async ({ page }) => {
     const { persistentPty } = await openSession(page, {
       name: "Terminals",

@@ -1,15 +1,8 @@
 export * as SessionStep from "./step.js"
 
-import {
-  AI,
-  AIError,
-  ContentPolicyError,
-  InvalidProviderOutputError,
-  type LLMRequest,
-  type ToolCall,
-} from "@opencode/ai/effect"
+import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
-import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
 import { Permission } from "../../permission.js"
@@ -22,7 +15,7 @@ import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
-import { toSessionError } from "../to-session-error.js"
+import { legacyNames, toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
@@ -37,6 +30,7 @@ export type Outcome = Data.TaggedEnum<{
   }
   RecoverFull: {}
   Compacted: {}
+  TrimMedia: {}
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
@@ -67,6 +61,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
+  readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
 }
@@ -146,15 +142,15 @@ export const make = Effect.gen(function* () {
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+      Stream.provideContext(input.prepared.context ?? Context.empty()),
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
-          if (publisher.record().providerFailed) return
+          if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
-          if (firstOutputAt === undefined && publisher.record().outputStarted)
-            firstOutputAt = yield* Clock.currentTimeMillis
+          if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
           const cancel = makeCancel()
           toolRuns.push({
@@ -167,8 +163,23 @@ export const make = Effect.gen(function* () {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
+                // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
-                  publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
+                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.flatMap((bounded) =>
+                      publisher.failTool(
+                        event.id,
+                        {
+                          ...toSessionError(error),
+                          message: bounded.content
+                            .flatMap((item) => (item.type === "text" ? [item.text] : []))
+                            .join("\n"),
+                        },
+                        error.metadata,
+                      ),
+                    ),
+                    Effect.asVoid,
+                  ),
                 ),
               ),
             ).pipe(Effect.forkScoped),
@@ -201,29 +212,30 @@ export const make = Effect.gen(function* () {
         // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
         // handoff an interrupt-only exit is not a failure: a tool that already saved its work ends that way, and
         // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
-        const firstFailure =
+        const joined =
           fibers.length === 0
-            ? Effect.never
-            : Effect.raceAll(
-                fibers.map((fiber) =>
-                  Fiber.await(fiber).pipe(
-                    Effect.flatMap((exit) =>
-                      Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
-                        ? Effect.void
-                        : Effect.never,
+            ? yield* restore(
+                Effect.succeed<Array<Exit.Exit<void, Permission.DeclinedError | QuestionTool.CancelledError>>>([]),
+              ).pipe(Effect.exit)
+            : yield* restore(
+                Effect.raceAll([
+                  Fiber.awaitAll(fibers),
+                  Effect.raceAll(
+                    fibers.map((fiber) =>
+                      Fiber.await(fiber).pipe(
+                        Effect.flatMap((exit) =>
+                          Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
+                            ? Effect.void
+                            : Effect.never,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              )
-        const joined = yield* restore(
-          Effect.raceAll([
-            Fiber.awaitAll(fibers),
-            firstFailure.pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
-          ]),
-        ).pipe(Effect.exit)
-        if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
+                  ).pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
+                ]),
+              ).pipe(Effect.exit)
+        if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
-        const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
+        const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined))
         // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
         // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
@@ -236,24 +248,42 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        const recorded = publisher.record()
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "context-overflow" &&
+          (streamFailure.reason._tag === "MediaLimit" || streamFailure.reason._tag === "PayloadTooLarge") &&
+          input.recoverMedia !== undefined &&
+          (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
+        ) {
+          yield* Effect.logWarning("provider rejected request media; trimming older media and retrying", {
+            sessionID: input.sessionID,
+            model: input.model.ref,
+            kind: legacyNames(streamFailure.reason).kind,
+            message: streamFailure.message,
+          })
+          return Outcome.TrimMedia()
+        }
+
+        if (
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          (streamFailure.reason._tag === "ContextOverflow" || streamFailure.reason._tag === "PayloadTooLarge") &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
+            kind: legacyNames(streamFailure.reason).kind,
             message: streamFailure?.message,
           })
           return Outcome.Compacted()
         }
 
         if (
-          !publisher.record().outputStarted &&
+          !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          streamFailure.details.kind === "invalid-reasoning" &&
+          streamFailure.reason._tag === "InvalidReasoning" &&
           sendsEmptySignature(input.prepared.request, metadataKey) &&
           (yield* restore(input.recoverSignature))
         ) {
@@ -264,21 +294,19 @@ export const make = Effect.gen(function* () {
           })
           return Outcome.RequireSignature()
         }
-
-        const recorded = publisher.record()
         const contentFiltered =
           Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
-                reason: new InvalidProviderOutputError({
+                reason: new AIError.Provider({
                   message: "The provider response ended with an unknown finish reason.",
-                  classification: "incomplete-stream",
+                  problem: "incomplete-stream",
                 }),
               })
             : undefined
         const contentFilterFailure = contentFiltered
-          ? new AIError({ reason: new ContentPolicyError({ message: contentFiltered.message }) })
+          ? new AIError({ reason: new AIError.ContentFilter({ message: contentFiltered.message }) })
           : undefined
         const llmFailure =
           (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
@@ -300,17 +328,21 @@ export const make = Effect.gen(function* () {
           ...(tokens?.cacheWriteInputTokens === undefined
             ? {}
             : { "gen_ai.usage.cache_creation.input_tokens": tokens.cacheWriteInputTokens }),
-          ...(llmFailure === undefined ? {} : { "error.type": llmFailure.reason._tag }),
+          ...(llmFailure === undefined ? {} : { "error.type": legacyNames(llmFailure.reason).tag }),
         })
         if (
           input.recoverContinuation &&
-          llmFailure?.reason._tag === "Transport" &&
+          llmFailure?.reason._tag === "Network" &&
           (llmFailure.reason.recovery === "retry-full" || llmFailure.reason.recovery === "rotate-and-retry-full") &&
           !recorded.outputStarted
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && llmFailure.details.kind !== "context-overflow"
+          llmFailure &&
+          llmError &&
+          llmFailure.reason._tag !== "ContextOverflow" &&
+          llmFailure.reason._tag !== "PayloadTooLarge" &&
+          llmFailure.reason._tag !== "MediaLimit"
             ? yield* restore(
                 input.retry(
                   llmFailure,
@@ -418,8 +450,8 @@ const sendsEmptySignature = (request: LLMRequest, key: string) =>
   )
 
 const isInterruptedStream = (failure: AIError) => {
-  if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"
-  if (failure.reason._tag === "Transport") return failure.reason.operation === "read"
+  if (failure.reason._tag === "Provider") return failure.reason.problem === "incomplete-stream"
+  if (failure.reason._tag === "Network" || failure.reason._tag === "Timeout") return failure.reason.operation === "read"
   return false
 }
 

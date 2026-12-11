@@ -65,6 +65,61 @@ describe("Google Vertex providers", () => {
     }
   })
 
+  test("retries a failed ADC load and reports why it failed", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "vertex-adc-"))
+    try {
+      // Isolate Google's environment; both loads fail before any token refresh or model call.
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { ai } from ${JSON.stringify(join(import.meta.dir, "../../src/index.ts"))};
+           import { GoogleVertex } from ${JSON.stringify(join(import.meta.dir, "../../src/providers/google-vertex.ts"))};
+           const model = GoogleVertex.googleVertex({ project: "fixture-project", location: "global" }).model("gemini-3.5-flash");
+           const attempt = () => ai.generate({ model, prompt: "Hello" }).catch((error) => error.reason);
+           const first = await attempt();
+           await Bun.write(${JSON.stringify(join(directory, "application_default_credentials.json"))}, JSON.stringify({ type: "fixture" }));
+           const second = await attempt();
+           console.log(JSON.stringify([first, second].map((reason) => ({ tag: reason._tag, message: reason.message, cause: reason.cause instanceof Error }))));`,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: directory,
+            APPDATA: directory,
+            CLOUDSDK_CONFIG: directory,
+            GOOGLE_APPLICATION_CREDENTIALS: undefined,
+            google_application_credentials: undefined,
+            METADATA_SERVER_DETECTION: "none",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
+      const stdout = await new Response(child.stdout).text()
+      expect({ exitCode: await child.exited, stderr: await new Response(child.stderr).text() }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      })
+      const [first, second] = JSON.parse(stdout)
+      expect(first).toEqual({
+        tag: "Authentication",
+        message: expect.stringContaining(
+          "Google Application Default Credentials: Could not load the default credentials",
+        ),
+        cause: true,
+      })
+      expect(second).toEqual({
+        tag: "Authentication",
+        message: expect.stringContaining("Google Application Default Credentials: "),
+        cause: true,
+      })
+      expect(second.message).not.toBe(first.message)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it.effect("sends Gemini requests to the global Vertex endpoint", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(
@@ -589,18 +644,10 @@ describe("Google Vertex providers", () => {
   )
 
   it.effect("rejects tuned Gemini models in express mode", () =>
-    Effect.gen(function* () {
-      const error = yield* generateResponse(
-        ai.request({
-          model: GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890"),
-          prompt: "Say hello.",
-        }),
-      ).pipe(Effect.provide(fixedResponse("")), Effect.flip)
-
-      expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        message: "Google Vertex tuned models do not support Express Mode API keys",
-      })
+    Effect.sync(() => {
+      expect(() => GoogleVertex.googleVertex({ apiKey: "fixture" }).model("endpoints/1234567890")).toThrow(
+        "Google Vertex tuned models do not support Express Mode API keys",
+      )
     }),
   )
 })

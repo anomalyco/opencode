@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { diagnostic } from "./diagnostic.js"
+import { Diagnostic, diagnostic, DiagnosticKind } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
 import { scanProgram, scanTools } from "./scan.js"
 import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
@@ -20,7 +20,7 @@ import {
 
 export const SuspendError: typeof Language.SuspendError = Language.SuspendError
 export type SuspendError = Language.SuspendError
-export { formatLocation, fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
+export { Diagnostic, DiagnosticKind, formatLocation, fromBytes, scanProgram, scanTools, SnapshotError, toBytes }
 export type { Snapshot, SnapshotHeader }
 
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
@@ -44,6 +44,7 @@ export type {
   ToolCall,
   ToolDescription,
   ToolInvocation,
+  Unlisted,
 } from "./tool-runtime.js"
 /** Signature-construction helpers for host-owned catalog instructions. */
 export { searchSignature, toolExpression } from "./tool-runtime.js"
@@ -92,28 +93,91 @@ export type SuspendOptions = {
   readonly maxBytes?: number
 }
 
+export type SessionStore = Language.SessionStore
+export type SessionBinding = Language.SessionBinding
+export type SessionBindingKind = Language.SessionBindingKind
+export type UnloadResult = Language.UnloadResult
+export type TrimOptions = Language.TrimOptions
+export type TrimResult = Language.TrimResult
+
+/** Options for `runtime.experimental.session`. */
+export type SessionOptions = ProgramOptions & {
+  /** Optional blob store enabling `session.unload()` and lazy loading of unloaded bindings. */
+  readonly store?: SessionStore
+}
+
+/** Options for `runtime.experimental.restore`. */
+export type RestoreSessionOptions = RunOptions & {
+  /** Required when restoring a session that contains unloaded bindings. */
+  readonly store?: SessionStore
+}
+
+/** A persistent interpreter session whose top-level bindings survive across sequential `eval` calls. */
+/** A restored REPL session along with its one-shot suspended cell program(s). */
+export type ResumedSession<R = never> = {
+  readonly session: Session<R>
+  readonly program: Program<R, SnapshotError>
+  readonly programs: ReadonlyArray<{ readonly runId: string; readonly program: Program<R, SnapshotError> }>
+}
+
+export type Session<R = never> = {
+  readonly eval: (
+    code: string,
+    bindings?: Readonly<Record<string, DataValue>>,
+    options?: { readonly runId?: string },
+  ) => Effect.Effect<Result, SnapshotError, R>
+  readonly program: (
+    code: string,
+    bindings?: Readonly<Record<string, DataValue>>,
+    options?: { readonly runId?: string },
+  ) => Program<R, SnapshotError>
+  readonly suspend: (options?: SuspendOptions) => Effect.Effect<Suspended, SuspendError>
+  readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
+  readonly trim: (options?: TrimOptions) => Effect.Effect<TrimResult, SuspendError>
+  readonly save: (options?: SuspendOptions) => Effect.Effect<Snapshot, SuspendError>
+  readonly bindings: () => ReadonlyArray<SessionBinding>
+}
+
+type UnlistedResolver = (path: string) => ToolRuntime.Unlisted<any> | undefined
+type UnlistedServices<U> = [U] extends [never]
+  ? never
+  : U extends (path: string) => ToolRuntime.Unlisted<infer R> | undefined
+    ? [unknown] extends [R]
+      ? never
+      : R
+    : never
+
 /** Configuration shared by `CodeMode.make` and `CodeMode.execute`. */
-export type Options<Provided extends Record<string, unknown> = {}, Extensions extends ReadonlyArray<Extension> = []> = {
+export type Options<
+  Provided extends Record<string, unknown> = {},
+  Extensions extends ReadonlyArray<Extension> = [],
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+> = {
   /** Explicit tools exposed to the program as `tools`. */
   tools?: Provided & Tools<Services<Provided>>
+  /** Resolves tools outside the visible tree by canonical dotted path. */
+  readonly unlisted?: Unlisted | undefined
   /** Hooks around every tool and extension call the program makes; see `Hooks`. */
-  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions>>
+  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions, Unlisted>>
   /** Host functions and values exposed as globals, also importable by Node module name; see `Extension.make`. */
   extensions?: Extensions
   /** Resource limits enforced on each execution. Time counts active time only, across every resume of a run. */
   limits?: ExecutionLimits
 }
 
-/** The Effect environment an execution needs: what the tools and the extensions' Effect globals require. */
-export type Environment<Provided extends Record<string, unknown>, Extensions extends ReadonlyArray<Extension>> =
-  | Services<Provided>
-  | Extension.Services<Extensions[number]>
+/** The Effect environment an execution needs: what the tools, unlisted resolver, and extensions' Effect globals require. */
+export type Environment<
+  Provided extends Record<string, unknown>,
+  Extensions extends ReadonlyArray<Extension>,
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+> = Services<Provided> | Extension.Services<Extensions[number]> | UnlistedServices<Unlisted>
 
 /** Options for one CodeMode execution. */
 export type ExecuteOptions<
   Provided extends Record<string, unknown> = {},
   Extensions extends ReadonlyArray<Extension> = [],
-> = Options<Provided, Extensions> & {
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+> = Options<Provided, Extensions, Unlisted> & {
   /** Source for one program in the supported JavaScript subset. */
   code: string
   /** Read-only JSON values bound in the program's outer global scope (shadowable by top-level declarations). */
@@ -126,31 +190,6 @@ export type DataValue = Schema.Json
 /** Schema for a host tool input containing CodeMode source. */
 export const Input = Schema.Struct({ code: Schema.String })
 export type Input = typeof Input.Type
-
-export const DiagnosticKind = Schema.Literals([
-  "ParseError",
-  "UnsupportedSyntax",
-  "UnknownTool",
-  "InvalidToolInput",
-  "InvalidToolOutput",
-  "InvalidDataValue",
-  "ToolCallLimitExceeded",
-  "TimeoutExceeded",
-  "ToolFailure",
-  "ExecutionFailure",
-  "Truncated",
-])
-/** Stable categories produced by program, schema, tool, limit, and truncation diagnostics. */
-export type DiagnosticKind = typeof DiagnosticKind.Type
-
-export const Diagnostic = Schema.Struct({
-  kind: DiagnosticKind,
-  message: Schema.String,
-  location: Schema.optionalKey(Schema.Struct({ line: Schema.Number, column: Schema.Number })),
-  suggestions: Schema.optionalKey(Schema.Array(Schema.String)),
-})
-/** A normalized program diagnostic safe to return across an agent tool boundary. */
-export type Diagnostic = typeof Diagnostic.Type
 
 const ToolCallSchema = Schema.Struct({ name: Schema.String })
 export const Success = Schema.Struct({
@@ -208,6 +247,18 @@ export type Runtime<R = never> = {
    * it can't be resumed here.
    */
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
+  /** Experimental APIs that may change without compatibility guarantees. */
+  readonly experimental: {
+    readonly session: (bindings?: Readonly<Record<string, DataValue>>, options?: SessionOptions) => Session<R>
+    readonly restore: (
+      state: Snapshot | Uint8Array,
+      options?: RestoreSessionOptions,
+    ) => Effect.Effect<Session<R>, SnapshotError>
+    readonly resume: (
+      state: Snapshot | Uint8Array,
+      options?: RestoreSessionOptions & { readonly runId?: string },
+    ) => Effect.Effect<ResumedSession<R>, SnapshotError>
+  }
 }
 
 /**
@@ -242,20 +293,23 @@ const validateLimit = (name: string, value: number | undefined, minimum: number)
 export const execute = <
   const Provided extends Record<string, unknown>,
   const Extensions extends ReadonlyArray<Extension> = [],
+  Unlisted extends UnlistedResolver = UnlistedResolver,
 >(
-  options: ExecuteOptions<Provided, Extensions>,
-): Effect.Effect<Result, never, Environment<Provided, Extensions>> =>
+  options: ExecuteOptions<Provided, Extensions, Unlisted>,
+): Effect.Effect<Result, never, Environment<Provided, Extensions, Unlisted>> =>
   make(options).execute(options.code, options.bindings)
 
 /** Creates an Effect-native runtime over explicit, schema-described tools and extensions. */
 export function make<
   const Provided extends Record<string, unknown> = {},
   const Extensions extends ReadonlyArray<Extension> = [],
->(options: Options<Provided, Extensions> = {}): Runtime<Environment<Provided, Extensions>> {
-  type R = Environment<Provided, Extensions>
+  Unlisted extends UnlistedResolver = UnlistedResolver,
+>(options: Options<Provided, Extensions, Unlisted> = {}): Runtime<Environment<Provided, Extensions, Unlisted>> {
+  type R = Environment<Provided, Extensions, Unlisted>
   const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>)
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
+  const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
   const bound = new Set([...globalNames, "tools", "search"])
   for (const extension of extensions) {
@@ -266,6 +320,8 @@ export function make<
   }
   // One language runtime for each set of the runtime's extensions a run picks, made when first picked.
   const runtimes = new Map<string, Language.Runtime<R>>()
+  // Captures the Run handle passed synchronously into Language.make's globals(run) during session creation/restore/resume.
+  let createdRun: Run | undefined
   const runtimeFor = (selected: ReadonlyArray<Extension> = extensions) => {
     for (const extension of selected) {
       if (!extensions.includes(extension)) {
@@ -279,17 +335,20 @@ export function make<
     if (known !== undefined) return known
     // The tools' and extensions' environment, which the language runtime can't infer through them.
     const made = Language.make({
-      globals: (run) => ({
-        ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls),
-        ...Object.fromEntries(
-          picked.flatMap((extension) =>
-            Object.entries(extension.globals).map(([name, value]) => [
-              name,
-              extensionValue(extension, name, value, hooks, run),
-            ]),
+      globals: (run) => {
+        createdRun = run
+        return {
+          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls, unlisted),
+          ...Object.fromEntries(
+            picked.flatMap((extension) =>
+              Object.entries(extension.globals).map(([name, value]) => [
+                name,
+                extensionValue(extension, name, value, hooks, run),
+              ]),
+            ),
           ),
-        ),
-      }),
+        }
+      },
       // A later extension's module name wins over an earlier one's.
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
@@ -319,6 +378,58 @@ export function make<
       ),
     program,
     resume: (state, runOptions) => reported(runtimeFor(runOptions?.extensions).resume(state)),
+    experimental: {
+      session: (bindings, sessionOptions) => {
+        createdRun = undefined
+        const session = runtimeFor(sessionOptions?.extensions).experimental.session({
+          bindings,
+          runId: sessionOptions?.runId,
+          store: sessionOptions?.store,
+        })
+        const sessionRun = createdRun
+        createdRun = undefined
+        return reportedSession(session, sessionRun)
+      },
+      restore: (state, restoreOptions) =>
+        Effect.suspend(() => {
+          createdRun = undefined
+          return Effect.map(
+            runtimeFor(restoreOptions?.extensions).experimental.restore(state, { store: restoreOptions?.store }),
+            (session) => {
+              const sessionRun = createdRun
+              createdRun = undefined
+              if (sessionRun !== undefined) ToolRuntime.retainRuns(sessionRun.metadata, new Set())
+              return reportedSession(session, sessionRun)
+            },
+          )
+        }),
+      resume: (state, restoreOptions) =>
+        Effect.suspend(() => {
+          createdRun = undefined
+          return Effect.map(
+            runtimeFor(restoreOptions?.extensions).experimental.resume(state, { store: restoreOptions?.store }),
+            (resumed) => {
+              const sessionRun = createdRun
+              createdRun = undefined
+              if (sessionRun !== undefined) {
+                ToolRuntime.retainRuns(sessionRun.metadata, new Set(resumed.programs.map((item) => item.runId)))
+              }
+              const programs = resumed.programs.map((item) => ({
+                runId: item.runId,
+                program: reported(item.program, item.runId, sessionRun),
+              }))
+              return {
+                session: reportedSession(resumed.session, sessionRun),
+                program:
+                  restoreOptions?.runId === undefined
+                    ? programs[0]!.program
+                    : (programs.find((item) => item.runId === restoreOptions.runId)?.program ?? programs[0]!.program),
+                programs,
+              }
+            },
+          )
+        }),
+    },
   }
 }
 
@@ -335,15 +446,15 @@ const extensionValue = <R>(
   hooks: ToolRuntime.Hooks<R>,
   run: Run,
 ): unknown => {
-  if (value instanceof Host.Fn || value instanceof Host.DurableFn || value instanceof Host.Namespace) {
+  if (
+    value instanceof Host.Fn ||
+    value instanceof Host.DurableFn ||
+    value instanceof Host.Namespace ||
+    typeof value === "function"
+  ) {
     const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.Fn<unknown> | Host.DurableFn<unknown> | Host.Namespace<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
-  }
-  if (typeof value === "function") {
-    const plain = extensionPlain(value)
-    const observing = observeHooks(extension, label, hooks, run)
-    return observing === undefined ? plain : Host.observe(plain, observing)
   }
   if (typeof value !== "object" || value === null) return value
   const prototype = Object.getPrototypeOf(value)
@@ -448,18 +559,81 @@ const extensionPlain = (value: Function): Host.Fn<unknown> => {
   })
 }
 
+const clonedSuspended = new WeakMap<Language.Suspended, Suspended>()
+
+const cloneSuspended = (ended: Language.Suspended): Suspended => {
+  const existing = clonedSuspended.get(ended)
+  if (existing !== undefined) return existing
+  const copy: Suspended = {
+    ok: "suspended",
+    state: {
+      ...ended.state,
+      header: {
+        ...ended.state.header,
+        metadata: structuredClone(ended.state.header.metadata),
+      },
+    },
+  }
+  clonedSuspended.set(ended, copy)
+  return copy
+}
+
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
-const reported = <R, E>(program: Language.Program<R, E>): Program<R, E> => ({
-  run: () => Effect.map(program.run(), outcome).pipe(Effect.scoped),
-  suspend: (options) => Effect.map(program.suspend(options), outcome),
-})
+const reported = <R, E>(program: Language.Program<R, E>, runId?: string, sessionRun?: Run): Program<R, E> => {
+  // Memoize non-suspended results so concurrent run() / suspend() callers don't double-drain takeToolCalls.
+  let cachedResult: Result | undefined
+  const convert = (ended: Language.Outcome): Outcome => {
+    if (ended.ok === "suspended") return sessionRun === undefined ? ended : cloneSuspended(ended)
+    cachedResult ??= resultOf(ended, runId)
+    return cachedResult
+  }
+  return {
+    run: () => {
+      const base = Effect.map(program.run(), convert).pipe(Effect.scoped)
+      if (runId === undefined || sessionRun === undefined) return base
+      return base.pipe(
+        Effect.onExit((exit) =>
+          exit._tag === "Failure"
+            ? Effect.sync(() => void ToolRuntime.takeToolCalls(sessionRun.metadata, runId))
+            : Effect.void,
+        ),
+      )
+    },
+    suspend: (options) => Effect.map(program.suspend(options), convert),
+  }
+}
 
-// A run's outcome as Code Mode reports it: the tool calls in place of the run's metadata.
-const outcome = (ended: Language.Outcome): Outcome => {
-  if (ended.ok === "suspended") return ended
+// A run's outcome as Code Mode reports it: the tool calls in place of its metadata.
+const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Session<R> => ({
+  eval: (code, bindings, evalOptions) => {
+    const runId = evalOptions?.runId ?? crypto.randomUUID()
+    const base = Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(
+      Effect.scoped,
+    )
+    return sessionRun === undefined
+      ? base
+      : base.pipe(
+          Effect.onExit((exit) =>
+            exit._tag === "Failure"
+              ? Effect.sync(() => void ToolRuntime.takeToolCalls(sessionRun.metadata, runId))
+              : Effect.void,
+          ),
+        )
+  },
+  program: (code, bindings, evalOptions) => {
+    const runId = evalOptions?.runId ?? crypto.randomUUID()
+    return reported(session.program(code, { bindings, runId }), runId, sessionRun)
+  },
+  suspend: (options) => Effect.map(session.suspend(options), cloneSuspended),
+  unload: (names) => session.unload(names),
+  trim: (options) => session.trim(options),
+  save: (options) => session.save(options),
+  bindings: () => session.bindings(),
+})
+const resultOf = (ended: Language.Result, runId?: string): Result => {
   const { metadata, ...result } = ended
-  const toolCalls = ToolRuntime.toolCalls(metadata)
+  const toolCalls = runId === undefined ? ToolRuntime.toolCalls(metadata) : ToolRuntime.takeToolCalls(metadata, runId)
   if (!result.ok) return { ...result, error: diagnostic(result.error), toolCalls }
   const { warnings, ...value } = result
   return { ...value, ...(warnings && { warnings: warnings.map(diagnostic) }), toolCalls }

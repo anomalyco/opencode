@@ -23,16 +23,16 @@ import {
   AIError,
   LanguageModel,
   NativeMetadata,
-  TransportError,
   ToolResultValue,
   type ContentPart,
+  type HttpMiddleware,
   type LLMRequest,
   type Media,
   type ToolDefinition,
   type ToolMessage,
   type UsageInput,
 } from "@opencode/ai/effect"
-import { Api, ProviderShared, RequestExecutor, type HttpMiddleware } from "@opencode/ai/internal"
+import { Api, ProviderShared, RequestExecutor } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
 import { makeParser } from "effect/encoding/Sse"
@@ -122,8 +122,29 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   })
 }
 
+/**
+ * The API key an AI SDK package gets for a provider that sends an identity's token instead. The package puts it
+ * wherever it sends its key (a header, a query parameter); the transport removes it there and sends the identity's
+ * bearer token from the model's headers.
+ */
+export const IDENTITY_KEY = "opencode-identity-bearer"
+
+// Removes the placeholder key from the request and sends the identity's `Authorization` header instead.
+function identityBearer(input: Parameters<typeof fetch>[0], init: RequestInit, authorization: string | undefined) {
+  const url = new URL(input instanceof Request ? input.url : String(input))
+  for (const [key, value] of Array.from(url.searchParams))
+    if (value.includes(IDENTITY_KEY)) url.searchParams.delete(key)
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
+  for (const [key, value] of Array.from(headers)) if (value.includes(IDENTITY_KEY)) headers.delete(key)
+  if (authorization) headers.set("authorization", authorization)
+  return {
+    input: input instanceof Request ? new Request(url.toString(), input) : url.toString(),
+    init: { ...init, headers },
+  }
+}
+
 // `outbound` sends requests for providers whose settings name no `fetch` of their own.
-function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
+function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch, bearer?: () => string | undefined) {
   const projected = mapBodyToProviderOptions(model, pkg)
   const settings = model.settings ?? {}
   const options: Record<string, unknown> = {
@@ -162,7 +183,10 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
       }
     }
 
-    const https = String(input instanceof Request ? input.url : input).startsWith("https:")
+    const target = settings.apiKey === IDENTITY_KEY ? identityBearer(input, opts, bearer?.()) : { input, init: opts }
+    Object.assign(opts, target.init)
+
+    const https = String(target.input instanceof Request ? target.input.url : target.input).startsWith("https:")
     const certified = tls && https ? ClientTls.sender(tls) : undefined
     if (tls && https && !certified) throw new Error("Client certificates aren't supported on this runtime")
     // A followed redirect keeps the TLS options, so it would present the client certificate to another host.
@@ -171,8 +195,8 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
     const middleware = httpMiddleware.getStore()
     const res = await (
       middleware
-        ? throughMiddleware(middleware, send, input, { ...opts, timeout: false })
-        : send(input, { ...opts, timeout: false })
+        ? throughMiddleware(middleware, send, target.input, { ...opts, timeout: false })
+        : send(target.input, { ...opts, timeout: false })
     ).finally(() => clearTimeout(headerTimer))
     if (timeouts.chunkTimeout === false) return res
     return wrapSSE(res, timeouts.chunkTimeout, chunks)
@@ -268,6 +292,8 @@ export const locationLayer = Layer.effect(
     let sdkHooks: ((event: SDKEvent) => Effect.Effect<void> | void)[] = []
     let languageHooks: ((event: LanguageEvent) => Effect.Effect<void> | void)[] = []
     const languages = new Map<string, LanguageModelV3>()
+    // The current identity bearer token of each cached model that sends one.
+    const bearers = new Map<string, string>()
     const sdks = new Map<string, SDK>()
     const functionIDs = new WeakMap<object, number>()
     let nextFunctionID = 0
@@ -322,7 +348,20 @@ export const locationLayer = Layer.effect(
       },
       runSDK: (event) => run(sdkHooks, event),
       runLanguage: (event) => run(languageHooks, event),
-      language: Effect.fn("AISDK.language")(function* (model) {
+      language: Effect.fn("AISDK.language")(function* (requested) {
+        // An identity's token renews often. One model serves all of them, and its transport sends the latest.
+        const authorization =
+          requested.settings?.apiKey === IDENTITY_KEY
+            ? Object.entries(requested.headers ?? {}).find(([name]) => name.toLowerCase() === "authorization")
+            : undefined
+        const model = authorization
+          ? {
+              ...requested,
+              headers: Object.fromEntries(
+                Object.entries(requested.headers ?? {}).filter((entry) => entry !== authorization),
+              ),
+            }
+          : requested
         const key = cacheKey({
           providerID: model.providerID,
           canonical: model.canonical,
@@ -334,6 +373,7 @@ export const locationLayer = Layer.effect(
           body: model.body,
           limit: model.limit,
         })
+        if (authorization) bearers.set(key, authorization[1])
         const existing = languages.get(key)
         if (existing) return existing
         if (!Provider.isAISDK(model.package))
@@ -343,7 +383,7 @@ export const locationLayer = Layer.effect(
           })
 
         const packageName = Provider.packageName(model.package)
-        const options = prepareOptions(model, packageName, outbound)
+        const options = prepareOptions(model, packageName, outbound, () => bearers.get(key))
         const sdkKey = cacheKey({
           providerID: model.providerID,
           canonical: model.canonical,
@@ -425,6 +465,8 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       native: projected.settings,
     },
     compatibility: info.compatibility,
+    capabilities:
+      info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
   })
 }
 
@@ -925,7 +967,7 @@ function llmError(error: unknown, operation: "request" | "read") {
   const network = networkFailure(error)
   if (network)
     return new AIError({
-      reason: new TransportError({
+      reason: new AIError.Network({
         message: network.message.trim() === "" ? unknownErrorMessage(error) : network.message,
         cause: error,
         transport: "http",
@@ -949,7 +991,7 @@ const errorValue = (error: unknown) => (isRecord(error) ? error.value : undefine
 // Bun network error list in handleFetchError, plus the unreachable-host codes that list leaves out and
 // ModelRetry gives a longer budget; the messages are undici's fetch
 // TypeError and stream termination strings plus our header and chunk timeout errors.
-// Unrecognized shapes still retry via the UnknownProvider default; this match
+// Unrecognized shapes still retry as an `unknown` Provider failure; this match
 // only adds transport semantics (continuation eligibility, display).
 const NETWORK_ERROR_CODES = new Set([
   "ECONNRESET",
@@ -1010,7 +1052,7 @@ function apiCallError(error: APICallError) {
   // "Cannot connect to API" wraps the runtime's error; keep its code so retry and display can tell why.
   const code = networkFailure(error.cause)?.code
   return new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: failure.message,
       body: failure.reason.body,
       http: failure.reason.http,

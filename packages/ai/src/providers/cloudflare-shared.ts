@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import type { Api } from "../api.js"
 import { Endpoint } from "../route/endpoint.js"
-import { ProviderConfigurationError, ProviderID } from "../schema/index.js"
+import { ProviderID, AIError } from "../schema/index.js"
 
 type AccountURL = { readonly accountId?: string; readonly baseURL?: string }
 
@@ -16,7 +16,9 @@ export const workersAIAuthEnvVars = [
 ] as const
 
 const invalid = (provider: string, message: string) =>
-  Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make(provider), message }))
+  Effect.fail(
+    new AIError({ reason: new AIError.ProviderConfiguration({ provider: ProviderID.make(provider), message }) }),
+  )
 
 /** The account ID, or the error a request gets without one. */
 export const accountId = (input: AccountURL, provider: string, name: string) =>
@@ -42,5 +44,14 @@ export const runBaseURL = (input: AccountURL, provider: string, name: string): A
     return invalid(provider, `${name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base`)
   return `${url.slice(0, -"/v1".length)}/run`
 }
+
+/**
+ * Workers AI validates assistant `content` as a string and rejects the `null` that OpenAI Chat sends on a replayed
+ * tool-call-only message. The AI Gateway routes Workers AI models under a `workers-ai/` prefix.
+ */
+export const workersAICompatibility = { requireAssistantContent: true }
+
+export const gatewayCompatibility = (modelID: string) =>
+  modelID.startsWith("workers-ai/") ? workersAICompatibility : {}
 
 export * as CloudflareShared from "./cloudflare-shared.js"

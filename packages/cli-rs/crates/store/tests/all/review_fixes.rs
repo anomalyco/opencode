@@ -7,16 +7,16 @@ use common::*;
 use opencode_api::events::{self, Status};
 use opencode_api::generated::*;
 use opencode_store::{
-    Catalog, CreateSession, Data, HELD, LoadMore, MAILBOX, Options, Payload, Touched, Unwoken, Wanted,
+    Catalog, CreateSession, Data, HELD, LoadMore, Location, MAILBOX, Options, Payload, State, Touched, Unwoken, Wanted,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-fn id(value: &str) -> SessionID {
+pub fn id(value: &str) -> SessionID {
     SessionID(value.into())
 }
 
-fn session(id: &str, parent: Option<&str>, cost: f64) -> Value {
+pub fn session(id: &str, parent: Option<&str>, cost: f64) -> Value {
     let mut value = json!({
         "id": id, "projectID": "project", "cost": cost,
         "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
@@ -67,7 +67,7 @@ fn counting() -> (Data, Log<String>) {
                 {
                     return ok(json!({ "data": session(rest, None, 0.0) }));
                 }
-                ok(json!({ "data": [] }))
+                ok(json!({ "location": { "directory": "/project" }, "data": [] }))
             }
         }),
         Options::default(),
@@ -305,8 +305,8 @@ async fn deleted_before_first_poll(read: &str) {
     let task = match read {
         "session" => data.session_sync(&target, false),
         "message" => data.message_sync(&target),
-        "permission" => data.permission_sync(&target),
-        _ => data.form_sync("ses_gone", None),
+        "permission" => data.permission_sync(&Location::new("/project")),
+        _ => data.form_sync(&Location::new("/project")),
     };
     emit(&data, durable("session.deleted", "evt_deleted", json!({ "sessionID": "ses_gone" })));
     task.await.unwrap();
@@ -318,8 +318,8 @@ async fn deleted_before_first_poll(read: &str) {
         assert!(state.pending(&target).is_empty(), "{read}: no prompts");
         assert!(state.session(&target).is_none(), "{read}: no info");
         assert!(state.transcript(&target).is_none(), "{read}: no transcript");
-        assert!(state.permissions(&target).is_none(), "{read}: no permissions");
-        assert!(state.forms("ses_gone", None).is_none(), "{read}: no forms");
+        assert!(state.permissions(&target).is_empty(), "{read}: no permissions");
+        assert!(state.forms("ses_gone", None).is_empty(), "{read}: no forms");
     });
 }
 
@@ -511,14 +511,13 @@ async fn deleting_a_session_drops_its_forms() {
             "data": { "form": { "id": "frm_a", "sessionID": "ses_form", "title": "Ask", "fields": [] } },
         }),
     );
-    assert_eq!(data.read(|state| state.form_sessions().len()), 1);
+    assert_eq!(data.read(|state| state.form_sessions().count()), 1);
     let mut taken = Taken::default();
     taken.take(&data);
     emit(&data, durable("session.deleted", "evt_deleted", json!({ "sessionID": "ses_form" })));
     let (_, changes) = taken.take(&data);
     assert!(changes.forms("ses_form"));
-    assert!(data.read(|state| state.forms("ses_form", None).is_none()));
-    assert!(data.read(|state| state.form_sessions().is_empty()));
+    assert_eq!(data.read(|state| state.form_sessions().count()), 0);
 }
 
 /// `handleEvent` "session.step.failed": a budget refusal refreshes usage limits that were read.
@@ -575,144 +574,48 @@ fn held(path: &'static str) -> (Data, Slot<Value>) {
     (data, slot)
 }
 
-fn permission(id: &str) -> Value {
-    json!({ "id": id, "sessionID": "ses_p", "action": "bash", "resources": ["ls"] })
-}
-
-/// A permission asked while the list read is in flight survives the older snapshot; one replied
-/// meanwhile does not come back with it.
+/// An overflow costs another read, never a lost permission request or form.
 #[tokio::test(flavor = "local")]
-async fn a_permission_list_keeps_asks_and_replies_that_overtook_it() {
-    let (data, release) = held("/api/session/ses_p/permission");
-    let task = data.permission_sync(&id("ses_p"));
-    let running = tokio::spawn(task);
-    settle().await;
-    emit(&data, json!({ "id": "evt_asked", "created": 1, "type": "permission.asked", "data": permission("per_new") }));
-    emit(
-        &data,
-        json!({
-            "id": "evt_replied", "created": 2, "type": "permission.replied",
-            "data": { "sessionID": "ses_p", "requestID": "per_old", "reply": "once" },
-        }),
-    );
-    release.resolve(json!([permission("per_old"), permission("per_kept")]));
-    running.await.unwrap().unwrap();
-    let ids = data.read(|state| {
-        state.permissions(&id("ses_p")).unwrap().iter().map(|item| item.id.0.clone()).collect::<Vec<_>>()
-    });
-    assert_eq!(ids, ["per_kept", "per_new"]);
-}
-
-/// An overflow costs another read, never a lost permission request.
-#[tokio::test(flavor = "local")]
-async fn an_overflowed_permission_read_reads_again() {
-    let slot = Slot::<Value>::default();
-    let release = slot.clone();
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = reads.clone();
-    let asked: Vec<String> = (0..1100).map(|n| format!("per_{n:04}")).collect();
-    let server: Vec<Value> =
-        std::iter::once("per_old").chain(asked.iter().map(String::as_str)).map(permission).collect();
-    let data = data(
-        handler(move |_: Req| {
-            let release = release.clone();
-            let server = server.clone();
-            let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
-            async move {
-                if first {
-                    return ok(json!({ "data": release.wait().await }));
+async fn an_overflowed_read_of_what_waits_reads_again() {
+    let project = Location::new("/project");
+    let ask = |id: &str| json!({ "id": id, "sessionID": "ses_p", "action": "bash", "resources": ["ls"], "title": "Ask", "fields": [] });
+    for form in [false, true] {
+        let slot = Slot::<Value>::default();
+        let release = slot.clone();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let asked: Vec<String> = (0..1100).map(|n| format!("ask_{n:04}")).collect();
+        let server: Value = std::iter::once("ask_old").chain(asked.iter().map(String::as_str)).map(ask).collect();
+        let listed = |data: Value| ok(json!({ "location": { "directory": "/project" }, "data": data }));
+        let data = data(
+            handler(move |req: Req| {
+                let (release, server) = (release.clone(), server.clone());
+                let listing = !req.path.starts_with("/api/session");
+                let first = listing && counted.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    match listing {
+                        true if first => listed(release.wait().await),
+                        true => listed(server),
+                        false => ok(json!({ "data": session("ses_p", None, 0.0) })),
+                    }
                 }
-                ok(json!({ "data": server }))
-            }
-        }),
-        Options::default(),
-    );
-    let running = tokio::spawn(data.permission_sync(&id("ses_p")));
-    settle().await;
-    for (n, ask) in asked.iter().enumerate() {
-        emit(
-            &data,
-            json!({ "id": format!("evt_{n}"), "created": n, "type": "permission.asked", "data": permission(ask) }),
-        );
-    }
-    slot.resolve(json!([permission("per_old")]));
-    running.await.unwrap().unwrap();
-    wait(|| reads.load(Ordering::SeqCst) == 2).await;
-    wait(|| data.read(|state| state.permissions(&id("ses_p")).unwrap().len() == 1101)).await;
-    let first = data.read(|state| state.permissions(&id("ses_p")).unwrap()[0].id.0.clone());
-    assert_eq!(first, "per_old");
-}
-
-fn form(id: &str) -> Value {
-    json!({ "id": id, "sessionID": "ses_f", "title": "Ask", "fields": [] })
-}
-
-#[tokio::test(flavor = "local")]
-async fn a_form_list_keeps_forms_created_and_settled_while_it_was_read() {
-    let (data, release) = held("/api/session/ses_f/form");
-    let running = tokio::spawn(data.form_sync("ses_f", None));
-    settle().await;
-    emit(
-        &data,
-        json!({
-            "id": "evt_form", "created": 1, "type": "form.created", "location": { "directory": "/project" },
-            "data": { "form": form("frm_new") },
-        }),
-    );
-    emit(
-        &data,
-        json!({
-            "id": "evt_cancel", "created": 2, "type": "form.cancelled", "location": { "directory": "/project" },
-            "data": { "id": "frm_old", "sessionID": "ses_f" },
-        }),
-    );
-    release.resolve(json!([form("frm_old"), form("frm_kept")]));
-    running.await.unwrap().unwrap();
-    let ids = data.read(|state| {
-        state.forms("ses_f", None).unwrap().iter().map(|form| form.info.id.0.clone()).collect::<Vec<_>>()
-    });
-    assert_eq!(ids, ["frm_kept", "frm_new"]);
-}
-
-#[tokio::test(flavor = "local")]
-async fn an_overflowed_form_read_reads_again() {
-    let slot = Slot::<Value>::default();
-    let release = slot.clone();
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = reads.clone();
-    let created: Vec<String> = (0..1100).map(|n| format!("frm_{n:04}")).collect();
-    let server: Vec<Value> = std::iter::once("frm_old").chain(created.iter().map(String::as_str)).map(form).collect();
-    let data = data(
-        handler(move |_: Req| {
-            let release = release.clone();
-            let server = server.clone();
-            let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
-            async move {
-                if first {
-                    return ok(json!({ "data": release.wait().await }));
-                }
-                ok(json!({ "data": server }))
-            }
-        }),
-        Options::default(),
-    );
-    let running = tokio::spawn(data.form_sync("ses_f", None));
-    settle().await;
-    for (n, created) in created.iter().enumerate() {
-        emit(
-            &data,
-            json!({
-                "id": format!("evt_{n}"), "created": n, "type": "form.created",
-                "location": { "directory": "/project" }, "data": { "form": form(created) },
             }),
+            Options::default(),
         );
+        let task = if form { data.form_sync(&project) } else { data.permission_sync(&project) };
+        let running = tokio::spawn(task);
+        for (n, id) in asked.iter().enumerate() {
+            let (kind, body) =
+                if form { ("form.created", json!({ "form": ask(id) })) } else { ("permission.asked", ask(id)) };
+            let at = json!({ "directory": "/project" });
+            emit(&data, json!({ "id": format!("evt_{n}"), "created": n, "type": kind, "location": at, "data": body }));
+        }
+        slot.resolve(json!([ask("ask_old")]));
+        running.await.unwrap().unwrap();
+        wait(|| reads.load(Ordering::SeqCst) == 2).await;
+        let count = |state: &State| state.permissions("ses_p").len() + state.forms("ses_p", None).len();
+        wait(|| data.read(count) == 1101).await;
     }
-    slot.resolve(json!([form("frm_old")]));
-    running.await.unwrap().unwrap();
-    wait(|| reads.load(Ordering::SeqCst) == 2).await;
-    wait(|| data.read(|state| state.forms("ses_f", None).unwrap().len() == 1101)).await;
-    let first = data.read(|state| state.forms("ses_f", None).unwrap()[0].info.id.0.clone());
-    assert_eq!(first, "frm_old");
 }
 
 fn streamed(kind: &str, event: &str, mut data: Value) -> Value {

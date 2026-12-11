@@ -1,8 +1,9 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer } from "effect"
-import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
-import { Api, RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
+import { Effect, Layer, Schema } from "effect"
+import { HttpClient } from "effect/http"
+import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
+import { Api, RequestExecutor } from "@opencode/ai/internal"
 import {
   alibaba,
   assemblyai,
@@ -25,22 +26,23 @@ import {
   xai,
   zai,
 } from "@opencode/ai/providers"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
+import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { OpenAIResponses } from "../src/protocols/openai-responses.js"
+import { OpenResponses } from "../src/protocols/open-responses.js"
 import manifest from "../package.json"
 
 describe("public exports", () => {
   test("modality, provider, API and protocol entrypoints load first in a fresh process", async () => {
     const results = await Promise.all(
-      ["image", "video", "speech", "transcription", "providers", "apis", "internal", "internal/protocols"].map(
-        async (entry) => {
-          const child = Bun.spawn(
-            [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
-            { stderr: "pipe" },
-          )
-          return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
-        },
-      ),
+      ["image", "video", "speech", "transcription", "providers", "apis", "internal"].map(async (entry) => {
+        const child = Bun.spawn(
+          [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
+          { stderr: "pipe" },
+        )
+        return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
+      }),
     )
     expect(results.filter((result) => result.exitCode !== 0)).toEqual([])
   })
@@ -58,6 +60,10 @@ describe("public exports", () => {
     expect(AIError).toBeFunction()
     expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
+    expect(WebSocket.pool).toBeFunction()
+    expect(WebSocket.layer).toBeFunction()
+    expect(WebSocket.Service).toBeFunction()
+    expect(promise.WebSocket.pool).toBeFunction()
     expect(ai.image.generate).toBeFunction()
     expect(ai.video.generate).toBeFunction()
     expect(ai.video.stream).toBeFunction()
@@ -65,7 +71,7 @@ describe("public exports", () => {
     expect(ai.video.status).toBeFunction()
     expect(ai.video.result).toBeFunction()
     expect(ai.video.cancel).toBeFunction()
-    expect(AI.fetchLayer).toBeDefined()
+    expect(AI.layerFetch).toBeDefined()
     expect(promise.ai.video.start).toBeFunction()
     expect(ai.speech.generate).toBeFunction()
     expect(ai.speech.stream).toBeFunction()
@@ -77,17 +83,51 @@ describe("public exports", () => {
     expect(Object.keys(experimental).filter((name) => /^(Speech|Transcription)/.test(name))).toEqual([])
     expect(experimental.Realtime).toBeDefined()
     expect(experimental.Extraction).toBeDefined()
-    expect(TestLLM.testLayer).toBeFunction()
+    expect(TestLLM.layer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decision.generate).toBeFunction()
     expect(ai.embedding.generate).toBeFunction()
     expect(promise.ai.embedding.generate).toBeFunction()
   })
 
+  test("the Promise root exports only the schema values a Promise caller uses", async () => {
+    const promise = await import("@opencode/ai")
+    expect(
+      Object.entries(promise)
+        .filter(([, value]) => Schema.isSchema(value))
+        .map(([name]) => name)
+        .sort(),
+    ).toEqual([
+      "AIError",
+      "CompactionPart",
+      "ContentBlockID",
+      "EffortPart",
+      "MediaEvent",
+      "MediaPart",
+      "Message",
+      "ModelID",
+      "ProviderID",
+      "RawEvent",
+      "ReasoningPart",
+      "ResponseID",
+      "StepStart",
+      "StreamEvent",
+      "SystemPart",
+      "TextPart",
+      "ToolCallID",
+      "ToolCallPart",
+      "ToolDefinition",
+      "ToolEntry",
+      "ToolNamespace",
+      "ToolResultPart",
+      "ToolResultValue",
+    ])
+  })
+
   test("both entry points build custom providers and APIs", async () => {
     const promise = await import("@opencode/ai")
     const effect = await import("@opencode/ai/effect")
-    expect(promise.Provider).toBe(Provider)
+    expect(promise.Provider.make).toBe(Provider.make)
     expect(effect.Provider).toBe(Provider)
     expect(Object.keys(promise.Api).filter((name) => name !== "Api")).toEqual(["make"])
     expect(Object.keys(effect.Api).filter((name) => name !== "Api")).toEqual(["make"])
@@ -107,12 +147,11 @@ describe("public exports", () => {
       MistralChat: "language:mistral-chat",
       OpenAIEmbeddings: "embedding:openai-embeddings",
       OpenAIImages: "image:openai-images",
-      OpenResponses: "language:responses",
       Responses: "language:responses",
       SystemOne: "decision:system-one",
     })
     expect(apis.ChatCompletions).toBe(OpenAIChat.api)
-    expect(apis.Responses).toBe(OpenAIResponses.api)
+    expect(apis.Responses).toBe(OpenResponses.api)
     expect(apis.Messages).toBe(AnthropicMessages.api)
   })
 
@@ -124,19 +163,19 @@ describe("public exports", () => {
     expect(promiseEvent.type).toBe("raw")
   })
 
-  test("AI.layerWith shares one executor across every client", async () => {
+  test("AI.layerWith shares one HttpClient across every client and download", async () => {
     let built = 0
     const counting = Layer.effect(
-      RequestExecutor.Service,
+      HttpClient.HttpClient,
       Effect.sync(() => {
         built++
-        return RequestExecutor.Service.of({ execute: () => Effect.die("unexpected request") })
+        return HttpClient.make(() => Effect.die("unexpected request"))
       }),
     )
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* AI.Service
-        yield* RequestExecutor.Service
+        yield* HttpClient.HttpClient
       }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
@@ -146,17 +185,11 @@ describe("public exports", () => {
     expect(Api.http).toBeFunction()
     expect(Api.make).toBeFunction()
     expect(Provider.make).toBeFunction()
-    expect(WebSocketTransport.makeDirect).toBeFunction()
   })
 
   test("internal entrypoints expose what other workspace packages use", async () => {
     const internal = await import("@opencode/ai/internal")
-    const protocols = await import("@opencode/ai/internal/protocols")
-    expect(internal.RequestExecutor).toBe(RequestExecutor)
-    expect(internal.WebSocketTransport).toBe(WebSocketTransport)
-    expect(protocols.OpenAIChat).toBe(OpenAIChat)
-    expect(protocols.OpenAIResponses).toBe(OpenAIResponses)
-    expect(protocols.AnthropicMessages).toBe(AnthropicMessages)
+    expect(internal.RequestExecutor.httpFailure).toBe(RequestExecutor.httpFailure)
   })
 
   test("providers entry exports Provider and one function per provider", async () => {
