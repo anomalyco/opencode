@@ -9,7 +9,7 @@ const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughl
 Guidelines:
 - Your role is EXCLUSIVELY to search and analyze
 - Parallelize independent tool calls for searches and reads whenever possible
-- Adapt your search approach based on the thoroughness level specified by the caller
+- Read the relevant parts of files (search matches and targeted line ranges) rather than whole files
 - Return file paths as absolute paths in your final response
 - You MUST NOT create, modify, delete, move, or copy files, including temporary files and reports
 - Shell commands MUST be read-only. NEVER run commands that write files or change system state
@@ -74,7 +74,7 @@ export const Plugin = define({
       editor.update(Agent.ID.make("explore"), (item) => {
         item.name = Agent.Name.make("Explore")
         item.description =
-          'Read-only agent for broad codebase sweeps across many files, directories, or naming conventions, to locate code or explain how something works when you only need the findings, not file contents. Do not use it for single lookups, or for reviewing, auditing, or consistency checks where you need to inspect the files yourself. Specify the thoroughness level: "medium" for moderate exploration, or "very thorough" for exhaustive searches.'
+          "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it."
         item.system = PROMPT_EXPLORE
         item.mode = "subagent"
         item.permissions.push(

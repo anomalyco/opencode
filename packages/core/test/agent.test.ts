@@ -195,6 +195,12 @@ describe("Agent", () => {
       expect(Permission.evaluate("read", ".env.example", explore?.permissions ?? []).effect).toBe("allow")
       expect(Permission.evaluate("read", "src/index.ts", explore?.permissions ?? []).effect).toBe("allow")
       expect(Permission.evaluate("external_directory", "/outside/*", explore?.permissions ?? []).effect).toBe("allow")
+      // The description frames explore as a broad-search agent and no longer advertises thoroughness levels.
+      expect(explore?.description).toContain("broad searches")
+      expect(explore?.description).not.toContain("thoroughness")
+      // Its prompt asks for excerpts, matching the description's claim, and drops the thoroughness guidance.
+      expect(explore?.system).toContain("rather than whole files")
+      expect(explore?.system).not.toContain("thoroughness level")
       for (const item of agents) {
         expect(item.permissions.some((rule) => rule.action === "bash" && rule.effect !== "deny")).toBe(false)
       }
