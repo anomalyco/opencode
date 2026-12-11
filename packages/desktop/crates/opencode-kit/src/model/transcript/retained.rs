@@ -125,11 +125,7 @@ fn message_heap_bytes(m: &Message) -> usize {
 }
 
 fn assistant_heap_bytes(a: &Assistant) -> usize {
-    let mut total = a
-        .id
-        .capacity()
-        .saturating_add(a.parts.items.capacity().saturating_mul(size_of::<Part>()))
-        .saturating_add(a.parts.gens.capacity().saturating_mul(size_of::<u64>()));
+    let mut total = a.id.capacity().saturating_add(a.parts.heap_bytes());
     if let Some(c) = a.cold.as_deref() {
         total = total
             .saturating_add(size_of::<AssistantCold>())

@@ -1,5 +1,7 @@
 //! A session's undelivered prompts: queued or steering, as the server delivers them.
 
+use std::sync::atomic::Ordering;
+
 use super::*;
 
 /// How the server delivers a prompt sent while the session is busy: `Steer` joins the running

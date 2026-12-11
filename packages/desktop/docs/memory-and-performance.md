@@ -24,7 +24,10 @@ Per-subsystem reference companion to `AGENTS.md` (`## Memory & performance guard
 
 Preserve every 64-bit `const _: () = assert!(size_of::<T>() ...)` lock below (never loosen without measuring peak memory impact):
 
-- `crates/opencode-kit/src/model/mod.rs`: `SessionInfo == 136`, `SessionCold == 24`, `SessionRare == 32`, `SessionMetadata == 8`, `ProjectIcon == 48`, `Part <= 40` (`Part::Tool(Box<ToolPart>)`), `ToolPart == 56`.
+- `crates/opencode-kit/src/model/session.rs`: `SessionInfo == 136`, `SessionCold == 24`, `SessionRare == 32`, `SessionMetadata == 8`.
+- `crates/opencode-kit/src/model/mod.rs`: `ProjectIcon == 48`, `Part <= 40` (`Part::Tool(Box<ToolPart>)`), `ToolPart == 56`.
+- `crates/opencode-kit/src/model/parts.rs`: `Parts == 40`, `PartGens == 16`.
+- `crates/opencode-kit/src/model/intern/table.rs`: `Bucket<Box<str>> == 16`.
 - `crates/opencode-kit/src/model/assistant.rs`: `Assistant <= 160`, `Message <= 168`, `Notice <= 136`.
 - `crates/opencode-kit/src/model/tool/`: `ToolPayloadInner <= 192` (`mod.rs`), `ToolSummary <= 112` (`summary.rs`), `InputScanResult <= 56` (`input.rs`).
 - `crates/opencode-kit/src/model/catalog.rs`: `Model <= 128`.

@@ -7,16 +7,18 @@
 //! borrowed as `&RawValue` (fast-pathing `null` and `{}` with zero allocations and canonicalizing
 //! non-empty objects one session at a time into compressed `ColdStr` [`SessionMetadata`]).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 
 use super::lenient::{Atom, KeyStr, drain_seq, lenient_arms, map_visitor, seq_visitor};
+use crate::model::intern::intern_model_parts_opt;
 use crate::model::{
     BrowserGrant, InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SessionCold,
     SessionInfo, SessionMetadata, SessionOutcome, SharedStr, intern_agent_opt, intern_directory,
-    intern_model_opt, intern_parent_opt, intern_project,
+    intern_parent_opt, intern_project,
 };
 
 #[inline]
@@ -73,20 +75,35 @@ map_visitor!('de, WireRevert, WireRevert(None), |map| {
 struct WireModel(Option<Arc<ModelRef>>);
 
 map_visitor!('de, WireModel, WireModel(None), |map| {
-    let mut id = String::new();
-    let mut provider = String::new();
-    let mut variant = String::new();
+    let mut id: Cow<'de, str> = Cow::Borrowed("");
+    let mut provider: Cow<'de, str> = Cow::Borrowed("");
+    let mut variant: Cow<'de, str> = Cow::Borrowed("");
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
-            "id" => id = map.next_value::<Atom<'de>>()?.into_string().unwrap_or_default(),
-            "providerID" => provider = map.next_value::<Atom<'de>>()?.into_string().unwrap_or_default(),
-            "variant" => variant = map.next_value::<Atom<'de>>()?.into_string().unwrap_or_default(),
+            "id" => {
+                id = match map.next_value::<Atom<'de>>()? {
+                    Atom::Str(s) => s,
+                    _ => Cow::Borrowed(""),
+                };
+            }
+            "providerID" => {
+                provider = match map.next_value::<Atom<'de>>()? {
+                    Atom::Str(s) => s,
+                    _ => Cow::Borrowed(""),
+                };
+            }
+            "variant" => {
+                variant = match map.next_value::<Atom<'de>>()? {
+                    Atom::Str(s) => s,
+                    _ => Cow::Borrowed(""),
+                };
+            }
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }
         }
     }
-    Ok(WireModel(intern_model_opt(ModelRef { id, provider, variant })))
+    Ok(WireModel(intern_model_parts_opt(&id, &provider, &variant)))
 });
 
 #[derive(Default)]

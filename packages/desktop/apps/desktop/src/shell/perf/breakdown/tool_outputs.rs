@@ -451,7 +451,7 @@ fn assistant_base_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize
         .capacity()
         .saturating_add(a.agent.as_ref().map_or(0, |ag| ag.heap_bytes(seen_bytes)))
         .saturating_add(a.model.as_ref().map_or(0, |m| model_ref_arc_bytes(m, seen_bytes)))
-        .saturating_add(a.parts.len().saturating_mul(size_of::<Part>() + size_of::<u64>()));
+        .saturating_add(a.parts.heap_bytes());
     if let Some(c) = a.cold.as_deref() {
         total = total
             .saturating_add(size_of::<AssistantCold>())

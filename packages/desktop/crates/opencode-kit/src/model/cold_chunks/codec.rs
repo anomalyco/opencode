@@ -125,8 +125,8 @@ pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_
     w.s(id); w.oi(completed.get());
     w.n(parts.len()); for p in parts { write_part_core(w, p, lossless_cold); }
     if lossless_cold {
-        let gens = parts.gens();
-        w.n(gens.len()); for &g in gens { w.u64(g); }
+        w.n(parts.gens_len());
+        parts.write_gens(|g| w.u64(g));
         w.n(text_phases.len());
         for &(idx, phase) in text_phases {
             w.n(idx); w.push(match phase { TextPhase::Commentary => 0, TextPhase::FinalAnswer => 1 });

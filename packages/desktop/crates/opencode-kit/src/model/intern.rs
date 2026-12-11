@@ -1,4 +1,4 @@
-//! Bounded weak-reference interners and compact value wrappers for hot model structs.
+//! O(1) weak-reference interners and compact value wrappers for hot model structs.
 //!
 //! Keeps [`SessionMetadata`] at 8 B inline (deduplicated canonical UTF-8 JSON across parent
 //! sessions and subagent children instead of `Box<serde_json::Value>` + `IndexMap`), interns
@@ -26,19 +26,12 @@ pub use strings::{InternedDir, InternedToolName, OptInternedStr, OptParentId, Op
 
 use table::WeakInterner;
 
-const MODEL_INTERN_CAP: usize = 256;
-const AGENT_INTERN_CAP: usize = 128;
-const PROJECT_INTERN_CAP: usize = 256;
-const DIR_INTERN_CAP: usize = 256;
-const TOOL_NAME_INTERN_CAP: usize = 256;
-const PARENT_INTERN_CAP: usize = 256;
-
-static MODEL_INTERNER: WeakInterner<ModelRef, MODEL_INTERN_CAP> = WeakInterner::new();
-static AGENT_INTERNER: WeakInterner<Box<str>, AGENT_INTERN_CAP> = WeakInterner::new();
-static PROJECT_INTERNER: WeakInterner<Box<str>, PROJECT_INTERN_CAP> = WeakInterner::new();
-static DIR_INTERNER: WeakInterner<String, DIR_INTERN_CAP> = WeakInterner::new();
-static TOOL_NAME_INTERNER: WeakInterner<Box<str>, TOOL_NAME_INTERN_CAP> = WeakInterner::new();
-static PARENT_INTERNER: WeakInterner<Box<str>, PARENT_INTERN_CAP> = WeakInterner::new();
+static MODEL_INTERNER: WeakInterner<ModelRef> = WeakInterner::new();
+static AGENT_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
+static PROJECT_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
+static DIR_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
+static TOOL_NAME_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
+static PARENT_INTERNER: WeakInterner<Box<str>> = WeakInterner::new();
 
 fn hash_str(s: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -46,14 +39,20 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
-fn hash_model(m: &ModelRef) -> u64 {
+fn hash_model_parts(id: &str, provider: &str, variant: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    m.hash(&mut h);
+    id.hash(&mut h);
+    provider.hash(&mut h);
+    variant.hash(&mut h);
     h.finish()
 }
 
+fn hash_model(m: &ModelRef) -> u64 {
+    hash_model_parts(&m.id, &m.provider, &m.variant)
+}
+
 /// Returns a shared [`Arc<ModelRef>`], deduplicating identical `(provider, id, variant)` triples
-/// through a bounded weak table (`<= 256` slots).
+/// through an O(1) weak table.
 pub fn intern_model(model: ModelRef) -> Arc<ModelRef> {
     let hash = hash_model(&model);
     MODEL_INTERNER.get_or_insert(hash, model, |existing, m| existing == m, |m| m)
@@ -64,7 +63,32 @@ pub fn intern_model_opt(model: ModelRef) -> Option<Arc<ModelRef>> {
     (!model.is_empty()).then(|| intern_model(model))
 }
 
-/// Returns a thin (`8 B`) shared agent string interned through a bounded weak table (`<= 128` slots).
+/// Interns a borrowed `(id, provider, variant)` triple when non-empty, avoiding temporary
+/// `String` allocations on cache hits during streaming session-list decoding.
+pub(crate) fn intern_model_parts_opt(
+    id: &str,
+    provider: &str,
+    variant: &str,
+) -> Option<Arc<ModelRef>> {
+    if id.is_empty() && provider.is_empty() && variant.is_empty() {
+        return None;
+    }
+    let hash = hash_model_parts(id, provider, variant);
+    Some(MODEL_INTERNER.get_or_insert(
+        hash,
+        (id, provider, variant),
+        |existing, &(id, provider, variant)| {
+            existing.id == id && existing.provider == provider && existing.variant == variant
+        },
+        |(id, provider, variant)| ModelRef {
+            id: id.to_owned(),
+            provider: provider.to_owned(),
+            variant: variant.to_owned(),
+        },
+    ))
+}
+
+/// Returns a thin (`8 B`) shared agent string interned through an O(1) weak table.
 pub fn intern_agent(agent: &str) -> InternedStr {
     let hash = hash_str(agent);
     InternedStr(AGENT_INTERNER.get_or_insert(hash, agent, |existing, a| &**existing == *a, Box::from))
@@ -79,7 +103,7 @@ pub fn intern_agent_opt(agent: &str) -> OptInternedStr {
     }
 }
 
-/// Interns an optional project ID through `PROJECT_INTERNER` (`<= 256` slots), storing `""` as `None`.
+/// Interns an optional project ID through `PROJECT_INTERNER`, storing `""` as `None`.
 pub fn intern_project(project: &str) -> OptInternedStr {
     if project.is_empty() {
         return OptInternedStr::EMPTY;
@@ -89,26 +113,17 @@ pub fn intern_project(project: &str) -> OptInternedStr {
     OptInternedStr::from_interned(InternedStr(arc))
 }
 
-/// Interns an optional session directory through `DIR_INTERNER` (`<= 256` slots), storing `""` as `None`.
+/// Interns an optional session directory through `DIR_INTERNER`, storing `""` as `None`.
 pub fn intern_directory(dir: &str) -> InternedDir {
     if dir.is_empty() {
         return InternedDir::EMPTY;
     }
     let hash = hash_str(dir);
-    let arc = DIR_INTERNER.get_or_insert(
-        hash,
-        dir,
-        |existing, d| existing.as_str() == *d,
-        |d| {
-            let mut owned = String::with_capacity(d.len());
-            owned.push_str(d);
-            owned
-        },
-    );
-    InternedDir::from_arc(arc)
+    let arc = DIR_INTERNER.get_or_insert(hash, dir, |existing, d| &**existing == *d, Box::from);
+    InternedDir::from_interned(InternedStr(arc))
 }
 
-/// Interns a tool call name through `TOOL_NAME_INTERNER` (`<= 256` slots), storing `""` as `None`.
+/// Interns a tool call name through `TOOL_NAME_INTERNER`, storing `""` as `None`.
 pub fn intern_tool_name(name: &str) -> InternedToolName {
     if name.is_empty() {
         return InternedToolName::EMPTY;
@@ -118,7 +133,7 @@ pub fn intern_tool_name(name: &str) -> InternedToolName {
     InternedToolName::from_interned(InternedStr(arc))
 }
 
-/// Interns an optional parent session ID through `PARENT_INTERNER` (`<= 256` slots), storing `""` as `None`.
+/// Interns an optional parent session ID through `PARENT_INTERNER`, storing `""` as `None`.
 pub fn intern_parent(parent: &str) -> OptParentId {
     if parent.is_empty() {
         return OptParentId::NONE;

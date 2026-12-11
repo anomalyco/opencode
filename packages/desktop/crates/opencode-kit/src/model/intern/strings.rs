@@ -6,10 +6,10 @@
 //! - [`OptInternedStr`] (`8 B`): `Option<InternedStr>` storing `""` as `None` (zero heap).
 //! - [`OptParentId`] (`8 B`): `Option<InternedStr>` backed by `PARENT_INTERNER`, deduplicating
 //!   parent session IDs across subagent children with O(1) clones and `Arc::ptr_eq` equality.
-//! - [`InternedDir`] (`8 B`): `Option<Arc<String>>` storing `""` as `None` (zero heap) and
-//!   dereferencing to `&String` so read-only callers can use `.as_str()`, `.is_empty()`, and
-//!   `.clone() -> String`, while [`InternedDir::share`] (used by `SessionInfo::clone`) shares the
-//!   underlying `Arc` in O(1).
+//! - [`InternedDir`] (`8 B`): [`OptInternedStr`] (`Option<Arc<Box<str>>>`) storing `""` as
+//!   `None` (zero heap) and dereferencing to `&str`, with an inherent `.clone() -> String` helper
+//!   for read-only callers and [`InternedDir::share`] (used by `SessionInfo::clone`) for O(1)
+//!   `Arc` refcount sharing.
 //! - [`InternedToolName`] (`8 B`): `OptInternedStr` backed by `TOOL_NAME_INTERNER`.
 
 use std::borrow::Borrow;
@@ -23,8 +23,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{InternedStr, intern_directory, intern_parent, intern_parent_opt, intern_tool_name};
-
-static EMPTY_STRING: String = String::new();
 
 macro_rules! impl_str_traits {
     ($T:ty) => {
@@ -219,54 +217,38 @@ impl PartialEq for OptInternedStr {
     }
 }
 
-/// Thin (`8 B`) optional interned directory path backed by `Option<Arc<String>>`.
+/// Thin (`8 B`) optional interned directory path backed by `DIR_INTERNER` via [`OptInternedStr`].
 ///
-/// Empty directories store `None` (zero heap allocation). Derefs to `&String` (`""` when `None`)
-/// so callers reading `.as_str()`, `.is_empty()`, or `.clone() -> String` stay compatible; use
-/// [`Self::share`] (called by `SessionInfo::clone`) for O(1) `Arc` refcount sharing.
-#[derive(Debug, Default, Eq)]
+/// Empty directories store `None` (zero heap allocation). Derefs to `&str` (`""` when `None`)
+/// and provides an inherent [`Self::clone`] returning an owned `String` for read-only callers;
+/// use [`Self::share`] (called by `SessionInfo::clone`) for O(1) `Arc` refcount sharing.
+#[derive(Debug, Default, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct InternedDir(Option<Arc<String>>);
+pub struct InternedDir(OptInternedStr);
 
 impl InternedDir {
-    pub const EMPTY: Self = Self(None);
+    pub const EMPTY: Self = Self(OptInternedStr::EMPTY);
 
-    #[inline] pub(super) fn from_arc(v: Arc<String>) -> Self { Self(Some(v)) }
+    #[inline] pub(super) fn from_interned(v: InternedStr) -> Self { Self(OptInternedStr::from_interned(v)) }
     #[inline] pub fn share(&self) -> Self { Self(self.0.clone()) }
-    #[inline] pub fn as_str(&self) -> &str { self.0.as_deref().map_or("", String::as_str) }
-    #[inline] pub const fn is_empty(&self) -> bool { self.0.is_none() }
+    /// Returns an owned `String` copy of the directory path; use [`Self::share`] for O(1) sharing.
+    #[allow(clippy::should_implement_trait)]
+    #[inline] pub fn clone(&self) -> String { self.as_str().to_owned() }
+    #[inline] pub fn as_str(&self) -> &str { self.0.as_str() }
+    #[inline] pub const fn is_empty(&self) -> bool { self.0.is_empty() }
 
     /// Heap bytes owned by this interned directory, counted once per unique `Arc` address in `seen`.
     pub fn heap_bytes(&self, seen: &mut HashSet<usize>) -> usize {
-        let Some(arc) = &self.0 else { return 0 };
-        if seen.insert(Arc::as_ptr(arc) as usize) {
-            size_of::<String>().saturating_add(arc.capacity())
-        } else {
-            0
-        }
+        self.0.heap_bytes(seen)
     }
 }
 
 impl_str_traits!(InternedDir);
+impl_str_deref!(InternedDir);
 impl_str_ord_hash!(InternedDir);
 
-impl Deref for InternedDir {
-    type Target = String;
-    #[inline] fn deref(&self) -> &String { self.0.as_deref().unwrap_or(&EMPTY_STRING) }
-}
 impl AsRef<OsStr> for InternedDir { #[inline] fn as_ref(&self) -> &OsStr { OsStr::new(self.as_str()) } }
 impl AsRef<Path> for InternedDir { #[inline] fn as_ref(&self) -> &Path { Path::new(self.as_str()) } }
-
-impl PartialEq for InternedDir {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || *a == *b,
-            _ => false,
-        }
-    }
-}
 
 impl From<&str> for InternedDir { #[inline] fn from(s: &str) -> Self { intern_directory(s) } }
 impl From<String> for InternedDir { #[inline] fn from(s: String) -> Self { intern_directory(&s) } }
