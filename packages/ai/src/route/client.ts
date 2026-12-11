@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
-import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
+import type { Continuation, HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
 import { WebSocketPool } from "./transport/websocket-pool.js"
 import { applyCachePolicy } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
@@ -50,24 +50,31 @@ export interface TextOperations {
 export interface StreamOptions {
   readonly http?: HttpMiddleware
   readonly webSocket?: WebSocketPool.Options
+  /** Lets a route that supports it send only what is new since this conversation's previous response. */
+  readonly continuation?: Continuation
 }
 
 /** `StreamOptions` with `webSocket` resolved to the executor that carries the call. */
 export interface ExecuteOptions {
   readonly http?: HttpMiddleware
   readonly webSocket?: WebSocketChannelExecutor
+  readonly continuation?: Continuation
 }
 
 const executeOptions = (options: StreamOptions | undefined): Effect.Effect<ExecuteOptions, AIError> => {
   const webSocket = options?.webSocket
-  if (webSocket === undefined) return Effect.succeed({ http: options?.http })
+  if (webSocket === undefined) return Effect.succeed({ http: options?.http, continuation: options?.continuation })
   return Effect.serviceOption(WebSocketPool.Service).pipe(
     Effect.flatMap((source) =>
       Option.isNone(source)
         ? ProviderShared.invalidRequest(
             "webSocket: { session } needs a WebSocket pool: AI.make({ webSocket: true }), or WebSocket.layer() in Effect",
           )
-        : Effect.succeed({ http: options?.http, webSocket: WebSocketPool.executor(source.value, webSocket) }),
+        : Effect.succeed({
+            http: options?.http,
+            webSocket: WebSocketPool.executor(source.value, webSocket),
+            continuation: options?.continuation,
+          }),
     ),
   )
 }
@@ -257,6 +264,7 @@ export const prepareTransport = <Body>(
     encodeBody: ProviderShared.encodeJson,
     middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
     webSocket: options?.webSocket,
+    continuation: options?.continuation,
   })
 
 /** Runs a prepared request through `api`'s transport and decodes its stream with the API's protocol. */

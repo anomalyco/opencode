@@ -34,17 +34,21 @@ export const jsonRequestParts = <Body>(input: JsonRequestInput<Body>) =>
     }
     const url = endpoint.toString()
     const body = yield* bodyWithOverlay(input.body, input.request, input.encodeBody)
-    const headers = yield* Auth.toEffect(input.auth)({
-      request: input.request,
-      method: "POST",
-      url,
-      body: body.bodyText,
-      headers: Headers.fromInput({
-        ...input.headers?.({ request: input.request }),
-        ...input.request.http?.headers,
-      }),
-    })
+    const headers = yield* signedHeaders(input, url, body.bodyText)
     return { url, jsonBody: body.jsonBody, bodyText: body.bodyText, headers }
+  })
+
+/** Request headers with auth applied for exactly `bodyText`, which a signing scheme covers. */
+export const signedHeaders = <Body>(input: JsonRequestInput<Body>, url: string, bodyText: string) =>
+  Auth.toEffect(input.auth)({
+    request: input.request,
+    method: "POST",
+    url,
+    body: bodyText,
+    headers: Headers.fromInput({
+      ...input.headers?.({ request: input.request }),
+      ...input.request.http?.headers,
+    }),
   })
 
 export interface HttpJsonInput<_Body, Frame> {

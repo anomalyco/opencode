@@ -7,6 +7,8 @@ import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { Headers } from "effect/http"
 import { HttpTransport } from "../route/transport/http.js"
+import type { Transport, TransportPrepareInput } from "../route/transport/index.js"
+import { AnthropicThreads } from "./anthropic-threads.js"
 import {
   AIError,
   CacheTTL,
@@ -1507,29 +1509,40 @@ export const protocol = Protocol.make({
   toolUpdates,
 })
 
+export type TransportPrepared = HttpTransport.HttpPrepared<string> & { readonly thread?: AnthropicThreads.Prepared }
+
 export const transport = <
   Body extends Pick<AnthropicMessagesBody, "messages" | "context_management" | "thinking" | "speed">,
->() => {
+>(): Transport<Body, TransportPrepared, string> => {
   const http = HttpTransport.httpJson<Body, string>({ framing })
+  const withBetas = (input: TransportPrepareInput<Body>): TransportPrepareInput<Body> => {
+    const requiredBetas = requiredBetaHeaders(input.body)
+    if (requiredBetas.length === 0) return input
+    const headers = Headers.fromInput(input.request.http?.headers)
+    const existingBetas = (headers["anthropic-beta"] ?? "")
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+    const betas = new Set([...existingBetas, ...requiredBetas])
+    return {
+      ...input,
+      request: {
+        ...input.request,
+        http: { ...input.request.http, headers: { ...headers, "anthropic-beta": [...betas].join(",") } },
+      },
+    }
+  }
   return {
-    ...http,
-    prepare: (input: Parameters<typeof http.prepare>[0]) => {
-      const requiredBetas = requiredBetaHeaders(input.body)
-      if (requiredBetas.length === 0) return http.prepare(input)
-      const headers = Headers.fromInput(input.request.http?.headers)
-      const existingBetas = (headers["anthropic-beta"] ?? "")
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean)
-      const betas = new Set([...existingBetas, ...requiredBetas])
-      return http.prepare({
-        ...input,
-        request: {
-          ...input.request,
-          http: { ...input.request.http, headers: { ...headers, "anthropic-beta": [...betas].join(",") } },
-        },
-      })
-    },
+    id: http.id,
+    prepare: (input) =>
+      Effect.gen(function* () {
+        const prepared = withBetas(input)
+        return (yield* AnthropicThreads.prepare(prepared, framing)) ?? (yield* http.prepare(prepared))
+      }),
+    execute: (prepared, request, runtime) =>
+      prepared.thread
+        ? AnthropicThreads.execute(http.execute, prepared, prepared.thread, request, runtime)
+        : http.execute(prepared, request, runtime),
   }
 }
 

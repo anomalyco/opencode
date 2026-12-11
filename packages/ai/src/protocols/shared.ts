@@ -27,6 +27,18 @@ export { Json, decodeJson, encodeJson, isRecord }
 export { flattenTools }
 
 const isJson = Schema.is(Schema.Json)
+
+/** JSON with sorted keys and undefined fields dropped, so equal values encode to equal strings. */
+export const canonicalJson = (value: unknown): string => {
+  if (value === undefined) return "undefined"
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  if (!isRecord(value)) return encodeJson(value)
+  return `{${Object.keys(value)
+    .filter((key) => value[key] !== undefined)
+    .sort()
+    .map((key) => `${encodeJson(key)}:${canonicalJson(value[key])}`)
+    .join(",")}}`
+}
 export const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
 export type JsonObject = typeof JsonObject.Type
 export const optionalArray = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.Array(schema))

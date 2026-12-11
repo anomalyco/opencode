@@ -5,7 +5,7 @@ import type * as EffectModule from "../src/effect.js"
 import type { ai } from "../src/effect.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
-// are `RunOptions` (`signal`, `middleware`) in place of the Effect-typed `http` middleware, polling and request `http` time
+// are `RunOptions` (`signal`, `middleware`) in place of the Effect-typed `http` middleware, no `continuation`, polling and request `http` time
 // limits and `webSocket` session times in milliseconds instead of `Duration`, Promise for Effect and AsyncIterable for Stream (in results and arguments).
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
@@ -44,9 +44,9 @@ type Options<P> = P extends readonly [unknown, ...infer Rest]
     ? Keyed<WithoutRunOptions<Polled<NonNullable<O>>>>
     : Keyed<{}>
 type Keyed<T> = [keyof T, T]
-// The Promise side swaps the Effect-typed `http` middleware for `RunOptions.middleware`, and takes `webSocket` times in
-// milliseconds (`test/durations.types.ts` checks them).
-type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http" | "webSocket"> : T
+// The Promise side swaps the Effect-typed `http` middleware for `RunOptions.middleware`, drops the Effect-typed
+// `continuation`, and takes `webSocket` times in milliseconds (`test/durations.types.ts` checks them).
+type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http" | "webSocket" | "continuation"> : T
 // The Promise side polls in milliseconds.
 type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: Poll } : T
 
