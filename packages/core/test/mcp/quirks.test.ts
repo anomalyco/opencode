@@ -514,6 +514,14 @@ describe("MCP config boundary", () => {
           remote(server.url, { oauth: { auth_server_metadata_url: "::" } }),
           "Invalid MCP OAuth auth_server_metadata_url: ::",
         ],
+        [
+          remote(server.url, { oauth: { client_id: "" } }),
+          "MCP OAuth client_id is empty: its {env:VAR} reference did not resolve in this process",
+        ],
+        [
+          remote(server.url, { oauth: { client_id: "{env:MISSING_CLIENT_ID}" } }),
+          "MCP OAuth client_id could not be resolved from MISSING_CLIENT_ID",
+        ],
       ] as const
       for (const [index, [config, error]] of cases.entries()) {
         yield* place.mcp.add(`bad${index}`, config)
