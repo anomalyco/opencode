@@ -1040,16 +1040,25 @@ fn lower_tool_choice(choice: &ToolChoice) -> Option<Value> {
     }
 }
 
+fn push_text_with_cache(
+    blocks: &mut Vec<Value>,
+    breakpoints: &mut BedrockBreakpoints,
+    text: &str,
+    cache: Option<&CacheHint>,
+) {
+    if text.trim().is_empty() {
+        return;
+    }
+    blocks.push(json!({ "text": text }));
+    if let Some(cp) = breakpoints.block(cache) {
+        blocks.push(cp);
+    }
+}
+
 fn lower_system(breakpoints: &mut BedrockBreakpoints, system: &[SystemPart]) -> Option<Vec<Value>> {
     let mut blocks = Vec::new();
     for part in system {
-        if part.text.is_empty() {
-            continue;
-        }
-        blocks.push(json!({ "text": part.text }));
-        if let Some(cp) = breakpoints.block(part.cache.as_ref()) {
-            blocks.push(cp);
-        }
+        push_text_with_cache(&mut blocks, breakpoints, &part.text, part.cache.as_ref());
     }
     (!blocks.is_empty()).then_some(blocks)
 }
@@ -1170,6 +1179,9 @@ fn keep_tool_images_inline(model_id: &str) -> bool {
 }
 
 fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
     if let Some(last) = messages.last_mut().and_then(Value::as_object_mut)
         && last.get("role").and_then(Value::as_str) == Some("user")
         && let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut)
@@ -1219,10 +1231,8 @@ fn lower_messages(
             Message::System(sys) => {
                 let text = wrap_system_update(&sys.content);
                 let cache = sys.content.last().and_then(|p| p.cache.as_ref());
-                let mut content = vec![json!({ "text": text })];
-                if let Some(cp) = breakpoints.block(cache) {
-                    content.push(cp);
-                }
+                let mut content = Vec::new();
+                push_text_with_cache(&mut content, breakpoints, &text, cache);
                 push_user_blocks(&mut messages, content);
             }
             Message::User(user) => {
@@ -1230,10 +1240,12 @@ fn lower_messages(
                 for part in &user.content {
                     match part {
                         UserContentPart::Text(t) => {
-                            content.push(json!({ "text": t.text }));
-                            if let Some(cp) = breakpoints.block(t.cache.as_ref()) {
-                                content.push(cp);
-                            }
+                            push_text_with_cache(
+                                &mut content,
+                                breakpoints,
+                                &t.text,
+                                t.cache.as_ref(),
+                            );
                         }
                         UserContentPart::Media(m) => {
                             content.extend(lower_media_blocks(m, &mut document_names)?);
@@ -1247,10 +1259,12 @@ fn lower_messages(
                 for part in &assistant.content {
                     match part {
                         AssistantContentPart::Text(t) => {
-                            content.push(json!({ "text": t.text }));
-                            if let Some(cp) = breakpoints.block(t.cache.as_ref()) {
-                                content.push(cp);
-                            }
+                            push_text_with_cache(
+                                &mut content,
+                                breakpoints,
+                                &t.text,
+                                t.cache.as_ref(),
+                            );
                         }
                         AssistantContentPart::Reasoning(r) => {
                             let sig = reasoning_signature(r, metadata_key);
@@ -1932,5 +1946,71 @@ mod tests {
         assert!(is_valid_mistral_id(&h2));
         assert_eq!(h1, mistral_hash("a"));
         assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn drops_whitespace_only_text_blocks() {
+        use crate::providers::AmazonBedrock;
+        use crate::schema::media::MediaAsset;
+        use crate::schema::messages::{
+            AssistantContentPart, MediaPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
+            UserContentPart,
+        };
+        use crate::schema::request::Request;
+        use crate::schema::tools::{ToolDefinition, ToolResultValue};
+
+        let model = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock")
+            .model("anthropic.claude-sonnet-4-5-20250929-v1:0");
+
+        let req = Request::messages(
+            model,
+            vec![
+                Message::user_parts([
+                    UserContentPart::Text(TextPart::new("  ")),
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                        "AAECAw==",
+                        "image/png",
+                    ))),
+                ]),
+                Message::assistant_parts([
+                    AssistantContentPart::Text(TextPart::new("\n\n")),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "call_1",
+                        "lookup",
+                        json!({}),
+                    )),
+                ]),
+                Message::Tool(ToolMessage {
+                    content: vec![ToolResultPart::new(
+                        "call_1",
+                        "lookup",
+                        ToolResultValue::text("Result"),
+                    )],
+                }),
+            ],
+        )
+        .system_parts(vec![
+            SystemPart::new("   "),
+            SystemPart::new("Follow instructions."),
+        ])
+        .tools(vec![ToolDefinition::new(
+            "lookup",
+            "Lookup",
+            json!({"type": "object"}),
+        )]);
+
+        let body = encode_converse_request(&req).expect("body");
+        let serialized = serde_json::to_string(&body).expect("json");
+        assert!(!serialized.contains(r#""text":"  ""#));
+        assert!(!serialized.contains(r#""text":"\n\n""#));
+        assert!(!serialized.contains(r#""text":"   ""#));
+        assert_eq!(
+            body.get("system").and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
     }
 }
