@@ -479,6 +479,112 @@ describe("ModelsDevPlugin", () => {
     }),
   )
 
+  isolated.effect("keeps a plugin's edit to one model out of the models it shares values with", () =>
+    Effect.gen(function* () {
+      const providerID = Provider.ID.make("acme")
+      // Two models with the same prices, limits, modalities and reasoning share those values once normalized, and
+      // the service tier adds a speeds list that shares them too.
+      const source = (id: string) => ({
+        id,
+        type: "chat",
+        name: id,
+        release_date: "2026-01-01",
+        modalities: { input: ["text"], output: ["text"] },
+        capabilities: {
+          tools: { supported: true },
+          reasoning: { supported: true, effort: ["low", "high"] },
+          temperature: true,
+          service_tier: ["priority"],
+        },
+        limit: { context: 128_000, output: 8_192 },
+        cost: { text: { input: { price: 1, cache: { read: 0.1 } }, output: { price: 2 } } },
+        api: {
+          "chat-completions": {
+            base_url: "https://api.acme.test/v1",
+            sdk: { opencodeai: "@opencode/ai/providers/openai-compatible" },
+          },
+        },
+      })
+      const catalog = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: { id: "acme", name: "Acme", env: ["ACME_API_KEY"], models: { one: source("one"), two: source("two") } },
+        }),
+      )
+      const lists = [required(catalog[0]).models, required(required(catalog[0]).speeds)]
+      const [one, two] = lists[0]
+      const speed = required(lists[1].find((model) => model.id === "one-fast"))
+      for (const field of ["capabilities", "cost", "limit", "time", "variants"] as const)
+        expect(required(one)[field]).toBe(required(two)[field])
+      for (const field of ["capabilities", "limit", "time", "variants"] as const)
+        expect(speed[field]).toBe(required(one)[field])
+      expect(required(one).variants.length).toBeGreaterThan(0)
+      const pristine = JSON.stringify(catalog)
+
+      // One Location registers the plain list and another the speeds list.
+      const plain = yield* owner
+      const speeds = yield* owner
+      for (const [each, withSpeeds] of [
+        [plain, false],
+        [speeds, true],
+      ] as const) {
+        yield* ModelsDevPlugin.effect(each.host).pipe(
+          Effect.provideService(
+            ModelsDev.Service,
+            ModelsDev.Service.of({
+              get: () => Effect.succeed(ModelsDev.view(catalog, withSpeeds)),
+              refresh: () => Effect.void,
+            }),
+          ),
+          Effect.provideContext(each.context),
+        )
+        yield* activate(each.providers)
+      }
+
+      // Registration deep-freezes every registered model, so an edit outside an editor throws instead of leaking.
+      const frozen = (value: unknown): boolean =>
+        typeof value !== "object" || value === null || (Object.isFrozen(value) && Object.values(value).every(frozen))
+      expect(lists.flat().every(frozen)).toBe(true)
+      expect(() => {
+        ;(required(one).capabilities.input as string[]).push("image")
+      }).toThrow()
+
+      const scope = yield* Scope.make()
+      for (const each of [plain, speeds])
+        yield* each.host.model
+          .transform((editor) => {
+            editor.update(providerID, Model.ID.make("one"), (model) => {
+              model.capabilities.input.push("image")
+              required(model.cost[0]).input = Money.USDPerMillionTokens.make(9)
+              required(model.cost[0]).cache.read = Money.USDPerMillionTokens.make(9)
+              model.limit.context = 1
+              model.time.released = 5
+              required(model.variants[0]).settings = { reasoningEffort: "max" }
+              model.variants.push({ id: Model.VariantID.make("configured") })
+            })
+          })
+          .pipe(Scope.provide(scope))
+
+      for (const each of [plain, speeds]) {
+        const edited = required(yield* each.models.get(providerID, Model.ID.make("one")))
+        expect(edited.capabilities.input).toEqual(["text", "image"])
+        expect(edited.cost[0]).toMatchObject({ input: 9, cache: { read: 9 } })
+        expect(edited.limit.context).toBe(1)
+        expect(edited.time.released).toBe(5)
+        expect(edited.variants.at(-1)?.id).toBe(Model.VariantID.make("configured"))
+        for (const id of ["two", ...(each === speeds ? ["one-fast", "two-fast"] : [])]) {
+          const other = required(yield* each.models.get(providerID, Model.ID.make(id)))
+          expect(other.capabilities.input).toEqual(["text"])
+          expect(other.cost[0]).toMatchObject({ cache: { read: 0.1 } })
+          expect(other.limit.context).toBe(128_000)
+          expect(other.time.released).toBe(Date.parse("2026-01-01"))
+          expect(other.variants).toEqual(required(one).variants)
+        }
+      }
+      expect(JSON.stringify(catalog)).toBe(pristine)
+      yield* Scope.close(scope, Exit.void)
+    }),
+  )
+
   it.effect("projects normalized definitions for available providers", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service

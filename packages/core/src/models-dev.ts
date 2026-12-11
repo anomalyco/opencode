@@ -227,6 +227,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
   const failed: { readonly model: string; readonly issue: unknown }[] = []
   const unknown = new Set<string>()
   const today = utcDay()
+  const share = sharer()
   const source = isV1(catalog) ? toV2(catalog) : catalog
   const subscriptions = Object.fromEntries(
     OPENAI_SUBSCRIPTIONS.flatMap((id) => {
@@ -282,11 +283,14 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         // The base model's dated cases are added once, with the first list: the speeds list has the same base models.
         const promotion =
           speeds && dateCosts ? undefined : basePromotion(providerID, id, source.model, baseCost, today, dateCosts)
-        const base = modelInfo(providerID, { packageName, baseURL }, id, source, { cost: baseCost, promotion })
+        const base = modelInfo(share, providerID, { packageName, baseURL }, id, source, { cost: baseCost, promotion })
         if (source.route.package === undefined) return [base]
-        const variants = Variant.resolve(
-          { ...base, package: source.route.package },
-          Variant.supports(source.model.capabilities.reasoning),
+        const variants = share(
+          "variants",
+          Variant.resolve(
+            { ...base, package: source.route.package },
+            Variant.supports(source.model.capabilities.reasoning),
+          ),
         )
         const modes = entries(source.model.experimental?.modes, decodeMode)
         // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
@@ -310,7 +314,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
             const speedID = Model.ID.make(`${source.model.id}-${name}`)
             if (ids.has(speedID)) return []
             return [
-              modelInfo(providerID, { packageName, baseURL }, speedID, source, {
+              modelInfo(share, providerID, { packageName, baseURL }, speedID, source, {
                 ...speed(name, tier),
                 ...modeCost(providerID, speedID, source.model, baseCost, tier, { cost: mode?.cost }, today, dateCosts),
                 request: tierRequest(source.route.protocol, tier),
@@ -323,7 +327,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
             .filter(([mode, options]) => !tiers.includes(options.service_tier ?? mode))
             .map(([mode, options]) => {
               const modeID = Model.ID.make(`${source.model.id}-${mode}`)
-              return modelInfo(providerID, { packageName, baseURL }, modeID, source, {
+              return modelInfo(share, providerID, { packageName, baseURL }, modeID, source, {
                 ...(TIERS.includes(mode)
                   ? speed(mode, mode)
                   : { name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, variants }),
@@ -334,7 +338,8 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         ]
       })
     const models = build(false)
-    const speeds = build(true)
+    // Most providers have no model with a service tier or a tier-named mode, so no speeds list to build.
+    const speeds = sources.some(offersSpeeds) ? build(true) : []
     return [
       {
         info,
@@ -359,6 +364,15 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     })
   return snapshots as readonly Snapshot[]
 })
+
+// Whether `build(true)` could list a speed of the model: a service tier its @opencode/ai package can ask for, or a mode
+// named for a tier.
+function offersSpeeds(source: { readonly model: SourceModel; readonly route: Route }) {
+  const name = source.route.package
+  if (name === undefined) return false
+  if (!Provider.isAISDK(name) && (source.model.capabilities.service_tier?.length ?? 0) > 0) return true
+  return Object.keys(source.model.experimental?.modes ?? {}).some((mode) => TIERS.includes(mode))
+}
 
 // The service tiers models.dev names, slowest first. Any other tier counts as faster than the standard one.
 const TIERS = ["standby", "flex", "priority", "fast", "ultrafast"]
@@ -706,7 +720,7 @@ const DateCostSchema = Schema.Struct({
 export type DateCost = typeof DateCostSchema.Type
 
 export type CompiledSnapshot = {
-  /** Base64-encoded gzipped JSON of normalized snapshots. */
+  /** Base64-encoded gzipped JSON of packed normalized snapshots (see `pack`). */
   readonly base: string
   readonly dateCosts: readonly DateCost[]
 }
@@ -735,7 +749,28 @@ function modalities(values: readonly string[]) {
   return [...new Set(values.map(modality))]
 }
 
+// The catalog's ~14k models (two lists per provider, speeds, modes) repeat a few thousand distinct values of these
+// fields, so each distinct value is kept once and shared. Catalog models are read-only: Provider deep-freezes them
+// when they are added, and editors change structuredClone copies.
+const SHARED = ["capabilities", "cost", "limit", "time", "variants", "compatibility", "settings"] as const
+type Shared = (typeof SHARED)[number]
+type Share = <F extends Shared>(field: F, value: Model.Info[F]) => Model.Info[F]
+
+function sharer(): Share {
+  const tables = Object.fromEntries(SHARED.map((field) => [field, new Map<string, unknown>()]))
+  return (field, value) => {
+    if (value === undefined) return value
+    const table = tables[field]
+    const key = JSON.stringify(value)
+    const found = table.get(key)
+    if (found !== undefined) return found as typeof value
+    table.set(key, value)
+    return value
+  }
+}
+
 function modelInfo(
+  share: Share,
   providerID: Provider.ID,
   provider: { readonly packageName: string; readonly baseURL?: string },
   id: Model.ID,
@@ -769,18 +804,19 @@ function modelInfo(
     providerID,
     type: model.type,
     name: input.name ?? model.name,
-    compatibility: source.route.compatibility,
+    compatibility: share("compatibility", source.route.compatibility),
     family: model.family ? Model.Family.make(model.family) : undefined,
     package: source.route.package !== provider.packageName ? source.route.package : undefined,
-    settings: Object.keys(settings).length === 0 ? undefined : settings,
-    capabilities: {
+    settings: Object.keys(settings).length === 0 ? undefined : share("settings", settings),
+    capabilities: share("capabilities", {
       tools: model.capabilities.tools.supported,
       ...(source.route.freeform && { freeform: source.route.freeform }),
       input: modalities(model.modalities.input),
       output: modalities(model.modalities.output),
       temperature: model.capabilities.temperature,
-    },
-    variants: [...(input.variants ?? [])],
+    }),
+    // Callers pass shared variants.
+    variants: input.variants ?? share("variants", []),
     ...(input.speed || input.promotion
       ? {
           experimental: {
@@ -789,15 +825,15 @@ function modelInfo(
           },
         }
       : {}),
-    time: { released: released(model.release_date) },
-    cost: (input.cost ?? cost(model.cost)).map((item) => ({
-      ...item,
-      tier: item.tier && { ...item.tier },
-      cache: { ...item.cache },
-    })),
+    time: share("time", { released: released(model.release_date) }),
+    cost: share("cost", input.cost ?? cost(model.cost)),
     status: Option.getOrElse(decodeStatus(model.status), () => "active" as const),
     enabled: true,
-    limit: { context: model.limit?.context ?? 0, input: model.limit?.input, output: model.limit?.output ?? 0 },
+    limit: share("limit", {
+      context: model.limit?.context ?? 0,
+      input: model.limit?.input,
+      output: model.limit?.output ?? 0,
+    }),
     headers: input.request?.headers ? { ...input.request.headers } : undefined,
     body: input.request?.body ? { ...input.request.body } : undefined,
   }
@@ -880,14 +916,68 @@ function decodeBase64(input: string) {
   return Buffer.from(input, "base64")
 }
 
+type Packed = { readonly pool: readonly unknown[]; readonly snapshots: readonly Snapshot[] }
+
+// Serialized catalogs list each shared value once, in `pool`, and its models hold the value's index. Normalized
+// models already share their values, so they're found by identity.
+export function pack(snapshots: readonly Snapshot[]): Packed {
+  const pool: unknown[] = []
+  const indexes = new Map<unknown, number>()
+  const models = (list: readonly Model.Info[]) =>
+    list.map((model) => {
+      const packed: Record<string, unknown> = { ...model }
+      for (const field of SHARED) {
+        const value = model[field]
+        if (value === undefined) continue
+        const index = indexes.get(value) ?? pool.push(value) - 1
+        indexes.set(value, index)
+        packed[field] = index
+      }
+      return packed
+    })
+  return {
+    pool,
+    snapshots: snapshots.map((snapshot) => ({
+      ...snapshot,
+      models: models(snapshot.models) as unknown as Model.Info[],
+      ...(snapshot.speeds ? { speeds: models(snapshot.speeds) as unknown as Model.Info[] } : {}),
+    })),
+  }
+}
+
+// Resolves a freshly parsed catalog in place.
+function unpack(packed: Packed): readonly Snapshot[] {
+  for (const snapshot of packed.snapshots)
+    for (const model of [...snapshot.models, ...(snapshot.speeds ?? [])])
+      for (const field of SHARED) {
+        const index = model[field]
+        if (typeof index === "number") (model as Record<string, unknown>)[field] = packed.pool[index]
+      }
+  return packed.snapshots
+}
+
+function isPacked(value: unknown): value is Packed {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "pool" in value &&
+    Array.isArray(value.pool) &&
+    "snapshots" in value &&
+    isSnapshotArray(value.snapshots)
+  )
+}
+
 async function gzipJson(value: unknown): Promise<string> {
   const stream = new Blob([JSON.stringify(value)]).stream().pipeThrough(new CompressionStream("gzip"))
   return bytesToBase64(new Uint8Array(await new Response(stream).arrayBuffer()))
 }
 
 async function gunzipJson(input: string): Promise<unknown> {
-  const stream = new Blob([decodeBase64(input)]).stream().pipeThrough(new DecompressionStream("gzip"))
-  return new Response(stream).json()
+  // Read chunk by chunk: Bun keeps a body buffered by Response.json() alive for a while after the parse.
+  const reader = new Blob([decodeBase64(input)]).stream().pipeThrough(new DecompressionStream("gzip")).getReader()
+  const chunks: Uint8Array[] = []
+  for (let next = await reader.read(); !next.done; next = await reader.read()) chunks.push(next.value)
+  return JSON.parse(Buffer.concat(chunks).toString())
 }
 
 function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
@@ -944,7 +1034,7 @@ function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly Date
 
 export const decodeCompiledSnapshot = (compiled: CompiledSnapshot, today = utcDay()) =>
   Effect.promise(async () =>
-    applyDateCosts((await gunzipJson(compiled.base)) as readonly Snapshot[], compiled.dateCosts, today),
+    applyDateCosts(unpack((await gunzipJson(compiled.base)) as Packed), compiled.dateCosts, today),
   )
 
 // Bundled snapshot of the catalog at `catalogPath`, committed at
@@ -968,6 +1058,8 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions.
+// A row also records the app version that wrote it and any other version evicts it, so a release never reads v7 rows
+// written before the catalog was packed.
 const cacheKey = (source: string) =>
   source === defaultSource ? "models-dev:v7:catalog" : `models-dev:v7:catalog:${Hash.fast(source)}`
 
@@ -1045,11 +1137,11 @@ export const layer = (options?: Options) =>
         const parsed = yield* Effect.tryPromise(() => gunzipJson(cached.value.base)).pipe(
           Effect.orElseSucceed(() => undefined),
         )
-        if (!isSnapshotArray(parsed)) {
+        if (!isPacked(parsed)) {
           yield* evictCache()
           return
         }
-        return applyDateCosts(parsed, cached.value.dateCosts, utcDay())
+        return applyDateCosts(unpack(parsed), cached.value.dateCosts, utcDay())
       })
 
       const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
@@ -1098,7 +1190,7 @@ export const layer = (options?: Options) =>
         const entry = metaEntry(yield* Clock.currentTimeMillis, app.version, digest, etag)
         const ok = yield* tryKV(
           "Failed to cache models.dev catalog",
-          Effect.tryPromise(() => gzipJson(snapshots)).pipe(
+          Effect.tryPromise(() => gzipJson(pack(snapshots))).pipe(
             Effect.flatMap((base) =>
               kv.set(key, { updatedAt: entry.updatedAt, digest, version: app.version, base, dateCosts }),
             ),
