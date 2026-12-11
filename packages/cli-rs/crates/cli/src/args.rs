@@ -482,6 +482,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                     choice("format", "Output format", SessionListFormat::CHOICES)
                         .count(Count::Default(Default::Text("table"))),
                 ),
+                Param::Flag(boolean("all", "List sessions from all projects")),
             ]),
             Spec::new("delete", "Delete a session and its child sessions")
                 .params(&[Param::Arg(arg("sessionID", "Session ID to delete"))]),
@@ -897,6 +898,7 @@ pub enum SessionCommand {
 pub struct SessionListArgs {
     pub max_count: Option<u32>,
     pub format: SessionListFormat,
+    pub all: bool,
 }
 
 #[derive(Debug)]
@@ -1150,6 +1152,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                 ["list"] => Some(SessionCommand::List(SessionListArgs {
                     max_count: v.int("max-count").map(saturate),
                     format: SessionListFormat::from_choice(&v.text("format")),
+                    all: v.flag("all"),
                 })),
                 ["delete"] => Some(SessionCommand::Delete(SessionDeleteArgs { session_id: v.text("sessionID") })),
                 ["export"] => Some(SessionCommand::Export(SessionExportArgs {

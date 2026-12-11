@@ -43,12 +43,16 @@ fn caught(result: error::Result<()>) -> error::Result<()> {
 fn list(context: &Context, args: &SessionListArgs) -> error::Result<()> {
     let sessions = block_on(async {
         let server = connect(context).await?;
-        let location = location(&server.client, &cwd()?).await?;
+        let project = if args.all {
+            None
+        } else {
+            location(&server.client, &cwd()?).await?["project"]["id"].as_str().map(ProjectID::from)
+        };
         let input = SessionListInput {
             limit: Some(args.max_count.map_or(100, i64::from)),
             order: Some(SessionListInputOrder::Desc),
             parent_id: Some(None),
-            project: location["project"]["id"].as_str().map(ProjectID::from),
+            project,
             ..Default::default()
         };
         Ok::<_, error::Error>(data(server.client.json(Client::session_list_call(&input)?).await?))
@@ -58,7 +62,7 @@ fn list(context: &Context, args: &SessionListArgs) -> error::Result<()> {
     }
     let output = match args.format {
         SessionListFormat::Json => pretty(&Value::Array(sessions.iter().map(summary).collect::<Vec<_>>()))?,
-        SessionListFormat::Table => table(&sessions) + "\n",
+        SessionListFormat::Table => table(&sessions, args.all) + "\n",
     };
     if !std::io::stdout().is_terminal() || args.max_count.is_some() || args.format == SessionListFormat::Json {
         return print(&output);
@@ -102,13 +106,18 @@ fn summary(session: &Value) -> Value {
     }
 }
 
-fn table(sessions: &[Value]) -> String {
+fn table(sessions: &[Value], directories: bool) -> String {
     sessions
         .iter()
         .map(|session| {
             let title = session["title"].as_str().unwrap_or("Untitled session").replace(['\r', '\n', '\t'], " ");
             let title = opencode_ui::terminal_text(&title);
-            format!("{}\t{title}\t{}", text(&session["id"]), locale_string(&session["time"]["updated"]))
+            let row = format!("{}\t{title}\t{}", text(&session["id"]), locale_string(&session["time"]["updated"]));
+            if !directories {
+                return row;
+            }
+            let directory = text(&session["location"]["directory"]).replace(['\r', '\n', '\t'], " ");
+            format!("{row}\t{directory}")
         })
         .collect::<Vec<_>>()
         .join("\n")
