@@ -1,5 +1,7 @@
+import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { AbsolutePath } from "@opencode/core/schema"
 import { ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Cause, Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
@@ -13,8 +15,17 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
         "location.get",
         Effect.fnUntraced(function* () {
           const location = yield* Location.Service
+          const environment = yield* Environment.Service
+          // Match CLI startup for local directory changes so the resulting
+          // session is listed under the same directory on the next launch.
+          const realpath = environment.local ? environment.files.realpath : undefined
+          const directory = realpath
+            ? AbsolutePath.make(
+                yield* realpath(location.directory).pipe(Effect.orElseSucceed(() => location.directory)),
+              )
+            : location.directory
           return new Location.Info({
-            directory: location.directory,
+            directory,
             project: location.project,
           })
         }),
