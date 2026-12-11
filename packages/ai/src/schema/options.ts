@@ -164,7 +164,7 @@ export const timeoutConfig = <Time extends Duration.Input>(
 
 const DEFAULT_HTTP_TIMEOUT = Duration.millis(DEFAULT_HTTP_TIMEOUT_MS)
 const DEFAULT_CHUNK_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
-const DEFAULT_TIMEOUTS: Timeouts = {
+export const DEFAULT_TIMEOUTS: Timeouts = {
   total: Duration.infinity,
   headers: DEFAULT_HTTP_TIMEOUT,
   chunk: DEFAULT_CHUNK_TIMEOUT,
@@ -202,9 +202,7 @@ const parseTimeoutValue = (value: unknown, fallback: Duration.Duration): Option.
   if (typeof value === "bigint") return value >= 0n ? Option.some(Duration.nanos(value)) : Option.none()
   if (typeof value === "string") {
     const parsed = Duration.fromInput(value as Duration.Input)
-    return Option.isSome(parsed) &&
-      Duration.isFinite(parsed.value) &&
-      Duration.isGreaterThanOrEqualTo(parsed.value, Duration.zero)
+    return Option.isSome(parsed) && Duration.isGreaterThanOrEqualTo(parsed.value, Duration.zero)
       ? parsed
       : Option.none()
   }
@@ -238,26 +236,9 @@ export const parseTimeouts = (timeout: unknown): Option.Option<Timeouts> => {
   })
 }
 
-/**
- * Decode a `RequestTimeout` into the `Duration` of each phase. Unlike headers and chunks, `total` has no default, and a
- * zero `total` means no whole-request limit, as it always has.
- */
-export const decodeTimeouts = (timeout: RequestTimeout | undefined): Timeouts => {
-  const config = timeoutConfig(timeout)
-  const total = decodeTimeout(config.total, Duration.infinity)
-  return {
-    total: Duration.isZero(total) ? Duration.infinity : total,
-    headers: decodeTimeout(config.headers, DEFAULT_HTTP_TIMEOUT),
-    chunk: decodeTimeout(config.chunk, DEFAULT_CHUNK_TIMEOUT),
-  }
-}
-
 /** Decode one time option: `fallback` when unset, `Duration.infinity` when `false`. */
-export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) => {
-  if (timeout === undefined) return fallback
-  if (timeout === false) return Duration.infinity
-  return Duration.fromInputUnsafe(timeout)
-}
+export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) =>
+  Option.getOrThrowWith(parseTimeoutValue(timeout, fallback), () => new Error(`Invalid timeout: ${String(timeout)}`))
 
 // A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
 const isTimeoutConfig = <Time extends Duration.Input>(

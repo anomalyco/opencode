@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Duration, Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
+import { AI, ai, type AIError, Media, Message, WebSocket } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { Auth } from "../src/route/auth.js"
 import { mergeTransport } from "../src/schema/index.js"
@@ -145,6 +145,53 @@ describe("HTTP transport timeouts", () => {
     }),
   )
 
+  it.effect("keeps all documented and core no-timeout and large finite timeout forms working", () =>
+    Effect.gen(function* () {
+      const embeddingModel = openai.embedding("text-embedding-3-small")
+      const okEmbedding = dynamicResponse((input) =>
+        Effect.sleep("10 minutes").pipe(
+          Effect.as(
+            input.respond(JSON.stringify({ data: [{ embedding: [0.1], index: 0 }] }), {
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        ),
+      )
+
+      // Whole-request false and zero keep default header/chunk limits without adding a total limit.
+      for (const timeout of [false, 0, { total: false }, { total: 0 }, Duration.infinity, "Infinity"] as const) {
+        const fiber = yield* ai
+          .generate(ai.request({ model, prompt: "Hello", http: { timeout } }))
+          .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("5 minutes")
+        expect((yield* Fiber.join(fiber)).reason).toMatchObject({
+          _tag: "Timeout",
+          scope: "headers",
+          timeoutMs: 300_000,
+        })
+      }
+
+      // Disabling all phases (as core Provider.timeouts produces for false settings) or using huge finite ms succeeds past defaults.
+      for (const timeout of [
+        { total: false, headers: false, chunk: false },
+        { total: Number.MAX_SAFE_INTEGER, headers: Number.MAX_SAFE_INTEGER, chunk: Number.MAX_SAFE_INTEGER },
+        { total: Duration.infinity, headers: Duration.infinity, chunk: Duration.infinity },
+      ] as const) {
+        const textFiber = yield* ai
+          .generate(ai.request({ model, prompt: "Hello", http: { timeout } }))
+          .pipe(Effect.provide(slowHeadersServer), Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("10 minutes")
+        expect(Message.text((yield* Fiber.join(textFiber)).message)).toBe("Hi")
+
+        const embedFiber = yield* ai.embedding
+          .generate({ model: embeddingModel, values: ["hi"], http: { timeout } })
+          .pipe(Effect.provide(okEmbedding), Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("10 minutes")
+        expect((yield* Fiber.join(embedFiber)).embeddings).toHaveLength(1)
+      }
+    }),
+  )
+
   it.effect("disables the header timeout with false", () =>
     Effect.gen(function* () {
       const fiber = yield* ai
@@ -276,6 +323,8 @@ describe("HTTP transport timeouts", () => {
     Effect.gen(function* () {
       const invalid: ReadonlyArray<unknown> = [
         "not-a-duration",
+        "-Infinity",
+        "-5 seconds",
         -100,
         Number.NaN,
         Number.POSITIVE_INFINITY,
@@ -301,6 +350,21 @@ describe("HTTP transport timeouts", () => {
           .pipe(Effect.provide(silentServer), Effect.flip)
         expect(mediaError.reason._tag).toBe("InvalidRequest")
       }
+
+      const wsError = yield* ai
+        .generate(
+          ai.request({
+            model: openai.model("gpt-5"),
+            prompt: "Hello",
+            http: { timeout: { chunk: "nope" } as never },
+          }),
+          { webSocket: { session: "ws-invalid-timeout" } },
+        )
+        .pipe(
+          Effect.provide(Layer.mergeAll(silentServer, WebSocket.layer({ connector: () => Effect.never }))),
+          Effect.flip,
+        )
+      expect(wsError.reason._tag).toBe("InvalidRequest")
     }),
   )
 
