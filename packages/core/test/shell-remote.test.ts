@@ -1221,10 +1221,10 @@ describe("Shell worker-owned remote output files", () => {
     }),
   )
 
-  // The fallback wrapper runs under POSIX sh.
-  const posixTest = process.platform === "win32" ? it.live.skip : it.live
+  // The fallback wrapper's copier relies on GNU coreutils.
+  const gnuTest = process.platform === "linux" ? it.live : it.live.skip
 
-  posixTest("previews the real end of output past the output file's limit", () =>
+  gnuTest("previews the real end of output past the output file's limit", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const env = yield* Effect.gen(function* () {
@@ -1238,7 +1238,7 @@ describe("Shell worker-owned remote output files", () => {
           home: Effect.succeed(tmp.path),
           files: Environment.localFiles,
           spawner,
-          spawnToFile: Environment.execSpawnToFile(spawner, path.posix, 64),
+          spawnToFile: Environment.execSpawnToFile(spawner, path.posix, { limit: 64, files: Environment.localFiles }),
         } satisfies Environment.Interface
       }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
       yield* Effect.gen(function* () {
@@ -1258,6 +1258,80 @@ describe("Shell worker-owned remote output files", () => {
     }),
   )
 
+  it.live("starts a kept end at a whole character after a cut inside one, and says how much was saved", () =>
+    Effect.gen(function* () {
+      const memory = makeMemoryDriver()
+      const files = Environment.makeFiles(memory)
+      const encode = (text: string) => Buffer.from(text, "utf8")
+      // The file stops inside the first "é"; past it only the last 50 KiB are kept.
+      const output = Buffer.concat([encode("start é\n"), encode("é".repeat(60_000)), encode("\nend é!\n")])
+      const limit = 7
+      const tailStart = output.length - 50 * 1024
+      expect(output[tailStart]! & 0xc0).toBe(0x80)
+      const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
+        Effect.gen(function* () {
+          yield* files.write(input.outputFile, output.subarray(0, limit)).pipe(Effect.orDie)
+          return {
+            pid: 1,
+            exit: Effect.succeed({ code: 1 }),
+            kill: () => Effect.void,
+            tail: {
+              read: (fileSize) =>
+                Effect.succeed(
+                  fileSize === limit ? { size: output.length, bytes: output.subarray(tailStart) } : undefined,
+                ),
+              remove: Effect.void,
+            },
+          }
+        })
+      const env: Environment.Interface = {
+        id: Environment.ID.make("segments"),
+        local: false,
+        available: true,
+        path: path.posix,
+        shell: "sh",
+        home: Effect.succeed("/home/worker"),
+        files,
+        spawner: memory.spawner,
+        spawnToFile,
+      }
+      const wideConfig = Config.node.replace(
+        Config.testLayer([
+          new Document({
+            type: "document",
+            info: new Info({ tool_output: new ConfigToolOutput.Info({ max_bytes: 200_000, max_lines: 1_000_000 }) }),
+          }),
+        ]),
+      )
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "flood", cwd: "/work", timeout: 0, environment: env })
+        const result = yield* shell.result(info)
+        const text = result.capture?.output ?? ""
+        expect(text).not.toContain("\uFFFD")
+        expect(text).toStartWith("start \n\n[")
+        expect(text).toContain(`; only the first 7 bytes of the output saved to ${info.file}]\n\néé`)
+        expect(text).toEndWith(
+          `éé\nend é!\n\n[output file ${info.file} stopped early: output reached the 7 byte limit]`,
+        )
+      }).pipe(Effect.provide(shellLayer([wideConfig])))
+    }),
+  )
+
+  it.live("keeps the last bytes of local capture in a ring across many small writes", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const capture = yield* ShellCapture.createLocalCapture(path.join(tmp.path, "sh_ring.out"), 1000)
+      const chunks = Array.from({ length: 20_000 }, (_, index) => Buffer.from(`${index}\n`))
+      yield* Effect.forEach(chunks, (chunk) => capture.write(chunk), { discard: true })
+      yield* capture.dispose()
+      const output = Buffer.concat(chunks)
+      const tail = yield* capture.tail!(1000)
+      expect(tail?.size).toBe(output.length)
+      expect(tail?.bytes.equals(output.subarray(output.length - 50 * 1024))).toBe(true)
+      expect(capture.newlines()).toBe(20_000)
+    }),
+  )
   it.live("stops local capture at the file limit and keeps the output's counts and end past it", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -1273,7 +1347,7 @@ describe("Shell worker-owned remote output files", () => {
       expect(capture.error()).toBe("output reached the 8 byte limit")
       expect(capture.knownSize?.()).toBe(8)
       expect(capture.newlines()).toBe(7)
-      const tail = yield* capture.tail!()
+      const tail = yield* capture.tail!(8)
       expect(tail?.size).toBe(14)
       expect(tail?.bytes.toString("utf8")).toBe("a\nb\nc\nd\ne\nf\ng\n")
       expect((yield* capture.slice(0, 64)).bytes.toString("utf8")).toBe("a\nb\nc\nd\n")

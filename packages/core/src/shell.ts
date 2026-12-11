@@ -600,7 +600,7 @@ export const daemonNode = makeGlobalNode({
       const wrapPipe = (info: PersistentPty.PipeInfo): CommandProcess => {
         let lines: number | undefined = info.lifecycle.status === "running" ? undefined : info.outputLines
         let err: string | undefined = info.lifecycle.status === "running" ? undefined : info.outputError
-        const output: ShellCapture.OutputStore = ShellCapture.createFileStore({
+        const output = ShellCapture.createFileStore({
           files: Environment.localFiles,
           storagePath: info.outputPath,
           retry: false,
@@ -608,12 +608,13 @@ export const daemonNode = makeGlobalNode({
           writeError: () => err,
           // The daemon keeps the output's end in memory. It outlasts the file only once the file reached its limit,
           // not after a failed write. Older daemons keep none.
-          tail: () =>
-            Effect.gen(function* () {
-              if ((yield* output.size()) < Environment.MAX_OUTPUT_FILE_BYTES) return undefined
-              const tail = yield* pty.pipeTail(info.id)
-              return tail.bytes.length > 0 ? tail : undefined
-            }).pipe(Effect.orElseSucceed(() => undefined)),
+          tail: (fileSize) =>
+            fileSize < Environment.MAX_OUTPUT_FILE_BYTES
+              ? Effect.succeed(undefined)
+              : pty.pipeTail(info.id).pipe(
+                  Effect.map((tail) => (tail.bytes.length > 0 ? tail : undefined)),
+                  Effect.orElseSucceed(() => undefined),
+                ),
         })
         return {
           pid: info.pid,
@@ -892,7 +893,7 @@ const layer = () =>
           const fileSize = yield* store.size()
           // Output past the file's limit ends in memory: the file holds its start, `overflow` its last bytes, from
           // `tailBase` on. Nothing is left of what lies between the two.
-          const kept = store.tail ? yield* store.tail() : undefined
+          const kept = store.tail ? yield* store.tail(fileSize) : undefined
           const overflow = kept && kept.size > fileSize ? kept : undefined
           const written = overflow?.size ?? fileSize
           const tailBase = overflow ? overflow.size - overflow.bytes.length : written
@@ -924,7 +925,8 @@ const layer = () =>
             ? yield* envSecrets.redactor(location.project.id)
             : undefined
           const formatStoppedEarly = () => {
-            const outputError = store.error()
+            // Output past the file is known before a writer that reports only at exit says why.
+            const outputError = store.error() ?? (overflow ? `output reached the ${fileSize} byte limit` : undefined)
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
           }
           const killed = run.killed ? { killed: run.killed } : {}
@@ -946,10 +948,21 @@ const layer = () =>
                 [read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)), read(tailFrom, size - tailFrom)],
                 { concurrency: "unbounded" },
               )
-          const head = endsRead[0]!
-          const tail = endsRead[1]!
+          // A file that stopped at its limit, apart from the kept tail, can end inside a character; leave it out.
+          const head =
+            reachable > 0 && endsRead[0]!.length === fileSize
+              ? endsRead[0]!.subarray(0, splitCharacter(endsRead[0]!, fileSize, true)?.start ?? fileSize)
+              : endsRead[0]!
+          // A tail kept apart from the file starts at an arbitrary byte: start it at a whole character, after enough
+          // bytes to redact a secret it cuts into.
+          const ending = endsRead[1]!
+          const shift =
+            reachable > 0 && tailFrom === reachable
+              ? characterStart(ending, Math.min(ending.length, redactor?.active ? redactor.maxNeedleLength : 0))
+              : 0
+          const tail = ending.subarray(shift)
           const stoppedEarly = formatStoppedEarly()
-          const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
+          const ends = keepEnds(head, tail, tailFrom + shift, size, maxBytes, maxLines)
           const total =
             newlines === undefined || (size > 0 && tail.length === 0)
               ? undefined
@@ -975,7 +988,7 @@ const layer = () =>
           }
           return {
             output:
-              [startText, cutNote(ends, total, info.file), endText]
+              [startText, cutNote(ends, total, info.file, overflow ? fileSize : undefined), endText]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -1238,25 +1251,27 @@ const spawnProcess = (
       let finalBytes: number | undefined
       let finalLines: number | undefined
       let finalError: string | undefined
-      let finalTail: ShellCapture.OutputTail | undefined
+      const output = ShellCapture.createFileStore({
+        files: input.target.files,
+        storagePath: input.outputPath,
+        retry: true,
+        knownSize: () => finalBytes,
+        hasExited,
+        newlines: () => finalLines,
+        writeError: () => finalError,
+        ...(fileBacked.tail ? { tail: fileBacked.tail.read } : {}),
+      })
       return {
         pid: fileBacked.pid,
-        output: ShellCapture.createFileStore({
-          files: input.target.files,
-          storagePath: input.outputPath,
-          retry: true,
-          knownSize: () => finalBytes,
-          hasExited,
-          newlines: () => finalLines,
-          writeError: () => finalError,
-          tail: () => Effect.succeed(finalTail),
-        }),
+        output: {
+          ...output,
+          removeFile: () => output.removeFile().pipe(Effect.andThen(fileBacked.tail?.remove ?? Effect.void)),
+        },
         exit: fileBacked.exit.pipe(
           Effect.map((exit) => {
             finalBytes = exit.bytes
             finalLines = exit.lines
             finalError = exit.outputError
-            finalTail = exit.tail && { size: exit.tail.size, bytes: Buffer.from(exit.tail.bytes) }
             return { exitCode: exit.code ?? undefined, signal: exit.signal }
           }),
         ),
@@ -1277,6 +1292,11 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   }
   return count
 })
+
+// The first offset from `from` on that doesn't fall inside a character, which has at most three continuation bytes.
+function characterStart(bytes: Buffer, from: number) {
+  return from + ([0, 1, 2].find((index) => ((bytes[from + index] ?? 0) & 0xc0) !== 0x80) ?? 3)
+}
 
 // Find a character crossing this byte offset. A valid prefix at a live EOF has no end yet.
 function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
@@ -1332,15 +1352,19 @@ function keepEnds(head: Buffer, tail: Buffer, tailFrom: number, size: number, ma
 
 // "[lines 1001-2000 of 3000 cut (10 KB); …]", "part of …" when a cut falls inside a line, or only the size when the
 // line count is unknown.
-function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string) {
+function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string, saved?: number) {
   const size = formatSize(ends.cut)
-  if (total === undefined) return `[${size} cut; full output saved to ${file}]`
+  const where =
+    saved === undefined
+      ? `full output saved to ${file}`
+      : `only the first ${formatSize(saved)} of the output saved to ${file}`
+  if (total === undefined) return `[${size} cut; ${where}]`
   const first = newlinesIn(ends.start) + 1
   const endLines = newlinesIn(ends.end) + (ends.end.length > 0 && ends.end.at(-1) !== 10 ? 1 : 0)
   const last = total - endLines + (ends.endCutsLine ? 1 : 0)
   const partly = (ends.start.length > 0 && ends.start.at(-1) !== 10) || ends.endCutsLine
   const range = first === last ? `line ${first}` : `lines ${first}-${last}`
-  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); full output saved to ${file}]`
+  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); ${where}]`
 }
 
 // Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start

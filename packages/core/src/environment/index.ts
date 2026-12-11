@@ -104,6 +104,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/En
 
 export const make = (id: ID, driver: Driver, options?: Options): Interface => {
   const paths = options?.path ?? driver.options?.path ?? (options?.local === true ? path : path.posix)
+  const files = makeFiles(driver)
   return {
     ...driver.options,
     ...options,
@@ -112,9 +113,9 @@ export const make = (id: ID, driver: Driver, options?: Options): Interface => {
     local: options?.local === true,
     available: options?.available !== false,
     path: paths,
-    files: makeFiles(driver),
+    files,
     spawner: driver.spawner,
-    spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths),
+    spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths, { files }),
   }
 }
 

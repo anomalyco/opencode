@@ -41,8 +41,8 @@ export type OutputStore = {
   readonly newlines: () => number | undefined
   readonly error: () => string | undefined
   readonly removeFile: () => Effect.Effect<void>
-  /** Read the output's end here when its `size` is past the file's. */
-  readonly tail?: () => Effect.Effect<OutputTail | undefined>
+  /** Read the output's end here when its `size` is past the file's, which is `fileSize` bytes now. */
+  readonly tail?: (fileSize: number) => Effect.Effect<OutputTail | undefined>
 }
 
 export const remoteStoragePath = Effect.fnUntraced(function* (
@@ -239,8 +239,10 @@ export const createLocalCapture = Effect.fnUntraced(function* (
   let size = 0
   let total = 0
   let newlines = 0
-  // The output's last bytes, kept from shortly before the file's limit on.
-  let tail = Buffer.alloc(0)
+  // The output's last `kept` bytes, from shortly before the file's limit on: byte `n` of the output is at
+  // `n % ring.length`.
+  const ring = Buffer.alloc(ToolOutput.MAX_BYTES)
+  let kept = 0
   let outputError: string | undefined
   // A failed write leaves the file's size and line count unknown; stopping at the limit leaves them exact.
   let writeFailed = false
@@ -249,7 +251,7 @@ export const createLocalCapture = Effect.fnUntraced(function* (
       const next = createWriteStream(storagePath, { mode: 0o600 })
       next.on("error", (cause) => {
         writeFailed = true
-        outputError ??= cause.message
+        outputError = cause.message
       })
       return next
     }),
@@ -282,26 +284,38 @@ export const createLocalCapture = Effect.fnUntraced(function* (
     knownSize: () => (writeFailed ? undefined : size),
     newlines: () => (writeFailed ? undefined : newlines),
     writeError: () => outputError,
-    tail: () => Effect.sync(() => (total > size && !writeFailed ? { size: total, bytes: tail } : undefined)),
+    tail: () =>
+      Effect.sync(() => {
+        if (total <= size || writeFailed) return undefined
+        const start = (total - kept) % ring.length
+        const end = start + kept
+        const bytes =
+          end <= ring.length
+            ? Buffer.from(ring.subarray(start, end))
+            : Buffer.concat([ring.subarray(start), ring.subarray(0, end - ring.length)])
+        return { size: total, bytes }
+      }),
   })
   return {
     ...store,
     write: (chunk: Uint8Array) =>
       Effect.sync(() => {
         if (writeFailed) return
-        const kept = chunk.subarray(0, Math.max(0, limit - size))
-        if (kept.length > 0) stream.write(kept)
-        size += kept.length
-        total += chunk.length
+        const saved = chunk.subarray(0, Math.max(0, limit - size))
+        if (saved.length > 0) stream.write(saved)
+        size += saved.length
         for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) newlines++
-        if (total > limit - ToolOutput.MAX_BYTES) {
-          const drop = Math.max(0, tail.length + chunk.length - ToolOutput.MAX_BYTES)
-          tail = Buffer.concat([
-            tail.subarray(Math.min(drop, tail.length)),
-            chunk.subarray(Math.max(0, drop - tail.length)),
-          ])
+        // Only bytes that can still be among the last ones once the output passes the limit go into the ring.
+        const from = Math.max(0, chunk.length - ring.length, limit - ring.length - total)
+        for (let offset = from; offset < chunk.length; ) {
+          const at = (total + offset) % ring.length
+          const copied = chunk.subarray(offset, offset + ring.length - at)
+          ring.set(copied, at)
+          offset += copied.length
         }
-        if (kept.length < chunk.length) outputError ??= `output reached the ${limit} byte limit`
+        if (from < chunk.length) kept = Math.min(ring.length, kept + chunk.length - from)
+        total += chunk.length
+        if (saved.length < chunk.length) outputError ??= `output reached the ${limit} byte limit`
       }),
     dispose: () => closeStream(stream),
   }

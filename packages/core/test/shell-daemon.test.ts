@@ -248,12 +248,15 @@ describe("Shell on the process daemon", () => {
           env.daemon.output(1, lines(10))
           env.daemon.limit(1)
           env.daemon.output(1, `${lines(3000)}FINAL ERROR\n`)
+          const ending = `line 2999\nline 3000\nFINAL ERROR\n\n[output file ${info.file} stopped early: output reached the ${Environment.MAX_OUTPUT_FILE_BYTES} byte limit]`
+          // The daemon reports why its file stopped only at the exit; the preview knows from the kept end already.
+          const running = (yield* shell.result(info, { wait: 0 })).capture?.output
+          expect(running).toContain(`; only the first 128.0 MB of the output saved to ${info.file}]`)
+          expect(running).toEndWith(ending)
           env.daemon.exit(1, 1)
           const output = (yield* shell.result(info)).capture?.output
           expect(output).toStartWith("line 1\n")
-          expect(output).toEndWith(
-            `line 2999\nline 3000\nFINAL ERROR\n\n[output file ${info.file} stopped early: output reached the ${Environment.MAX_OUTPUT_FILE_BYTES} byte limit]`,
-          )
+          expect(output).toEndWith(ending)
         }),
       )
     }),
