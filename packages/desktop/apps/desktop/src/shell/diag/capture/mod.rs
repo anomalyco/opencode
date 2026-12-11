@@ -44,8 +44,6 @@ mod web {
 
     pub(crate) static DIAG_CAPTURE: Slot<DiagCapture> = Slot::new();
 
-    pub(crate) fn on_frame_drawn(_: &rune::Runtime<App>) {}
-
     pub(crate) fn on_close(_: &mut App) {}
 
     pub(crate) fn poll(_: &mut App, _: &mut Tx) -> bool {
@@ -54,7 +52,7 @@ mod web {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use web::{DIAG_CAPTURE, on_close, on_frame_drawn, poll};
+pub(crate) use web::{DIAG_CAPTURE, on_close, poll};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {

@@ -279,6 +279,7 @@ impl App {
     }
 
     /// The window came to the front.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn taskbar_focused(&mut self) {
         if let Some(handle) = super::handle(&self.window.id) {
             self.step_taskbar(&handle, Event::Focused);

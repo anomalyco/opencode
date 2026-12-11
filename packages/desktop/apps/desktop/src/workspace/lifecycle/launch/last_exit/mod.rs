@@ -252,8 +252,6 @@ pub fn note_restoring_session(_id: &str) {}
 #[cfg(target_arch = "wasm32")]
 pub fn take_skip_restore(_id: &str) -> bool { false }
 #[cfg(target_arch = "wasm32")]
-pub fn mark_restore_settled(_id: &str) {}
-#[cfg(target_arch = "wasm32")]
 pub fn set_active_session(_id: Option<&str>) {}
 #[cfg(target_arch = "wasm32")]
 pub fn poll_previous() -> PollPrevious { PollPrevious::Taken }

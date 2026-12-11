@@ -8,6 +8,7 @@ pub mod models;
 pub mod server;
 pub mod servers;
 pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 pub mod store;
 pub mod contracts;
@@ -27,13 +28,19 @@ pub mod notifications;
 pub mod workspace;
 pub mod diff;
 pub mod terminal;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod browser;
 pub mod composer;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod office;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod updater;
 pub mod diagnostics;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod power;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod qr;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod askpass;
 pub mod images;
 pub mod video;
@@ -41,7 +48,9 @@ pub mod audio;
 pub mod i18n;
 pub mod web_socket;
 pub mod plugins;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod embeds;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod windows;
 pub mod timeline;
 pub mod comments;

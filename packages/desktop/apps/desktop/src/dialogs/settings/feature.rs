@@ -184,6 +184,7 @@ impl App {
     }
 
     /// Initializes a freshly opened dedicated Settings window at `(page, server)`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_settings_window_target(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey) {
         self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
         self.open_settings_at(page);

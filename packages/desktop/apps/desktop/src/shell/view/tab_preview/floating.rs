@@ -19,15 +19,8 @@ mod imp {
     pub(in super::super) static TAB_PREVIEW_POPUP: Slot<TabPreviewPopup> = Slot::new();
 
     #[derive(Clone, Default)]
-    pub(crate) struct PopupBridge;
+    pub(in super::super) struct PopupBridge;
 
-    impl PopupBridge {
-        pub(crate) fn new() -> Self {
-            Self
-        }
-    }
-
-    pub(crate) fn install(_: &mut App, _: PopupBridge) {}
     pub(in super::super) fn setup_waker(_: &mut App, _: rune::Waker) {}
 
     #[inline]
@@ -41,7 +34,6 @@ mod imp {
     }
 
     pub(crate) fn trim_idle(_: &App) {}
-    pub(crate) fn on_window_focus(_: &mut App, _: bool, _: &mut Tx) {}
 
     pub(crate) fn on_visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         if !shown {
@@ -73,7 +65,6 @@ mod imp {
     }
 
     pub(in super::super) fn stage_none(_: &App) {}
-    pub(crate) fn on_frame_drawn(_: &App) {}
 
     pub(in super::super) fn poll(_: &mut App, _: f64, _: &mut Tx) -> (bool, Option<String>) {
         (false, None)
@@ -502,10 +493,9 @@ mod imp {
     }
 }
 
-pub(crate) use imp::{
-    PopupBridge, estimated_bytes, install, on_frame_drawn, on_visibility, on_window_focus,
-    trim_idle, wake_epoch,
-};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use imp::{PopupBridge, install, on_frame_drawn, on_window_focus};
+pub(crate) use imp::{estimated_bytes, on_visibility, trim_idle, wake_epoch};
 pub(super) use imp::{
     TAB_PREVIEW_POPUP, bridge_of, dismiss_from_scroll, on_close, poll, setup_waker, stage_none,
     sync_previewed, try_stage_native,

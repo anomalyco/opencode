@@ -125,6 +125,7 @@ pub fn first_saved() -> Window {
 }
 
 /// An open window: its handles, where its strip is, and its life.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Open {
     id: String,
     handle: WindowHandle,
@@ -159,6 +160,7 @@ thread_local! {
 }
 
 /// Window `id` is on screen: other windows can reach it from now on.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, life: life::Life) {
     OPEN.with(|o| {
         let mut o = o.borrow_mut();

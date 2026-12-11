@@ -678,7 +678,6 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::{
     AUX_HOST, AUX_MANAGER, AuxEntries, AuxEntry, AuxHostSlot, AuxWindowManager, AuxWindowPhase,
-    WindowAction, apply_action, aux_render_context, changes, close_all, forward_requests, has_open,
-    hide_all, is_aux, is_open_in, list_version, parent_app, reap_plugin, show_all, sync_renders,
-    version,
+    WindowAction, apply_action, aux_render_context, forward_requests, has_open, hide_all, is_aux,
+    is_open_in, list_version, reap_plugin, show_all, sync_renders, version,
 };

@@ -17,6 +17,7 @@ impl EncodeVal for spec::ImageId {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::ImageId {
     #[inline]
     fn encode_data(self) -> Data {
@@ -32,6 +33,7 @@ impl EncodeVal for spec::VideoId {
 }
 
 /// Static member keys for host object `AskpassListener` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod askpass_listener {
     use rune_psychoscript::bridge::Key;
     pub const KEY_ENV: Key = Key::new("Env");
@@ -41,6 +43,7 @@ pub mod askpass_listener {
 }
 
 /// Static member keys for host object `BrowserTab` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod browser_tab {
     use rune_psychoscript::bridge::Key;
     pub const KEY_ID: Key = Key::new("Id");
@@ -138,12 +141,14 @@ pub mod live {
 }
 
 /// Static member keys for host object `PowerLock` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod power_lock {
     use rune_psychoscript::bridge::Key;
     pub const KEY_RELEASE: Key = Key::new("Release");
 }
 
 /// Static member keys for host object `ProcessHandle` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process_handle {
     use rune_psychoscript::bridge::Key;
     pub const KEY_ID: Key = Key::new("Id");

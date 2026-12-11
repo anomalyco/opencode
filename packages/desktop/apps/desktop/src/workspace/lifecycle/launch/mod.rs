@@ -17,6 +17,7 @@ pub mod last_exit;
 mod network;
 pub(crate) mod onboarding;
 pub mod saved;
+#[cfg(not(target_arch = "wasm32"))]
 mod shifts;
 pub mod trace;
 

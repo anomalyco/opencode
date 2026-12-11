@@ -68,11 +68,6 @@ pub fn is_aux(_app: &App) -> bool {
 }
 
 #[inline]
-pub fn parent_app(_app: &App) -> Option<AppHandle<App>> {
-    None
-}
-
-#[inline]
 pub fn forward_requests(_app: &mut App) {}
 
 #[inline]
@@ -106,9 +101,6 @@ pub fn show_all(_app: &App) {}
 pub fn reap_plugin(_app: &mut App, _plugin_id: &str, _keep_vm: Option<u64>) {}
 
 #[inline]
-pub fn close_all(_app: &mut App) {}
-
-#[inline]
 pub fn version(_app: &App, _plugin: &str, _id: &str) -> u64 {
     0
 }
@@ -116,9 +108,4 @@ pub fn version(_app: &App, _plugin: &str, _id: &str) -> u64 {
 #[inline]
 pub fn list_version(_app: &App, _plugin: &str) -> u64 {
     0
-}
-
-#[inline]
-pub fn changes(_app: &App, _plugin: &str) -> Vec<(String, u64)> {
-    Vec::new()
 }

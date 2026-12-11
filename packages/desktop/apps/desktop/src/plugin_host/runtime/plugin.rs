@@ -57,6 +57,7 @@ pub struct Half {
     pub reads: RefCell<HashMap<String, Vec<Dep>>>,
     pub catalogs: Rc<RefCell<crate::plugin_host::Catalogs>>,
     /// Supervised processes (`Process.Spawn` and `Process.RunAsync`) owned by this half.
+    #[cfg(not(target_arch = "wasm32"))]
     pub procs: Rc<opencode_plugin_runtime::process::service::Procs>,
     /// Live client WebSockets (`WebSocket.Connect`) owned by this half.
     pub sockets: Rc<opencode_plugin_runtime::websocket::WebSockets>,
@@ -68,6 +69,7 @@ pub struct Half {
     pub workspace_removed_seq: Cell<u64>,
     /// What the half holds of the host's process-wide services (display locks, prompt
     /// listeners), by VM, let go with the half.
+    #[cfg(not(target_arch = "wasm32"))]
     pub held: RefCell<Vec<(u64, crate::plugin_host::services::Held)>>,
     /// Bumped when anything a surface may read from this half changes outside a render.
     pub epoch: Cell<u64>,
@@ -164,11 +166,13 @@ impl Half {
             resource_generation: Cell::new(0),
             reads: RefCell::default(),
             catalogs: Rc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             procs: Rc::default(),
             sockets: Rc::default(),
             watchers: Rc::default(),
             host_window_closed_seq: Cell::new(crate::plugin_host::services::app_meta::host_window_closed_seq()),
             workspace_removed_seq: Cell::new(crate::plugin_host::services::app_meta::workspace_removed_seq()),
+            #[cfg(not(target_arch = "wasm32"))]
             held: RefCell::default(),
             epoch: Cell::new(0),
             seen: RefCell::default(),

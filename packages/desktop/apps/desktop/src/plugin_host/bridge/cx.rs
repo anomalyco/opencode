@@ -135,6 +135,7 @@ pub enum Request {
     /// Opens a host confirm/alert/prompt/select modal (`Dialog:*Async`).
     PromptDialog(crate::plugin_host::ui::prompt_dialog::PromptDialogRequest),
     /// Mutation on a plugin-owned isolated web surface (`Embeds`).
+    #[cfg(not(target_arch = "wasm32"))]
     Embed(crate::plugin_host::native::embeds::EmbedAction),
     /// Mutation on a plugin-contributed floating / auxiliary window (`Windows`).
     Window(crate::plugin_host::aux_windows::WindowAction),

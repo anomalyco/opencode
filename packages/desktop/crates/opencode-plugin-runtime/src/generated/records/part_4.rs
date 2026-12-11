@@ -14,6 +14,7 @@ use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
 /// Static property keys for `UpdaterState` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod updater_state {
     use rune_psychoscript::bridge::Key;
     pub const KEY_PHASE: Key = Key::new("phase");
@@ -27,6 +28,7 @@ pub mod updater_state {
     pub const KEY_STAGING_VERSION: Key = Key::new("stagingVersion");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::UpdaterState {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_phase = self.phase.encode_val(ctx);
@@ -52,6 +54,7 @@ impl EncodeVal for spec::UpdaterState {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::UpdaterState {
     fn encode_data(self) -> Data {
         let mut out = BTreeMap::new();
@@ -136,6 +139,7 @@ impl EncodeVal for spec::VideoState {
 }
 
 /// Static property keys for `WindowInfo` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod window_info {
     use rune_psychoscript::bridge::Key;
     pub const KEY_ID: Key = Key::new("id");
@@ -144,6 +148,7 @@ pub mod window_info {
     pub const KEY_FOCUSED: Key = Key::new("focused");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::WindowInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_id = self.id.encode_val(ctx);

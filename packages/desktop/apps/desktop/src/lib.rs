@@ -400,6 +400,7 @@ pub(crate) const AMBIENT_FPS: f32 = 60.0;
 /// secondary displays without spinning unfocused windows at 120–160 Hz.
 pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
 /// Frame cap (Hz) for visible unfocused utility/Settings windows.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
 
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native

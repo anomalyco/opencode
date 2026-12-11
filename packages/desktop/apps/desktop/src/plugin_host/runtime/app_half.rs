@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use opencode_plugin_spec::{DisposeReason, Manifest};
@@ -90,39 +91,37 @@ fn bump_wake_seq() {
 }
 
 /// Explicit shutdown state machine for the process-wide app halves.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum AppQuitPhase {
     #[default]
     Running,
     BeforeQuitFired,
-    #[cfg(not(target_arch = "wasm32"))]
     Disposed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
 enum AppQuitEvent {
     BeforeQuit,
-    #[cfg(not(target_arch = "wasm32"))]
     FinishQuit,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppQuitEffect {
     None,
     FireBeforeQuit,
-    #[cfg(not(target_arch = "wasm32"))]
     FireBeforeQuitAndDispose,
-    #[cfg(not(target_arch = "wasm32"))]
     Dispose,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AppQuitPhase {
     fn step(self, event: AppQuitEvent) -> (Self, AppQuitEffect) {
         match (self, event) {
             (Self::Running, AppQuitEvent::BeforeQuit) => (Self::BeforeQuitFired, AppQuitEffect::FireBeforeQuit),
-            #[cfg(not(target_arch = "wasm32"))]
             (Self::Running, AppQuitEvent::FinishQuit) => (Self::Disposed, AppQuitEffect::FireBeforeQuitAndDispose),
-            #[cfg(not(target_arch = "wasm32"))]
             (Self::BeforeQuitFired, AppQuitEvent::FinishQuit) => (Self::Disposed, AppQuitEffect::Dispose),
             (state, _) => (state, AppQuitEffect::None),
         }
@@ -151,6 +150,7 @@ thread_local! {
     /// Hash of all app halves' menubar items after the last refresh.
     static MENUBAR_SIG: Cell<u64> = const { Cell::new(0) };
     /// Process-wide shutdown phase so `App.BeforeQuit` and `ctx.Disposing("quit")` fire once.
+    #[cfg(not(target_arch = "wasm32"))]
     static QUIT_PHASE: Cell<AppQuitPhase> = const { Cell::new(AppQuitPhase::Running) };
     /// What the menu bar was last built from (`MenubarEpoch`).
     static MENUBAR_EPOCH: Cell<Option<MenubarEpoch>> = const { Cell::new(None) };
@@ -179,9 +179,11 @@ pub fn ensure(
     sources: Sources,
     compiled: Option<Compiled>,
 ) {
-    if QUIT_PHASE.get() != AppQuitPhase::Running
-        || !opencode_plugin_runtime::boot::runs_here(manifest, services::app::channel())
-    {
+    #[cfg(not(target_arch = "wasm32"))]
+    if QUIT_PHASE.get() != AppQuitPhase::Running {
+        return;
+    }
+    if !opencode_plugin_runtime::boot::runs_here(manifest, services::app::channel()) {
         return;
     }
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
@@ -302,6 +304,7 @@ pub fn stop(id: &str) {
 
 /// Fires `App.BeforeQuit` once across all running app halves during shutdown, giving plugins a
 /// bounded synchronous cleanup window and flushing any detached child process spawns.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn before_quit(app: Option<&App>) {
     let (next, effect) = QUIT_PHASE.get().step(AppQuitEvent::BeforeQuit);
     QUIT_PHASE.set(next);
@@ -328,6 +331,7 @@ pub fn finish_quit(app: Option<&App>) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_before_quit(app: Option<&App>) {
     HALVES.with_borrow(|halves| {
         let mut any = false;
@@ -353,6 +357,7 @@ fn run_before_quit(app: Option<&App>) {
             }
         }
     });
+    #[cfg(not(target_arch = "wasm32"))]
     opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
 }
 
@@ -445,8 +450,11 @@ pub(super) fn probe_idle(
             true
         };
         let mut clean = menubar_clean
-            && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get()
-            && !services::askpass::has_listeners();
+            && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            clean &= !services::askpass::has_listeners();
+        }
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
         let cur_removed_seq = services::app_meta::workspace_removed_seq();
         let mut earliest: Option<f64> = None;
@@ -456,10 +464,14 @@ pub(super) fn probe_idle(
                 clean &= app_now + 1e-6 < t;
             }
             if clean {
+                #[cfg(not(target_arch = "wasm32"))]
+                let procs_clean = !a.half.procs.has_pending();
+                #[cfg(target_arch = "wasm32")]
+                let procs_clean = true;
                 clean = a.updater_rev.get() == updater_rev
                     && a.half.host_window_closed_seq.get() == cur_closed_seq
                     && a.half.workspace_removed_seq.get() == cur_removed_seq
-                    && !a.half.procs.has_pending()
+                    && procs_clean
                     && !a.half.watchers.has_pending()
                     && !a.half.sockets.has_pending()
                     && a.script.version() == a.last_polled_version.get();
@@ -478,6 +490,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
     }
     POLLED.set(app_now);
     let updater_rev = crate::updater::revision_untracked(app);
+    #[cfg(not(target_arch = "wasm32"))]
     let any_askpass = services::askpass::has_listeners();
     let cur_closed_seq = services::app_meta::host_window_closed_seq();
     let cur_removed_seq = services::app_meta::workspace_removed_seq();
@@ -485,11 +498,14 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
         halves.iter().fold(false, |changed, a| {
             let before = a.half.epoch.get();
             let vm = a.script.vm_id().unwrap_or(0);
+            #[cfg(not(target_arch = "wasm32"))]
             let mut fired = if a.half.procs.has_pending() {
                 services::process::drain(&a.half, vm)
             } else {
                 Vec::new()
             };
+            #[cfg(target_arch = "wasm32")]
+            let mut fired = Vec::new();
             let watch_more = if a.half.watchers.has_pending() {
                 let (watches, more) = services::workspace::drain(&a.half, vm);
                 fired.extend(watches);
@@ -497,6 +513,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
             } else {
                 false
             };
+            #[cfg(not(target_arch = "wasm32"))]
             if any_askpass {
                 for (name, args) in services::askpass::drain(&a.half, vm) {
                     if let Some(sig) = a.half.signals.borrow().get(&(vm, name)).cloned() {
@@ -504,6 +521,7 @@ pub fn poll(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if a.updater_rev.get() != updater_rev {
                 a.updater_rev.set(updater_rev);
                 if let Some(sig) = a.half.signals.borrow().get(&(vm, "Updater.StateChanged".to_owned())).cloned() {

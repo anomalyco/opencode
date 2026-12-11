@@ -18,11 +18,12 @@ pub fn shared_enabled() -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder};
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::bindings::{EncodeData, TypedCompleter};
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_plugin_spec::UpdaterStage;
-use opencode_plugin_spec::{UpdaterPhase, UpdaterState};
+use opencode_plugin_spec::{UpdaterPhase, UpdaterStage, UpdaterState};
 use rune::Tx;
+#[cfg(not(target_arch = "wasm32"))]
 use rune_psychoscript::Data;
 
 use crate::App;
@@ -65,9 +66,6 @@ pub(crate) fn msg(key: &str, fallback: &str) -> String {
     crate::plugin_host::sources::builtin_message("updater", lang, key).unwrap_or(fallback).to_owned()
 }
 
-#[cfg(target_arch = "wasm32")]
-const NO_UPDATER: &str = "No updater runs in this build";
-
 #[cfg(not(target_arch = "wasm32"))]
 fn state_from_view(view: StateView) -> UpdaterState {
     UpdaterState {
@@ -84,60 +82,34 @@ fn state_from_view(view: StateView) -> UpdaterState {
 }
 
 /// Where the updater stands, as a typed contract `UpdaterState` (`None` when unavailable).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn state_record(s: &App) -> Option<UpdaterState> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        opencode_feature_updater::state_view(s).map(state_from_view)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = s;
-        None
-    }
+    opencode_feature_updater::state_view(s).map(state_from_view)
 }
 
 /// Where the updater stands, as the `UpdaterState` plugin record (`Data::Nil` when unavailable).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn state_data(s: &App) -> Data {
     state_record(s).encode_data()
 }
 
 /// `Updater:CheckAsync()`: checks now and completes `done` with the `UpdaterState` record.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn check_async(s: &App, done: TypedCompleter<UpdaterState>) {
-    #[cfg(not(target_arch = "wasm32"))]
     opencode_feature_updater::check_with(s, move |view| match view {
         Some(v) => done.resolve(state_from_view(v)),
         // Preserve legacy `null` settlement if `features/updater` drops a waiting check ticket.
         None => done.into_raw().complete(Data::Nil),
     });
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = s;
-        done.resolve(UpdaterState {
-            phase: UpdaterPhase::Error,
-            version: None,
-            progress: None,
-            notes: None,
-            error: Some(NO_UPDATER.into()),
-            stage: None,
-            bytes_downloaded: None,
-            total_bytes: None,
-            staging_version: None,
-        });
-    }
 }
 
 /// `Updater:InstallAsync()`: restarts into the ready version or opens a required download;
 /// resolves `done` with `None` (`null`) on hand-off or an error string.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install_async(s: &App, done: TypedCompleter<Option<String>>) {
-    #[cfg(not(target_arch = "wasm32"))]
     opencode_feature_updater::install_with(s, move |err| {
         done.resolve(err);
     });
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = s;
-        done.resolve(Some(NO_UPDATER.into()));
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

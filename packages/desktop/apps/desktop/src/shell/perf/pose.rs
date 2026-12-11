@@ -16,6 +16,7 @@ use std::io::{self, Write};
 use rune::present::{PoseRejectReason, PoseTelemetry};
 use rune_perf_monitor::ui::format_bytes_gauge;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::App;
 
 const ALL_REJECT_REASONS: [PoseRejectReason; PoseRejectReason::COUNT] = [
@@ -47,11 +48,13 @@ const ALL_REJECT_REASONS: [PoseRejectReason; PoseRejectReason::COUNT] = [
 #[derive(Default)]
 pub(super) struct WindowPoseTelemetry {
     live: Cell<PoseTelemetry>,
+    #[cfg(not(target_arch = "wasm32"))]
     had_executor: Cell<bool>,
     frozen: Option<PoseTelemetry>,
 }
 
 impl WindowPoseTelemetry {
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     fn observe_runtime(&self, rt: &rune::Runtime<App>) {
         if rt.present_has_active_executor() {
@@ -91,6 +94,7 @@ impl WindowPoseTelemetry {
 
 /// Captures the window's latest `PoseTelemetry` after each drawn frame (`PoseOnly` frames included),
 /// then lets the opt-in timeline veto probe read it (`None` without an active present executor).
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(crate) fn on_frame_drawn(rt: &rune::Runtime<App>) {
     let active = rt.present_has_active_executor();

@@ -132,7 +132,18 @@ fn service_names_csv(kind: Kind) -> &'static str {
             .filter(|s| cfg!(feature = "office") || *s != ServiceName::Office)
             .filter(|s| {
                 !cfg!(target_arch = "wasm32")
-                    || !matches!(s, ServiceName::Qr | ServiceName::Windows)
+                    || !matches!(
+                        s,
+                        ServiceName::Askpass
+                            | ServiceName::Browser
+                            | ServiceName::Embeds
+                            | ServiceName::Office
+                            | ServiceName::Power
+                            | ServiceName::Process
+                            | ServiceName::Qr
+                            | ServiceName::Updater
+                            | ServiceName::Windows
+                    )
             })
             .map(ServiceName::as_str)
             .collect::<Vec<_>>()

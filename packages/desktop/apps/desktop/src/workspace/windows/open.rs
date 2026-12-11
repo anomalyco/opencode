@@ -3,13 +3,22 @@
 
 use std::collections::HashMap;
 
+#[cfg(not(target_arch = "wasm32"))]
 use session_view::composer::mode::Mode;
 
-use rune::{AppSpec, Display, WindowHandle, WindowSpec};
+use rune::WindowHandle;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::{AppSpec, Display, WindowSpec};
 
+use super::Window;
+#[cfg(not(target_arch = "wasm32"))]
 use super::peer;
+#[cfg(not(target_arch = "wasm32"))]
+use super::register;
+#[cfg(target_arch = "wasm32")]
+use super::store::Frame;
+#[cfg(not(target_arch = "wasm32"))]
 use super::store::{self, Frame};
-use super::{Window, register};
 use crate::tabs::Tab;
 use crate::{App, Route};
 
@@ -20,9 +29,12 @@ pub struct Seed {
     pub route: Route,
     pub drafts: HashMap<String, String>,
     /// The moving drafts' attachments, quotes and pills.
+    #[cfg(not(target_arch = "wasm32"))]
     parked: HashMap<String, crate::restore::Parked>,
     /// The moving drafts in shell mode, which they keep.
+    #[cfg(not(target_arch = "wasm32"))]
     shell: Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     default_dir: String,
 }
 
@@ -32,10 +44,13 @@ impl Seed {
     pub fn from(s: &App, tabs: Vec<Tab>, route: Route) -> Seed {
         Seed {
             drafts: tabs.iter().filter_map(|t| Some((t.id.clone(), s.draft_text(&t.id)?))).collect(),
+            #[cfg(not(target_arch = "wasm32"))]
             parked: tabs.iter().filter_map(|t| Some((t.id.clone(), s.draft_parked(&t.id)?))).collect(),
+            #[cfg(not(target_arch = "wasm32"))]
             shell: tabs.iter().filter(|t| s.draft_mode(&t.id) == Mode::Shell).map(|t| t.id.clone()).collect(),
             tabs,
             route,
+            #[cfg(not(target_arch = "wasm32"))]
             default_dir: (*s.default_dir).clone(),
         }
     }
@@ -43,6 +58,7 @@ impl Seed {
 
 impl App {
     /// The window's first state: its saved tabs and page, then what its opener gave it.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_in(mut w: Window) -> App {
         let seed = w.seed.take();
         let settings_target = w.settings_target.take();
@@ -56,6 +72,7 @@ impl App {
         app
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn plant(&mut self, seed: Seed) {
         *self.default_dir = seed.default_dir;
         *self.tabs = seed.tabs;
@@ -77,6 +94,7 @@ impl App {
     }
 
     /// Draft `id`'s mode, the open one's from the composer (or its stashed queue-edit mode).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_mode(&self, id: &str) -> Mode {
         if let Some((_, _, mode)) = self.active_queue_edit_stash(id) {
             return mode;
@@ -109,10 +127,17 @@ pub fn opened() -> usize {
 
 /// The displays the launch found, which a window reopened later fits its frame to (Rune tells
 /// the displays only to the launch).
+#[cfg(not(target_arch = "wasm32"))]
 static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn refit(f: Frame) -> Option<Frame> {
+    Some(f)
+}
 
 /// Where a window saved at `f` opens now: [`super::placement::fit`] on the launch's displays,
 /// or `f` as it is without them.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn refit(f: Frame) -> Option<Frame> {
     let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     if displays.is_empty() {
@@ -123,6 +148,7 @@ pub(super) fn refit(f: Frame) -> Option<Frame> {
 
 /// Scale of the display `frame` opens on, else the primary display's, before the OS window exists
 /// (or on Wayland, where `WindowHandle::placement` hides positions).
+#[cfg(not(target_arch = "wasm32"))]
 fn display_scale(frame: Option<&Frame>) -> Option<f32> {
     let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     let bounds = |d: &Display| [d.position.0, d.position.1, d.size.0 as i32, d.size.1 as i32];
@@ -194,9 +220,17 @@ pub fn launch() {
 }
 
 /// New Window: another window of this app, on the same server, showing Home (Desktop's
-/// `window.new`, a fresh window id with nothing saved).
+/// `window.new`, a fresh window id with nothing saved). Browsers run single-window.
 pub fn new_window(s: &App) -> Option<WindowHandle> {
-    open(s, Window::new(store::new_id(), false), None, false)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        open(s, Window::new(store::new_id(), false), None, false)
+    }
 }
 
 /// Opens (or focuses and navigates) the singleton popped-out Settings window
@@ -235,8 +269,16 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     open(s, Window::settings(page, server), frame, false).is_some()
 }
 
+/// Browsers run single-window (`apps/web` uses `rune::App::run` and Settings opens inline), so
+/// secondary Rune windows and Rune's in-canvas multi-window manager are omitted on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn open(_s: &App, _w: Window, _frame: Option<Frame>, _inactive: bool) -> Option<WindowHandle> {
+    None
+}
+
 /// Opens `w` beside the open ones: at `frame` (else where the system puts a new window), and
 /// `inactive`, without taking focus from the window the user works in.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> Option<WindowHandle> {
     if !s.persists() || s.window.id.is_empty() {
         return None;
@@ -252,6 +294,7 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
 }
 
 /// Window `w`'s spec: the app, at `frame` when it has one.
+#[cfg(not(target_arch = "wasm32"))]
 fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);

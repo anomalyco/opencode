@@ -14,64 +14,97 @@
 //! Flights (`Tx::launch`) are followed from launch to rest by [`flights`], which logs the ones
 //! that start in the wrong place, head the wrong way, snap at the end or fly at the wrong size.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::hash_map::DefaultHasher;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+#[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune::{ElementInfo, MotionElement, NodeId, Runtime};
+#[cfg(not(target_arch = "wasm32"))]
 use rustc_hash::{FxHashMap, FxHashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune::motion_gate::{Recording, check, rule, short};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{App, Route};
+#[cfg(not(target_arch = "wasm32"))]
 pub use flights::Window;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod flights;
 
+#[cfg(not(target_arch = "wasm32"))]
 const FRAMES: usize = 24;
+#[cfg(not(target_arch = "wasm32"))]
 const BYTES: usize = 4 << 20;
 /// Frames of values a line carries.
+#[cfg(not(target_arch = "wasm32"))]
 const CONTEXT: usize = 20;
+#[cfg(not(target_arch = "wasm32"))]
 const EVENTS: usize = 16;
+#[cfg(not(target_arch = "wasm32"))]
 const ROTATE_AT: u64 = 4 << 20;
 /// Lines per minute at most, so a glitch that repeats every frame can't flood the disk.
+#[cfg(not(target_arch = "wasm32"))]
 const PER_MINUTE: usize = 20;
 /// Frames waiting for the watch thread at most.
+#[cfg(not(target_arch = "wasm32"))]
 const QUEUE: usize = 8;
 /// Ids whose paths the watch thread keeps before it starts over.
+#[cfg(not(target_arch = "wasm32"))]
 const PATHS: usize = 50_000;
+#[cfg(not(target_arch = "wasm32"))]
 const AXES: [&str; 4] = ["x", "y", "w", "h"];
+#[cfg(not(target_arch = "wasm32"))]
 const LOGGED: [&str; 4] = ["jump", "offset-jump", "appear-then-jump", "twice"];
 
 /// The server events the app has taken, for the log's context. Kept in `App`, written where live
 /// events land.
 #[derive(Default)]
 pub struct Events {
+    #[cfg(not(target_arch = "wasm32"))]
     seq: u64,
     /// The latest event types, a run of one type counted once.
+    #[cfg(not(target_arch = "wasm32"))]
     recent: VecDeque<(String, u32)>,
 }
 
 impl Events {
     pub fn note(&mut self, ty: &str) {
-        self.seq += 1;
-        if let Some(last) = self.recent.back_mut().filter(|l| l.0 == ty) {
-            last.1 += 1;
-            return;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.seq += 1;
+            if let Some(last) = self.recent.back_mut().filter(|l| l.0 == ty) {
+                last.1 += 1;
+                return;
+            }
+            if self.recent.len() == EVENTS { self.recent.pop_front(); }
+            self.recent.push_back((ty.to_owned(), 1));
         }
-        if self.recent.len() == EVENTS { self.recent.pop_front(); }
-        self.recent.push_back((ty.to_owned(), 1));
+        #[cfg(target_arch = "wasm32")]
+        let _ = ty;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn to_json(&self) -> Vec<Value> {
         self.recent.iter().map(|(ty, n)| json!({"type": ty, "count": n})).collect()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Sample {
     ms: f64,
     input: bool,
@@ -83,24 +116,29 @@ struct Sample {
     bytes: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn hash(path: &str) -> u64 {
     let mut h = DefaultHasher::new();
     path.hash(&mut h);
     h.finish()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn area(r: &[f32; 4]) -> f32 {
     r[2].max(0.0) * r[3].max(0.0)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn dup(e: &ElementInfo) -> bool {
     e.path.rsplit('/').next().is_some_and(|s| s.contains("#dup"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn shown(e: &ElementInfo) -> bool {
     e.opacity >= rule("faint") && area(&e.visible) >= 1.0
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Sample {
     /// The visible elements, parents remapped to the nearest one kept, without the fields the
     /// checks don't read.
@@ -140,6 +178,7 @@ impl Sample {
 }
 
 /// The ring and what it already reported. Pure: [`Watch::push`] returns the lines to write.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct Watch {
     ring: VecDeque<Sample>,
@@ -149,6 +188,7 @@ pub struct Watch {
     flights: flights::Flights,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Watch {
     /// One drawn frame: its elements, the window, whether user input landed in it, whether it
     /// landed a load in place (`Tx::settle`, as the gate's loads), the app's events and the
@@ -249,6 +289,7 @@ impl Watch {
 }
 
 /// One drawn frame as the UI thread hands it to the watch thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Frame {
     seq: u64,
     els: Vec<MotionElement>,
@@ -266,9 +307,11 @@ pub struct Frame {
 
 /// Node ids are counters, so a multiply spreads them well enough, and costs less than SipHash
 /// on every element of every frame.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct IdHasher(u64);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Hasher for IdHasher {
     fn finish(&self) -> u64 {
         self.0
@@ -285,6 +328,7 @@ impl Hasher for IdHasher {
 
 /// The UI thread's half: the light snapshot of each drawn frame, and paths only the first time
 /// an id shows.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct Feed {
     seq: u64,
@@ -294,6 +338,7 @@ pub struct Feed {
     event_seq: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Feed {
     pub fn frame(&mut self, rt: &Runtime<App>, input: bool, ms: f64) -> Frame {
         let mut els = self.spare.pop().unwrap_or_default();
@@ -317,6 +362,7 @@ impl Feed {
 }
 
 /// The watch thread's half: the paths, the ring and the file.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Worker {
     seq: u64,
     /// Keyed by `NodeId` with the same `IdHasher` as `Feed::sent`.
@@ -330,6 +376,7 @@ pub struct Worker {
 
 /// The log file: opened at the first glitch and kept open, its size counted here, so a line costs
 /// one append (no folder, size or open call each time).
+#[cfg(not(target_arch = "wasm32"))]
 enum LogFile {
     Closed,
     Open { file: std::io::BufWriter<std::fs::File>, len: u64 },
@@ -337,6 +384,7 @@ enum LogFile {
     Failed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Worker {
     fn new(path: PathBuf) -> Worker {
         Worker { seq: 0, paths: HashMap::default(), events: Events::default(), watch: Watch::default(), path, file: LogFile::Closed, minute: (0.0, 0) }
@@ -420,12 +468,20 @@ impl Worker {
 /// Export logs packs `motion.jsonl`).
 /// Off, it costs nothing: no buffer, no thread, no work per frame.
 pub fn wanted() -> bool {
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| cfg!(debug_assertions) || rune::extra_args().iter().any(|a| a == "--motion-log") || std::env::var_os("OPENCODE_MOTION_LOG").is_some_and(|v| v == "1"))
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *WANTED.get_or_init(|| cfg!(debug_assertions) || rune::extra_args().iter().any(|a| a == "--motion-log") || std::env::var_os("OPENCODE_MOTION_LOG").is_some_and(|v| v == "1"))
+    }
 }
 
 /// The live app's log: the feed on the UI thread, and a thread that watches and writes, started
 /// on the first live frame. A frame the thread hasn't room for is dropped, never waited on.
+#[cfg(not(target_arch = "wasm32"))]
 pub enum Log {
     /// Not kept this run ([`wanted`]): every frame returns at once.
     Off,
@@ -435,12 +491,14 @@ pub enum Log {
     On { feed: Feed, tx: SyncSender<Frame>, back: Receiver<Vec<MotionElement>>, last: Option<Instant> },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for Log {
     fn default() -> Self {
         if wanted() { Log::Waiting } else { Log::Off }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Log {
     /// `App::on_frame_drawn`: live sessions only, never a fixture.
     pub fn frame(&mut self, rt: &Runtime<App>) {

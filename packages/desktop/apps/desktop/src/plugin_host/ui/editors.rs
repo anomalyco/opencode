@@ -196,6 +196,7 @@ fn find<'a>(editors: &'a FxHashMap<(String, usize), TextEdit>, plugin: &str, ind
 }
 
 /// Returns `(start, end, len, composing, focused)` in UTF-8 bytes for `plugin`'s editor `index`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn selection_in(app: &App, plugin: &str, index: usize) -> (usize, usize, usize, bool, bool) {
     let editors = app.plugins.editors.borrow();
     find(&editors, plugin, index).map_or((0, 0, 0, false, false), |t| {

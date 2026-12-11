@@ -53,7 +53,7 @@ mod viewport;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{build, engine_state_hash, has_pages, ime, pages, version, view};
+pub use web::version;
 
 /// `Browser.Prepare`: how long the engine it starts waits for a page by default, and at most.
 #[cfg(not(target_arch = "wasm32"))]

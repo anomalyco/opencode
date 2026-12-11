@@ -35,6 +35,7 @@ use rune::time::Instant;
 use rune::Tx;
 use rune::marks::mark;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{App, Route};
 
 /// How long a traced quit waits for live content before it quits anyway.
@@ -89,6 +90,7 @@ static QUIT_SENT: AtomicBool = AtomicBool::new(false);
 /// The last frame drawn after `content.live`, until the window has been still for [`STILL`].
 static LAST_DRAWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 /// What each window's last frame showed, hashed (`drawn`), by window id.
+#[cfg(not(target_arch = "wasm32"))]
 static SHOWN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
 /// When it was: `pixels.stable`.
 static STABLE: OnceLock<Instant> = OnceLock::new();
@@ -235,6 +237,7 @@ fn ns(t: Instant) -> u64 {
 /// After a frame drew: the first with the session's messages, and the first with live content
 /// (the window's server answered and Home, a draft or the session with messages shows), then
 /// each frame that changed what the window shows, until `pixels.stable`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn drawn(rt: &rune::Runtime<App>) {
     if !on() {
         return;

@@ -164,7 +164,9 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
         }
         "Servers.Changed" => Some(super::servers_version(app)),
         "ctx.FocusChanged" => Some(u64::from(!app.plugins.window_blurred.get())),
+        #[cfg(not(target_arch = "wasm32"))]
         "Updater.StateChanged" => Some(crate::updater::revision(app)),
+        #[cfg(not(target_arch = "wasm32"))]
         "Browser.AddressSelectionChanged" if plugin == crate::surfaces::browser::PLUGIN => {
             Some(hash(super::super::editors::selection_in(app, plugin, 0)))
         }
@@ -212,7 +214,9 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
         "App.VisibilityChanged" => Data::Bool(super::app_meta::window_visible(app)),
         "Server.Connected" => Data::Bool(app.live() && !crate::reconnect::down(app)),
         "ctx.FocusChanged" => Data::Bool(!app.plugins.window_blurred.get()),
+        #[cfg(not(target_arch = "wasm32"))]
         "Updater.StateChanged" => crate::updater::state_data(app),
+        #[cfg(not(target_arch = "wasm32"))]
         "Browser.AddressSelectionChanged" if plugin == crate::surfaces::browser::PLUGIN => {
             let (start, end, len, composing, focused) = super::super::editors::selection_in(app, plugin, 0);
             map([

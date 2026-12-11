@@ -80,6 +80,7 @@ impl EncodeVal for spec::LiveState {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::OfficeKind {
     #[inline]
     fn encode_data(self) -> Data {
@@ -87,6 +88,7 @@ impl EncodeData for spec::OfficeKind {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::OfficeSignature {
     #[inline]
     fn encode_data(self) -> Data {
@@ -150,6 +152,7 @@ impl EncodeVal for spec::TurnRole {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::UpdaterPhase {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
@@ -157,6 +160,7 @@ impl EncodeVal for spec::UpdaterPhase {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::UpdaterPhase {
     #[inline]
     fn encode_data(self) -> Data {
@@ -164,6 +168,7 @@ impl EncodeData for spec::UpdaterPhase {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::UpdaterStage {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
@@ -171,6 +176,7 @@ impl EncodeVal for spec::UpdaterStage {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::UpdaterStage {
     #[inline]
     fn encode_data(self) -> Data {

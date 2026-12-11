@@ -43,7 +43,9 @@ pub fn nodes() -> Vec<HostNode> {
         ui_nodes::node("openInButton", open_in::view),
         ui_nodes::node("terminalSurface", terminal::view),
         ui_nodes::node("terminalTabLabel", terminal::label),
+        #[cfg(not(target_arch = "wasm32"))]
         ui_nodes::node("browserSurface", browser::view),
+        #[cfg(not(target_arch = "wasm32"))]
         ui_nodes::node("embed", embeds::view),
         ui_nodes::node("perfChart", perf::view),
     ]
@@ -51,10 +53,17 @@ pub fn nodes() -> Vec<HostNode> {
 
 /// IME for the native view that has the keyboard: the terminal's, else the page's.
 pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
-    terminal::ime(app, ime)
-        || embeds::on_ime(app, ime)
-        || crate::surfaces::files::pdf::on_ime(app, ime)
-        || browser::ime(app, ime)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        terminal::ime(app, ime)
+            || embeds::on_ime(app, ime)
+            || crate::surfaces::files::pdf::on_ime(app, ime)
+            || browser::ime(app, ime)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        terminal::ime(app, ime) || crate::surfaces::files::pdf::on_ime(app, ime)
+    }
 }
 
 /// Keys for the native views on screen: the terminal that has the keyboard, the panel sidebar's
@@ -149,7 +158,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         "Diff" => diff::build(ctx, vmx, obj),
         "Workspace" => files::build(ctx, obj),
         "Terminal" => terminal::build(ctx, vmx, obj),
+        #[cfg(not(target_arch = "wasm32"))]
         "Browser" => browser::build(ctx, vmx, obj),
+        #[cfg(not(target_arch = "wasm32"))]
         "Embeds" => embeds::build(ctx, vmx, obj),
         "Composer" => browser::composer(ctx, vmx, obj),
         _ => Ok(()),

@@ -102,7 +102,11 @@ fn scan_vms(plugins: &PluginHost, cur_closed_seq: u64, cur_removed_seq: u64) -> 
             has_running_vm = true;
             any_watches_raw_transcript |= half.watches_raw_transcript();
             any_watches_session_transcript |= half.watches_session_transcript();
-            queues_clean &= !half.procs.has_pending()
+            #[cfg(not(target_arch = "wasm32"))]
+            let procs_clean = !half.procs.has_pending();
+            #[cfg(target_arch = "wasm32")]
+            let procs_clean = true;
+            queues_clean &= procs_clean
                 && !half.watchers.has_pending()
                 && !half.sockets.has_pending()
                 && half.host_window_closed_seq.get() == cur_closed_seq
@@ -156,9 +160,13 @@ fn host_queues_clean(
         return false;
     }
     let slots = &app.kernel.slots;
-    slots
+    #[cfg(not(target_arch = "wasm32"))]
+    let embeds_clean = slots
         .try_untracked(&crate::plugin_host::native::embeds::machine::EMBEDS)
-        .is_none_or(|e| e.entries.is_empty() && e.pending_cdp.is_empty() && e.inbound_messages.is_empty())
+        .is_none_or(|e| e.entries.is_empty() && e.pending_cdp.is_empty() && e.inbound_messages.is_empty());
+    #[cfg(target_arch = "wasm32")]
+    let embeds_clean = true;
+    embeds_clean
         && slots
             .try_untracked(&services::timeline::TIMELINE_NAV)
             .is_none_or(|t| matches!(t.state, services::timeline::TimelineNavState::Idle))

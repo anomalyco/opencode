@@ -94,14 +94,12 @@ pub fn launch_cpu_first() -> rune::CpuFirst {
 /// armed GPU startup probe guard once the renderer settles on GPU (or falls back permanently to
 /// [`rune::RenderTier::SoftwareCpu`]) and finalizing a recovered `Auto` reset once storage is
 /// ready.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn confirm_renderer_frame(
     active_renderer: rune::RendererKind,
     render_tier: Option<rune::RenderTier>,
 ) {
-    #[cfg(not(target_arch = "wasm32"))]
     gpu_probe::confirm_frame(active_renderer, render_tier);
-    #[cfg(target_arch = "wasm32")]
-    let _ = (active_renderer, render_tier);
 }
 
 /// Finalizes a recovered `Auto` reset once backing storage finishes joining, flushing the reset

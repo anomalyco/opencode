@@ -185,6 +185,7 @@ pub mod number_format {
 }
 
 /// Static property keys for `OfficeDocument` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod office_document {
     use rune_psychoscript::bridge::Key;
     pub const KEY_ID: Key = Key::new("id");
@@ -193,6 +194,7 @@ pub mod office_document {
     pub const KEY_SHEETS: Key = Key::new("sheets");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::OfficeDocument {
     fn encode_data(self) -> Data {
         let mut out = BTreeMap::new();
@@ -205,6 +207,7 @@ impl EncodeData for spec::OfficeDocument {
 }
 
 /// Static property keys for `OfficeFile` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod office_file {
     use rune_psychoscript::bridge::Key;
     pub const KEY_SIZE: Key = Key::new("size");
@@ -213,6 +216,7 @@ pub mod office_file {
     pub const KEY_ERROR: Key = Key::new("error");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::OfficeFile {
     fn encode_data(self) -> Data {
         let mut out = BTreeMap::new();
@@ -302,6 +306,7 @@ impl EncodeVal for spec::PluginMetrics {
 }
 
 /// Static property keys for `ProcessOutput` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process_output {
     use rune_psychoscript::bridge::Key;
     pub const KEY_OK: Key = Key::new("ok");
@@ -312,6 +317,7 @@ pub mod process_output {
     pub const KEY_TIMED_OUT: Key = Key::new("timedOut");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeData for spec::ProcessOutput {
     fn encode_data(self) -> Data {
         let mut out = BTreeMap::new();
@@ -326,6 +332,7 @@ impl EncodeData for spec::ProcessOutput {
 }
 
 /// Static property keys for `QrCode` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod qr_code {
     use rune_psychoscript::bridge::Key;
     pub const KEY_SIZE: Key = Key::new("size");
@@ -333,6 +340,7 @@ pub mod qr_code {
     pub const KEY_ICON: Key = Key::new("icon");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::QrCode {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_size = self.size.encode_val(ctx);
@@ -414,30 +422,6 @@ impl EncodeVal for spec::ServerEndpointInfo {
             out.key_val(server_endpoint_info::KEY_KEY, v_key);
             out.key_val(server_endpoint_info::KEY_URL, v_url);
             out.key_val(server_endpoint_info::KEY_SAME_MACHINE, v_same_machine);
-        })
-    }
-}
-
-/// Static property keys for `ServerHealth` (zero dynamic key interning).
-pub mod server_health {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_HEALTHY: Key = Key::new("healthy");
-    pub const KEY_VERSION: Key = Key::new("version");
-    pub const KEY_INCOMPATIBLE: Key = Key::new("incompatible");
-    pub const KEY_CHECKING: Key = Key::new("checking");
-}
-
-impl EncodeVal for spec::ServerHealth {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_healthy = self.healthy.encode_val(ctx);
-        let v_version = self.version.map(|v| v.encode_val(ctx));
-        let v_incompatible = self.incompatible.map(|v| v.encode_val(ctx));
-        let v_checking = self.checking.map(|v| v.encode_val(ctx));
-        record(ctx, 4, |out| {
-            out.key_val(server_health::KEY_HEALTHY, v_healthy);
-            if let Some(v) = v_version { out.key_val(server_health::KEY_VERSION, v); }
-            if let Some(v) = v_incompatible { out.key_val(server_health::KEY_INCOMPATIBLE, v); }
-            if let Some(v) = v_checking { out.key_val(server_health::KEY_CHECKING, v); }
         })
     }
 }

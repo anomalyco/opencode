@@ -126,11 +126,13 @@ pub fn load_frame(id: &str) -> Option<Frame> {
 }
 
 /// The key of a window's layout reads in its namespace.
+#[cfg(not(target_arch = "wasm32"))]
 const LAYOUT: &str = "rune.layout";
 
 /// What window `id`'s view last read from layout (`rune::App::layout_seed`): its next launch's
 /// first view is given these rects, so the first frame builds the view once, not twice.
 /// `OPENCODE_RUNE_LAYOUT_SEED=off` gives it none (a bench's arm).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_layout(id: &str) -> Option<rune::LayoutSeed> {
     if id.is_empty() || rune::env::var("OPENCODE_RUNE_LAYOUT_SEED").is_some_and(|v| v == "off") {
         return None;
@@ -156,6 +158,7 @@ pub fn load_layout(id: &str) -> Option<rune::LayoutSeed> {
 /// The `rune.layout` row [`load_layout`] reads, written straight from the seed: no `Value` tree,
 /// no cloned keys. `rects` keeps the seed's order (unique keys, sorted by Rune). Numbers go out
 /// widened to `f64`, as a `Value` holds them, so the row's text is what it was.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(serde::Serialize)]
 struct LayoutRow<'a> {
     view: [f64; 4],
@@ -163,6 +166,7 @@ struct LayoutRow<'a> {
     rects: &'a [(String, Option<[f32; 4]>)],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn rects_map<S: serde::Serializer>(
     rects: &&[(String, Option<[f32; 4]>)],
     s: S,
@@ -175,6 +179,7 @@ fn rects_map<S: serde::Serializer>(
 }
 
 /// Rune hands them over as the window rests, closes or quits, when they changed.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_layout(id: &str, seed: &rune::LayoutSeed) {
     if id.is_empty() {
         return;

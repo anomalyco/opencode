@@ -97,6 +97,7 @@ pub mod basic_auth {
 }
 
 /// Static property keys for `BrowserTabInfo` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod browser_tab_info {
     use rune_psychoscript::bridge::Key;
     pub const KEY_ID: Key = Key::new("id");
@@ -105,6 +106,7 @@ pub mod browser_tab_info {
     pub const KEY_OPEN: Key = Key::new("open");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::BrowserTabInfo {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_id = self.id.encode_val(ctx);
@@ -364,6 +366,7 @@ impl EncodeVal for spec::DraftComment {
 }
 
 /// Static property keys for `EmbedState` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod embed_state {
     use rune_psychoscript::bridge::Key;
     pub const KEY_STATUS: Key = Key::new("status");
@@ -375,6 +378,7 @@ pub mod embed_state {
     pub const KEY_ERROR: Key = Key::new("error");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::EmbedState {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_status = self.status.encode_val(ctx);

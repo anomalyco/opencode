@@ -7,8 +7,10 @@ use rune::{Tx, Waker};
 
 use super::{app_half, dormant, event_wakes, first_screen, hot, plugin, sources};
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::process;
 use crate::plugin_host::{
-    Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, process, servers, services, stores, tasks,
+    Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
 };
 
 /// Starts a single built-in plugin synchronously on `app` when not yet running (used by
@@ -55,8 +57,11 @@ pub fn setup(app: &mut App, waker: Waker) {
     // plugin files weren't imported yet knows them only from stage B, so nothing starts before it.
     let known = ensure_records_known(app);
     // Plugins start processes and compare against the app's own server's version.
-    services::process::init_resolver();
-    process::warm();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        services::process::init_resolver();
+        process::warm();
+    }
     servers::read_own_version(app);
     // The servers added by address are in the registry from launch, their health checked.
     crate::servers::refresh(app);

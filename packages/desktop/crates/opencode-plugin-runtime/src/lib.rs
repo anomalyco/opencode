@@ -5,6 +5,7 @@
 //! supervised child-process manager, display-sleep blocker, QR encoder, and JS service helpers
 //! that have zero dependency on any specific application shell.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod askpass;
 pub mod audio;
 pub mod bindings;
@@ -25,7 +26,9 @@ pub mod js;
 pub mod machines;
 pub mod native_icons;
 pub mod open_path;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod power;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod qr;

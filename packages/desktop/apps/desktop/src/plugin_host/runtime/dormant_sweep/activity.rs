@@ -63,11 +63,11 @@ fn any_app_half(id: &str, mut pred: impl FnMut(&app_half::AppHalf) -> bool) -> b
 }
 
 fn half_io_busy(half: &plugin::Half) -> bool {
-    half.procs.is_busy()
-        || half.sockets.is_busy()
-        || half.watchers.is_busy()
-        || !half.held.borrow().is_empty()
-        || half.has_in_flight_async()
+    #[cfg(not(target_arch = "wasm32"))]
+    let native_busy = half.procs.is_busy() || !half.held.borrow().is_empty();
+    #[cfg(target_arch = "wasm32")]
+    let native_busy = false;
+    native_busy || half.sockets.is_busy() || half.watchers.is_busy() || half.has_in_flight_async()
 }
 
 fn mcp_tools_busy(plugins: &crate::plugin_host::PluginHost, half: &plugin::Half) -> bool {

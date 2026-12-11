@@ -18,14 +18,19 @@
 //! The surface class is always `timeline`; no session ID or other string is kept or exported.
 //! A window that is not capturing pays one `PERF` slot lookup and a few loads per drawn frame.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::cell::RefCell;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune::present::{PoseRejectReason, PoseTelemetry};
+#[cfg(not(target_arch = "wasm32"))]
 use session_view::recall::{ScrollFacts, ScrollProbe};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{PanelMode, WindowPerf};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::App;
 
 const BLOCKER_COUNT: usize = 11;
@@ -44,12 +49,17 @@ const BLOCKERS: [&str; BLOCKER_COUNT] = [
     "poseWheelHandler",
     "poseOtherReject",
 ];
+#[cfg(not(target_arch = "wasm32"))]
 const FOLLOWING: usize = 7;
+#[cfg(not(target_arch = "wasm32"))]
 const POSE_HANDOFF: usize = 8;
+#[cfg(not(target_arch = "wasm32"))]
 const POSE_WHEEL_HANDLER: usize = 9;
+#[cfg(not(target_arch = "wasm32"))]
 const POSE_OTHER: usize = 10;
 
 /// Root facts mapped onto blocker bits `0..=6`.
+#[cfg(not(target_arch = "wasm32"))]
 const FACT_BLOCKERS: [(u16, usize); 7] = [
     (ScrollFacts::STICK_BOTTOM, 0),
     (ScrollFacts::FADE, 1),
@@ -72,6 +82,7 @@ const UNEVALUATED: [&str; 4] = [
 const COMBO_SLOTS: usize = 16;
 
 /// How the frame's scroll reached the timeline, from the window's `PoseTelemetry`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     /// The pose gate evaluated at least one wheel frame.
@@ -126,6 +137,7 @@ pub(super) struct TimelineVetoReport {
 }
 
 impl TimelineVetoReport {
+    #[cfg(not(target_arch = "wasm32"))]
     fn record(&mut self, mask: u16, route: Route, facts: ScrollFacts, pose: PoseDelta) {
         self.attributed_frames += 1;
         match route {
@@ -169,6 +181,7 @@ impl TimelineVetoReport {
 }
 
 /// Per-frame change of the window's cumulative `PoseTelemetry`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default)]
 struct PoseDelta {
     wheel: u64,
@@ -178,6 +191,7 @@ struct PoseDelta {
     other: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PoseDelta {
     fn between(prev: &PoseTelemetry, now: &PoseTelemetry) -> Self {
         let d = |a: u64, b: u64| b.saturating_sub(a);
@@ -197,6 +211,7 @@ impl PoseDelta {
 }
 
 /// Live interval counters plus the last frame's pose baseline (boxed: only probed windows pay).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Probe {
     report: TimelineVetoReport,
@@ -204,6 +219,7 @@ struct Probe {
 }
 
 /// The probe's lifecycle for one window.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 enum ProbeState {
     /// Never captured, or `Clear`ed: nothing to publish.
@@ -216,12 +232,14 @@ enum ProbeState {
     Paused(Box<Probe>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeEvent {
     Frame { capturing: bool },
     Clear,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeEffect {
     None,
@@ -231,6 +249,7 @@ enum ProbeEffect {
     Sample,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn step(state: &mut ProbeState, event: ProbeEvent) -> ProbeEffect {
     let (next, effect) = match (std::mem::take(state), event) {
         (_, ProbeEvent::Clear) => (ProbeState::Idle, ProbeEffect::None),
@@ -254,14 +273,39 @@ fn step(state: &mut ProbeState, event: ProbeEvent) -> ProbeEffect {
     effect
 }
 
+/// Zero-sized placeholder on `wasm32`, where `on_frame_drawn` never samples timeline vetos.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(super) struct WindowTimelineVeto;
+
+#[cfg(target_arch = "wasm32")]
+impl WindowTimelineVeto {
+    #[inline]
+    pub(super) fn freeze_if_unset(&mut self) {}
+    #[inline]
+    pub(super) fn clear_frozen(&mut self) {}
+    #[inline]
+    pub(super) fn has_frozen(&self) -> bool {
+        false
+    }
+    #[inline]
+    pub(super) fn reset_live(&mut self) {}
+    #[inline]
+    pub(super) fn snapshot(&self, _is_frozen: bool) -> Option<TimelineVetoReport> {
+        None
+    }
+}
+
 /// Per-window holder inside [`super::WindowPerf`], with `poseScroll`'s freeze semantics and
 /// `fastPaths`' reset on `Clear`.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct WindowTimelineVeto {
     state: RefCell<ProbeState>,
     frozen: Option<Box<TimelineVetoReport>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl WindowTimelineVeto {
     #[inline]
     pub(super) fn freeze_if_unset(&mut self) {
@@ -294,6 +338,7 @@ impl WindowTimelineVeto {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn live_report(state: &ProbeState) -> Option<TimelineVetoReport> {
     match state {
         ProbeState::Idle => None,
@@ -302,6 +347,7 @@ fn live_report(state: &ProbeState) -> Option<TimelineVetoReport> {
 }
 
 /// Samples one drawn frame into `probe`.
+#[cfg(not(target_arch = "wasm32"))]
 fn sample(probe: &mut Probe, app: &App, pose: Option<PoseTelemetry>) {
     let delta = match (&probe.pose_prev, &pose) {
         (Some(prev), Some(now)) => Some(PoseDelta::between(prev, now)),
@@ -337,6 +383,7 @@ fn sample(probe: &mut Probe, app: &App, pose: Option<PoseTelemetry>) {
 }
 
 /// Every candidate blocker on the target this frame, at once (never first-failure order).
+#[cfg(not(target_arch = "wasm32"))]
 fn blocker_mask(t: ScrollProbe, pose: PoseDelta) -> u16 {
     let mut mask = 0u16;
     for (fact, bit) in FACT_BLOCKERS {
@@ -359,6 +406,7 @@ fn blocker_mask(t: ScrollProbe, pose: PoseDelta) -> u16 {
 }
 
 /// Steps this window's probe after a drawn frame; samples only while its panel captures live.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(super) fn on_frame_drawn(app: &App, slot: &WindowPerf, pose: Option<PoseTelemetry>) {
     let capturing =

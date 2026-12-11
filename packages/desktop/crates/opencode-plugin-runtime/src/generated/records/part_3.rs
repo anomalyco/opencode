@@ -13,6 +13,30 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `ServerHealth` (zero dynamic key interning).
+pub mod server_health {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_HEALTHY: Key = Key::new("healthy");
+    pub const KEY_VERSION: Key = Key::new("version");
+    pub const KEY_INCOMPATIBLE: Key = Key::new("incompatible");
+    pub const KEY_CHECKING: Key = Key::new("checking");
+}
+
+impl EncodeVal for spec::ServerHealth {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_healthy = self.healthy.encode_val(ctx);
+        let v_version = self.version.map(|v| v.encode_val(ctx));
+        let v_incompatible = self.incompatible.map(|v| v.encode_val(ctx));
+        let v_checking = self.checking.map(|v| v.encode_val(ctx));
+        record(ctx, 4, |out| {
+            out.key_val(server_health::KEY_HEALTHY, v_healthy);
+            if let Some(v) = v_version { out.key_val(server_health::KEY_VERSION, v); }
+            if let Some(v) = v_incompatible { out.key_val(server_health::KEY_INCOMPATIBLE, v); }
+            if let Some(v) = v_checking { out.key_val(server_health::KEY_CHECKING, v); }
+        })
+    }
+}
+
 /// Static property keys for `ServerInfo` (zero dynamic key interning).
 pub mod server_info {
     use rune_psychoscript::bridge::Key;
