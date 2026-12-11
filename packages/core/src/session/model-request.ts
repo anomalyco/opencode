@@ -154,9 +154,11 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
-// (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+// Audio only travels on Gemini's protocols; the Chat encoder rejects it, and a stored part the provider rejects
+// would fail every later request. Video is also carried by the Chat, Responses, and Messages encoders
+// (`video_url` / `input_video` / `video` blocks), so a model listing video input gets it on those APIs too.
+const AUDIO_APIS = new Set(["generate-content", "interactions"])
+const VIDEO_APIS = new Set(["generate-content", "interactions", "chat-completions", "responses", "messages"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -194,7 +196,8 @@ const unsupportedMedia = (
   }
   const unsupported =
     !capabilities.input.some((item) => item.startsWith(modality)) ||
-    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
+    (modality === "audio" && api !== undefined && !AUDIO_APIS.has(api)) ||
+    (modality === "video" && api !== undefined && !VIDEO_APIS.has(api))
       ? modality
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime

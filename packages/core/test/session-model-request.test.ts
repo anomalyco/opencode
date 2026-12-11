@@ -330,7 +330,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
 })
 
 describe("SessionModelRequest.unsupportedParts audio and video", () => {
-  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
+  test("refuses audio on chat protocols but lets video through where the encoder carries it", () => {
     const messages = [
       Message.user([
         { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
@@ -338,12 +338,20 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
       ]),
     ]
     const accepts = capabilities(["text", "audio", "video"])
+    const audioError = TextPart.make(
+      'ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.',
+    )
+    const videoError = TextPart.make(
+      'ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.',
+    )
+    const kept = (provider: string, api: string) => unsupportedParts(messages, accepts, provider, api)[0]?.content
 
     expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
-    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
-      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
-      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
-    ])
+    for (const api of ["chat-completions", "responses", "messages"]) {
+      expect(kept("openrouter", api)?.[0]).toEqual(audioError)
+      expect(kept("openrouter", api)?.[1]).toEqual(messages[0]?.content[1])
+    }
+    expect(kept("amazon-bedrock", "converse")).toEqual([audioError, videoError])
   })
 })
 
