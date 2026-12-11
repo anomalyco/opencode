@@ -39,6 +39,8 @@ pub fn name(p: &Project) -> String {
     if p.name.is_empty() { folder_name(&p.directory) } else { p.name.clone() }
 }
 
+/// Opens the project folder chooser while keeping Settings open, then opens `Page::Project`
+/// (`Tab::General`) for the chosen folder.
 fn open_add_project(s: &mut dyn SettingsHost, tx: &mut Tx) {
     s.open_project_dialog(tx);
 }
@@ -161,12 +163,12 @@ fn project_list<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str
 /// `SettingsProjectRow`: the project's avatar and name, which open its own pages, and its menu.
 fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project, _other: bool, alone: bool) -> El {
     let label = name(x);
-    let menu_key = format!("settings-project-menu-{}", x.id);
+    let menu_key = format!("settings-project-menu-{}", x.directory);
     let menu_open = s.popup().open_at(&menu_key);
     let st = &s.settings_pages().project;
     let renaming = st.renaming.as_deref() == Some(x.directory.as_str());
     let card = row()
-        .key(format!("settings-project-{}", x.id))
+        .key(format!("settings-project-{}", x.directory))
         .role("listitem")
         .label(label.clone())
         .w_full()

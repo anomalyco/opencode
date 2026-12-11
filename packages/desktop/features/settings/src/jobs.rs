@@ -295,8 +295,11 @@ fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
 
 fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>, WireError> {
     let path = format!("/api/project/{}", percent_encode(id));
-    srv.write("PATCH", &path, Some(body))
-        .map(|v| parse_project(v.get("data").unwrap_or(&v)))
+    srv.write("PATCH", &path, Some(body)).map(|v| {
+        opencode_kit::project::with_project_scope(srv.project_scope(), || {
+            parse_project(v.get("data").unwrap_or(&v))
+        })
+    })
 }
 
 fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<ConsoleMcp>, ()> {
@@ -557,7 +560,8 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             st.apply_loaded(plugins, skills, sources, lsps);
         }
         SettingsReply::ProjectLocationChecked { dir, missing } => {
-            if host.settings_pages().project.dir != dir {
+            let st = &host.settings_pages().project;
+            if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
                 return;
             }
             if let Some(missing) = missing {

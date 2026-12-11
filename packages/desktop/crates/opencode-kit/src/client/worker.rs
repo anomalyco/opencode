@@ -480,11 +480,22 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         // `command.config.reload.done` and `.failed` (`composer/commands.tsx:75-82`).
                         Write::Reload => server.write("POST", "/api/location/reload", None)
                             .map(|_| { inbox_tx.send(Incoming::Status("Configuration reloaded".into())).ok(); }),
-                        Write::OpenProject { directory, start_session } => server.open_project(&directory).and_then(|(location, projects)| {
-                            let session = if start_session { Some(server.create_session(&location.directory)?) } else { None };
-                            inbox_tx.send(Incoming::ProjectOpened { location, projects, session }).ok();
-                            Ok(())
-                        }),
+                        Write::OpenProject { directory, start_session } => {
+                            let requested = directory.clone();
+                            match server.open_project(&directory).and_then(|(location, projects)| {
+                                let session = if start_session { Some(server.create_session(&location.directory)?) } else { None };
+                                Ok((location, projects, session))
+                            }) {
+                                Ok((location, projects, session)) => {
+                                    inbox_tx.send(Incoming::ProjectOpened { requested, location, projects, session }).ok();
+                                    Ok(())
+                                }
+                                Err(error) => {
+                                    inbox_tx.send(Incoming::ProjectOpenFailed { directory: requested, error }).ok();
+                                    Ok(())
+                                }
+                            }
+                        }
                         Write::RevertStage { session, message, settle } => {
                             let res = if settle { server.revert_to(&session, &message) } else { server.revert_stage(&session, &message) };
                             res.map(|_| ())

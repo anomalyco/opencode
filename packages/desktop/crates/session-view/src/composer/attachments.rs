@@ -149,9 +149,9 @@ pub fn clipboard_image_format(offered: &[String]) -> Option<(String, &'static st
     None
 }
 
-/// Validates size (`1..=MAX_BYTES`) and magic header bytes for raw clipboard image payloads.
-pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
-    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+/// Validates magic header bytes for raw clipboard image payloads (non-empty).
+pub fn has_image_magic(mime: &str, bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
         return false;
     }
     match mime {
@@ -163,50 +163,137 @@ pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// Attaches decoded or raw clipboard image bytes as `pasted-image-N.<ext>`.
+/// Validates size (`1..=MAX_BYTES`) and magic header bytes for raw clipboard image payloads.
+pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_BYTES && has_image_magic(mime, bytes)
+}
+
+/// Result of attempting to attach clipboard files or a pasted image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteOutcome {
+    Attached,
+    /// Rejected with a user-visible toast (e.g. >20 MiB or non-vision model); do not fall through
+    /// to another image decoder or double-toast.
+    Rejected,
+    Unhandled,
+}
+
+/// Picks the lowest unused `pasted-image-N.<ext>` name across `existing`.
+pub fn next_pasted_image_name(existing: &[Attachment], ext: &str) -> String {
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("pasted-image-{n}.{ext}");
+        if !existing.iter().any(|a| a.name == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`,
+/// enforcing the 20 MiB inline limit and the selected model's vision support with a clear toast.
+pub fn try_attach_pasted_image<S: ComposerHost>(
+    s: &mut S,
+    mime: &str,
+    ext: &str,
+    bytes: impl Into<std::sync::Arc<[u8]>>,
+) -> PasteOutcome {
+    if s.composer_shell_mode() {
+        return PasteOutcome::Unhandled;
+    }
+    let bytes: std::sync::Arc<[u8]> = bytes.into();
+    if bytes.is_empty() {
+        return PasteOutcome::Unhandled;
+    }
+    if bytes.len() > MAX_BYTES {
+        let title = opencode_i18n::t!("rune.attach.failed");
+        let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_BYTES >> 20);
+        s.composer_paste_rejected(title, &desc);
+        return PasteOutcome::Rejected;
+    }
+    if !s.composer_accepts_images() {
+        let title = opencode_i18n::t!("rune.attach.failed");
+        s.composer_paste_rejected(title, "The selected model does not support image attachments.");
+        return PasteOutcome::Rejected;
+    }
+    let name = next_pasted_image_name(s.composer_attachments(), ext);
+    if s.composer_paste_attachment(Attachment {
+        mime: mime.into(),
+        name,
+        bytes,
+        media: None,
+    }) {
+        PasteOutcome::Attached
+    } else {
+        PasteOutcome::Unhandled
+    }
+}
+
+/// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`.
 pub fn attach_pasted_image<S: ComposerHost>(
     s: &mut S,
     mime: &str,
     ext: &str,
     bytes: impl Into<std::sync::Arc<[u8]>>,
 ) -> bool {
-    let n = s.composer_attachments().len() + 1;
-    s.composer_paste_attachment(Attachment {
-        mime: mime.into(),
-        name: format!("pasted-image-{n}.{ext}"),
-        bytes: bytes.into(),
-        media: None,
-    })
+    try_attach_pasted_image(s, mime, ext, bytes) == PasteOutcome::Attached
+}
+
+/// Synchronously attaches files or a pre-decoded PNG image from `content`, reporting whether an
+/// attachment landed or was explicitly rejected.
+pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> PasteOutcome {
+    if s.composer_shell_mode() {
+        return PasteOutcome::Unhandled;
+    }
+    if !content.files().is_empty() && s.composer_paste_files(content.files()) {
+        return PasteOutcome::Attached;
+    }
+    let Some(img) = content.image() else { return PasteOutcome::Unhandled };
+    try_attach_pasted_image(s, "image/png", "png", img.png())
 }
 
 /// Synchronously attaches files or a pre-decoded PNG image from `content`.
 pub fn paste_immediate<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> bool {
-    if !content.files().is_empty() && s.composer_paste_files(content.files()) {
-        return true;
-    }
-    let Some(img) = content.image() else { return false };
-    attach_pasted_image(s, "image/png", "png", img.png())
+    paste_immediate_outcome(s, content) == PasteOutcome::Attached
 }
 
 /// Pastes files or an image from the clipboard into the host's composer attachments.
 pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
     // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
     // text field paste the text instead of attaching the rendered image (`opencode#68197`).
-    if is_rich_text_paste(content) {
+    // Shell mode (`!`) accepts only text, never binary or file attachments.
+    if s.composer_shell_mode() || is_rich_text_paste(content) {
         return false;
     }
-    if paste_immediate(s, content) {
-        tx.follow_edge();
-        return true;
+    match paste_immediate_outcome(s, content) {
+        PasteOutcome::Attached => {
+            tx.follow_edge();
+            return true;
+        }
+        PasteOutcome::Rejected => {
+            tx.instant();
+            return true;
+        }
+        PasteOutcome::Unhandled => {}
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
         let fallback = FallbackText::from_content(content);
         tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
-            if let Some(bytes) = data.filter(|b| valid_image_bytes(mime, b)) {
-                if attach_pasted_image(s, mime, ext, bytes) {
-                    tx.animated();
-                    tx.follow_edge();
+            if !s.composer_shell_mode()
+                && let Some(bytes) = data.filter(|b| has_image_magic(mime, b))
+            {
+                match try_attach_pasted_image(s, mime, ext, bytes) {
+                    PasteOutcome::Attached => {
+                        tx.animated();
+                        tx.follow_edge();
+                    }
+                    PasteOutcome::Rejected => tx.instant(),
+                    PasteOutcome::Unhandled => {
+                        if let Some(fb) = fallback {
+                            fb.apply(s, tx);
+                        }
+                    }
                 }
             } else if let Some(fb) = fallback {
                 fb.apply(s, tx);

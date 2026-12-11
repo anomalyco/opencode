@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
 };
-pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_remote};
+pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_local, execute_remote};
 
 use host::storage_update_host;
 
@@ -401,12 +401,23 @@ fn project_containing<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a P
 
 /// Opens the project folder chooser (`⌘O`, "Open project") for the active server — the native OS
 /// folder dialog when the server shares this computer's filesystem, or [`remote_picker`] otherwise
-/// (WSL, SSH, remote HTTP, or another loopback port) — and opens the chosen folder
+/// (WSL, SSH, remote HTTP, or another loopback port) — registers the chosen folder without eagerly
+/// creating a blank server session, and opens a Draft tab in it
 /// (`packages/app/src/workspaces/selection/picker.tsx:29-76`).
 pub fn open_project_dialog(host: &mut dyn ProjectsHost, tx: &mut Tx) {
+    open_project_dialog_mode(host, false, tx);
+}
+
+/// Like [`open_project_dialog`], keeping Settings open while picking and navigating to the chosen
+/// project's General settings page after picking (Settings › Projects › `+ Add project`).
+pub fn open_project_dialog_in_settings(host: &mut dyn ProjectsHost, tx: &mut Tx) {
+    open_project_dialog_mode(host, true, tx);
+}
+
+fn open_project_dialog_mode(host: &mut dyn ProjectsHost, stay_in_settings: bool, tx: &mut Tx) {
     tx.instant();
     let server = host.active_server();
-    let restore_composer = host.before_open_project_dialog();
+    let restore_composer = !stay_in_settings && host.before_open_project_dialog();
     host.project_state_mut().home_menu_open = false;
     let title: String = opencode_i18n::t!("command.project.open").into();
     let target = server.clone();
@@ -414,7 +425,15 @@ pub fn open_project_dialog(host: &mut dyn ProjectsHost, tx: &mut Tx) {
         if h.active_server() != target {
             h.switch_server(&target);
         }
-        open_project_dir(h, &dir, true, tx);
+        open_project_dir(h, &dir, false, tx);
+        if stay_in_settings {
+            h.open_settings_project(&dir, tx);
+        } else {
+            if h.settings_open() {
+                h.close_settings();
+            }
+            h.open_draft_in(&target, &dir, tx);
+        }
     });
     let on_cancel: Option<remote_picker::OnCancel> = restore_composer.then(|| {
         Rc::new(|h: &mut dyn ProjectsHost, _tx: &mut Tx| {
@@ -426,21 +445,29 @@ pub fn open_project_dialog(host: &mut dyn ProjectsHost, tx: &mut Tx) {
 
 /// Adds `raw_dir` as a project and, when `start_session` is true, opens a new session in it.
 pub fn open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_session: bool, tx: &mut Tx) {
+    let _ = try_open_project_dir(host, raw_dir, start_session, tx);
+}
+
+/// Like [`open_project_dir`], returning `false` if the directory was empty or the live server
+/// write could not be queued (so Home's `Adding::Waiting` settles immediately instead of sticking).
+pub(crate) fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_session: bool, tx: &mut Tx) -> bool {
     let dir = clean_dir(raw_dir);
     if dir.is_empty() {
-        return;
+        return false;
     }
     host.set_draft_dir(dir.clone());
     if host.is_live() && !host.is_stage() {
         if host.write_server(Write::OpenProject { directory: dir, start_session }) {
             host.set_status("Opening project…".into());
+            return true;
         }
-        return;
+        return false;
     }
     tx.instant();
     let id = ensure_local_project(host, &dir, None);
+    let resolved = host.project(&id).map_or_else(|| dir.clone(), |p| p.directory.clone());
     touch_project(host, &id);
-    home::note_project_opened(host, tx);
+    home::note_project_opened(host, &dir, &dir, &resolved, tx);
     host.sort_projects();
     if start_session {
         let ses = make_fixture_session(host, &id, &dir);
@@ -452,11 +479,13 @@ pub fn open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_sessio
         host.sort_projects();
         host.open_session_now(&sid, tx);
     }
+    true
 }
 
 /// Applies `Incoming::ProjectOpened` from the server write worker.
 pub fn apply_project_opened(
     host: &mut dyn ProjectsHost,
+    requested: &str,
     location: LocationInfo,
     projects: Vec<Project>,
     session: Option<SessionInfo>,
@@ -477,8 +506,11 @@ pub fn apply_project_opened(
     if !dir.is_empty() {
         host.set_draft_dir(dir.clone());
     }
+    let resolved = host
+        .project(&project_id)
+        .map_or_else(|| if root == "/" { dir.clone() } else { root.clone() }, |p| p.directory.clone());
     touch_project(host, &project_id);
-    home::note_project_opened(host, tx);
+    home::note_project_opened(host, requested, &dir, &resolved, tx);
     let server_label = host
         .live_server()
         .map(|s| s.base.trim_start_matches("http://").to_owned())

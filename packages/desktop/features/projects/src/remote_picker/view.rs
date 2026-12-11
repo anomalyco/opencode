@@ -112,7 +112,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     }
 
     body = body.child(browser::<H>(o, p));
-    let picked = o.tree.result().is_some() || !o.input.text.trim().is_empty();
+    let picked = o.pickable().is_some();
     let cancel = button(t!("common.cancel"), ButtonVariant::Neutral).on_press(|s: &mut H, tx: &mut Tx| super::close(s, tx));
     let cancel = cancel.build(k).key("directory-picker-cancel").focus_default(p);
     let select = button(t!("dialog.directory.action.selectFolder"), ButtonVariant::Contrast).disabled(!picked);
@@ -161,7 +161,10 @@ fn suggestions_shell<H: ProjectsHost + 'static>(p: &Pal) -> El {
 }
 
 fn suggestion_row_shell(p: &Pal, i: usize, item: &str, home: &str, lit: bool) -> El {
-    let label = text(format!("{}/", super::display(item, home))).font(UI).color(if lit { p.text } else { p.muted }).truncate().dir(Direction::Ltr);
+    let shown = super::display(item, home);
+    let sep = if shown.contains('\\') { '\\' } else { '/' };
+    let display = if shown.ends_with(['/', '\\']) { shown } else { format!("{shown}{sep}") };
+    let label = text(display).font(UI).color(if lit { p.text } else { p.muted }).truncate().dir(Direction::Ltr);
     let shell = row().key(format!("suggestion-{i}")).role("option").w_full().px(8.0).py(6.0).radius(MENU.row_radius);
     shell.fill(if lit { p.row_active } else { Color::TRANSPARENT }).hover(p.row_active).focus_inset(p).child(label)
 }
@@ -196,8 +199,9 @@ fn breadcrumbs(root: &str, home: &str) -> Vec<(String, String)> {
 }
 
 fn selection_label(o: &Open, p: &Pal) -> El {
-    let selection = o.tree.result().map(|r| super::shorten(r, &o.home)).unwrap_or_default();
-    let full = o.tree.result().map(|r| super::display(r, &o.home)).unwrap_or_default();
+    let picked = o.pickable();
+    let selection = picked.as_deref().map(|r| super::shorten(r, &o.home)).unwrap_or_default();
+    let full = picked.as_deref().map(|r| super::display(r, &o.home)).unwrap_or_default();
     let mut chosen = text(selection.clone()).key("directory-picker-selection").font(UI).color(p.faint).truncate().dir(Direction::Ltr).grow(1.0).shrink().min_w(0.0);
     if full != selection {
         chosen = chosen.help(full);

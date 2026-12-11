@@ -19,7 +19,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
     let is_status = matches!(
         h,
         crate::events::Heard::Message(m)
-            if matches!(**m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_))
+            if matches!(**m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ProjectOpenFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_))
     );
     if is_status {
         *need_heard_check = true;
@@ -179,7 +179,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 
 /// One reply to this window's own reads and writes.
 pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
-    let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
+    let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::ProjectOpenFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
         && reconnect::heard(s);
     match m {
         Incoming::Sessions(list) => {
@@ -517,14 +517,18 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
-        Incoming::ProjectOpened { location, projects, session } => {
+        Incoming::ProjectOpened { requested, location, projects, session } => {
             let pid = location.project_id.clone();
-            s.apply_project_opened(location, projects, session, tx);
+            s.apply_project_opened(&requested, location, projects, session, tx);
             if opencode_kit::model::project_git(&pid)
                 && !s.kernel.slots.untracked(&crate::new_worktree::NEW_WORKTREE).is_listed(&pid)
             {
                 s.list_worktrees(&pid);
             }
+        }
+        Incoming::ProjectOpenFailed { directory, error } => {
+            crate::projects::home::note_project_open_failed(s, &directory, tx);
+            failed(s, error, tx);
         }
         Incoming::Settled { ticket, result } => settled(s, ticket, result, tx),
         #[cfg(not(target_arch = "wasm32"))]

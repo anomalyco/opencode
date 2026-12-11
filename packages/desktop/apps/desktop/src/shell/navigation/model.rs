@@ -137,7 +137,7 @@ pub enum StatusBucket {
 pub enum SectionHeading {
     Pinned,
     Status(StatusBucket),
-    Project { project_id: Option<String>, name: String },
+    Project { server: Option<ServerKey>, project_id: Option<String>, name: String },
     Server { name: String },
     Group(NavGroup),
     Running,

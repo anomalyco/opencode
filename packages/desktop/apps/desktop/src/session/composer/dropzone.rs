@@ -30,8 +30,20 @@ impl DropzoneHost for App {
     }
 }
 
+/// Whether the composer may currently accept dropped files or pasted binary/file attachments:
+/// blocked when no composer is visible, Settings is open, any modal dialog is open, or Shell
+/// Mode (`!`) is active.
+pub(crate) fn accepts_attachments(s: &App) -> bool {
+    s.has_composer()
+        && !s.settings_open()
+        && !crate::free_limit::replaces_composer(s)
+        && !crate::location_missing::replaces_composer(s)
+        && !crate::plugin_host::services::ui::any_dialog_open(s)
+        && !s.composer_shell_mode()
+}
+
 pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
-    if !s.has_composer() {
+    if !accepts_attachments(s) {
         opencode_feature_composer_input::dropzone::hover(s, false, tx);
         return;
     }
@@ -57,7 +69,7 @@ pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     if paths.len() == 1
         && let Some(rel) = take_dragged_tree_file(s, &paths[0])
     {
-        if !s.has_composer() {
+        if !accepts_attachments(s) {
             opencode_feature_composer_input::dropzone::hover(s, false, tx);
             return;
         }
@@ -80,7 +92,7 @@ pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
         opencode_feature_composer_input::dropzone::hover(s, false, tx);
         return;
     }
-    if !s.has_composer() {
+    if !accepts_attachments(s) {
         opencode_feature_composer_input::dropzone::hover(s, false, tx);
         return;
     }

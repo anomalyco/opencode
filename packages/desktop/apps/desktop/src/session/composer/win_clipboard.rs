@@ -124,11 +124,30 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !crate::type_to_compose::can_paste_in(s, &draft, require_focused) {
             continue;
         }
-        if let Some(png) = png {
-            if attachments::attach_pasted_image(s, "image/png", "png", png) {
-                tx.animated();
-                tx.follow_edge();
+        if session_view::composer::ComposerHost::composer_shell_mode(s) {
+            if let Some(fb) = fallback {
+                fb.apply(s, tx);
                 changed = true;
+            }
+            continue;
+        }
+        if let Some(png) = png {
+            match attachments::try_attach_pasted_image(s, "image/png", "png", png) {
+                attachments::PasteOutcome::Attached => {
+                    tx.animated();
+                    tx.follow_edge();
+                    changed = true;
+                }
+                attachments::PasteOutcome::Rejected => {
+                    tx.instant();
+                    changed = true;
+                }
+                attachments::PasteOutcome::Unhandled => {
+                    if let Some(fb) = fallback {
+                        fb.apply(s, tx);
+                        changed = true;
+                    }
+                }
             }
         } else if let Some(fb) = fallback {
             fb.apply(s, tx);

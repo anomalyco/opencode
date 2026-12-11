@@ -144,6 +144,10 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn default_dir(&self) -> &str {
         ""
     }
+    /// Active draft's directory (or default directory off a draft).
+    fn draft_dir(&self) -> &str {
+        self.default_dir()
+    }
     /// Updates the default directory for subsequent drafts.
     fn set_default_dir(&mut self, dir: String) {
         let _ = dir;
@@ -166,6 +170,10 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
     /// Closes Settings if open.
     fn close_settings(&mut self) {}
+    /// Navigates Settings (keeping it open) to the project's General page for `dir`.
+    fn open_settings_project(&mut self, dir: &str, tx: &mut Tx) {
+        let _ = (dir, tx);
+    }
     /// Whether project-centric vertical sidebar navigation is active (`project_navigation`).
     fn project_navigation(&self) -> bool {
         false

@@ -451,6 +451,11 @@ impl Pickers {
         self.prefs.visibility(&m.key).unwrap_or(!m.hidden())
     }
 
+    /// Whether the server's model catalog has loaded (`!catalog.models.is_empty()`).
+    pub fn models_loaded(&self) -> bool {
+        !self.catalog.models.is_empty()
+    }
+
     /// Whether the model reads images and PDFs itself (`capabilities.input`), as Desktop's composer
     /// asks the selected model (`destination.ts:25`, `session/composer/controller.ts:79`); neither
     /// for a model the server doesn't list.

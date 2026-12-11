@@ -127,6 +127,8 @@ pub struct Half {
     pub(super) pickers: Tracked<crate::pickers::PickerCatalog>,
     /// Its folders' git branches (the inbox's, the new-session page's).
     pub(super) branches: Tracked<crate::inbox_model::Branches>,
+    /// Per-server worktree inventory, managed worktrees, last-used worktree, and branch picker.
+    pub(super) new_worktree: Tracked<crate::new_worktree::NewWorktree>,
 }
 
 impl Half {
@@ -151,6 +153,7 @@ impl Half {
         swap_tracked(&mut self.closed, &mut s.project_state.closed);
         swap_tracked(&mut self.branches, &mut s.sidebar_inbox.branches);
         swap_tracked(&mut self.pickers, &mut s.composer_ext.pickers.catalog);
+        s.kernel.slots.swap_tracked(&crate::new_worktree::NEW_WORKTREE, &mut self.new_worktree);
         #[cfg(not(target_arch = "wasm32"))]
         bump_half_rpc_ver();
     }
@@ -177,6 +180,7 @@ impl Half {
             Tracked::touch(&self.pickers);
         }
         Tracked::touch(&self.branches);
+        Tracked::touch(&self.new_worktree);
         #[cfg(not(target_arch = "wasm32"))]
         bump_half_rpc_ver();
     }
@@ -362,6 +366,20 @@ impl Checkout {
         self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.project.as_ref())
     }
 
+    /// Looks up project `id` on a parked `server` without swapping checkouts.
+    pub(crate) fn parked_project(&self, server: &ServerKey, id: &str) -> Option<Project> {
+        let _ = &*self.state;
+        self.slot
+            .parked
+            .iter()
+            .find(|(k, ..)| k == server)
+            .and_then(|(_, _, half)| {
+                Tracked::untracked(&half.store)
+                    .with_home_data(|projects, _, _, _, _| projects.iter().find(|p| p.id == id).cloned())
+                    .flatten()
+            })
+    }
+
     /// Whether `server` had tab `id`'s session when the window last worked against it.
     pub fn known(&self, server: &ServerKey, id: &str) -> bool {
         self.state.snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.known)
@@ -440,6 +458,7 @@ impl Checkout {
                 key,
                 &meta.base,
                 Tracked::untracked(&half.used),
+                Tracked::version(&half.new_worktree),
                 Tracked::untracked(&half.store).home_data_stamp(),
             )
                 .hash(&mut eh);

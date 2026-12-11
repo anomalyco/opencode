@@ -106,7 +106,8 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Ve
         .filter(|(_, _, used)| if others { !used } else { *used || !q.is_empty() })
         .filter(|(l, p, _)| matches_query(q, &[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
         .map(|(l, p, used)| {
-            let drillable = project_git(&p.id) || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
+            let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
+                || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
             build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
         })
         .collect();

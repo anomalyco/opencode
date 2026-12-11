@@ -132,16 +132,20 @@ fn normalize_drive(input: &str) -> String {
     if is_drive(&value) { format!("{value}/") } else { value }
 }
 
+fn has_drive_prefix(b: &[u8]) -> bool {
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
 fn is_drive(v: &str) -> bool {
     let b = v.as_bytes();
-    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+    b.len() == 2 && has_drive_prefix(b)
 }
 
 /// `trimPickerPath` (`domain.ts:294-300`).
 fn trim(input: &str) -> String {
     let value = normalize_drive(input);
     let b = value.as_bytes();
-    if value == "/" || value == "//" || (b.len() == 3 && is_drive(&value[..2]) && b[2] == b'/') {
+    if value == "/" || value == "//" || (b.len() == 3 && has_drive_prefix(b) && b[2] == b'/') {
         return value;
     }
     value.trim_end_matches('/').to_owned()
@@ -176,7 +180,7 @@ fn root(input: &str) -> String {
         return "/".to_owned();
     }
     let b = value.as_bytes();
-    if b.len() >= 3 && is_drive(&value[..2]) && b[2] == b'/' {
+    if b.len() >= 3 && has_drive_prefix(b) && b[2] == b'/' {
         return value[..3].to_owned();
     }
     String::new()

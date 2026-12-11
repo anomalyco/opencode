@@ -1,8 +1,11 @@
 //! Project and location parsing (`/api/project`, `/api/location`).
 //!
 //! `Project` keeps its five fields so existing callers construct it unchanged; a project's extra
-//! worktree directories (`sandboxes`) live alongside it by project id, like `user_files`.
+//! worktree directories (`sandboxes`) and per-project metadata live alongside it, partitioned by
+//! active server scope ([`set_project_scope`] / [`with_project_scope`]) so multi-server clones of
+//! the same Git repository never overwrite each other.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -10,6 +13,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use serde_json::Value;
 
 use crate::model::{Project, ProjectIcon};
+use crate::servers::ServerKey;
 
 /// What `GET /api/location` resolves a folder to: the folder itself, and the project it belongs
 /// to (`project.id`, its checkout `project.directory`, and `project.canonical`).
@@ -29,103 +33,166 @@ fn int_of(v: &Value) -> i64 {
     v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)
 }
 
+type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
+
+thread_local! {
+    static PROJECT_SCOPE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Sets this thread's active server scope key for project/worktree/VCS metadata lookups.
+pub fn set_project_scope(scope: &str) {
+    PROJECT_SCOPE.with_borrow_mut(|s| {
+        if s != scope {
+            s.clear();
+            s.push_str(scope);
+        }
+    });
+}
+
+/// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
+/// on exit or unwind.
+pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
+    struct Guard(String);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PROJECT_SCOPE.with_borrow_mut(|s| *s = std::mem::take(&mut self.0));
+        }
+    }
+    let prev = PROJECT_SCOPE.with_borrow_mut(|s| {
+        let old = s.clone();
+        if s != scope {
+            s.clear();
+            s.push_str(scope);
+        }
+        old
+    });
+    let _guard = Guard(prev);
+    f()
+}
+
+fn with_scope<R>(f: impl FnOnce(&str) -> R) -> R {
+    PROJECT_SCOPE.with_borrow(|s| f(if s.is_empty() { ServerKey::SIDECAR } else { s.as_str() }))
+}
+
+fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut HashMap<String, V> {
+    outer.entry(scope.to_owned()).or_default()
+}
+
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
 
-static SANDBOX_STORE: OnceLock<Mutex<HashMap<String, crate::path::Directories>>> = OnceLock::new();
-static GIT_STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-static META_STORE: OnceLock<Mutex<HashMap<String, ProjectMeta>>> = OnceLock::new();
-static VCS_STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-static PROJECT_VCS_STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+static SANDBOX_STORE: OnceLock<Mutex<ScopedMap<crate::path::Directories>>> = OnceLock::new();
+static GIT_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
+static META_STORE: OnceLock<Mutex<ScopedMap<ProjectMeta>>> = OnceLock::new();
+static VCS_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
+static PROJECT_VCS_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
 
-fn sandbox_store() -> &'static Mutex<HashMap<String, crate::path::Directories>> {
+fn sandbox_store() -> &'static Mutex<ScopedMap<crate::path::Directories>> {
     SANDBOX_STORE.get_or_init(Default::default)
 }
 
-fn bool_map_bytes(cell: &OnceLock<Mutex<HashMap<String, bool>>>) -> usize {
+fn scoped_map_bytes<V>(
+    cell: &OnceLock<Mutex<ScopedMap<V>>>,
+    val_bytes: impl Fn(&V) -> usize,
+) -> usize {
     let Some(lock) = cell.get() else { return 0 };
-    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut total = map.capacity().saturating_mul(size_of::<String>() + size_of::<bool>() + 1);
-    for k in map.keys() {
-        total = total.saturating_add(k.capacity());
+    let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut total = outer
+        .capacity()
+        .saturating_mul(size_of::<String>() + size_of::<HashMap<String, V>>() + 1);
+    for (scope, map) in outer.iter() {
+        total = total
+            .saturating_add(scope.capacity())
+            .saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<V>() + 1));
+        for (k, v) in map.iter() {
+            total = total.saturating_add(k.capacity()).saturating_add(val_bytes(v));
+        }
     }
     total
 }
 
 pub(crate) fn estimated_bytes() -> usize {
-    let mut total = bool_map_bytes(&GIT_STORE)
-        .saturating_add(bool_map_bytes(&VCS_STORE))
-        .saturating_add(bool_map_bytes(&PROJECT_VCS_STORE));
-    if let Some(lock) = SANDBOX_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        total = total.saturating_add(
-            map.capacity()
-                .saturating_mul(size_of::<String>() + size_of::<crate::path::Directories>() + 1),
-        );
-        for (id, dirs) in map.iter() {
-            total = total
-                .saturating_add(id.capacity())
-                .saturating_add(dirs.estimated_bytes());
-        }
-    }
-    if let Some(lock) = META_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        total = total.saturating_add(
-            map.capacity()
-                .saturating_mul(size_of::<String>() + size_of::<ProjectMeta>() + 1),
-        );
-        for (id, meta) in map.iter() {
-            total = total
-                .saturating_add(id.capacity())
-                .saturating_add(meta.name.capacity())
-                .saturating_add(meta.start.capacity());
-        }
-    }
-    total
+    scoped_map_bytes(&GIT_STORE, |_| 0)
+        .saturating_add(scoped_map_bytes(&VCS_STORE, |_| 0))
+        .saturating_add(scoped_map_bytes(&PROJECT_VCS_STORE, |_| 0))
+        .saturating_add(scoped_map_bytes(&SANDBOX_STORE, crate::path::Directories::estimated_bytes))
+        .saturating_add(scoped_map_bytes(&META_STORE, |meta| {
+            meta.name.capacity().saturating_add(meta.start.capacity())
+        }))
 }
 
-/// Monotonic version bumped whenever [`set_project_sandboxes`] changes a project's worktree list.
+/// Monotonic version bumped whenever [`set_project_sandboxes`] or [`add_project_sandbox`] changes
+/// a project's worktree list.
 pub fn project_sandboxes_version() -> u64 {
     SANDBOX_VERSION.load(Ordering::Acquire)
 }
 
 /// Non-canonical worktree directories the server reported on project `id` (`sandboxes`).
 pub fn project_sandboxes(id: &str) -> Vec<String> {
-    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).map(|dirs| dirs.as_slice().to_vec()).unwrap_or_default()
+    with_scope(|scope| {
+        sandbox_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .map(|dirs| dirs.as_slice().to_vec())
+            .unwrap_or_default()
+    })
 }
 
 /// Membership for project resolution, without copying or scanning the picker inventory.
 pub fn project_has_sandbox(id: &str, directory: &str) -> bool {
-    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|dirs| dirs.contains(directory))
+    with_scope(|scope| {
+        sandbox_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .is_some_and(|dirs| dirs.contains(directory))
+    })
 }
 
 /// The first matching sandbox in server spelling; only that directory is copied.
 pub fn project_sandbox_at(id: &str, directory: &str) -> Option<String> {
-    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id)?.get(directory).map(str::to_owned)
+    with_scope(|scope| {
+        sandbox_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)?
+            .get(id)?
+            .get(directory)
+            .map(str::to_owned)
+    })
 }
 
-/// Records the non-canonical worktree directories for project `id`.
+/// Records the non-canonical worktree directories for project `id` on the active server scope.
 pub fn set_project_sandboxes(id: &str, sandboxes: Vec<String>) {
     if id.is_empty() {
         return;
     }
     let dirs_for_vcs = sandboxes.clone();
-    let changed = {
-        let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+    let changed = with_scope(|scope| {
+        let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
         if sandboxes.is_empty() {
-            store.remove(id).is_some()
-        } else if store.get(id).is_some_and(|old| old.as_slice() == sandboxes) {
-            false
+            outer.get_mut(scope).is_some_and(|m| m.remove(id).is_some())
         } else {
-            store.insert(id.to_owned(), sandboxes.into());
-            true
+            let store = scoped_entry(&mut outer, scope);
+            if store.get(id).is_some_and(|old| old.as_slice() == sandboxes) {
+                false
+            } else {
+                store.insert(id.to_owned(), sandboxes.into());
+                true
+            }
         }
-    };
+    });
     if !dirs_for_vcs.is_empty() {
         let has_vcs = project_vcs(id).unwrap_or(true);
-        let mut vcs = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
-        for dir in dirs_for_vcs {
-            vcs.insert(dir, has_vcs);
-        }
+        with_scope(|scope| {
+            let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+            let vcs = scoped_entry(&mut outer, scope);
+            for dir in dirs_for_vcs {
+                vcs.insert(dir, has_vcs);
+            }
+        });
     }
     if changed {
         SANDBOX_VERSION.fetch_add(1, Ordering::Release);
@@ -138,21 +205,16 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
     if id.is_empty() || sandbox.is_empty() {
         return;
     }
-    let norm = |d: &str| {
-        let d = d.trim_end_matches(['/', '\\']).replace('\\', "/");
-        if cfg!(windows) { d.to_lowercase() } else { d }
-    };
-    let needle = norm(&sandbox);
-    let added = {
-        let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = store.entry(id.to_owned()).or_default();
-        if entry.as_slice().iter().any(|existing| norm(existing) == needle) {
+    let added = with_scope(|scope| {
+        let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = scoped_entry(&mut outer, scope).entry(id.to_owned()).or_default();
+        if entry.contains(&sandbox) {
             false
         } else {
             entry.push(sandbox.clone());
             true
         }
-    };
+    });
     let has_vcs = project_vcs(id).unwrap_or(true);
     record_directory_vcs(&sandbox, has_vcs);
     if added {
@@ -160,22 +222,34 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
     }
 }
 
-fn git_store() -> &'static Mutex<HashMap<String, bool>> {
+fn git_store() -> &'static Mutex<ScopedMap<bool>> {
     GIT_STORE.get_or_init(Default::default)
 }
 
 /// Whether the server reported project `id` as a Git checkout (`vcs: "git"`): it can have
 /// worktrees, and a new one can be made.
 pub fn project_git(id: &str) -> bool {
-    git_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied().unwrap_or(false)
+    with_scope(|scope| {
+        git_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .copied()
+            .unwrap_or(false)
+    })
 }
 
 /// The directories of `GET /api/worktree?projectID=`, other than the project's own `root`.
 pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
+    let root_trimmed = crate::path::trim(root);
     let mut dirs: Vec<String> = Vec::new();
     for d in items.iter().filter_map(|i| i["directory"].as_str()) {
-        if crate::path::trim(d) != crate::path::trim(root) && !dirs.iter().any(|x| crate::path::trim(x) == crate::path::trim(d)) {
+        let dt = crate::path::trim(d);
+        if !crate::path::same(dt, root_trimmed)
+            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
+        {
             dirs.push(d.to_owned());
         }
     }
@@ -187,9 +261,17 @@ pub fn parse_worktrees(v: &Value, root: &str) -> Vec<String> {
 /// `app/src/workspaces/paths.ts`).
 pub fn parse_managed_worktrees(v: &Value, root: &str) -> Vec<String> {
     let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
+    let root_trimmed = crate::path::trim(root);
     let mut dirs: Vec<String> = Vec::new();
-    for d in items.iter().filter(|i| i["strategy"].is_string()).filter_map(|i| i["directory"].as_str()) {
-        if crate::path::trim(d) != crate::path::trim(root) && !dirs.iter().any(|x| crate::path::trim(x) == crate::path::trim(d)) {
+    for d in items
+        .iter()
+        .filter(|i| i["strategy"].is_string())
+        .filter_map(|i| i["directory"].as_str())
+    {
+        let dt = crate::path::trim(d);
+        if !crate::path::same(dt, root_trimmed)
+            && !dirs.iter().any(|x| crate::path::same(crate::path::trim(x), dt))
+        {
             dirs.push(d.to_owned());
         }
     }
@@ -229,33 +311,51 @@ pub struct ProjectMeta {
     pub start: String,
 }
 
-fn meta_store() -> &'static Mutex<HashMap<String, ProjectMeta>> {
+fn meta_store() -> &'static Mutex<ScopedMap<ProjectMeta>> {
     META_STORE.get_or_init(Default::default)
 }
 
 /// Project `id`'s name as given and startup script, as the server last reported them.
 pub fn project_meta(id: &str) -> ProjectMeta {
-    meta_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_default()
+    with_scope(|scope| {
+        meta_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .cloned()
+            .unwrap_or_default()
+    })
 }
 
-fn vcs_store() -> &'static Mutex<HashMap<String, bool>> {
+fn vcs_store() -> &'static Mutex<ScopedMap<bool>> {
     VCS_STORE.get_or_init(Default::default)
 }
 
-fn project_vcs_store() -> &'static Mutex<HashMap<String, bool>> {
+fn project_vcs_store() -> &'static Mutex<ScopedMap<bool>> {
     PROJECT_VCS_STORE.get_or_init(Default::default)
 }
 
 fn project_vcs(id: &str) -> Option<bool> {
-    project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied()
+    with_scope(|scope| {
+        project_vcs_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .copied()
+    })
 }
 
-/// Records whether `directory` belongs to a version-controlled project.
+/// Records whether `directory` belongs to a version-controlled project on the active server scope.
 pub fn record_directory_vcs(directory: &str, has_vcs: bool) {
     if directory.is_empty() {
         return;
     }
-    vcs_store().lock().unwrap_or_else(PoisonError::into_inner).insert(directory.to_owned(), has_vcs);
+    with_scope(|scope| {
+        let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+        scoped_entry(&mut outer, scope).insert(directory.to_owned(), has_vcs);
+    });
 }
 
 /// Whether the project or worktree the server lists at `directory`, or the nearest one holding it,
@@ -264,29 +364,39 @@ pub fn record_directory_vcs(directory: &str, has_vcs: bool) {
 /// first read of the repository it answers `{ branch: {} }`, no provider and no branch. `None`
 /// when no listed project or worktree holds `directory`.
 pub fn directory_vcs(directory: &str) -> Option<bool> {
-    let mut best = vcs_store()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|(root, vcs)| {
-            if **vcs {
-                crate::path::contains(root, directory)
-            } else {
-                // Only match non-VCS roots (such as "global" `/` or `$HOME`) exactly so
-                // they never shadow cold Git worktrees from hitting the `/api/location` fallback.
-                crate::path::same(crate::path::trim(root), crate::path::trim(directory))
-            }
-        })
-        .max_by_key(|(root, _)| crate::path::trim(root).len())
-        .map(|(root, vcs)| (crate::path::trim(root).len(), *vcs));
-    let sandbox_match = sandbox_store()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .flat_map(|(id, dirs)| dirs.as_slice().iter().map(move |d| (id, d)))
-        .filter(|(_, root)| crate::path::contains(root, directory))
-        .max_by_key(|(_, root)| crate::path::trim(root).len())
-        .map(|(id, root)| (crate::path::trim(root).len(), id.clone()));
+    let mut best = with_scope(|scope| {
+        vcs_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|map| {
+                map.iter()
+                    .filter(|(root, vcs)| {
+                        if **vcs {
+                            crate::path::contains(root, directory)
+                        } else {
+                            // Only match non-VCS roots (such as "global" `/` or `$HOME`) exactly so
+                            // they never shadow cold Git worktrees from hitting the `/api/location` fallback.
+                            crate::path::same(crate::path::trim(root), crate::path::trim(directory))
+                        }
+                    })
+                    .max_by_key(|(root, _)| crate::path::trim(root).len())
+                    .map(|(root, vcs)| (crate::path::trim(root).len(), *vcs))
+            })
+    });
+    let sandbox_match = with_scope(|scope| {
+        sandbox_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|map| {
+                map.iter()
+                    .flat_map(|(id, dirs)| dirs.as_slice().iter().map(move |d| (id, d)))
+                    .filter(|(_, root)| crate::path::contains(root, directory))
+                    .max_by_key(|(_, root)| crate::path::trim(root).len())
+                    .map(|(id, root)| (crate::path::trim(root).len(), id.clone()))
+            })
+    });
     if let Some((len, proj_id)) = sandbox_match
         && best.is_none_or(|(best_len, _)| len > best_len)
     {
@@ -305,21 +415,37 @@ pub fn parse_project(p: &Value) -> Option<Project> {
     record_directory_vcs(&dir, has_vcs);
     let id = str_of(&p["id"]);
     if !id.is_empty() {
-        project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), has_vcs);
-        git_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), p["vcs"].as_str() == Some("git"));
-        let meta = ProjectMeta { name: p["name"].as_str().map(str::trim).unwrap_or("").to_owned(), start: p["commands"]["start"].as_str().unwrap_or("").to_owned() };
-        meta_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), meta);
+        let is_git = p["vcs"].as_str() == Some("git");
+        let meta = ProjectMeta {
+            name: p["name"].as_str().map(str::trim).unwrap_or("").to_owned(),
+            start: p["commands"]["start"].as_str().unwrap_or("").to_owned(),
+        };
+        with_scope(|scope| {
+            let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+            scoped_entry(&mut outer, scope).insert(id.clone(), has_vcs);
+        });
+        with_scope(|scope| {
+            let mut outer = git_store().lock().unwrap_or_else(PoisonError::into_inner);
+            scoped_entry(&mut outer, scope).insert(id.clone(), is_git);
+        });
+        with_scope(|scope| {
+            let mut outer = meta_store().lock().unwrap_or_else(PoisonError::into_inner);
+            scoped_entry(&mut outer, scope).insert(id.clone(), meta);
+        });
     }
     let fallback = Some(crate::path::basename(&dir)).filter(|n| !n.is_empty()).unwrap_or(&dir);
     let name = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(fallback).to_owned();
     if let Some(items) = p["sandboxes"].as_array() {
-        let mut sandboxes: Vec<String> = items
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|s| !s.is_empty() && !crate::path::same(crate::path::trim(s), crate::path::trim(&dir)))
-            .map(str::to_owned)
-            .collect();
-        sandboxes.dedup();
+        let dir_trimmed = crate::path::trim(&dir);
+        let mut sandboxes: Vec<String> = Vec::new();
+        for s in items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
+            let st = crate::path::trim(s);
+            if !crate::path::same(st, dir_trimmed)
+                && !sandboxes.iter().any(|x| crate::path::same(crate::path::trim(x), st))
+            {
+                sandboxes.push(s.to_owned());
+            }
+        }
         // Official `sync.tsx:130-134`: wire project payloads carry empty `sandboxes: []` and
         // supply worktrees via `/api/worktree`, so an empty array must not erase a loaded list.
         if !sandboxes.is_empty() {
@@ -336,4 +462,3 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         icon: ProjectIcon::parse(&p["icon"]),
     })
 }
-

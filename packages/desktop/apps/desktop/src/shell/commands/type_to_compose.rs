@@ -110,8 +110,10 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 /// Whether the composer targeted by `draft` is still mounted and eligible to receive an async paste.
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
     s.has_composer()
+        && !s.settings_open()
         && !crate::free_limit::replaces_composer(s)
         && !crate::location_missing::replaces_composer(s)
+        && !crate::plugin_host::services::ui::any_dialog_open(s)
         && crate::restore::draft_key(&s.route) == *draft
         && (!require_focused || s.composer.focused)
 }
@@ -121,16 +123,24 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
     if !can_paste_in(s, &draft, require_focused) {
         return;
     }
-    if attachments::is_rich_text_paste(content) {
+    // Shell mode (`!`) and rich-text Office pastes only paste plain text, never files/images.
+    if s.composer_shell_mode() || attachments::is_rich_text_paste(content) {
         if let Some(fb) = FallbackText::from_content(content) {
             fb.apply(s, tx);
         }
         return;
     }
-    if attachments::paste_immediate(s, content) {
-        tx.animated();
-        tx.follow_edge();
-        return;
+    match attachments::paste_immediate_outcome(s, content) {
+        attachments::PasteOutcome::Attached => {
+            tx.animated();
+            tx.follow_edge();
+            return;
+        }
+        attachments::PasteOutcome::Rejected => {
+            tx.instant();
+            return;
+        }
+        attachments::PasteOutcome::Unhandled => {}
     }
     let fallback = FallbackText::from_content(content);
 
@@ -185,12 +195,25 @@ fn read_named_image(
         if !can_paste_in(s, &draft, require_focused) {
             return;
         }
-        if let Some(bytes) = data.filter(|b| attachments::valid_image_bytes(mime, b)) {
-            if attachments::attach_pasted_image(s, mime, ext, bytes) {
-                tx.animated();
-                tx.follow_edge();
+        if s.composer_shell_mode() {
+            if let Some(fb) = fallback {
+                fb.apply(s, tx);
             }
             return;
+        }
+        if let Some(bytes) = data.filter(|b| attachments::has_image_magic(mime, b)) {
+            match attachments::try_attach_pasted_image(s, mime, ext, bytes) {
+                attachments::PasteOutcome::Attached => {
+                    tx.animated();
+                    tx.follow_edge();
+                    return;
+                }
+                attachments::PasteOutcome::Rejected => {
+                    tx.instant();
+                    return;
+                }
+                attachments::PasteOutcome::Unhandled => {}
+            }
         }
         #[cfg(target_os = "windows")]
         if crate::session::composer::win_clipboard::has_dib() {

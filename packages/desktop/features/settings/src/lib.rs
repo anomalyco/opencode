@@ -625,20 +625,39 @@ pub fn save(settings: &Settings) { stored::save(settings); }
 pub fn open_settings(host: &mut dyn SettingsHost) { open_settings_at(host, pages::Page::General); }
 
 /// Opens Settings on `page`, as Desktop's `layout.settings(tab)` does.
-pub fn open_settings_at(host: &mut dyn SettingsHost, page: pages::Page) { open_settings_inner(host, page, None); }
+pub fn open_settings_at(host: &mut dyn SettingsHost, page: pages::Page) { open_settings_inner(host, page, None, None); }
 
 /// Opens Settings on `page`, capturing the current focus in `tx` for `OverlayStack` return focus.
 pub fn open_settings_tx(host: &mut dyn SettingsHost, page: pages::Page, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
-    open_settings_inner(host, page, return_focus);
+    open_settings_inner(host, page, None, return_focus);
 }
 
-fn open_settings_inner(host: &mut dyn SettingsHost, page: pages::Page, return_focus: Option<String>) {
+/// Opens Settings on `page` scoped to `server` so per-server pages (like `Page::Project` opened
+/// from another server's sidebar heading) never snap back to Settings' previous server key.
+pub fn open_settings_on_server_tx(
+    host: &mut dyn SettingsHost,
+    server: opencode_kit::servers::ServerKey,
+    page: pages::Page,
+    tx: &mut Tx,
+) {
+    let return_focus = tx.focused().map(str::to_owned);
+    open_settings_inner(host, page, Some(server), return_focus);
+}
+
+fn open_settings_inner(
+    host: &mut dyn SettingsHost,
+    page: pages::Page,
+    server: Option<opencode_kit::servers::ServerKey>,
+    return_focus: Option<String>,
+) {
     host.before_settings_open();
-    // Settings' per-server pages start on the server of the page it opens over
-    // (`SettingsSurface.server`'s `sourceServer`).
+    // Settings' per-server pages start on `server` when explicitly requested, else on the server
+    // of the page it opens over (`SettingsSurface.server`'s `sourceServer`).
     let was_open = host.settings_open();
-    if !was_open {
+    if let Some(target) = server {
+        host.settings_pages_mut().server.key = target;
+    } else if !was_open {
         let desired = host.desired_server_key();
         host.settings_pages_mut().server.key = desired;
     }

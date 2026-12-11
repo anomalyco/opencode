@@ -62,6 +62,8 @@ pub enum Field {
 /// What the page holds for the project it shows.
 #[derive(Default)]
 pub struct State {
+    /// The server whose project `dir` the fields were filled for.
+    pub server: Option<opencode_kit::servers::ServerKey>,
     /// The project the fields were filled for.
     pub dir: String,
     pub name: TextEdit,
@@ -92,12 +94,15 @@ fn active_project_id(s: &dyn SettingsHost) -> Option<String> {
     project(s, dir).map(|x| x.id.clone())
 }
 
-/// Fills the fields for `dir`'s project, as it opens.
+/// Fills the fields for `dir`'s project on the active server, as it opens.
 pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
-    if s.settings_pages().project.dir != dir {
+    let server = s.active_server_key();
+    let st = &s.settings_pages().project;
+    if st.server.as_ref() != Some(&server) || st.dir != dir {
         let meta = project(s, dir).map(|p| project_meta(&p.id)).unwrap_or_default();
         let shown = if meta.name.is_empty() { super::projects::folder_name(dir) } else { meta.name.clone() };
         let st = &mut s.settings_pages_mut().project;
+        st.server = Some(server);
         st.dir = dir.to_owned();
         st.name = TextEdit::new(&shown);
         st.startup = TextEdit::new(&meta.start);

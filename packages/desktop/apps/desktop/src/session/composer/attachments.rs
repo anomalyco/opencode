@@ -39,6 +39,10 @@ impl AttachmentsHost for App {
         App::composer_directory(self)
     }
 
+    fn home_directory(&self) -> Option<&str> {
+        (!self.home.is_empty()).then_some(self.home.as_str())
+    }
+
     fn draft_key(&self) -> Option<String> {
         crate::restore::draft_key(&self.route)
     }
@@ -71,7 +75,9 @@ impl AttachmentsHost for App {
     }
 
     fn focus_composer(&mut self) {
-        self.composer.focused = true;
+        if self.has_composer() {
+            self.composer.focused = true;
+        }
     }
 }
 

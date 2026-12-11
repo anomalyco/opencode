@@ -26,6 +26,13 @@ pub enum ProjectsJob {
         server: Server,
         request: RemoteRequest,
     },
+    /// Local filesystem directory listing fallback (used on Linux when `xdg-desktop-portal` is
+    /// unavailable and no live local server handle is connected).
+    Local {
+        home: String,
+        start: String,
+        request: RemoteRequest,
+    },
 }
 
 /// Off-thread request for the remote directory picker dialog.
@@ -87,12 +94,28 @@ pub fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
     }
 }
 
+/// Executes a local-filesystem directory picker request off the UI thread.
+pub fn execute_local(home: String, start: String, request: RemoteRequest) -> ProjectsReply {
+    match request {
+        RemoteRequest::Locate { attempt } => {
+            let home = (!home.is_empty()).then_some(home);
+            let location = (!start.is_empty()).then_some(start);
+            ProjectsReply::RemoteLocated { attempt, home, location }
+        }
+        RemoteRequest::ListDirs { dir, attempt, .. } => {
+            let dirs = remote_picker::read_local_dirs(&dir);
+            ProjectsReply::RemoteDirsListed { dir, attempt, dirs }
+        }
+    }
+}
+
 /// Executes any [`ProjectsJob`] off the UI thread, returning `None` if an active-server job has no
 /// live server handle.
 pub fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Option<ProjectsReply> {
     match job {
         ProjectsJob::ImportSession { attempt, payload } => Some(execute_import(active_server?, attempt, payload)),
         ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request)),
+        ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
     }
 }
 

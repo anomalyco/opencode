@@ -83,9 +83,13 @@ pub enum Incoming {
     /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
     /// `req` is the id the request carried.
     Flags { directory: Option<String>, req: u64, outcome: FlagsOutcome },
-    /// A folder resolved and registered as a project (`Write::OpenProject`), with the updated
-    /// project list and, when `start_session` was set, the new session opened in it.
-    ProjectOpened { location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo> },
+    /// A folder resolved and registered as a project (`Write::OpenProject`), carrying the
+    /// originally `requested` directory so symlink/subfolder replies still correlate cleanly, with
+    /// the updated project list and, when `start_session` was set, the new session opened in it.
+    ProjectOpened { requested: String, location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo> },
+    /// `Write::OpenProject` failed for `directory`, carrying the typed error for normal failure
+    /// reporting while letting Home settle the matching `Adding::Waiting` attempt cleanly.
+    ProjectOpenFailed { directory: String, error: WireError },
     /// A `Write::Tracked` write's outcome, under the ticket it was sent with: `Ok(Some(session))`
     /// for a fork (the session it made), `Ok(None)` for any other write, or the raw error.
     Settled { ticket: Ticket, result: Result<Option<SessionInfo>, WireError> },

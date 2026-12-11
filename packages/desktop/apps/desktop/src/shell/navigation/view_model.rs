@@ -315,9 +315,16 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_recent)));
         }
         GroupBy::Project => {
-            // Buckets borrow `(server, project)`: the section id, owned project id and name are built
-            // once per bucket (its first session, as before) instead of once per session.
-            let mut buckets: FxHashMap<Option<(&str, &str)>, (usize, Option<String>, String, Vec<usize>)> = FxHashMap::default();
+            struct ProjectBucket {
+                rank: usize,
+                server: Option<opencode_kit::servers::ServerKey>,
+                project_id: Option<String>,
+                name: String,
+                list: Vec<usize>,
+            }
+            // Buckets borrow `(server, project)`: the section id, server key, owned project id and
+            // name are built once per bucket (its first session) instead of once per session.
+            let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
             for idx in ungrouped_sessions {
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
@@ -327,14 +334,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
                                 .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            (0usize, Some(pid.to_owned()), name, Vec::new())
+                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new() }
                         }
-                        None => (1usize, None, String::new(), Vec::new()),
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new() },
                     })
-                    .3
+                    .list
                     .push(idx);
             }
-            let mut ordered: Vec<(String, _)> = buckets
+            let mut ordered: Vec<(String, ProjectBucket)> = buckets
                 .into_iter()
                 .map(|(key, bucket)| {
                     let id = match key {
@@ -344,9 +351,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                     (id, bucket)
                 })
                 .collect();
-            ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.2, &b.1.2)).then_with(|| a.0.cmp(&b.0)));
-            for (id, (_, project_id, name, list)) in ordered {
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Project { project_id, name }), build_entries(list, &cmp_recent)));
+            ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
+            for (id, b) in ordered {
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name }), build_entries(b.list, &cmp_recent)));
             }
         }
         GroupBy::Server => {

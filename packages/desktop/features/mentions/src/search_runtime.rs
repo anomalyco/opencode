@@ -17,6 +17,8 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     if query.is_none() && matches!(host.mentions().search, search::Search::Closed) {
         return;
     }
+    let just_opened = matches!(host.mentions().search, search::Search::Closed)
+        || host.mentions().search_server.as_ref() != Some(&server_key);
     let effects = {
         let m = host.mentions_mut();
         if m.search_server.as_ref() != Some(&server_key) {
@@ -34,11 +36,13 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
         return;
     }
     let directory = host.active_directory();
-    let opened = match host.mentions().by_server.get(&server_key).map(|s| &s.catalog) {
-        None | Some(search::Catalog::Unread | search::Catalog::Failed { .. }) => true,
+    // Only retry a `Catalog::Failed` read for the same directory when the `@` popover just opened,
+    // never on every keystroke while it stays open.
+    match host.mentions().by_server.get(&server_key).map(|s| &s.catalog) {
         Some(search::Catalog::Reading { directory: d, .. } | search::Catalog::Read { directory: d }) if d == &directory => return,
-        Some(search::Catalog::Reading { .. } | search::Catalog::Read { .. }) => false,
-    };
+        Some(search::Catalog::Failed { directory: d }) if d == &directory && !just_opened => return,
+        _ => {}
+    }
     let m = host.mentions_mut();
     for (k, entry) in &mut m.by_server {
         if *k != server_key && matches!(entry.catalog, search::Catalog::Reading { .. }) {
@@ -46,15 +50,21 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
         }
     }
     let entry = m.by_server.entry(server_key.clone()).or_default();
-    let Some((attempt, directory)) = search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Wanted { directory: &directory, opened }) else {
+    let Some((attempt, directory)) = search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Wanted { directory: &directory, opened: just_opened }) else {
         return;
     };
     // `/api/skill` answers 503 until the server's plugins load, which `get_ready` waits out.
+    // Older servers lack `/api/reference` (HTTP 404); treat 404 as an empty list instead of a
+    // failed catalog load.
     m.catalog_fetch.request(directory, move |directory| {
         let at = format!("location%5Bdirectory%5D={}", percent_encode(&directory));
         let agents = server.get(&format!("/api/agent?{at}")).ok().map(|v| subagents(&v));
         let skills = server.get_ready(&format!("/api/skill?{at}")).ok().map(|v| skills(&v));
-        let references = server.get(&format!("/api/reference?{at}")).ok().map(|v| references(&v));
+        let references = match server.get(&format!("/api/reference?{at}")) {
+            Ok(v) => Some(references(&v)),
+            Err(e) if e.status() == Some(404) => Some(Vec::new()),
+            Err(_) => None,
+        };
         (server_key, attempt, agents, skills, references)
     });
 }

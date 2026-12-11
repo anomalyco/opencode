@@ -43,7 +43,7 @@ fn verify_windows(bundle: &Path, expected_publisher: &str) -> Result<(), Fault> 
             match authenticode::signer(&path) {
                 Ok(signer) if authenticode::publisher_matches(&signer, expected_publisher) => {}
                 Ok(signer) => return Err(Fault::Untrusted(Distrust::Signer { file: shown, signer })),
-                Err(_) => return Err(Fault::Untrusted(Distrust::Unsigned { file: shown })),
+                Err(reason) => return Err(Fault::Untrusted(Distrust::VerifyFailed { file: shown, reason })),
             }
         }
     }

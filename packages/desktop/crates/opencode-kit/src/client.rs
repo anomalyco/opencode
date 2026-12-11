@@ -152,6 +152,9 @@ pub struct Server {
     /// Its files aren't this machine's even on a loopback address (a WSL distro's server, an SSH
     /// tunnel), as Desktop treats a contributed server.
     pub(crate) remote_files: bool,
+    /// Optional server scope key (`ServerKey`) for per-server project/worktree/VCS metadata
+    /// isolation across worker threads.
+    pub(crate) scope: Option<std::sync::Arc<str>>,
     /// Every request's connections, kept alive between them ([`http::agent_for`]), made on the
     /// first request ([`Server::agent`]) and shared across clones with the same `base` and `auth`.
     /// Records the `base` it was initialized for so mutating `pub base` never reuses a mismatched
@@ -192,13 +195,26 @@ impl Server {
         let auth = password
             .filter(|p| !p.is_empty())
             .map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth, media_refs: false, remote_files: false }
+        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth, media_refs: false, remote_files: false, scope: None }
     }
 
     /// `base` with no password (not even the environment's), for a caller that brings its own.
     pub fn anonymous(base: &str) -> Server {
         let clean = base.trim_end_matches('/').to_owned();
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth: None, media_refs: false, remote_files: false }
+        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
+    }
+
+    /// Binds this connection to server scope `scope` (typically `ServerKey::as_str()`) so
+    /// off-thread project/worktree/VCS metadata stays isolated per server.
+    pub fn with_scope(mut self, scope: impl AsRef<str>) -> Server {
+        let s = scope.as_ref();
+        self.scope = (!s.is_empty()).then(|| std::sync::Arc::from(s));
+        self
+    }
+
+    /// Server scope key for per-server project/worktree/VCS metadata isolation.
+    pub fn project_scope(&self) -> &str {
+        self.scope.as_deref().unwrap_or(crate::servers::ServerKey::SIDECAR)
     }
 
     /// Uses HTTP Basic credentials (`username`, defaulting to `"opencode"` when absent or empty,
@@ -562,7 +578,8 @@ impl Server {
 
     /// Lists the server's non-archived projects (`GET /api/project`).
     pub fn projects(&self) -> Result<Vec<model::Project>, WireError> {
-        self.get("/api/project").map(|v| model::parse_projects(&v))
+        self.get("/api/project")
+            .map(|v| crate::project::with_project_scope(self.project_scope(), || model::parse_projects(&v)))
     }
 
     /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's

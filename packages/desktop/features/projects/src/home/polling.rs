@@ -49,7 +49,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let shown = host.is_home_route() && !host.settings_open();
     let st = host.home_state();
     let active = shown || !matches!(st.browser, Browser::Closed);
-    let adding_landed = matches!(st.adding, Adding::Waiting { landed: true, .. });
+    let adding_landed = matches!(st.adding, Adding::Landed { .. });
     let needs_sync = closed || adding_landed || match st.sync_stamp {
         None => true,
         Some((full, prev_topo)) => {

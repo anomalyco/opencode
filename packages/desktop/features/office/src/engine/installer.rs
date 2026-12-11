@@ -93,6 +93,7 @@ pub enum Net { NotFound, Refused, TimedOut, Secure, Proxy, Other }
 pub enum Distrust {
     Signer { file: String, signer: String },
     Unsigned { file: String },
+    VerifyFailed { file: String, reason: String },
     Rule,
 }
 
@@ -145,6 +146,7 @@ impl std::fmt::Display for Fault {
             Self::Corrupt => write!(f, "The downloaded Office engine didn't match its expected size and SHA-256."),
             Self::Untrusted(Distrust::Signer { file, signer }) => write!(f, "{file} is signed by unexpected publisher {signer}."),
             Self::Untrusted(Distrust::Unsigned { file }) => write!(f, "{file} has no valid code signature."),
+            Self::Untrusted(Distrust::VerifyFailed { file, reason }) => write!(f, "{file} failed code signature verification: {reason}."),
             Self::Untrusted(Distrust::Rule) => write!(f, "The Office engine archive isn't trusted by this build."),
             Self::DiskFull => write!(f, "The disk is full."),
             Self::NoMemory => write!(f, "Not enough memory to install the Office viewer engine."),

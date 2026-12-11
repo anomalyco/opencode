@@ -397,7 +397,16 @@ impl ComposerHost for App {
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
         self.suggest_edited();
     }
+    fn composer_accepts_images(&self) -> bool {
+        !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
+    }
+    fn composer_paste_rejected(&mut self, title: &str, description: &str) {
+        crate::status_toast::fail(self, title, description);
+    }
     fn composer_paste_attachment(&mut self, a: Attachment) -> bool {
+        if !crate::dropzone::accepts_attachments(self) {
+            return false;
+        }
         let is_image = a.mime.starts_with("image/");
         let should_mention = is_image && !self.composer_shell_mode();
         let existing_key = self
@@ -431,6 +440,9 @@ impl ComposerHost for App {
         true
     }
     fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool {
+        if !crate::dropzone::accepts_attachments(self) {
+            return false;
+        }
         let normal = !self.composer_shell_mode();
         for path in files {
             let before_inline = self.composer_ext.attach.files.len();

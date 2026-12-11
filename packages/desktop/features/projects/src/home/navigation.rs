@@ -10,7 +10,7 @@ use rune::machine::Effects;
 
 use super::{Adding, STORE, ServerView, StoreTarget, ensure_hydrated_host, visible_servers, write_store};
 use crate::host::{ProjectsHost, on_server};
-use crate::{open_project_dir, unique_projects, used_projects};
+use crate::{try_open_project_dir, unique_projects, used_projects};
 
 /// What Home shows as selected (`selectHomeSelection`).
 pub fn selection(host: &dyn ProjectsHost) -> Selection {
@@ -114,7 +114,7 @@ pub(super) fn sync_stamp(host: &dyn ProjectsHost, topo: u64) -> u64 {
     let mut h = DefaultHasher::new();
     let adding = match &host.home_state().adding {
         Adding::Idle => None,
-        Adding::Waiting { attempt, .. } => Some(attempt.0),
+        Adding::Waiting { attempt, .. } | Adding::Landed { attempt, .. } => Some(attempt.0),
     };
     (host.home_sync_stamp(), topo, adding).hash(&mut h);
     h.finish()
@@ -170,7 +170,6 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
         let st = host.home_state_mut();
         st.servers = servers;
         st.seen = version;
-        if let Adding::Waiting { landed, .. } = &mut st.adding { *landed = false; }
     }
     let fx = step(host, machine::Event::EnvSynced(env));
     run(host, fx, &mut Tx::default());
@@ -193,12 +192,20 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
             }
             machine::Effect::ProjectAdd { attempt, server, directories } => {
                 let Some(first) = directories.first().cloned() else { continue };
-                host.home_state_mut().adding = Adding::Waiting { attempt, server: server.clone(), directory: first, landed: false };
-                let _ = on_server(host, &server, |h| {
+                host.home_state_mut().adding = Adding::Waiting { attempt, server: server.clone(), directory: first };
+                let started = on_server(host, &server, |h| {
+                    let mut any = false;
                     for dir in &directories {
-                        open_project_dir(h, dir, false, tx);
+                        any |= try_open_project_dir(h, dir, false, tx);
                     }
-                });
+                    any
+                })
+                .unwrap_or(false);
+                if !started {
+                    host.home_state_mut().adding = Adding::Idle;
+                    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+                    run(host, fx, tx);
+                }
             }
             machine::Effect::WorktreesList { attempt, server, project_id } => {
                 let _ = on_server(host, &server, |h| h.list_worktrees(&project_id));
@@ -210,38 +217,97 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
     }
 }
 
-/// Marks an in-flight [`add`] ready to settle on the next [`super::poll`] tick even while off-Home.
-pub(crate) fn note_project_opened(host: &mut dyn ProjectsHost, tx: &mut Tx) {
+/// Marks an in-flight [`add`] ready to settle on the next [`super::poll`] tick even while off-Home,
+/// matching the reply strictly against the pending requested directory before resolving the
+/// canonical project root so an unrelated parent-directory reply cannot settle the wrong attempt.
+pub(crate) fn note_project_opened(
+    host: &mut dyn ProjectsHost,
+    requested: &str,
+    opened_dir: &str,
+    resolved_root: &str,
+    tx: &mut Tx,
+) {
     let hr: &dyn ProjectsHost = host;
-    let matched = matches!(
-        &hr.home_state().adding,
-        Adding::Waiting { server, directory, landed: false, .. }
-            if *server == hr.active_server() && {
-                let dir = machine::same_directory_key(directory);
-                used_projects(hr).into_iter().any(|p| machine::same_directory_key(&p.directory) == dir)
-            }
-    );
-    if matched && let Adding::Waiting { landed, .. } = &mut host.home_state_mut().adding {
-        *landed = true;
-        tx.wake_after(std::time::Duration::ZERO);
+    let Adding::Waiting { attempt, server, directory } = &hr.home_state().adding else { return };
+    if *server != hr.active_server()
+        || requested.is_empty()
+        || !opencode_kit::path::same(opencode_kit::path::trim(requested), opencode_kit::path::trim(directory))
+    {
+        return;
     }
-}
-
-/// A project add Home waits for landed: its project is selected.
-fn added(host: &mut dyn ProjectsHost) {
-    let Adding::Waiting { attempt, server, directory, .. } = host.home_state().adding.clone() else { return };
-    let dir = machine::same_directory_key(&directory);
-    let Some(project) = host
-        .home_state()
-        .servers
-        .iter()
-        .find(|v| v.key == server)
-        .and_then(|v| v.projects.iter().find(|p| machine::same_directory_key(&p.directory) == dir))
-        .map(machine_project)
-    else {
+    let used = used_projects(hr);
+    let target = [resolved_root, opened_dir, directory.as_str()]
+        .into_iter()
+        .filter(|d| !d.is_empty())
+        .find_map(|d| {
+            let key = machine::same_directory_key(d);
+            used.iter()
+                .copied()
+                .find(|p| machine::same_directory_key(&p.directory) == key)
+                .or_else(|| {
+                    used.iter()
+                        .copied()
+                        .filter(|p| p.id != "global" && opencode_kit::path::contains(&p.directory, d))
+                        .max_by_key(|p| p.directory.len())
+                })
+                .map(|p| p.directory.clone())
+        });
+    let (attempt, server) = (*attempt, server.clone());
+    let Some(target_dir) = target else {
+        host.home_state_mut().adding = Adding::Idle;
+        let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+        run(host, fx, tx);
+        tx.instant();
         return;
     };
+    host.home_state_mut().adding = Adding::Landed { attempt, server, directory: target_dir };
+    tx.wake_after(std::time::Duration::ZERO);
+}
+
+/// Settles an in-flight Home [`add`] cleanly as failed when `Write::OpenProject` fails for the
+/// matching server and directory, preventing `Adding::Waiting` from staying stuck or being cleared
+/// by an unrelated failure on the same server.
+pub fn note_project_open_failed(host: &mut dyn ProjectsHost, directory: &str, tx: &mut Tx) {
+    let Adding::Waiting { attempt, server, directory: waiting } = host.home_state().adding.clone() else { return };
+    if server != host.active_server()
+        || directory.is_empty()
+        || !opencode_kit::path::same(opencode_kit::path::trim(&waiting), opencode_kit::path::trim(directory))
+    {
+        return;
+    }
     host.home_state_mut().adding = Adding::Idle;
-    let fx = step(host, machine::Event::ProjectAdded { attempt, project: Some(project) });
-    run(host, fx, &mut Tx::default());
+    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+    run(host, fx, tx);
+    tx.instant();
+}
+
+/// Settles an in-flight Home project add once its matching `OpenProject` reply landed (or clears
+/// it if its server disappeared/failed). Never settles `Adding::Waiting` prematurely from an
+/// already-listed parent directory before `OpenProject` replies.
+fn added(host: &mut dyn ProjectsHost) {
+    match host.home_state().adding.clone() {
+        Adding::Idle => {}
+        Adding::Waiting { attempt, server, .. } => {
+            if host.home_state().servers.iter().find(|v| v.key == server).is_none_or(ServerView::failed) {
+                host.home_state_mut().adding = Adding::Idle;
+                let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+                run(host, fx, &mut Tx::default());
+            }
+        }
+        Adding::Landed { attempt, server, directory } => {
+            let server_view = host.home_state().servers.iter().find(|v| v.key == server);
+            let target_trimmed = opencode_kit::path::trim(&directory);
+            let project = server_view
+                .filter(|v| !v.failed())
+                .and_then(|v| {
+                    v.projects
+                        .iter()
+                        .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), target_trimmed))
+                })
+                .map(machine_project);
+            host.home_state_mut().adding = Adding::Idle;
+            let fx = step(host, machine::Event::ProjectAdded { attempt, project });
+            run(host, fx, &mut Tx::default());
+        }
+    }
 }

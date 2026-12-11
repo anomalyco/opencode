@@ -91,6 +91,7 @@ pub fn current() -> ServerKey { CURRENT.with_borrow(Clone::clone) }
 
 fn set_current(key: &ServerKey) {
     CURRENT.with_borrow_mut(|c| { if c != key { *c = key.clone(); } });
+    opencode_kit::project::set_project_scope(key.as_str());
 }
 
 /// The app's own server, as the first window's launch found it.
@@ -98,7 +99,7 @@ pub fn set_sidecar(server: &Server) {
     RUNTIME.with_borrow_mut(|r| {
         r.live = true;
         if r.sidecar.as_ref().is_none_or(|s| !same_endpoint(s, server)) {
-            r.sidecar = Some(server.clone());
+            r.sidecar = Some(server.clone().with_scope(ServerKey::SIDECAR));
             r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
             r.registry_stamp = None;
         }
@@ -306,11 +307,12 @@ pub fn reported(probe: &opencode_servers::health::Probe) {
 /// The connection for `conn`: the app's own server as launch found it; another with its
 /// password, its files another machine's unless it's on the app's own loopback port.
 fn server_for(conn: &ServerConn, own: Option<&Server>) -> Server {
+    let key = conn.key();
     let Some(http) = conn.http().filter(|_| !conn.builtin()) else {
-        return own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER));
+        return own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str());
     };
     // Added and plugin servers have the same passive page readers as the initial server.
-    let server = http.apply_auth(Server::anonymous(&http.url));
+    let server = http.apply_auth(Server::anonymous(&http.url)).with_scope(key.as_str());
     if conn.local(own.map(|o| o.base.as_str())) { server } else { server.with_remote_files() }
 }
 
@@ -557,9 +559,9 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     let listed = listed().into_iter().find(|l| l.key == *key && !l.signed_out);
     let allow_send = matches!(*Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
     let (meta, server) = match &listed {
-        Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone()),
-        None if key.is_sidecar() => (Meta::default(), own_server().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER))),
-        None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files()),
+        Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone().with_scope(key.as_str())),
+        None if key.is_sidecar() => (Meta::default(), own_server().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str())),
+        None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files().with_scope(key.as_str())),
     };
     let phase = if listed.is_some() { crate::launch::Phase::Waiting { beta_tabs: false, fallback_fixture: false } } else { crate::launch::Phase::Unlisted };
     s.launch.set_phase(key.as_str(), phase);
@@ -570,6 +572,7 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
         store, media: Tracked::default(), inbox: Tracked::default(), pages: Tracked::default(),
         opening: Tracked::default(), jobs: Default::default(), request_reads: Tracked::default(),
         used: Tracked::default(), closed: Tracked::default(), pickers: Tracked::default(), branches: Tracked::default(),
+        new_worktree: Tracked::default(),
     })
 }
 

@@ -15,7 +15,7 @@ mod navigation;
 mod polling;
 
 pub(crate) use navigation::note_project_opened;
-pub use navigation::{add, focus, selected, selected_id, selection, server, show, toggle};
+pub use navigation::{add, focus, note_project_open_failed, selected, selected_id, selection, server, show, toggle};
 pub use polling::{list_view, poll, retry};
 
 use std::cell::RefCell;
@@ -91,7 +91,8 @@ enum Armed {
 enum Adding {
     #[default]
     Idle,
-    Waiting { attempt: Attempt, server: ServerKey, directory: String, landed: bool },
+    Waiting { attempt: Attempt, server: ServerKey, directory: String },
+    Landed { attempt: Attempt, server: ServerKey, directory: String },
 }
 
 /// `home/projects/landing.tsx` restores once per visit. A slow or failed session open

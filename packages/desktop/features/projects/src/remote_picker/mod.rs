@@ -24,7 +24,7 @@ use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
 pub(crate) use paths::infer_home;
 pub use paths::{display, parent_of, root_of, shorten};
-use paths::{is_windows_drive, resolve};
+use paths::{is_windows_drive, is_windows_path, resolve, split_typed};
 
 use crate::host::{ProjectsHost, on_server};
 use crate::jobs::{ProjectsJob, RemoteRequest};
@@ -61,7 +61,8 @@ impl Picker {
 
 pub struct Open {
     pub server: ServerKey,
-    conn: Server,
+    /// `None` only for the Linux local-filesystem fallback when no live server handle exists.
+    conn: Option<Server>,
     pub title: String,
     /// The server's name, under the title (`directory-picker-subtitle`).
     pub subtitle: String,
@@ -121,7 +122,7 @@ const _: () = assert!(std::mem::size_of::<Tree>() == 16);
 pub enum Suggest {
     #[default]
     Closed,
-    Searching { attempt: Attempt, query: String },
+    Searching { attempt: Attempt, prefix: String },
     Shown { items: Vec<String>, active: Option<usize> },
     MoreProjects { active: usize },
 }
@@ -132,9 +133,17 @@ impl Tree {
         Tree::Browsing(Box::new(BrowsingTree { root, nodes, expanded: BTreeSet::new(), selected: None }))
     }
 
-    /// The folder Select folder picks: the one selected, else the root.
+    /// The folder Select folder picks: the selected child (when loaded), else the root (when
+    /// loaded). Returns `None` whenever the root or selected child failed or is still loading.
     pub fn result(&self) -> Option<&str> {
-        match self { Tree::Browsing(b) => b.selected.as_deref().or(Some(b.root.as_str())), _ => None }
+        let Tree::Browsing(b) = self else { return None };
+        if !matches!(b.nodes.get(&b.root), Some(Node::Loaded(_))) {
+            return None;
+        }
+        match b.selected.as_deref() {
+            Some(sel) => matches!(b.nodes.get(sel), Some(Node::Loaded(_))).then_some(sel),
+            None => Some(b.root.as_str()),
+        }
     }
 }
 
@@ -163,33 +172,50 @@ pub fn pick(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: 
     pick_settling(host, server, title, tx, on_pick, None);
 }
 
-/// [`pick`], and `on_cancel` runs when the pick ends with nothing: Cancel, Escape, a press
-/// outside, a folder dialog that failed, another pick taking its place, or its server going.
-pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick, on_cancel: Option<OnCancel>) {
-    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
-    let own = host.own_server_base();
-    let local = !host.is_live()
-        || entry.as_ref().map_or_else(
-            || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
-            |e| e.conn.local(own.as_deref()),
-        );
-    tx.instant();
-    if local {
-        let options = FileDialogOptions { title, ..Default::default() };
-        host.open_folder_dialog(options, tx, Box::new(move |h, result, tx| {
-            match result {
-                Ok(Some(path)) => return on_pick(h, clean_dir(&path.to_string_lossy()), tx),
-                Ok(None) => {}
-                Err(e) => h.toast_fail(opencode_i18n::t!("rune.status.folderPickerFailed"), &e),
-            }
-            run_cancel(on_cancel.as_ref(), h, tx);
-        }));
-        return;
+fn safe_local_dir(candidates: &[&str]) -> Option<std::path::PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = candidates;
+        None
     }
-    // Without a connection to it the picker would open on nothing: the pick ends there.
-    let Some(conn) = entry.as_ref().and_then(|e| host.server_client(&e.conn)) else {
-        return run_cancel(on_cancel.as_ref(), host, tx);
-    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        candidates
+            .iter()
+            .map(|d| d.trim())
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .find(|p| p.is_dir())
+    }
+}
+
+fn is_portal_unavailable(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("xdg desktop portal")
+        || lower.contains("xdg-desktop-portal")
+        || lower.contains("org.freedesktop.portal")
+        || lower.contains("portal filechooser")
+}
+
+/// Opens the in-app `DirectoryPickerDialog` for `server`. Returns `false` when no connection is
+/// available and local-filesystem fallback is disallowed.
+fn open_dialog(
+    host: &mut dyn ProjectsHost,
+    server: &ServerKey,
+    title: String,
+    allow_local_fs: bool,
+    tx: &mut Tx,
+    on_pick: OnPick,
+    on_cancel: Option<OnCancel>,
+) -> bool {
+    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
+    let conn = entry
+        .as_ref()
+        .and_then(|e| host.server_client(&e.conn))
+        .or_else(|| (host.active_server() == *server).then(|| host.live_server().cloned()).flatten());
+    if conn.is_none() && !allow_local_fs {
+        return false;
+    }
     let (recent, git) = on_server(host, server, |h| {
         let mut seen = BTreeSet::new();
         // `[...projects.list(), ...sync.data.project]`: the server's projects in its own order, most
@@ -213,11 +239,68 @@ pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: Str
     let mut input = TextEdit::new("");
     input.focused = true;
     host.project_state_mut().home_menu_open = false;
+    let locate_job = match conn.clone() {
+        Some(server_conn) => ProjectsJob::Remote { server: server_conn, request: RemoteRequest::Locate { attempt } },
+        None => {
+            let start = safe_local_dir(&[host.draft_dir(), host.home_dir()])
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_owned());
+            let home = safe_local_dir(&[host.home_dir()])
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ProjectsJob::Local {
+                home,
+                start,
+                request: RemoteRequest::Locate { attempt },
+            }
+        }
+    };
     install_open(host, Open {
-        server: server.clone(), subtitle, conn: conn.clone(), title, home: String::new(), location: None,
+        server: server.clone(), subtitle, conn, title, home: String::new(), location: None,
         tree: Tree::Locating { attempt }, input, suggest: Suggest::Closed, recent, git, seq, on_pick, on_cancel,
     }, was_open, return_focus);
-    host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::Locate { attempt } });
+    host.spawn_job(locate_job);
+    true
+}
+
+/// [`pick`], and `on_cancel` runs when the pick ends with nothing: Cancel, Escape, a press
+/// outside, a folder dialog that failed, another pick taking its place, or its server going.
+pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick, on_cancel: Option<OnCancel>) {
+    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
+    let own = host.own_server_base();
+    let local = !host.is_live()
+        || entry.as_ref().map_or_else(
+            || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
+            |e| e.conn.local(own.as_deref()),
+        );
+    tx.instant();
+    if local {
+        // Explicit existing local directory prevents Windows `IFileOpenDialog` from failing with
+        // "Location is not available" on missing/OneDrive-redirected default Desktop folders.
+        let directory = safe_local_dir(&[host.draft_dir(), host.home_dir()]);
+        let options = FileDialogOptions { title: title.clone(), directory, ..Default::default() };
+        let fallback_server = server.clone();
+        let fallback_title = title;
+        host.open_folder_dialog(options, tx, Box::new(move |h, result, tx| {
+            match result {
+                Ok(Some(path)) => return on_pick(h, clean_dir(&path.to_string_lossy()), tx),
+                Ok(None) => {}
+                Err(e) if cfg!(target_os = "linux") && is_portal_unavailable(&e) => {
+                    if open_dialog(h, &fallback_server, fallback_title, true, tx, on_pick, on_cancel.clone()) {
+                        return;
+                    }
+                    h.toast_fail(opencode_i18n::t!("rune.status.folderPickerFailed"), &e);
+                }
+                Err(e) => h.toast_fail(opencode_i18n::t!("rune.status.folderPickerFailed"), &e),
+            }
+            run_cancel(on_cancel.as_ref(), h, tx);
+        }));
+        return;
+    }
+    // Without a connection to it the picker would open on nothing: the pick ends there.
+    if !open_dialog(host, server, title, false, tx, on_pick, on_cancel.clone()) {
+        run_cancel(on_cancel.as_ref(), host, tx);
+    }
 }
 
 /// Convenience wrapper around [`pick`] taking a closure directly.
@@ -241,7 +324,7 @@ pub fn open_preview(host: &mut dyn ProjectsHost) {
         .collect();
     let dirs = recent.iter().map(|p| Dir { name: p.name.clone(), absolute: p.directory.clone() }).collect();
     let mut open = Open {
-        server: host.active_server(), conn: Server::anonymous("http://localhost"),
+        server: host.active_server(), conn: Some(Server::anonymous("http://localhost")),
         title: opencode_i18n::t!("command.project.open").into(), subtitle: "Development server".into(),
         home: root.clone(), location: Some(root.clone()), tree: Tree::browsing(root.clone(), Node::Loaded(dirs)),
         recent, input: TextEdit::new(""), suggest: Suggest::Closed, git: BTreeSet::new(), seq: Seq::default(),
@@ -262,9 +345,17 @@ pub(crate) fn apply_located(
     let start = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return };
         if o.tree != (Tree::Locating { attempt }) { return; }
+        let loc = location.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(canonical);
         o.location = location.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned);
         o.home = home.map(|h| canonical(&h)).unwrap_or_default();
-        let start = if o.home.is_empty() { location.map(|l| canonical(&l)).unwrap_or_default() } else { o.home.clone() };
+        // Local fallback (`conn == None`) prefers its validated existing `start` directory over `home`.
+        let start = if o.conn.is_none() {
+            loc.unwrap_or_else(|| o.home.clone())
+        } else if o.home.is_empty() {
+            loc.unwrap_or_default()
+        } else {
+            o.home.clone()
+        };
         if start.is_empty() {
             o.tree = Tree::Failed;
             return tx.instant();
@@ -274,8 +365,16 @@ pub(crate) fn apply_located(
     navigate(host, start, tx);
 }
 
-fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Server, location: Option<String>, dir: String, attempt: Attempt) {
-    host.spawn_job(ProjectsJob::Remote { server, request: RemoteRequest::ListDirs { location, dir, attempt } });
+fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Option<Server>, location: Option<String>, dir: String, attempt: Attempt) {
+    let request = RemoteRequest::ListDirs { location, dir, attempt };
+    match server {
+        Some(server) => host.spawn_job(ProjectsJob::Remote { server, request }),
+        None => host.spawn_job(ProjectsJob::Local {
+            home: host.home_dir().to_owned(),
+            start: host.draft_dir().to_owned(),
+            request,
+        }),
+    }
 }
 
 /// The tree opens on `root`, which is selected (`navigate`).
@@ -336,6 +435,36 @@ pub(crate) fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Opt
     Some(dirs)
 }
 
+/// Lists subdirectories of local `dir` for the Linux `xdg-desktop-portal` fallback when no live
+/// server handle is available.
+pub(crate) fn read_local_dirs(dir: &str) -> Option<Vec<Dir>> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = dir;
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let entries = std::fs::read_dir(dir).ok()?;
+        let mut dirs = Vec::new();
+        for entry in entries.flatten() {
+            let is_dir = entry
+                .file_type()
+                .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
+            if !is_dir {
+                continue;
+            }
+            let absolute = canonical(&entry.path().to_string_lossy());
+            let name = opencode_kit::path::basename(&absolute).to_owned();
+            if !name.is_empty() {
+                dirs.push(Dir { name, absolute });
+            }
+        }
+        dirs.sort_unstable_by(|a, b| rune::text::compare_names(&a.name, &b.name));
+        Some(dirs)
+    }
+}
+
 pub(crate) fn apply_listed(
     host: &mut dyn ProjectsHost,
     dir: String,
@@ -344,12 +473,12 @@ pub(crate) fn apply_listed(
     tx: &mut Tx,
 ) {
     let Some(o) = host.remote_picker_mut().open_mut() else { return };
-    if let Suggest::Searching { attempt: a, query } = &o.suggest && *a == attempt {
-        let prefix = query.rsplit('/').next().unwrap_or_default().to_lowercase();
+    if let Suggest::Searching { attempt: a, prefix } = &o.suggest && *a == attempt {
+        let prefix_lower = prefix.to_lowercase();
+        let folder = prefix.is_empty();
         let items: Vec<String> = dirs.unwrap_or_default().into_iter()
-            .filter(|d| starts_with_fold(&d.name, &prefix))
+            .filter(|d| starts_with_fold(&d.name, &prefix_lower))
             .take(5).map(|d| d.absolute).collect();
-        let folder = o.input.text == "~" || o.input.text.ends_with(['/', '\\']);
         o.suggest = if items.is_empty() { Suggest::Closed } else { Suggest::Shown { items, active: (!folder).then_some(0) } };
         return tx.instant();
     }
@@ -378,19 +507,30 @@ pub fn typed(host: &mut dyn ProjectsHost, tx: &mut Tx) {
             o.suggest = Suggest::Closed;
             return;
         }
-        let ends_sep = value.ends_with(['/', '\\']);
-        let absolute = resolve(value, &o.home, o.tree.result().unwrap_or(&o.home));
-        let parent = if ends_sep { absolute.clone() } else { opencode_kit::path::parent(&absolute).to_owned() };
+        let (parent, prefix) = split_typed(value, &o.home, o.base_dir());
+        if parent.is_empty() {
+            o.suggest = Suggest::Closed;
+            return;
+        }
         let attempt = o.seq.next();
-        o.suggest = Suggest::Searching { attempt, query: absolute };
-        (o.conn.clone(), o.location.clone(), canonical(&parent), attempt)
+        o.suggest = Suggest::Searching { attempt, prefix };
+        (o.conn.clone(), o.location.clone(), parent, attempt)
     };
     spawn_list_dirs(host, job.0, job.1, job.2, job.3);
 }
 
-/// The path field's keys: ↑ ↓ move through suggestions, ↩ opens the highlighted one or the
-/// typed path, Escape closes the suggestions, then the dialog.
+enum InputAction {
+    Choose(String),
+    TabComplete(String),
+    ClimbParent(String),
+    Close,
+}
+
+/// The path field's keys: ↑ ↓ move through suggestions, Tab completes the highlighted (or first)
+/// suggestion, Backspace on an empty field climbs to the parent folder, ↩ opens the highlighted
+/// suggestion or typed path, Escape closes suggestions, then reverts or closes the dialog.
 pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let plain = ev.mods == Default::default();
     let action = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return false };
         if o.input.is_composing() { return false; }
@@ -402,8 +542,20 @@ pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
+            (Suggest::Shown { items, active }, Key::Tab) if plain => {
+                let Some(path) = active.and_then(|i| items.get(i)).or_else(|| items.first()).cloned() else {
+                    return false;
+                };
+                InputAction::TabComplete(path)
+            }
+            (_, Key::Backspace) if plain && o.input.text.is_empty() => {
+                let Tree::Browsing(b) = &o.tree else { return false };
+                let parent = parent_of(&b.root);
+                if parent == b.root { return false; }
+                InputAction::ClimbParent(parent)
+            }
             (Suggest::Shown { items, active: Some(active) }, Key::Enter) => match items.get(*active).cloned() {
-                Some(path) => Some(path),
+                Some(path) => InputAction::Choose(path),
                 None => return true,
             },
             (Suggest::Shown { .. } | Suggest::MoreProjects { .. }, Key::Escape) => {
@@ -411,23 +563,37 @@ pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             (_, Key::Enter) if !o.input.text.trim().is_empty() => {
-                Some(resolve(o.input.text.trim(), &o.home, o.tree.result().unwrap_or(&o.home)))
+                InputAction::Choose(resolve(o.input.text.trim(), &o.home, o.base_dir()))
             }
             (_, Key::Escape) => {
-                let selected = o.tree.result().unwrap_or("").to_owned();
-                if o.input.text != display(&selected, &o.home) {
+                if let Some(selected) = o.tree.result().map(str::to_owned)
+                    && o.input.text != display(&selected, &o.home)
+                {
                     o.sync_input(&selected);
                     tx.instant();
                     return true;
                 }
-                None
+                InputAction::Close
             }
             _ => return false,
         }
     };
     match action {
-        Some(path) => choose_input(host, path, tx),
-        None => close(host, tx),
+        InputAction::Choose(path) => choose_input(host, path, tx),
+        InputAction::TabComplete(path) => {
+            if let Some(o) = host.remote_picker_mut().open_mut() {
+                let shown = display(&path, &o.home);
+                let sep = if is_windows_path(&path) || is_windows_drive(&o.home) { '\\' } else { '/' };
+                let completed = if shown.ends_with(['/', '\\']) { shown } else { format!("{shown}{sep}") };
+                o.input.replace_text(&completed);
+                o.input.anchor = completed.len();
+                o.input.focus = completed.len();
+                o.input.focused = true;
+            }
+            typed(host, tx);
+        }
+        InputAction::ClimbParent(parent) => navigate(host, parent, tx),
+        InputAction::Close => close(host, tx),
     }
     true
 }
@@ -441,23 +607,17 @@ pub fn choose_input(host: &mut dyn ProjectsHost, path: String, tx: &mut Tx) {
     navigate(host, path, tx);
 }
 
-/// Select folder: the pick ends with the folder.
+/// Select folder: the pick ends with the verified loaded folder.
 pub fn resolve_pick(host: &mut dyn ProjectsHost, tx: &mut Tx) {
     let Some(o) = host.remote_picker_mut().take_open() else { return };
-    let typed = o.input.text.trim();
-    let path = match &o.suggest {
-        Suggest::Shown { items, active: Some(i) } => items.get(*i).cloned(),
-        _ if !typed.is_empty() => Some(resolve(typed, &o.home, o.tree.result().unwrap_or(&o.home))),
-        _ => o.tree.result().map(str::to_owned),
-    };
-    let Some(path) = path else {
+    let Some(path) = o.pickable() else {
         host.remote_picker_mut().state = PickerState::Open(o);
         return;
     };
     host.on_overlay_closed(REMOTE_PICKER_OVERLAY_ID);
     tx.instant();
-    // The server's own separators: a Windows server's folder in backslashes, as it lists them.
-    let path = if is_windows_drive(&path) { path.replace('/', "\\") } else { path };
+    // The server's own separators: Windows drive and UNC paths in backslashes, as it lists them.
+    let path = if is_windows_path(&path) { path.replace('/', "\\") } else { path };
     (o.on_pick)(host, path, tx);
 }
 
@@ -515,23 +675,36 @@ pub fn overlay_key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> b
             o.open_more_projects(tx, true);
             return true;
         }
-        let Suggest::MoreProjects { active } = &mut o.suggest else { return false };
-        let count = o.recent.len().saturating_sub(3);
-        if count == 0 {
-            o.suggest = Suggest::Closed;
-            return false;
-        }
-        if let Some(next) = step_index(Some(*active), count, &ev.key, true) {
-            *active = next;
-            tx.instant();
-            tx.focus(format!("more-project-{next}"), true);
-            return true;
-        }
-        match &ev.key {
-            Key::Tab => { o.suggest = Suggest::Closed; tx.instant(); return false; }
-            Key::Escape => { o.close_suggest(tx); return true; }
-            k if *k == Key::Enter || is_space => o.recent.get(3 + *active).map(|p| p.directory.clone()),
-            _ => return false,
+        if !o.input.focused
+            && ev.key == Key::Backspace
+            && ev.mods == Default::default()
+            && !matches!(o.suggest, Suggest::MoreProjects { .. })
+        {
+            let Tree::Browsing(b) = &o.tree else { return false };
+            let parent = parent_of(&b.root);
+            if parent == b.root {
+                return false;
+            }
+            Some(parent)
+        } else {
+            let Suggest::MoreProjects { active } = &mut o.suggest else { return false };
+            let count = o.recent.len().saturating_sub(3);
+            if count == 0 {
+                o.suggest = Suggest::Closed;
+                return false;
+            }
+            if let Some(next) = step_index(Some(*active), count, &ev.key, true) {
+                *active = next;
+                tx.instant();
+                tx.focus(format!("more-project-{next}"), true);
+                return true;
+            }
+            match &ev.key {
+                Key::Tab => { o.suggest = Suggest::Closed; tx.instant(); return false; }
+                Key::Escape => { o.close_suggest(tx); return true; }
+                k if *k == Key::Enter || is_space => o.recent.get(3 + *active).map(|p| p.directory.clone()),
+                _ => return false,
+            }
         }
     };
     let Some(dir) = chosen else { return false };
@@ -553,6 +726,30 @@ pub(crate) fn toggle_more_projects(host: &mut dyn ProjectsHost, tx: &mut Tx) {
 }
 
 impl Open {
+    /// Verified folder Select folder can confirm: an active listed suggestion, or the loaded tree
+    /// selection ([`Tree::result`]) when the path input has not diverged from it.
+    pub fn pickable(&self) -> Option<String> {
+        if let Suggest::Shown { items, active: Some(i) } = &self.suggest {
+            return items.get(*i).cloned();
+        }
+        let tree_dir = self.tree.result()?;
+        let typed = self.input.text.trim();
+        if typed.is_empty() {
+            return Some(tree_dir.to_owned());
+        }
+        let resolved = canonical(&resolve(typed, &self.home, tree_dir));
+        opencode_kit::path::same(opencode_kit::path::trim(&resolved), opencode_kit::path::trim(tree_dir))
+            .then(|| tree_dir.to_owned())
+    }
+
+    fn base_dir(&self) -> &str {
+        self.tree
+            .result()
+            .or_else(|| (!self.home.is_empty()).then_some(self.home.as_str()))
+            .or(self.location.as_deref())
+            .unwrap_or("")
+    }
+
     fn open_more_projects(&mut self, tx: &mut Tx, focus_visible: bool) {
         self.suggest = Suggest::MoreProjects { active: 0 };
         self.input.focused = false;

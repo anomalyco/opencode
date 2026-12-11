@@ -34,6 +34,7 @@ impl ProjectsHost for App {
         fn has_worktree_at(&self, project: &Project, dir: &str) -> bool;
         fn sort_projects(&mut self);
         fn select_tab(&mut self, uid: &str, tx: &mut Tx);
+        fn draft_dir(&self) -> &str;
         fn set_draft_dir(&mut self, dir: String);
         fn close_settings(&mut self);
     }
@@ -202,7 +203,6 @@ impl ProjectsHost for App {
         self.close_picker(false);
         self.close_switcher(false);
         self.close_project_switcher(false);
-        self.set_settings_open(false);
         self.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
         crate::subagents::shells::set_open(self, false);
         *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
@@ -230,6 +230,17 @@ impl ProjectsHost for App {
 
     fn open_project_dialog(&mut self, tx: &mut Tx) {
         open_project_dialog(self, tx);
+    }
+
+    fn open_settings_project(&mut self, dir: &str, tx: &mut Tx) {
+        let dir = clean_dir(dir);
+        if dir.is_empty() {
+            return;
+        }
+        self.open_settings_page(
+            crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
+            tx,
+        );
     }
 
     fn open_draft_in(&mut self, server: &ServerKey, directory: &str, _tx: &mut Tx) {
@@ -272,6 +283,13 @@ impl ProjectsHost for App {
                 let deliver = self.deliverer();
                 crate::plugin_host::tasks::run(move || {
                     let reply = execute_remote(&server, request);
+                    deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
+                });
+            }
+            ProjectsJob::Local { home, start, request } => {
+                let deliver = self.deliverer();
+                crate::plugin_host::tasks::run(move || {
+                    let reply = execute_local(home, start, request);
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
                 });
             }
@@ -346,7 +364,10 @@ impl App {
         if *server != *crate::servers::runtime::active(self) {
             crate::servers::runtime::switch(self, server);
         }
-        self.open_settings_page(
+        tx.instant();
+        crate::settings::open_settings_on_server_tx(
+            self,
+            server.clone(),
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
             tx,
         );
@@ -382,12 +403,44 @@ impl App {
 
     pub(crate) fn apply_project_opened(
         &mut self,
+        requested: &str,
         location: LocationInfo,
         projects: Vec<Project>,
         session: Option<SessionInfo>,
         tx: &mut Tx,
     ) {
-        apply_project_opened(self, location, projects, session, tx);
+        let opened_dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
+        let opened_root = clean_dir(if location.canonical.is_empty() { &opened_dir } else { &location.canonical });
+        let pid = location.project_id.clone();
+        let reply_server = crate::servers::runtime::active(self).clone();
+        apply_project_opened(self, requested, location, projects, session, tx);
+        let settings_matches = self.settings_open()
+            && self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key == reply_server;
+        if settings_matches
+            && let crate::settings::pages::Page::Project(cur_dir, tab) =
+                self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone()
+        {
+            // Non-Git folders report `project_id == "global"` (rooted at `/`): keep `opened_dir`
+            // instead of resolving `self.project("global")` to `/`.
+            let target = if !pid.is_empty() && pid != "global" {
+                self.project(&pid)
+                    .map(|p| p.directory.clone())
+                    .unwrap_or_else(|| if opened_root == "/" { opened_dir.clone() } else { opened_root.clone() })
+            } else {
+                opened_dir.clone()
+            };
+            if !target.is_empty()
+                && ((!requested.is_empty() && opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(requested)))
+                    || opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(&opened_dir))
+                    || opencode_kit::path::same(opencode_kit::path::trim(&cur_dir), opencode_kit::path::trim(&target))
+                    || (pid != "global" && opencode_kit::path::contains(&target, &cur_dir)))
+            {
+                let project_st = &mut self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).project;
+                project_st.server = None;
+                project_st.dir.clear();
+                self.open_settings_page(crate::settings::pages::Page::Project(target, tab), tx);
+            }
+        }
     }
 
     /// Consolidated navigation under side tabs: the sidebar already lists sessions, so Home drops

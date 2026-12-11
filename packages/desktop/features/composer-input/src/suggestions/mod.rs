@@ -427,7 +427,15 @@ pub fn open_commands(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 
 /// The + menu's Context (`context.open`).
 pub fn open_context(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
-    suggest(host, Event::ContextOpen, tx);
+    let needs_space = {
+        let composer = host.composer();
+        let start = composer.range().0.min(composer.text.len());
+        composer.text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace())
+    };
+    suggest(host, Event::ContextOpen { needs_space }, tx);
 }
 
 /// The draft's shell mode changed (`mode.shell`, `mode.normal`, `mode.synced`): only a

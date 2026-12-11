@@ -175,7 +175,9 @@ pub enum Event<'a> {
     /// The + menu's Commands (`commands.open`). `populated`: the draft holds something; `bare`:
     /// it is just the `/` an earlier open typed.
     CommandsOpen { populated: bool, bare: bool },
-    ContextOpen,
+    /// The + menu's Context (`context.open`). `needs_space`: non-whitespace precedes the caret,
+    /// so inserting `" @"` keeps the mention trigger valid on the next typed letter.
+    ContextOpen { needs_space: bool },
     /// Shift+↑ on an empty draft (`history.open`), the newest entry first.
     HistoryOpen { first: String, saved: Saved, height: Option<f32> },
     /// Plain ↑ or ↓ (`history.step`): the draft's length and caret, how many entries there are,
@@ -275,7 +277,7 @@ pub fn is_noop(state: &Popover, event: &Event<'_>) -> bool {
                 browsing.is_none_or(|index| index > *entries)
             }
         }
-        Event::CommandsOpen { .. } | Event::ContextOpen | Event::HistoryOpen { .. } | Event::Picked(_) => false,
+        Event::CommandsOpen { .. } | Event::ContextOpen { .. } | Event::HistoryOpen { .. } | Event::Picked(_) => false,
     }
 }
 
@@ -289,7 +291,7 @@ pub fn step(state: &mut Popover, event: Event<'_>) -> Step {
             Step::default()
         }
         Event::CommandsOpen { populated, bare } => commands_open(state, populated, bare),
-        Event::ContextOpen => context_open(state),
+        Event::ContextOpen { needs_space } => context_open(state, needs_space),
         Event::HistoryOpen { first, saved, height } => history_open(state, first, saved, height),
         Event::HistoryStep { up, len, caret, entries, draft } => history_step(state, up, len, caret, entries, draft),
         Event::HistoryReset | Event::Close => {
@@ -358,7 +360,7 @@ fn commands_open(state: &mut Popover, populated: bool, bare: bool) -> Step {
     did(Effects::one(Effect::FocusSearch))
 }
 
-fn context_open(state: &mut Popover) -> Step {
+fn context_open(state: &mut Popover, needs_space: bool) -> Step {
     // A second press closes the list, taking back the @ it typed while nothing follows it.
     if let Popover::Context(list) = state {
         let typed = list.query.is_empty();
@@ -370,7 +372,8 @@ fn context_open(state: &mut Popover) -> Step {
         });
     }
     *state = Popover::Context(List::default());
-    did(Effects::two(Effect::AddText("@"), Effect::FocusEditor))
+    let trigger = if needs_space { " @" } else { "@" };
+    did(Effects::two(Effect::AddText(trigger), Effect::FocusEditor))
 }
 
 fn history_open(state: &mut Popover, first: String, saved: Saved, height: Option<f32>) -> Step {

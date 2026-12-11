@@ -35,9 +35,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     // square (`GroupSquare`), project avatar, or server icon, followed by title and chevron.
     let leading = match heading {
         SectionHeading::Group(g) => Some(crate::view::sidebar::pinned_area::group_square(g.color, p.dark)),
-        SectionHeading::Project { project_id: Some(pid), name } => {
-            let proj = s.project(pid);
-            Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))
+        SectionHeading::Project { server, project_id: Some(pid), name } => {
+            let active_srv = crate::servers::runtime::active(s);
+            let proj = match server {
+                Some(srv) if srv != active_srv => s.checkout.parked_project(srv, pid),
+                _ => s.project(pid).cloned(),
+            };
+            Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj.as_ref(), name)))
         }
         SectionHeading::Server { .. } => Some(el().key("server-icon").size(16.0, 16.0).center().child(icon(&ic::SERVER, 12.0).color(p.icon_muted))),
         _ => None,
@@ -112,7 +116,10 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     }
     let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
     let group_id = if let SectionHeading::Group(g) = heading { Some(g.id.clone()) } else { None };
-    let project_id = if let SectionHeading::Project { project_id: Some(pid), .. } = heading { Some(pid.clone()) } else { None };
+    let (project_server, project_id) = match heading {
+        SectionHeading::Project { server, project_id: Some(pid), .. } => (server.clone(), Some(pid.clone())),
+        _ => (None, None),
+    };
     if let Some(rename_id) = group_id.clone() {
         hdr = hdr.on_double_press(move |s: &mut App, tx: &mut Tx| {
             groups::start_rename(s, &rename_id, tx);
@@ -121,7 +128,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     if group_id.is_some() || project_id.is_some() || has_marks {
         let unread = sec.unread.clone();
         let read = sec.read.clone();
-        let server = crate::servers::runtime::active(s).clone();
+        let server = project_server.unwrap_or_else(|| crate::servers::runtime::active(s).clone());
         hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
             let mut has_base = false;
             let mut menu = if let Some(gid) = &group_id {

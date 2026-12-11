@@ -282,6 +282,16 @@ impl StateSlots {
         self.try_tracked(slot).map(Tracked::untracked)
     }
 
+    /// Swaps the underlying [`Tracked`] cell of `slot` with `other` without bumping either cell's
+    /// reactive version (used by per-server checkout swaps).
+    #[inline]
+    pub fn swap_tracked<T: 'static>(&mut self, slot: &'static Slot<T>, other: &mut Tracked<T>) {
+        let idx = slot.index();
+        if let Some(entry) = self.entries.get_mut(idx).and_then(Option::as_deref_mut) {
+            std::mem::swap(downcast_tracked_mut::<T>(entry), other);
+        }
+    }
+
     /// Marks `slot` changed without borrowing it mutably (for interior mutability; matches
     /// [`Tracked::touch`]).
     ///

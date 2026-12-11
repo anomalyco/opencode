@@ -243,7 +243,7 @@ fn cycle_location(host: &mut dyn NewWorktreeHost, project: &str, root: String) {
         .new_worktree()
         .existing
         .get(project)
-        .filter(|d| project_worktrees(host, project, &root).iter().any(|w| path::trim(w) == path::trim(d)))
+        .filter(|d| project_worktrees(host, project, &root).iter().any(|w| path::same(path::trim(w), path::trim(d))))
         .cloned();
     // A new target closes the picker (`retarget`).
     if host.new_worktree().picker.is_open() {
@@ -263,7 +263,7 @@ fn draft_place(host: &dyn NewWorktreeHost, project: &str, root: &str) -> Place {
     if draft_creates(host) {
         return Place::New;
     }
-    if project_worktrees(host, project, root).iter().any(|w| path::trim(w) == path::trim(dir)) {
+    if project_worktrees(host, project, root).iter().any(|w| path::same(path::trim(w), path::trim(dir))) {
         return Place::Existing(dir.to_owned());
     }
     Place::Checkout

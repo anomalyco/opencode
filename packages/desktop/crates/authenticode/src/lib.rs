@@ -33,11 +33,23 @@ pub fn publisher_matches(actual: &str, expected: &str) -> bool {
 
 /// `TRUST_E_NOSIGNATURE`: the file carries no signature.
 const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100_u32 as i32;
+/// `CERT_E_UNTRUSTEDROOT`: root certificate is not yet in the local trust cache.
+const CERT_E_UNTRUSTEDROOT: i32 = 0x800B_0109_u32 as i32;
+/// `CERT_E_CHAINING`: intermediate/root chain could not be built from local cache alone.
+const CERT_E_CHAINING: i32 = 0x800B_010A_u32 as i32;
+/// `CERT_E_REVOCATION_FAILURE`: trust check failed against cache-only certificate data.
+const CERT_E_REVOCATION_FAILURE: i32 = 0x800B_010E_u32 as i32;
 
-/// The name of the file's trusted signer, or why Windows doesn't trust it.
-pub fn signer(path: &Path) -> Result<String, String> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut file = WINTRUST_FILE_INFO { cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: wide.as_ptr(), ..Default::default() };
+fn is_cache_only_chain_error(status: i32) -> bool {
+    matches!(status, CERT_E_UNTRUSTEDROOT | CERT_E_CHAINING | CERT_E_REVOCATION_FAILURE)
+}
+
+fn verify_trust(wide: &[u16], prov_flags: u32) -> (i32, Option<String>) {
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide.as_ptr(),
+        ..Default::default()
+    };
     let mut data = WINTRUST_DATA {
         cbStruct: size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
@@ -45,7 +57,7 @@ pub fn signer(path: &Path) -> Result<String, String> {
         fdwRevocationChecks: WTD_REVOKE_NONE,
         dwUnionChoice: WTD_CHOICE_FILE,
         dwStateAction: WTD_STATEACTION_VERIFY,
-        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        dwProvFlags: prov_flags,
         ..Default::default()
     };
     data.Anonymous.pFile = &mut file;
@@ -56,6 +68,20 @@ pub fn signer(path: &Path) -> Result<String, String> {
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     // SAFETY: closes the state the verify call opened, with the same structures.
     unsafe { WinVerifyTrust(core::ptr::null_mut(), &mut action, (&raw mut data).cast()) };
+    (status, name)
+}
+
+/// The name of the file's trusted signer, or why Windows doesn't trust it.
+pub fn signer(path: &Path) -> Result<String, String> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut status, mut name) = verify_trust(&wide, WTD_CACHE_ONLY_URL_RETRIEVAL);
+    // Cold Windows machines may not yet have the root/intermediate certificates (e.g. Microsoft
+    // Identity Verification Root for Azure Artifact Signing) cached locally; retry once without
+    // `WTD_CACHE_ONLY_URL_RETRIEVAL` while keeping `WTD_REVOKE_NONE` so offline revocation
+    // checks never stall.
+    if is_cache_only_chain_error(status) {
+        (status, name) = verify_trust(&wide, 0);
+    }
     match status {
         0 => name.ok_or_else(|| "its signer couldn't be read".to_owned()),
         TRUST_E_NOSIGNATURE => Err("it isn't signed".into()),

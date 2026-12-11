@@ -132,11 +132,12 @@ pub fn tag_of(s: &App, key: &ServerKey) -> Option<String> {
 /// The connection to `conn`'s server the probes and the folder picker use: the app's own as
 /// launch found it, another with its password.
 pub fn server_for(conn: &ServerConn) -> Option<opencode_kit::client::Server> {
+    let key = conn.key();
     if conn.builtin() {
-        return crate::servers::runtime::own_server();
+        return crate::servers::runtime::own_server().map(|s| s.with_scope(key.as_str()));
     }
     let http = conn.http()?;
-    let server = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url));
+    let server = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url)).with_scope(key.as_str());
     let own = crate::servers::runtime::own_server();
     Some(if conn.local(own.as_ref().map(|o| o.base.as_str())) { server } else { server.with_remote_files() })
 }
