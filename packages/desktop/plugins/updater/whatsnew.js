@@ -1,8 +1,7 @@
 // What's New after an update (`whats-new-machine.ts`, `whats-new.tsx`): at startup an unchanged
 // version shows nothing; the first run and disabled release notes only remember the version;
-// otherwise the channel's notes load: on beta those the build carries since the commit seen last,
-// elsewhere the changelog's desktop highlights since the version seen last. It only moves
-// forward, so results match on the phase.
+// otherwise the changelog's desktop highlights since the version (or changelog tag) seen last
+// load from `opencode.ai/changelog.json`. It only moves forward, so results match on the phase.
 
 const whatsnew = {};
 
@@ -15,15 +14,16 @@ const DONE = Object.freeze({ status: "done" });
 
 whatsnew.init = function (input) {
     const version = input.version;
+    const previousTag = text(input.previousTag);
     if (!version || input.previousVersion === version) {
         return [DONE, []];
     }
     if (!input.previousVersion || !input.enabled) {
-        return [DONE, [{ type: "mark-seen", version }]];
+        return [DONE, [{ type: "mark-seen", version, tag: previousTag }]];
     }
     return [
-        { status: "loading", version },
-        [{ type: "load", previousVersion: input.previousVersion, version, timeout: whatsnew.TIMEOUT }],
+        { status: "loading", version, previousTag },
+        [{ type: "load", previousVersion: input.previousVersion, previousTag, version, timeout: whatsnew.TIMEOUT }],
     ];
 };
 
@@ -35,7 +35,8 @@ whatsnew.transition = function (state, event) {
     if (event.type === "load.failed" || event.type === "load.timed-out" || event.type === "disposed") {
         return [DONE, [{ type: "abort-load" }]];
     }
-    const seen = [{ type: "abort-load" }, { type: "mark-seen", version: state.version }];
+    const tag = event.type === "loaded" ? text(event.tag) || state.previousTag || null : state.previousTag || null;
+    const seen = [{ type: "abort-load" }, { type: "mark-seen", version: state.version, tag }];
     const content = event.type === "loaded" ? event.content : null;
     if (!content || !Array.isArray(content.highlights) || content.highlights.length === 0) {
         return [DONE, seen];
@@ -56,6 +57,40 @@ function text(value) {
     return trimmed === "" ? null : trimmed;
 }
 
+// Strips simple inline Markdown from `notes.features` text so plain `ui.text` reads cleanly.
+function plainText(value) {
+    const raw = text(value);
+    if (!raw) {
+        return null;
+    }
+    const clean = raw
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .trim();
+    return clean === "" ? null : clean;
+}
+
+// Only allow explicit `https://` URLs with a non-empty host so untrusted changelog media can
+// never resolve to local plugin files or authenticated requests against the active server.
+function isHttpsUrl(value) {
+    return /^https:\/\/[^\s/?#\\]+[^\s]*$/i.test(value);
+}
+
+function parseMedia(value, fallbackAlt) {
+    if (value === null || typeof value !== "object") {
+        return null;
+    }
+    let kind = text(value.type);
+    const src = text(value.src) || text(value.url);
+    kind = kind ? kind.toLowerCase() : null;
+    if (!src || !isHttpsUrl(src) || (kind !== "image" && kind !== "video")) {
+        return null;
+    }
+    return { type: kind, src, alt: text(value.alt) || fallbackAlt };
+}
+
 function highlight(item) {
     if (item === null || typeof item !== "object") {
         return null;
@@ -65,15 +100,66 @@ function highlight(item) {
     if (!title || !description) {
         return null;
     }
-    const media = item.media !== null && typeof item.media === "object" ? item.media : null;
-    let kind = media ? text(media.type) : null;
-    const src = media ? text(media.src) || text(media.url) : null;
-    kind = kind ? kind.toLowerCase() : null;
-    const shown =
-        src && (kind === "image" || kind === "video")
-            ? { type: kind, src, alt: title }
-            : null;
-    return { title, description, media: shown };
+    return { title, description, media: parseMedia(item.media, title) };
+}
+
+// A `notes.features` entry applies to Desktop when its `areas` list includes Desktop or is empty
+// (untagged top-level highlights such as cross-app releases).
+function desktopArea(areas) {
+    if (!Array.isArray(areas) || areas.length === 0) {
+        return true;
+    }
+    for (const area of areas) {
+        const label = text(area);
+        if (label && label.toLowerCase().includes("desktop")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function noteHighlights(release) {
+    const notes = release.notes !== null && typeof release.notes === "object" ? release.notes : null;
+    const features = notes && Array.isArray(notes.features) ? notes.features : [];
+    if (features.length === 0) {
+        return [];
+    }
+    const rawMedia = notes && Array.isArray(notes.media) ? notes.media : [];
+    const mediaList = [];
+    for (const m of rawMedia) {
+        const parsed = parseMedia(m, "");
+        if (parsed) {
+            mediaList.push(parsed);
+        }
+    }
+    const items = [];
+    for (const feature of features) {
+        if (feature === null || typeof feature !== "object" || !desktopArea(feature.areas)) {
+            continue;
+        }
+        const title = plainText(feature.title);
+        if (!title) {
+            continue;
+        }
+        const description =
+            plainText(feature.body) || plainText(feature.description) || plainText(feature.shortDescription) || "";
+        let media = parseMedia(feature.media, title);
+        if (!media && mediaList.length > 0) {
+            const titleLower = title.toLowerCase();
+            for (const candidate of mediaList) {
+                if (candidate.alt && candidate.alt.toLowerCase().includes(titleLower)) {
+                    media = { type: candidate.type, src: candidate.src, alt: candidate.alt };
+                    break;
+                }
+            }
+        }
+        items.push({ title, description, media });
+    }
+    if (items.length === 1 && !items[0].media && mediaList.length === 1) {
+        const only = mediaList[0];
+        items[0].media = { type: only.type, src: only.src, alt: only.alt || items[0].title };
+    }
+    return items;
 }
 
 function normalize(value) {
@@ -84,14 +170,16 @@ function normalize(value) {
     return v.startsWith("v") || v.startsWith("V") ? v.slice(1) : v;
 }
 
-// The desktop highlights of the releases from `current` back to `previous`, at most 5, each once.
-whatsnew.highlights = function (changelog, current, previous) {
+// The desktop highlights of the releases from `current` back to `previous` (or `previousTag` when
+// the running build's version isn't a changelog tag, e.g. `0.0.0-dev-<n>`), at most 5, each once,
+// together with the newest tag covered so subsequent dev builds don't repeat the same highlights.
+whatsnew.resolve = function (changelog, current, previous, previousTag) {
     const releases =
         changelog !== null && typeof changelog === "object" && Array.isArray(changelog.releases)
             ? changelog.releases
             : changelog;
     if (!Array.isArray(releases)) {
-        return [];
+        return { highlights: [], tag: text(previousTag) };
     }
     const list = [];
     for (const release of releases) {
@@ -121,11 +209,12 @@ whatsnew.highlights = function (changelog, current, previous) {
         }
         list.push({
             tag: text(release.tag) || text(release.tag_name) || text(release.name),
-            highlights: items,
+            highlights: items.length > 0 ? items : noteHighlights(release),
         });
     }
     const now = normalize(current);
     const before = normalize(previous);
+    const beforeTag = normalize(previousTag);
     let start = 0;
     for (let i = 0; i < list.length; i++) {
         if (now && normalize(list[i].tag) === now) {
@@ -134,10 +223,20 @@ whatsnew.highlights = function (changelog, current, previous) {
         }
     }
     let finish = list.length;
+    let matchedPrevious = false;
     for (let i = start; i < list.length; i++) {
         if (before && normalize(list[i].tag) === before) {
             finish = i;
+            matchedPrevious = true;
             break;
+        }
+    }
+    if (!matchedPrevious && beforeTag) {
+        for (let i = start; i < list.length; i++) {
+            if (normalize(list[i].tag) === beforeTag) {
+                finish = i;
+                break;
+            }
         }
     }
     const seen = new Set();
@@ -151,7 +250,12 @@ whatsnew.highlights = function (changelog, current, previous) {
             }
         }
     }
-    return out;
+    const latestTag = list.length > start && list[start].tag ? list[start].tag : text(previousTag);
+    return { highlights: out, tag: latestTag };
+};
+
+whatsnew.highlights = function (changelog, current, previous, previousTag) {
+    return whatsnew.resolve(changelog, current, previous, previousTag).highlights;
 };
 
 module.exports = whatsnew;

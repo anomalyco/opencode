@@ -249,7 +249,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const line = progressLine(state);
             const busy = state != null && (state.phase === "checking" || state.phase === "downloading" || state.phase === "installing");
             const bar = state != null && state.stage != null && state.progress != null ? state.progress : null;
-            const enabled = asObject(releaseNotes.Get()).enabled !== false;
+            const enabled = boolPref(releaseNotes.Get(), true);
             const updaterDisabled = state == null || state.phase === "disabled";
             const installOnQuitDisabled = updaterDisabled || state.phase === "download-required";
             const autoCheckOn = boolPref(autoCheck.Get(), true);
@@ -373,7 +373,8 @@ module.exports = plugin.defineWindow((ctx) => {
     // unchanged versions, first runs, and disabled release notes (same transition as `whatsnew.init`).
     const previous = asObject(seen.Get());
     const previousVersion = typeof previous.version === "string" ? previous.version : null;
-    const notesEnabled = asObject(releaseNotes.Get()).enabled !== false;
+    const previousTag = typeof previous.tag === "string" && previous.tag.trim() !== "" ? previous.tag.trim() : null;
+    const notesEnabled = boolPref(releaseNotes.Get(), true);
     let whatsState;
     let startEffects;
     if (!App.Version || previousVersion === App.Version) {
@@ -381,11 +382,12 @@ module.exports = plugin.defineWindow((ctx) => {
         startEffects = [];
     } else if (!previousVersion || !notesEnabled) {
         whatsState = { status: "done" };
-        startEffects = [{ type: "mark-seen", version: App.Version }];
+        startEffects = [{ type: "mark-seen", version: App.Version, tag: previousTag }];
     } else {
         [whatsState, startEffects] = getWhatsNew().init({
             version: App.Version,
             previousVersion,
+            previousTag,
             enabled: notesEnabled,
         });
     }
@@ -393,7 +395,11 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function runWhatsNew(effect) {
         if (effect.type === "mark-seen") {
-            seen.Set({ version: effect.version });
+            const next = { version: effect.version };
+            if (typeof effect.tag === "string" && effect.tag !== "") {
+                next.tag = effect.tag;
+            }
+            seen.Set(next);
         } else if (effect.type === "abort-load") {
             if (timer) {
                 task.cancel(timer);
@@ -419,10 +425,12 @@ module.exports = plugin.defineWindow((ctx) => {
                         dispatchWhatsNew({ type: "load.failed" });
                         return;
                     }
+                    const resolved = wn.resolve(res.json, effect.version, effect.previousVersion, effect.previousTag);
                     dispatchWhatsNew({
                         type: "loaded",
+                        tag: resolved.tag,
                         content: {
-                            highlights: wn.highlights(res.json, effect.version, effect.previousVersion),
+                            highlights: resolved.highlights,
                         },
                     });
                 } catch (_err) {
@@ -448,7 +456,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     // Turning release notes off while the notes load means they never open.
     releaseNotes.Changed.Connect(() => {
-        if (whatsState.status === "loading" && asObject(releaseNotes.Get()).enabled === false) {
+        if (whatsState.status === "loading" && !boolPref(releaseNotes.Get(), true)) {
             dispatchWhatsNew({ type: "disabled" });
         }
     });
