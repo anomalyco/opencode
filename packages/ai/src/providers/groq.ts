@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect"
-import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { lenient, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
@@ -34,13 +33,7 @@ const protocol = Protocol.extend(OpenAIChat.protocol, {
   }),
 })
 
-const api = Api.http({
-  name: "chat-completions",
-  kind: "language",
-  protocol,
-  path: OpenAIChat.PATH,
-  framing: OpenAIChat.framing,
-}).with<NativeOptions>({
+const api = { ...OpenAIChat.api, protocol }.with<NativeOptions>({
   compatibility: { maxTokensField: "max_completion_tokens", reasoningField: "reasoning", requireReasoning: false },
   capabilities: { tools: { strict: false } },
 })
