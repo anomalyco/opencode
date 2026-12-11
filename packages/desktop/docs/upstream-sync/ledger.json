@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d9a73bde3d",
-  "post_1114_commit_count": 1864,
-  "post_1114_in_ledger": 565,
+  "rune_desktop_head": "103d2e54e7",
+  "post_1114_commit_count": 1865,
+  "post_1114_in_ledger": 566,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 586,
+  "total_ledger_rows": 587,
   "status_counts": {
-    "have it": 409,
+    "have it": 410,
     "not applicable": 170,
     "differs on purpose": 1,
     "partly": 2,
@@ -16215,6 +16215,35 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3749"
+    },
+    {
+      "id": "UP-566",
+      "window": "post-1120",
+      "pr": 66546,
+      "sha": "1fecea4022",
+      "title": "fix(desktop): give the macOS main executable its own LC_UUID",
+      "merged": "2026-12-11",
+      "packages": [
+        "app",
+        "desktop"
+      ],
+      "main_files": [
+        "packages/desktop/electron-builder.config.ts",
+        "packages/desktop/script/macho-uuid.ts",
+        "packages/app/src/runtime/i18n/desktop-native.ts"
+      ],
+      "summary": "Rewrites the stock Electron macOS main executable's LC_UUID per appId/version/arch during electron-builder afterPack so macOS Local Network privacy does not conflate OpenCode with other apps on the same Electron version, and adds NSLocalNetworkUsageDescription (desktop.localNetworkUsage) explaining local network usage for SSH servers, terminal commands, and browser pane sites.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/scripts/build-app.sh",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Ported in #3773 (103d2e54e7): updates NSLocalNetworkUsageDescription in apps/desktop/scripts/build-app.sh to match upstream copy covering SSH servers, terminal commands, and browser pane sites while preserving $ESC_PRODUCT channel branding (already present since #3558 and checked by apps/desktop/scripts/validate-app.sh), and adds desktop.localNetworkUsage in sorted order to crates/opencode-i18n/locales/official/en.json. Electron LC_UUID rewriting (packages/desktop/script/macho-uuid.ts, macho-uuid.test.ts, and electron-builder.config.ts afterPack) is N/A on Rune desktop because Rune compiles its own native Rust opencode-desktop Mach-O binary per build and target via cargo build, where the Apple linker emits a unique LC_UUID automatically (verified against opencode-desktop.dSYM via dwarfdump --uuid in apps/desktop/scripts/build-app.sh).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3773"
     }
   ],
   "browser_security_review": {
