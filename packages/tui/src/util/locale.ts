@@ -9,18 +9,26 @@ export function time(input: number): string {
   return date.toLocaleTimeString(undefined, { timeStyle: "short" })
 }
 
-export function clock(input: number, now = Date.now()): string {
-  const date = new Date(input)
+export function date(input: number, now = Date.now()): string | undefined {
+  const value = new Date(input)
   const current = new Date(now)
-  const time = [date.getHours(), date.getMinutes(), date.getSeconds()]
-    .map((value) => String(value).padStart(2, "0"))
-    .join(":")
-  const month = String(date.getMonth() + 1).padStart(2, "0")
-  const day = String(date.getDate()).padStart(2, "0")
-  if (date.getFullYear() !== current.getFullYear())
-    return `${String(date.getFullYear()).padStart(4, "0")}-${month}-${day} ${time}`
-  if (date.getMonth() !== current.getMonth() || date.getDate() !== current.getDate()) return `${month}-${day} ${time}`
-  return time
+  if (
+    value.getFullYear() === current.getFullYear() &&
+    value.getMonth() === current.getMonth() &&
+    value.getDate() === current.getDate()
+  )
+    return
+  return value.toLocaleDateString(undefined, {
+    year: value.getFullYear() === current.getFullYear() ? undefined : "numeric",
+    month: "numeric",
+    day: "numeric",
+  })
+}
+
+export function clock(input: number, now = Date.now()): string {
+  const localTime = time(input)
+  const localDate = date(input, now)
+  return localDate ? `${localTime} · ${localDate}` : localTime
 }
 
 export function datetime(input: number): string {
