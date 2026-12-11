@@ -3,10 +3,13 @@ import { Option, Schema } from "effect"
 import type { SessionMessageInfo, SessionStepFailed } from "@opencode/client/promise"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useData } from "@/runtime/server/current"
+import { useGlobal } from "@/runtime/server/runtime"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { isFreeModel } from "@/providers/models/models"
 import type { ModelSelection } from "@/providers/models/selection"
@@ -42,6 +45,8 @@ type GoLimit = {
   name?: string
   reset?: string
   link: string
+  /** The free limit refused a workspace that has Go; the fix is choosing a Go model, not subscribing. */
+  goActive?: boolean
   /** What the gateway's metadata says, and the steps it offers. */
   next?: GoNext
 }
@@ -127,6 +132,9 @@ export function SessionGoLimitTray(props: {
 }) {
   const language = useLanguage()
   const platform = usePlatform()
+  const dialog = useDialog()
+  const data = useData()
+  const global = useGlobal()
   const location = useWorkspaceLocation()
   const [limit, setLimit] = createSignal<GoLimit>()
 
@@ -246,10 +254,32 @@ export function SessionGoLimitTray(props: {
 
     const type = event.data.error.type
 
-    if (type !== "provider.go-limit" && type !== "provider.go-access" && event.data.error.status !== 402) return
+    if (
+      type !== "provider.go-limit" &&
+      type !== "provider.go-access" &&
+      type !== "provider.go-active" &&
+      event.data.error.status !== 402
+    )
+      return
+
+    if (type === "provider.go-active") {
+      setLimit({
+        ...goLimit(language.locale(), event),
+        goActive: true,
+        next: {
+          title: language.t("session.goActive.title"),
+          body: language.t("session.goActive.body"),
+          actions: [],
+        },
+      })
+
+      return
+    }
+
     const notice = next(event)
 
     if (type !== "provider.go-limit" && !notice) return
+
     setLimit({ ...goLimit(language.locale(), event), next: notice })
   }
 
@@ -286,6 +316,53 @@ export function SessionGoLimitTray(props: {
     setLimit(undefined)
   }
 
+  // Reload the catalog first: the refusal can arrive before the periodic Console config refresh brought Go in.
+  const chooseGo = async () => {
+    const ref = location().ref
+    data.location.provider.invalidate(ref)
+    data.location.model.invalidate(ref)
+
+    const synced = await Promise.all([data.location.provider.sync(ref), data.location.model.sync(ref)]).then(
+      () => true,
+      () => false,
+    )
+
+    const models =
+      props
+        .selection?.()
+        ?.list()
+        .filter((model) => model.provider.id === "opencode-go") ?? []
+
+    // A failed sync leaves the tray in place so the user can try again; it says nothing about the workspace.
+    if (!synced) return
+
+    setLimit(undefined)
+
+    // The refusal names the workspace that has Go. If this client is signed in to another one, its catalog has no Go
+    // models to pick, so connecting the OpenCode account is the step that fixes it.
+    if (models.length === 0) {
+      const { DialogConnectProvider, useProviderConnectController } = await import("@/providers/connect/dialog")
+      const controller = useProviderConnectController()
+      controller.select("opencode")
+      void dialog.show(() => (
+        <DialogConnectProvider
+          controller={controller}
+          directory={location().directory}
+          selection={props.selection?.()}
+          standalone
+        />
+      ))
+
+      return
+    }
+
+    global.models.show(models.map((model) => ({ providerID: model.provider.id, modelID: model.id })))
+
+    const { DialogSelectModel } = await import("@/providers/models/select-dialog")
+
+    void dialog.show(() => <DialogSelectModel provider="opencode-go" model={props.selection?.()} />)
+  }
+
   return (
     <Grow when={limit()} fade class="relative z-0">
       {(current) => (
@@ -312,7 +389,19 @@ export function SessionGoLimitTray(props: {
             class="ms-auto flex items-center gap-1"
             classList={{ "shrink-0": !current.next, "max-w-full flex-wrap justify-end": !!current.next }}
           >
-            <Show when={current.next}>
+            <Show when={current.goActive}>
+              <Button
+                data-action="session-go-active-choose"
+                type="button"
+                size="small"
+                variant="contrast"
+                class="![font-weight:530]"
+                onClick={() => void chooseGo()}
+              >
+                {language.t("session.goActive.choose")}
+              </Button>
+            </Show>
+            <Show when={!current.goActive && current.next}>
               {(notice) => (
                 <For each={notice().actions}>
                   {(action, index) => (
@@ -342,7 +431,7 @@ export function SessionGoLimitTray(props: {
                 {language.t("session.goLimit.extraUsage")}
               </Button>
             </Show>
-            <Show when={freeModel()}>
+            <Show when={!current.goActive && freeModel()}>
               <Button
                 data-action="session-go-limit-free"
                 type="button"

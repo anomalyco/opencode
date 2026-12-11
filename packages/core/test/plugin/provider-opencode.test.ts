@@ -1059,6 +1059,83 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("refreshes Console's config when a free-limit refusal says the workspace has Go", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { requests: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            return Response.json({ providers: {} })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = (body: unknown = refusal) =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(body, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+          expect(state.requests).toBe(1)
+
+          // A config from moments ago is still stale for this refusal, so the first one refreshes anyway.
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          yield* TestClock.adjust("30 seconds")
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+
+          // Another provider's 429, and Console's plain free limit, say nothing about the workspace's Go.
+          expect(
+            yield* rejected({
+              type: "error",
+              error: { type: "FreeUsageLimitError", message: "Free usage limit reached." },
+            }),
+          ).toMatchObject({ status: 429 })
+          expect(state.requests).toBe(3)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.effect("ignores 403 responses that are not a Console SSO error", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {

@@ -56,6 +56,13 @@ export function toSessionError(cause: unknown): SessionError.Error {
         return providerError("provider.go-access", reason)
     }
     if (reason._tag === "QuotaExceeded") {
+      // Console says the workspace has Go when its free limit refuses a client still on a free model. The refusal is
+      // about which model is selected, not Go's standing, so it gets its own type and a step the client can offer.
+      if (reason.body?.includes("FreeLimitGoActiveError"))
+        return {
+          ...providerError("provider.go-active", reason),
+          message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+        }
       if (reason.body?.includes("FreeUsageLimitError"))
         return { ...providerError("provider.free-limit", reason), message: FREE_USAGE_LIMIT_MESSAGE }
       if (reason.body?.includes("BudgetLimitError")) return budgetLimit(reason)
