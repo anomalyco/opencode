@@ -96,6 +96,17 @@ impl TransportError {
     }
 }
 
+/// How a [`Transport`] treats `3xx` responses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RedirectMode {
+    /// Follow redirects inside the transport.
+    #[default]
+    Follow,
+    /// Return `3xx` responses as they are, so the caller decides which headers reach the next hop. Custom
+    /// [`Transport`]s must honor it: one that follows redirects anyway sends the request's credentials to every hop.
+    Manual,
+}
+
 /// Prepared outbound HTTP request.
 #[derive(Debug, Clone)]
 pub struct HttpRequest {
@@ -107,6 +118,8 @@ pub struct HttpRequest {
     pub headers: BTreeMap<String, String>,
     /// Raw response or request body payload, when available.
     pub body: Option<Bytes>,
+    /// Whether the transport follows redirects or returns them to the caller.
+    pub redirect: RedirectMode,
 }
 
 impl HttpRequest {
@@ -117,6 +130,7 @@ impl HttpRequest {
             url: url.into(),
             headers: BTreeMap::new(),
             body: None,
+            redirect: RedirectMode::Follow,
         }
     }
 
