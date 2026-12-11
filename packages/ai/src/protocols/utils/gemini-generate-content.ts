@@ -42,7 +42,7 @@ const UsageMetadata = Schema.StructWithRest(
     candidatesTokenCount: optionalNull(Schema.Number),
     thoughtsTokenCount: optionalNull(Schema.Number),
     totalTokenCount: optionalNull(Schema.Number),
-    cost: optionalNull(Schema.Number),
+    ...ProviderShared.ReportedBilling.fields,
     promptTokensDetails: ModalityTokenCounts,
     candidatesTokensDetails: ModalityTokenCounts,
   }),
