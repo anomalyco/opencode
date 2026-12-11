@@ -6,7 +6,6 @@ import {
   CompactionCheckpointResponse,
   CompactionPart,
   CompactionResponse,
-  LanguageModel,
   StreamEvent,
   type LLMRequest,
   Message,
@@ -18,9 +17,10 @@ import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestAI, TestLLM } from "../src/testing.js"
 import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
 import { testEffect } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
-  model: LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api }),
+  model: languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api }),
   prompt: "Say hello",
 })
 const it = testEffect(TestLLM.layer())

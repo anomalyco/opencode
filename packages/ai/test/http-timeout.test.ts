@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Duration, Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
+import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { Auth } from "../src/route/auth.js"
 import { mergeTransport } from "../src/schema/index.js"
@@ -18,7 +18,7 @@ import { dynamicResponse, handlerLayer } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
-import { bind } from "./lib/model.js"
+import { bind, languageModel } from "./lib/model.js"
 
 const openai = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
 const model = openai.model("gpt-4.1-mini", { api: "chat-completions" })
@@ -250,7 +250,8 @@ describe("HTTP transport timeouts", () => {
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
       const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", options })
       const chat = {
-        model: LanguageModel.update(timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }), {
+        model: languageModel({
+          ...timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }),
           options: { http: { timeout } },
         }),
         prompt: "Hello",
@@ -267,7 +268,7 @@ describe("HTTP transport timeouts", () => {
         loop: drain(ai.loop(chat)),
         compact: ai.compact(
           ai.request({
-            model: LanguageModel.update(timedOpenAI.model("gpt-5"), { options: { http: { timeout } } }),
+            model: languageModel({ ...timedOpenAI.model("gpt-5"), options: { http: { timeout } } }),
             prompt: "Hello",
           }),
         ),

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, type Freeform, LanguageModel, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, type Freeform, type LanguageModel, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
 import * as AmazonBedrock from "../../src/providers/amazon-bedrock.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
@@ -17,6 +17,7 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const GRAMMAR = 'start: "ZZ" /[0-9]{3}/'
 
@@ -42,7 +43,8 @@ const body = (model: LanguageModel, freeform = lark) =>
 
 // A model only takes freeform tools in the formats its capabilities list.
 const withFreeform = <Model extends LanguageModel>(model: Model) =>
-  LanguageModel.update(model, {
+  languageModel({
+    ...model,
     capabilities: {
       ...model.capabilities,
       tools: { ...model.capabilities?.tools, freeform: ["text", "lark", "regex"] },
@@ -275,7 +277,14 @@ describe("freeform tools", () => {
         { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
       ])
       expect(yield* input(plain, { itemId: "fc_1" })).toEqual([
-        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
+        {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "run",
+          arguments: '{"code":"ZZ123"}',
+          status: "completed",
+        },
         { type: "function_call_output", call_id: "call_1", output: '"ok"' },
       ])
 
@@ -354,7 +363,7 @@ describe("freeform tools", () => {
         },
       })
       // A model that only takes text gets no grammar, and other protocols the JSON tool as is.
-      const text = LanguageModel.update(responses, { capabilities: { tools: { freeform: ["text"] } } })
+      const text = languageModel({ ...responses, capabilities: { tools: { freeform: ["text"] } } })
       expect((yield* body(text, optionsTool)).tools).toEqual([{ ...sent, format: { type: "text" } }])
       expect((yield* body(Anthropic.model("claude-sonnet-4-5", { apiKey: "test" }), optionsTool)).tools).toMatchObject([
         { name: "run", description: "Run code", input_schema: { properties: { background: {}, timeout: {} } } },

@@ -20,7 +20,7 @@ import {
   type ToolInputError,
   ResponseFold,
   Message,
-  LanguageModel,
+  type LanguageModel,
   SystemPart,
   type BaseRequest,
   type CachePolicy,

@@ -23,13 +23,13 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Duration, Effect, Layer, LayerMap, Schema } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
-import { LanguageModel } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
+import { languageModel } from "../../ai/test/lib/model"
 
 it.live(
   "isolates same-directory Session tools, hooks, commands, and HTTP requests through one selector",
@@ -45,7 +45,7 @@ it.live(
       const commands: Session.ID[] = []
       const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({
+        languageModel({
           id: "instance-model",
           provider: "test",
           api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

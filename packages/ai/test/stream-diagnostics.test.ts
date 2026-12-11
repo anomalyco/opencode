@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Cause, Effect, Exit, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { ai, AIError, HttpContext, LanguageModel } from "../src/effect.js"
+import { ai, AIError, HttpContext } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { Api } from "../src/api.js"
 import { Framing } from "../src/route/framing.js"
@@ -10,9 +10,10 @@ import { HttpTransport } from "../src/route/transport/index.js"
 import { fixedResponse, truncatedStream } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
 describe("Stream diagnostics", () => {
-  const model = LanguageModel.make({
+  const model = languageModel({
     id: "test",
     provider: "openai",
     api: OpenAIChat.api.with({ baseURL: "https://provider.test/v1" }),
@@ -87,7 +88,7 @@ describe("Stream diagnostics", () => {
         }).with({ baseURL: "https://provider.test/v1" })
         const error = yield* ai
           .generate(
-            ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
+            ai.request({ model: languageModel({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
           )
           .pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
@@ -117,9 +118,7 @@ describe("Stream diagnostics", () => {
         },
       }).with({ baseURL: "https://provider.test/v1" })
       const exit = yield* ai
-        .generate(
-          ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: broken }), prompt: "Hello" }),
-        )
+        .generate(ai.request({ model: languageModel({ id: "test", provider: "test", api: broken }), prompt: "Hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "delta" }), { headers })), Effect.exit)
 
       expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect)
@@ -179,7 +178,7 @@ describe("Stream diagnostics", () => {
           cause,
         }),
       })
-      const failing = LanguageModel.make({
+      const failing = languageModel({
         id: "test",
         provider: "openai",
         api: {

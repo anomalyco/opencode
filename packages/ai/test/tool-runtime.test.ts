@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, ToolCallPart } from "../src/effect.js"
+import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
@@ -14,8 +14,9 @@ import * as TestToolRuntime from "./lib/tool-runtime.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -567,7 +568,7 @@ describe("AI tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: LanguageModel.make({
+          model: languageModel({
             id: "claude-sonnet-4-5",
             provider: "anthropic",
             api: AnthropicMessages.api.with({
@@ -649,7 +650,7 @@ describe("AI tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-5.5",
             provider: "openai",
             api: OpenAIResponses.api.with({
@@ -844,7 +845,7 @@ describe("AI tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: LanguageModel.make({
+            model: languageModel({
               id: "claude-sonnet-4-5",
               provider: "anthropic",
               api: AnthropicMessages.api.with({

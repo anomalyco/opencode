@@ -4,7 +4,7 @@ import {
   type AssistantMessage,
   Message,
   type Finish,
-  LanguageModel,
+  type LanguageModel,
   type NativeOptionsOf,
   type NativeOptions,
   type RequestOptions,
@@ -12,6 +12,7 @@ import {
 import type { Service } from "../src/ai.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { languageModel } from "./lib/model.js"
 
 interface ExampleOptions {
   readonly [key: string]: unknown
@@ -20,7 +21,7 @@ interface ExampleOptions {
 
 type ExampleNativeOptions = NativeOptions & ExampleOptions
 
-const model = LanguageModel.make<ExampleNativeOptions>({
+const model = languageModel<ExampleNativeOptions>({
   id: "example",
   provider: "openai",
   api: OpenAIChat.api.with({ baseURL: "https://example.com/v1" }),

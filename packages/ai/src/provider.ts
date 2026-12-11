@@ -1,6 +1,6 @@
 import { Effect, Struct } from "effect"
 import { Api } from "./api.js"
-import { internal, view } from "./api-internal.js"
+import { byModel, internal, view } from "./api-internal.js"
 import { custom, sourceOf, type AuthSource } from "./auth-source.js"
 import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
@@ -11,10 +11,11 @@ import {
   AIError,
   type Capabilities,
   type Cost,
-  LanguageModel,
+  type LanguageModel,
   type LanguageModelCompatibility,
   ModelID,
   type Limits,
+  mergeCapabilities,
   mergeRequestOptions,
   type Modalities,
   ProviderID,
@@ -388,20 +389,26 @@ const bind = <A extends Apis, K extends Api.Kind>(
   const options = mergeRequestOptions({ http, native: Object.keys(native).length === 0 ? undefined : native })
   const deployment = { id: ModelID.make(modelID), provider: ProviderID.make(input.id), auth, options }
   return Api.matchKind<K, { readonly [P in Api.Kind]: Model<P> }>(kind, api, {
-    language: (api) =>
-      LanguageModel.make({
-        id: modelID,
-        provider: input.id,
-        api: api.with(connection),
+    language: (api) => {
+      const bound = api.with(connection)
+      const compatibility = byModel(bound.compatibility, modelID)
+      // The API's options, capabilities and compatibility are presets; the settings' options and a definition's facts
+      // go over them.
+      return {
+        kind: "language",
+        id: deployment.id,
+        provider: deployment.provider,
+        api: view(bound, modelID),
         auth,
-        options,
-        // A definition's facts go over what the API sets for every model on this host.
-        capabilities: definition?.capabilities,
-        compatibility: definition?.compatibility,
+        options: mergeRequestOptions(byModel(bound.options, modelID), options),
+        capabilities: mergeCapabilities(byModel(bound.capabilities, modelID), definition?.capabilities),
+        compatibility:
+          compatibility || definition?.compatibility ? { ...compatibility, ...definition?.compatibility } : undefined,
         limits: definition?.limits,
         cost: definition?.cost,
         modalities: definition?.modalities,
-      }),
+      }
+    },
     image: (api) => ({ ...deployment, kind: "image", api: view(api.with(connection), modelID) }),
     speech: (api) => ({ ...deployment, kind: "speech", api: view(api.with(connection), modelID) }),
     transcription: (api) => ({ ...deployment, kind: "transcription", api: view(api.with(connection), modelID) }),

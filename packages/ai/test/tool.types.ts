@@ -2,14 +2,15 @@ import { Effect, Schema } from "effect"
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import * as v from "valibot"
 import { z } from "zod"
-import { ai, type ExecutableTool, LanguageModel, tool, ToolRuntime } from "../src/effect.js"
+import { ai, type ExecutableTool, tool, ToolRuntime } from "../src/effect.js"
 import { toDefinitions, type PromiseExecutableTool, type PromiseTool } from "../src/tool.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { PromiseAPI } from "./lib/promise-api.js"
+import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
-  model: LanguageModel.make({
+  model: languageModel({
     id: "gpt-4o-mini",
     provider: "openai",
     api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", auth: Auth.bearer("fixture") }),

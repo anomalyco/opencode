@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { AI, AIError, HttpContext, LanguageModel } from "@opencode/ai/effect"
+import { AI, AIError, HttpContext } from "@opencode/ai/effect"
 import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
@@ -21,12 +21,13 @@ import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { noIdentities } from "./fixture/identity"
+import { languageModel } from "../../ai/test/lib/model"
 
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
 })
-const runtime = LanguageModel.make({
+const runtime = languageModel({
   id: "gemini",
   provider: "test-provider",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),

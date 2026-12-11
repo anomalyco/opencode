@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { ai, LanguageModel, StreamEvent, Message, Usage } from "../src/effect.js"
+import { ai, StreamEvent, Message, Usage } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { addUsage, nextRequest, pendingCalls } from "../src/loop.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
+const model = languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 
 const step = (...events: ReadonlyArray<StreamEvent>) =>
   responseOf([...events, StreamEvent.finish({ reason: "tool-calls" })])!

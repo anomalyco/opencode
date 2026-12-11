@@ -1,7 +1,15 @@
 export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { ai, LanguageModel, type DecisionModel, type ImageModel, type VideoModel, AIError } from "@opencode/ai/effect"
+import {
+  ai,
+  type LanguageModel,
+  type DecisionModel,
+  type ImageModel,
+  type VideoModel,
+  AIError,
+  ProviderID,
+} from "@opencode/ai/effect"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -249,8 +257,9 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
       const base = resolved.compatibility
         ? capabilities(built.capabilities, resolved.compatibility)
         : built.capabilities
-      return LanguageModel.update(built, {
-        provider: resolved.canonical ?? resolved.providerID,
+      return {
+        ...built,
+        provider: ProviderID.make(resolved.canonical ?? resolved.providerID),
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
         capabilities: {
           ...base,
@@ -270,7 +279,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
             tls: Provider.tls(configured),
           },
         },
-      })
+      }
     },
     catch: (cause) => constructionError(resolved, cause),
   })

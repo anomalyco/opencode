@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { ai, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
@@ -9,6 +9,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).model(
   "gemini-3.8-flash",
@@ -21,7 +22,7 @@ const interactions = GoogleInteractions.api.with({
   metadataKey: "google",
 })
 const toolUpdates = { updates: ["add", "remove", "replace"] } as const
-const updating = LanguageModel.make({
+const updating = languageModel({
   id: "gemini-4-neon",
   provider: "google",
   api: interactions,
@@ -500,7 +501,7 @@ describe("Google Interactions", () => {
 
     it.effect("folds tool updates without system updates and keeps hosted tools unsupported", () =>
       Effect.gen(function* () {
-        const toolsOnly = LanguageModel.make({
+        const toolsOnly = languageModel({
           id: "gemini-4-neon",
           provider: "google",
           api: interactions,

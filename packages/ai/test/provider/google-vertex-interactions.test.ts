@@ -2,7 +2,7 @@ import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, Message, ToolCallPart } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -11,6 +11,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 describe("Google Vertex Interactions", () => {
   it.effect("streams through the global project endpoint with OAuth and Vertex service tiers", () =>
@@ -117,7 +118,9 @@ describe("Google Vertex Interactions", () => {
       const base = GoogleVertex.googleVertex({
         baseURL: "https://vertex.test/v1beta1/locations/global",
       }).model("gemini-3.8-flash", { api: "interactions" })
-      const model = LanguageModel.update(base, {
+      const model = languageModel({
+        ...base,
+        auth: undefined,
         api: base.api.with({
           auth: Auth.effect(Effect.sync(() => Secret.make(tokens.shift() ?? "unexpected-token"))).bearer(),
         }),

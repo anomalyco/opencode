@@ -3,7 +3,6 @@ import { Effect, Schema, Stream } from "effect"
 import {
   ai,
   AIError,
-  LanguageModel,
   type LLMLoopInput,
   type LLMRequestInput,
   StreamEvent,
@@ -15,8 +14,9 @@ import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
+const model = languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 const it = testEffect(TestLLM.layer())
 
 const read_file = tool({

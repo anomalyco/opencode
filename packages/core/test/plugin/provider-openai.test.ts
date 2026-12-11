@@ -1,7 +1,6 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { LanguageModel } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
@@ -25,6 +24,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
@@ -414,7 +414,7 @@ describe("OpenAIPlugin", () => {
       const prepare = (preference?: Provider.Transport) =>
         Effect.gen(function* () {
           const model = SessionRunnerModel.resolved(
-            LanguageModel.make({ id: "gpt-5.5", provider: Provider.ID.azure, api }),
+            languageModel({ id: "gpt-5.5", provider: Provider.ID.azure, api }),
             {
               capabilities: { tools: true, input: ["text"], output: ["text"] },
               cost: [],

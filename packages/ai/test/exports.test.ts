@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClient } from "effect/http"
-import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
+import { ai, AI, AIError, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
 import { Api, RequestExecutor } from "@opencode/ai/internal"
 import {
   alibaba,
@@ -47,6 +47,11 @@ describe("public exports", () => {
     expect(results.filter((result) => result.exitCode !== 0)).toEqual([])
   })
 
+  test("models come only from providers", async () => {
+    const entries = [await import("@opencode/ai"), await import("@opencode/ai/effect")]
+    expect(entries.flatMap((entry) => Object.keys(entry).filter((name) => /Model$/.test(name)))).toEqual([])
+  })
+
   test("package exports no protocol modules", () => {
     expect(Object.keys(manifest.exports).filter((path) => path.startsWith("./protocols"))).toEqual([])
     expect(manifest.exports["./apis"]).toBe("./src/apis.ts")
@@ -58,7 +63,6 @@ describe("public exports", () => {
     expect(AI.Service).toBeFunction()
     expect(AI.layer).toBeDefined()
     expect(AIError).toBeFunction()
-    expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
     expect(WebSocket.pool).toBeFunction()
     expect(WebSocket.layer).toBeFunction()

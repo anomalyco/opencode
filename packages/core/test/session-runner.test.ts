@@ -8,7 +8,7 @@ import {
   type LLMRequest,
   Message,
   SystemPart,
-  LanguageModel,
+  type LanguageModel,
   ToolFailure,
   type UserMessage,
   TextPart,
@@ -106,6 +106,7 @@ import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
+import { languageModel } from "../../ai/test/lib/model"
 
 const emptyCodeMode = `${CodeModeInstructions.render({ total: 0, namespaces: [] })}\n\n`
 type ToolBarrier = {
@@ -141,7 +142,7 @@ const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
 const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
   modelLimits.set(id, limit)
-  return LanguageModel.make({
+  return languageModel({
     id,
     provider: "fake",
     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -1875,7 +1876,7 @@ describe("SessionRunnerLLM", () => {
       ).toMatchObject({ native })
 
       const original = s.currentModel
-      s.currentModel = LanguageModel.update(original, { id: "different-deployment" })
+      s.currentModel = languageModel({ ...original, id: "different-deployment" })
       yield* s.session.prompt({ sessionID: forked.id, text: "Switched fork", resume: false })
       yield* s.session.resume(forked.id)
       expect(s.requests.at(-1)?.messages[0]?.content).toEqual([TextPart.make("Original request")])
@@ -2413,7 +2414,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("uses the selected model family prompt when the agent does not override it", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "gpt-5",
       provider: "openai",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -2431,7 +2432,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("uses the selected model family prompt when the agent system override is empty", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "gpt-5",
       provider: "openai",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -2749,7 +2750,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("records a same-model effort switch as a cache-preserving effort update", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "claude-opus-5",
       provider: "anthropic",
       api: Messages.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
@@ -2765,7 +2766,7 @@ describe("SessionRunnerLLM", () => {
       sessionID,
       model: { ...model, variant: Model.VariantID.make("low") },
     })
-    s.currentModel = LanguageModel.update(s.currentModel, { options: { native: { effort: "low" } } })
+    s.currentModel = languageModel({ ...s.currentModel, options: { native: { effort: "low" } } })
     yield* s.llm.push(TestLLM.text("Later answer", "text-effort-low"))
     yield* s.runPrompt("Second")
 
@@ -3256,13 +3257,13 @@ describe("SessionRunnerLLM", () => {
   })
 
   for (const model of [
-    LanguageModel.make({
+    languageModel({
       id: "gpt-5",
       provider: "openai",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
     }),
     openai({ apiKey: "test" }).model("gpt-5"),
-    LanguageModel.make({
+    languageModel({
       id: "claude-sonnet-4-6",
       provider: "anthropic",
       api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }),
@@ -4167,7 +4168,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("requires thinking signatures on a route that rejected an empty one", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "glm-4.6",
       provider: "gateway",
       api: Messages.with({ baseURL: "https://gateway.test/v1", metadataKey: "gateway" }),

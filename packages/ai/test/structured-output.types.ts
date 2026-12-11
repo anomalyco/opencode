@@ -2,11 +2,12 @@ import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import { Effect, Schema, Stream } from "effect"
 import * as v from "valibot"
 import { z } from "zod"
-import { ai, type Finish, LanguageModel } from "../src/effect.js"
+import { ai, type Finish } from "../src/effect.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "example",
   provider: "openai",
   api: OpenAIChat.api.with({ baseURL: "https://example.com/v1" }),

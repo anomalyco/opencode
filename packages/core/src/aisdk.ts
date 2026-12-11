@@ -22,7 +22,7 @@ import {
   StreamEvent,
   AIError,
   HttpContext,
-  LanguageModel,
+  type LanguageModel,
   Media,
   NativeMetadata,
   ToolResultValue,
@@ -38,6 +38,7 @@ import { FetchHttpClient } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
+import { AISDKProvider } from "./aisdk-provider.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -293,11 +294,9 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       const state: StreamState = { toolNames: {}, open: {} }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
-  }).with({ baseURL: "https://ai-sdk.local", metadataKey: optionKey })
-  return LanguageModel.make({
-    id: modelID,
-    provider: providerID,
-    api,
+  }).with({
+    baseURL: "https://ai-sdk.local",
+    metadataKey: optionKey,
     options: {
       http: {
         headers: info.headers,
@@ -307,6 +306,8 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       },
       native: projected.settings,
     },
+  })
+  return AISDKProvider.make(providerID, api).model(modelID, {
     compatibility: info.compatibility,
     capabilities:
       info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },

@@ -1,9 +1,6 @@
 import { Duration, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
-import { ModelID, ProviderID } from "./ids.js"
 import type { Api } from "../api.js"
-import { byModel, internal, view } from "../api-internal.js"
-import { sourceOf, type AuthSource } from "../auth-source.js"
 import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
@@ -490,101 +487,6 @@ export type LanguageModel<
   Options extends NativeOptions = NativeOptions,
   Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
 > = Model<"language", Options, Compact>
-
-const make = <
-  Options extends NativeOptions = NativeOptions,
-  Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
->(
-  input: LanguageModel.Input<Compact>,
-): LanguageModel<Options, Compact> => {
-  const api = internal(input.api)
-  const compatibility = byModel(api.compatibility, input.id)
-  return {
-    kind: "language",
-    id: ModelID.make(input.id),
-    provider: ProviderID.make(input.provider),
-    api: view(api, input.id),
-    auth: input.auth ?? sourceOf(api.auth),
-    // The API's options, capabilities and compatibility are presets under the model's own.
-    options: mergeRequestOptions(byModel(api.options, input.id), input.options),
-    capabilities: mergeCapabilities(byModel(api.capabilities, input.id), input.capabilities),
-    compatibility: compatibility || input.compatibility ? { ...compatibility, ...input.compatibility } : undefined,
-    limits: input.limits,
-    cost: input.cost,
-    modalities: input.modalities,
-  }
-}
-
-const input = <Options extends NativeOptions, Compact extends Api.CompactionCapability | undefined>(
-  model: LanguageModel<Options, Compact>,
-): LanguageModel.ConstructorInput<Compact> => ({
-  id: model.id,
-  provider: model.provider,
-  api: model.api,
-  auth: model.auth,
-  options: model.options,
-  capabilities: model.capabilities,
-  compatibility: model.compatibility,
-  limits: model.limits,
-  cost: model.cost,
-  modalities: model.modalities,
-})
-
-function update<Options extends NativeOptions, Compact extends Api.CompactionCapability | undefined>(
-  model: LanguageModel<Options>,
-  patch: Partial<LanguageModel.Input<Compact>> & { readonly api: LanguageModel.Input<Compact>["api"] },
-): LanguageModel<Options, Compact>
-function update<Options extends NativeOptions, Compact extends Api.CompactionCapability | undefined>(
-  model: LanguageModel<Options, Compact>,
-  patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
-): LanguageModel<Options, Compact>
-function update<Options extends NativeOptions>(
-  model: LanguageModel<Options>,
-  patch: Partial<LanguageModel.Input>,
-): LanguageModel<Options>
-function update<Options extends NativeOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
-  if (Object.keys(patch).length === 0) return model
-  // A new API that brings its own auth replaces the model's credential, as building the model on it would.
-  const api = patch.api ?? model.api
-  const changed = internal(api).auth !== internal(model.api).auth
-  return make<Options>({
-    ...input(model),
-    ...patch,
-    api,
-    auth: patch.auth ?? (changed ? sourceOf(internal(api).auth) : model.auth),
-  })
-}
-
-/** Builds and changes language model records; a spread works as well. */
-export const LanguageModel = { make, input, update }
-
-export declare namespace LanguageModel {
-  export type ConstructorInput<
-    Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
-  > = {
-    readonly id: ModelID
-    readonly provider: ProviderID
-    readonly api: Api.LanguageApi<string, NativeOptions, Compact>
-    /** The provider's credential; the one the API's own auth implies when omitted. */
-    readonly auth?: AuthSource
-    readonly options?: RequestOptions
-    readonly capabilities?: Capabilities
-    readonly compatibility?: LanguageModelCompatibility
-    readonly limits?: Limits
-    readonly cost?: Cost
-    readonly modalities?: Modalities
-  }
-
-  export type Input<Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined> = Omit<
-    ConstructorInput<Compact>,
-    "id" | "provider"
-  > & {
-    readonly id: string | ModelID
-    readonly provider: string | ProviderID
-  }
-}
-
-export type LanguageModelInput = LanguageModel.Input
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => isModel(value, "language"), {
   expected: "AI.LanguageModel",
