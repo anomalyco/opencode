@@ -1752,3 +1752,24 @@ async fn drop_while_another_call_waits_for_lock_unblocks_waiter() {
     );
     pool.close_all().await;
 }
+
+#[tokio::test]
+async fn duration_max_idle_settings_do_not_panic() {
+    let conn = DuplexMockConnector::auto_reply();
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .close_idle_after(Duration::MAX),
+    )
+    .unwrap();
+    let opts = WebSocketOptions::session("max-idle").idle_timeout(Duration::MAX);
+    let mut exec = pool
+        .execute(&opts, make_exchange("ping", None, None, None))
+        .await
+        .unwrap();
+    let mut received = Vec::new();
+    while let Some(frame) = exec.frames.next().await {
+        received.push(frame.unwrap());
+    }
+    assert!(!received.is_empty());
+}

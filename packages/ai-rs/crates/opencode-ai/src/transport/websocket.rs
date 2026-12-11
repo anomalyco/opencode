@@ -1406,7 +1406,9 @@ impl WebSocketPool {
         else {
             return;
         };
-        let deadline = Instant::now() + idle_after;
+        let Some(deadline) = Instant::now().checked_add(idle_after) else {
+            return;
+        };
         let pool_weak: Weak<WebSocketPool> = Arc::downgrade(self);
         let owner_clone = owner.clone();
         let socket_id = socket.id;
@@ -2366,8 +2368,9 @@ impl Stream for PooledExchangeStream {
                             }
                             Poll::Pending => {
                                 if let Some(dur) = state.idle_timeout {
-                                    if !this.idle_armed {
-                                        let deadline = Instant::now() + dur;
+                                    if !this.idle_armed
+                                        && let Some(deadline) = Instant::now().checked_add(dur)
+                                    {
                                         match this.idle_sleep.as_mut() {
                                             Some(sleep) => sleep.as_mut().reset(deadline),
                                             None => {
@@ -2378,7 +2381,8 @@ impl Stream for PooledExchangeStream {
                                         }
                                         this.idle_armed = true;
                                     }
-                                    if let Some(sleep) = this.idle_sleep.as_mut()
+                                    if this.idle_armed
+                                        && let Some(sleep) = this.idle_sleep.as_mut()
                                         && sleep.as_mut().poll(cx).is_ready()
                                     {
                                         this.idle_armed = false;
