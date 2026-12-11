@@ -113,6 +113,8 @@ export const Plugin = {
               Effect.mapError((error) =>
                 error instanceof Ripgrep.InvalidGlobError
                   ? new ToolFailure({ message: `Invalid glob in pattern ${error.message}` })
+                  : error instanceof Ripgrep.Error
+                    ? new ToolFailure({ message: `Unable to find files matching ${input.pattern}: ${error.message}`, error })
                   : toolFailure(`Unable to find files matching ${input.pattern}`)(error),
               ),
             ),

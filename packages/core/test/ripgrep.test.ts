@@ -19,6 +19,24 @@ const it = testEffect(
 )
 
 describe("Ripgrep", () => {
+  it.live("reports the underlying process error when the search directory is missing", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const cwd = path.join(tmp.path, "missing")
+        for (const search of [
+          Effect.flip(ripgrep.glob({ environment, cwd, pattern: "*", limit: 10 })),
+          Effect.flip(ripgrep.grep({ environment, cwd, pattern: "needle", limit: 10 })),
+        ]) {
+          const error = yield* search
+          expect(error.message).toContain("ripgrep execution failed:")
+          expect(error.message).toContain(cwd)
+        }
+      }),
+    ),
+  )
+
   // Creating a file symlink can require elevated privileges on Windows.
   describe.skipIf(process.platform === "win32")("partial results", () => {
     it.live("keeps matching files when an ignore glob is malformed and a symlink is broken", () =>
