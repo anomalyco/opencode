@@ -121,6 +121,7 @@ export function normalizeProviderList(
       release_date: model.time.released === 0 ? "" : new Date(model.time.released).toISOString().slice(0, 10),
       variants: Object.fromEntries(model.variants.map((variant) => [variant.id, variant.settings ?? {}])),
       speed: model.experimental?.speed,
+      promotion: model.experimental?.promotion,
     }
   }
 

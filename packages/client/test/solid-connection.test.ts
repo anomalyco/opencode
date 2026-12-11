@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createClientConnection } from "../src/solid"
 import { OpenCode, type OpenCodeEvent } from "../src/promise"
+import { turn, until } from "./fixture/turn"
 
 const connected = { id: "evt_connected", created: 1, type: "server.connected", data: {} }
 
@@ -54,20 +55,22 @@ function setup(input: ReturnType<typeof server>, idleTimeout: number) {
     connection: createClientConnection(input.api, {
       idleTimeout,
       flushInterval: 0,
+      reconnectDelay: 5,
       onEvent: (event) => events.push(event),
     }),
   }))
 }
 
-async function until(check: () => boolean, timeout = 2_000) {
-  const deadline = Date.now() + timeout
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for condition")
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-}
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+// Recorded right before the client waits its reconnect delay.
+const disconnects = (ctx: ReturnType<typeof setup>) =>
+  ctx.connection.internal.history().filter((item) => item.data.status === "disconnected").length
 
 test("a stream that goes silent past the idle timeout is replaced", async () => {
+  jest.useFakeTimers()
   const fake = server()
   const ctx = setup(fake, 60)
   try {
@@ -75,6 +78,12 @@ test("a stream that goes silent past the idle timeout is replaced", async () => 
     fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
     await until(() => ctx.connection.status() === "connected")
 
+    jest.advanceTimersByTime(59)
+    await turn()
+    expect(fake.streams[0].aborted).toBe(false)
+    jest.advanceTimersByTime(1)
+    await until(() => disconnects(ctx) === 1)
+    jest.advanceTimersByTime(5)
     await until(() => fake.streams.length === 2)
     expect(fake.streams[0].aborted).toBe(true)
     expect(ctx.connection.internal.history().map((item) => item.data)).toContainEqual({
@@ -84,7 +93,10 @@ test("a stream that goes silent past the idle timeout is replaced", async () => 
     })
 
     fake.streams[1].write(`data: ${JSON.stringify({ ...connected, id: "evt_connected_2" })}\n\n`)
-    await until(() => ctx.connection.status() === "connected" && ctx.events.length === 2)
+    await until(() => ctx.connection.status() === "connected")
+    // Events reach onEvent on the next flush, a zero-delay timer.
+    jest.advanceTimersByTime(0)
+    expect(ctx.events).toHaveLength(2)
     expect(ctx.connection.error()).toBeUndefined()
   } finally {
     ctx.dispose()
@@ -92,6 +104,7 @@ test("a stream that goes silent past the idle timeout is replaced", async () => 
 })
 
 test("keepalive comments hold a quiet stream open", async () => {
+  jest.useFakeTimers()
   const fake = server()
   const ctx = setup(fake, 60)
   try {
@@ -99,9 +112,12 @@ test("keepalive comments hold a quiet stream open", async () => {
     fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
     await until(() => ctx.connection.status() === "connected")
 
-    const heartbeat = setInterval(() => fake.streams[0].write(": heartbeat\n\n"), 20)
-    await new Promise((resolve) => setTimeout(resolve, 250))
-    clearInterval(heartbeat)
+    // 250ms of quiet stream, past the 60ms idle timeout, with a heartbeat every 50ms.
+    for (let elapsed = 0; elapsed < 250; elapsed += 50) {
+      jest.advanceTimersByTime(50)
+      fake.streams[0].write(": heartbeat\n\n")
+      await turn()
+    }
 
     expect(fake.streams).toHaveLength(1)
     expect(fake.streams[0].aborted).toBe(false)
@@ -122,10 +138,10 @@ test("a forced resync replaces the stream immediately and only while connected",
     fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
     await until(() => ctx.connection.status() === "connected")
 
-    const started = Date.now()
+    // Fake timers never move here, so the new stream can't come from the reconnect delay.
+    jest.useFakeTimers()
     ctx.connection.internal.resync("Network connection restored")
     await until(() => fake.streams.length === 2)
-    expect(Date.now() - started).toBeLessThan(500)
     expect(fake.streams[0].aborted).toBe(true)
     expect(ctx.connection.internal.history().map((item) => item.data)).toContainEqual({
       status: "disconnected",
@@ -154,9 +170,12 @@ test.each([
     fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
     await until(() => ctx.connection.status() === "connected")
 
+    jest.useFakeTimers()
     end(fake.streams[0])
-    await until(() => ctx.connection.status() === "reconnecting")
+    await until(() => disconnects(ctx) === 1)
+    expect(ctx.connection.status()).toBe("reconnecting")
     expect(ctx.connection.error()).toBe(message)
+    jest.advanceTimersByTime(5)
     await until(() => fake.streams.length === 2)
   } finally {
     ctx.dispose()
@@ -172,7 +191,10 @@ test("a reconnect does not ask the volatile event stream to replay", async () =>
     fake.streams[0].write(`id: timeline-event-7\ndata: ${JSON.stringify({ ...connected, id: "evt_2" })}\n\n`)
     await until(() => ctx.events.length === 2)
 
+    jest.useFakeTimers()
     fake.streams[0].error(new Error("retry with event id"))
+    await until(() => disconnects(ctx) === 1)
+    jest.advanceTimersByTime(5)
     await until(() => fake.streams.length === 2)
     expect(fake.streams[1].headers.get("last-event-id")).toBeNull()
   } finally {

@@ -8,11 +8,9 @@ import { Database } from "@opencode/core/database/database"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
 import { EnvironmentHost } from "@opencode/core/environment/host"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
-import { Pty } from "@opencode/core/pty"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { Workspace } from "@opencode/core/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -35,14 +33,14 @@ import { WorkerdMachineLink } from "./workerd-machine-link"
  *   `storage.setAlarm` scheduling so the Durable Object can hibernate at zero
  *   idle cost. Callers forward the Durable Object's `alarm()` method to
  *   `handler.alarm()` (or `opencode.alarm()` via `@opencode/sdk/workerd`).
- * - Watcher and fff are disabled through their existing option flags; pty, fff,
- *   and photon native modules resolve to inert stubs under the `workerd` bundle
- *   condition (pass `options.image` to supply a host image resizer).
+ * - Watcher is disabled through its option flag; pty, fff, and photon native
+ *   modules resolve to inert stubs under the `workerd` bundle condition (pass
+ *   `options.image` to supply a host image resizer).
  * - Bare locations use a typed no-execution-plane process spawner; FileSystem,
- *   FileSystemSearch, Snapshot, Vcs, and Worktree route or gate through
- *   Environment (working on attached remote workspaces where supported and
- *   degrading or failing cleanly on bare locations). Pty fails with a clear
- *   defect; Npm fails package installs with a typed unsupported error.
+ *   FileSystemSearch, Snapshot, Vcs, Worktree, and Pty route or gate through
+ *   Environment and EnvironmentHost (working on attached remote workspaces
+ *   where supported and degrading or failing cleanly on bare locations). Npm
+ *   fails package installs with a typed unsupported error.
  * - Blob storage and video generation report themselves unsupported: blobs are files on a local disk.
  * - Config is injected as a string (no filesystem); plugin discovery is
  *   precompiled-only, and stdio MCP reports the same no-plane failure as Shell.
@@ -159,7 +157,7 @@ export function serverOptions(options: Options): ServerOptions {
     app: options.app,
     password: options.password,
     cors: options.cors,
-    fs: { filewatcher: false, fff: false },
+    fs: { filewatcher: false },
     // Durable event history is how a turn orphaned by eviction is recovered:
     // the boot-time resume replays it. A runtime that dies without teardown
     // cannot opt out of it, so this is not exposed as an option.
@@ -190,8 +188,7 @@ export function replacements(options: Options): LayerNode.Replacements {
     // Kept here so ServerWorkerd.replacements stays self-contained when composed outside routes.ts.
     WorkspaceConnector.node.replace(Workspace.connectorNode),
     EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
-    CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
-    Pty.node.replace(Pty.unsupportedLayer),
+    CrossSpawnSpawner.node.replace(EnvironmentHost.unavailableSpawnerLayer),
     Npm.node.replace(Npm.unsupportedLayer),
     // Blobs need a local `blobs/` folder, which a Durable Object doesn't have.
     BlobStore.node.replace(BlobStore.unsupportedLayer),

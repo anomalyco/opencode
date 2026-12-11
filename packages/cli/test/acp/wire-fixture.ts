@@ -428,6 +428,7 @@ export function permissionAsked(
   input: {
     readonly action?: string
     readonly resources?: EventData<"permission.asked">["resources"]
+    readonly save?: EventData<"permission.asked">["save"]
     readonly metadata?: EventData<"permission.asked">["metadata"]
     readonly source?: { readonly type: "tool"; readonly messageID: string; readonly id: string }
   } = {},
@@ -437,6 +438,7 @@ export function permissionAsked(
     sessionID,
     action: input.action ?? "shell",
     resources: input.resources ?? ["*"],
+    ...(input.save ? { save: input.save } : {}),
     metadata: input.metadata ?? { command: "printf hello" },
     ...(input.source ? { source: input.source } : {}),
   })
@@ -509,23 +511,16 @@ export async function startWire(options: WireOptions = {}) {
       ),
     })
 
-  const until = <T>(read: () => T | undefined | false, description = "condition", timeout = 5_000) => {
+  // Re-checks whenever the fixture's state changes; a condition that never holds hangs until the test timeout.
+  const until = <T>(read: () => T | undefined | false, _description = "condition") => {
     const initial = read()
     if (initial !== undefined && initial !== false) return Promise.resolve(initial)
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<T>((resolve) => {
       const check = () => {
         const value = read()
         if (value === undefined || value === false) return
-        cleanup()
-        resolve(value)
-      }
-      const timer = setTimeout(() => {
-        cleanup()
-        reject(new Error(`timed out waiting for ${description}`))
-      }, timeout)
-      const cleanup = () => {
-        clearTimeout(timer)
         waiters.delete(check)
+        resolve(value)
       }
       waiters.add(check)
     })

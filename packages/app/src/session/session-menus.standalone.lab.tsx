@@ -1,12 +1,7 @@
 import type { SessionInfo } from "@opencode/client/promise"
 import { DragDropProvider } from "@dnd-kit/solid"
 import { createMemo, createSignal, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
-import {
-  DialogLabRuntime,
-  LAB_DIRECTORY,
-  LAB_PROJECTS,
-  LAB_SERVER,
-} from "@/lab/dialog-runtime"
+import { DialogLabRuntime, LAB_DIRECTORY, LAB_PROJECTS, LAB_SERVER } from "@/lab/dialog-runtime"
 import { HomeSessionsView } from "@/home/sessions/view"
 import { groupSessions } from "@/home/sessions/controller"
 import { buildHomeSessionRecords, homeSessionLocation } from "@/home/sessions/records"
@@ -294,6 +289,8 @@ function HomeRowLab(props: { session: SessionInfo }) {
         onOpenSession={noop}
         onArchiveSession={async () => {}}
         onRenameSession={async () => true}
+        onRegenerateSessionTitle={noop}
+        isRegeneratingSessionTitle={() => false}
         onExportSession={noop}
         isExportingSession={() => false}
         onDeleteSession={noop}

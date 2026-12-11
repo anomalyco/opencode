@@ -80,19 +80,10 @@ const decodeStored = Schema.decodeUnknownOption(Stored)
 const decodeSettings = Schema.decodeUnknownOption(Push.Settings)
 const decodeBell = Schema.decodeUnknownOption(Push.Bell)
 
-/** The production and dev notification relays, the only origins a phone's callback URL may be on. */
-export const relays = ["https://opencode-notify-relay.anomalyco.workers.dev", "https://notify.dev.opencode.ai"]
-
-// The token is base64url, the only characters the relay routes.
-const notifyPath = /^\/v2\/notify\/[A-Za-z0-9_-]+$/
-
 const validURL = (callbackURL: string) => {
   const url = URL.parse(callbackURL)
-  if (!url || url.href !== callbackURL) return false
-  if (url.protocol !== "https:") return false
-  if (url.username || url.password || url.search || url.hash) return false
-  if (!relays.includes(url.origin)) return false
-  return notifyPath.test(url.pathname)
+  if (!url || url.protocol !== "https:") return false
+  return !url.username && !url.password
 }
 
 const liveBells = (bells: Record<string, Push.Bell>, now: number) => {
@@ -174,12 +165,14 @@ const layer = Layer.effect(
     const register = Effect.fn("PushList.register")(function* (id: Push.DeviceID, input: Push.Register) {
       const now = yield* Clock.currentTimeMillis
       if (!validURL(input.callbackURL))
-        return yield* new InvalidError({ reason: "callbackURL must be a /v2/notify/ URL on a notification relay" })
+        return yield* new InvalidError({ reason: "callbackURL must be an https URL with no username or password" })
       if (input.expiresAt <= now) return yield* new InvalidError({ reason: "expiresAt must be in the future" })
 
       const existing = Option.filter(yield* readDevice(id), (stored) => stored.expiresAt > now)
       const settings =
-        input.settings ?? Option.getOrUndefined(existing)?.settings ?? ({ default: "all" } satisfies Push.DeviceSettings)
+        input.settings ??
+        Option.getOrUndefined(existing)?.settings ??
+        ({ default: "all" } satisfies Push.DeviceSettings)
       if (Option.isSome(existing) && existing.value.phoneKey === input.publicKey) {
         yield* kv.set(deviceKey(id), {
           ...existing.value,
@@ -314,7 +307,7 @@ const layer = Layer.effect(
 
     const forgetSession = Effect.fn("PushList.forgetSession")(function* (sessionID: string) {
       let found = (yield* kv.get(sessionKey(sessionID))) !== undefined
-      yield* kv.remove(sessionKey(sessionID))
+      if (found) yield* kv.remove(sessionKey(sessionID))
       for (const stored of yield* readDevices(yield* Clock.currentTimeMillis)) {
         if (!(sessionID in stored.sessions)) continue
         const { [sessionID]: _, ...sessions } = stored.sessions
@@ -343,12 +336,8 @@ const layer = Layer.effect(
     )
 
     const info = Effect.fn("PushList.info")(function* () {
-      const now = yield* Clock.currentTimeMillis
-      return {
-        settings: yield* readSettings(now),
-        devices: (yield* readDevices(now)).map(toDevice),
-        sessions: yield* readSessionBells(now),
-      }
+      const current = yield* targets()
+      return { ...current, devices: current.devices.map(toDevice) }
     })
 
     return Service.of({

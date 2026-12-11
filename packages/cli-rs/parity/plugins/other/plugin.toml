@@ -1,4 +1,4 @@
-# The views machine's distractor for opencode-native (`init.ts`), beside its TypeScript side (`tui.tsx`).
+# The views machine's distractor for opencode-native (`init.js`), beside its TypeScript side (`tui.tsx`).
 id = "parity.other"
 name = "Other"
 version = "0.1.0"

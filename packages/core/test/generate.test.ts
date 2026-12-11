@@ -1,20 +1,10 @@
 import { describe, expect } from "bun:test"
-import {
-  AIError,
-  AuthenticationError,
-  HttpContext,
-  InvalidRequestError,
-  LanguageModel,
-  LLMClient,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  TransportError,
-} from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { AI, AIError, HttpContext } from "@opencode/ai/effect"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
+import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
@@ -28,14 +18,20 @@ import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
 import { Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { noIdentities } from "./fixture/identity"
+import { languageModel } from "../../ai/test/lib/model"
 
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
 })
-const runtime = LanguageModel.make({ id: "gemini", provider: "test-provider", route: OpenAIChat.route })
+const runtime = languageModel({
+  id: "gemini",
+  provider: "test-provider",
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+})
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 
 const providers = Layer.mock(Provider.Service, {
@@ -78,14 +74,18 @@ const aisdk = Layer.mock(AISDK.Service, {
   },
   model: () => Effect.succeed(runtime),
 })
-const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
+const client = TestLLM.layer({ fallback: TestLLM.text("OK", "generate") })
 
-const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-const generateDeps = Layer.mergeAll(models, RequestExecutor.fetchLayer)
+const resolver = ModelResolver.layer.pipe(
+  Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+)
+const aiHttp = (http: Layer.Layer<HttpClient.HttpClient>) =>
+  Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http))
+const generateDeps = Layer.mergeAll(App.layer(), models, aiHttp(FetchHttpClient.layer))
 const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
 const resolverIt = testEffect(resolver)
 const retryIt = testEffect(
-  Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.testLayer(), generateDeps))),
+  Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.layer(), generateDeps))),
 )
 
 it.effect("loads dynamic AI SDK models", () =>
@@ -107,7 +107,7 @@ retryIt.effect("retries a stateless call the provider never received", () =>
     yield* llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: "connect ECONNREFUSED",
             transport: "http",
             operation: "request",
@@ -131,9 +131,9 @@ retryIt.effect("retries a stateless call the provider never received", () =>
 
 // The provider may already have run (and billed) these, so a one-shot call doesn't repeat them.
 for (const reason of [
-  new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
-  new TransportError({ message: "Timed out", transport: "http", operation: "request", code: "Timeout" }),
-  new ProviderInternalError({ message: "Internal error" }),
+  new AIError.Network({ message: "Disconnected", transport: "http", operation: "read" }),
+  new AIError.Timeout({ message: "Timed out", operation: "request" }),
+  new AIError.Provider({ problem: "internal", message: "Internal error" }),
 ]) {
   retryIt.effect(`does not retry a stateless ${reason._tag} failure the provider may have run`, () =>
     Effect.gen(function* () {
@@ -148,11 +148,11 @@ for (const reason of [
 
 for (const [reason, expected] of [
   [
-    new AuthenticationError({ message: "Invalid credentials" }),
+    new AIError.Authentication({ message: "Invalid credentials" }),
     { _tag: "Generate.ProviderRequestError", reason: "authentication" },
   ],
-  [new QuotaExceededError({ message: "No quota" }), { _tag: "Generate.ProviderRequestError", reason: "rate_limit" }],
-  [new InvalidRequestError({ message: "Invalid prompt" }), { _tag: "Generate.InvalidRequestError" }],
+  [new AIError.QuotaExceeded({ message: "No quota" }), { _tag: "Generate.ProviderRequestError", reason: "rate_limit" }],
+  [new AIError.InvalidRequest({ message: "Invalid prompt" }), { _tag: "Generate.InvalidRequestError" }],
 ] as const) {
   retryIt.effect(`does not retry stateless ${reason._tag} failures`, () =>
     Effect.gen(function* () {
@@ -171,7 +171,7 @@ retryIt.effect("honors provider backoff and cancels without another generation",
     const generate = yield* Generate.Service
     const llm = yield* TestLLM.Test
     yield* llm.always(
-      TestLLM.failAfter(new AIError({ reason: new RateLimitError({ message: "Wait", retryAfterMs: 5_000 }) })),
+      TestLLM.failAfter(new AIError({ reason: new AIError.RateLimit({ message: "Wait", retryAfterMs: 5_000 }) })),
     )
     const result = yield* generate
       .text({ prompt: "Answer privately", model: reference })
@@ -190,7 +190,8 @@ retryIt.effect("retries an overloaded provider at most three times", () =>
   Effect.gen(function* () {
     const generate = yield* Generate.Service
     const llm = yield* TestLLM.Test
-    const overloaded = new ProviderInternalError({
+    const overloaded = new AIError.Provider({
+      problem: "internal",
       message: "Overloaded",
       http: new HttpContext({ url: "https://provider.example/v1", status: 529, headers: {} }),
     })
@@ -255,8 +256,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
         }),
       ),
     )
-    const executor = RequestExecutor.layer.pipe(Layer.provide(http))
-    const native = LLMClient.layer.pipe(Layer.provide(executor))
+    const native = AI.layer.pipe(Layer.provide(http))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
@@ -267,7 +267,11 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
           }),
         ).toBe("OK")
       }
-    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, executor)))))
+    }).pipe(
+      Effect.provide(
+        Generate.layer.pipe(Layer.provide(Layer.mergeAll(App.layer(), resolver, native, models, aiHttp(http)))),
+      ),
+    )
     expect(sessions).toHaveLength(2)
     expect(sessions[0]).toStartWith("ses_")
     expect(sessions[1]).not.toBe(sessions[0])
@@ -305,6 +309,19 @@ describe("image and decision generation", () => {
       type: "decision",
       package: "@opencode/ai/providers/openai-compatible/decisions",
     }),
+    // Console names the transcription protocol and the host's URL rather than a provider package.
+    Info.make({
+      ...Info.default(Provider.ID.opencode, ID.make("grok-voice-transcribe-2.0")),
+      type: "transcription",
+      package: "@opencode/ai/protocols/openai-transcription",
+      settings: { baseURL: "https://opencode.ai/inference/openai/v1" },
+    }),
+    Info.make({
+      ...Info.default(Provider.ID.make("greenpt"), ID.make("green-s")),
+      type: "transcription",
+      package: "@opencode/ai/protocols/deepgram-transcription",
+      settings: { baseURL: "https://api.greenpt.ai" },
+    }),
   ].concat(
     decisionCatalog(),
     (() => {
@@ -322,7 +339,7 @@ describe("image and decision generation", () => {
         Provider.Info.make({
           ...Provider.Info.empty(providerID),
           activation: "enabled",
-          settings: 
+          settings:
             // A local host like LM Studio is enabled with no key.
             providerID === "lmstudio"
               ? { baseURL: "http://127.0.0.1:1234/v1", provider: "lmstudio", apiKey: "" }
@@ -389,7 +406,22 @@ describe("image and decision generation", () => {
     HttpClient.make((request) =>
       Effect.gen(function* () {
         const text = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : ""
-        requests.push({ url: request.url, headers: request.headers, body: text ? JSON.parse(text) : undefined })
+        const form = request.body._tag === "FormData" ? request.body.formData : undefined
+        requests.push({
+          url: request.url,
+          headers: request.headers,
+          body: form ? Object.fromEntries(form.entries()) : text ? JSON.parse(text) : undefined,
+        })
+        if (request.url === "https://opencode.ai/inference/openai/v1/audio/transcriptions")
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              text: "Spin the wheel.",
+              language: "EN",
+              duration: 1.2,
+              usage: { type: "tokens", input_tokens: 14, output_tokens: 5, total_tokens: 19 },
+            }),
+          )
         if (request.url === "https://images.example/fox") return HttpClientResponse.fromWeb(request, new Response(PNG))
         if (request.url === "https://api.z.ai/api/paas/v4/images/generations")
           return HttpClientResponse.fromWeb(
@@ -435,12 +467,15 @@ describe("image and decision generation", () => {
       }),
     ),
   )
-  const executor = RequestExecutor.layer.pipe(Layer.provide(http))
   const mediaResolver = ModelResolver.layer.pipe(
-    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
+    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, noIdentities, npm, aisdk)),
   )
   const mediaIt = testEffect(
-    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor))),
+    Generate.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(App.layer(), mediaResolver, AI.layer.pipe(Layer.provide(http)), mediaModels, aiHttp(http)),
+      ),
+    ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>
     Ref.make({
@@ -626,6 +661,7 @@ describe("image and decision generation", () => {
       })
       expect(requests[0]).toMatchObject({
         url: "https://gemini.test/v1beta/decisions",
+        headers: { "user-agent": App.useragent(App.make()) },
         body: {
           model: "decide-gemini",
           input: [
@@ -663,6 +699,43 @@ describe("image and decision generation", () => {
     }),
   )
 
+  mediaIt.effect("transcribes audio through the catalog's transcription protocol with the Console login", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const result = yield* generate.transcription({
+        model: ref("opencode", "grok-voice-transcribe-2.0"),
+        audio: { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" },
+        language: "en",
+        prompt: "OpenCode",
+      })
+      expect(requests[0]).toMatchObject({
+        url: "https://opencode.ai/inference/openai/v1/audio/transcriptions",
+        headers: { authorization: "Bearer console-token" },
+        body: { model: "grok-voice-transcribe-2.0", file: expect.anything(), language: "en", prompt: "OpenCode" },
+      })
+      expect(JSON.parse(JSON.stringify(result))).toStrictEqual(result)
+      expect(result).toMatchObject({
+        text: "Spin the wheel.",
+        language: "en",
+        duration: 1.2,
+        tokens: { input: 14, output: 5 },
+      })
+    }),
+  )
+
+  mediaIt.effect("rejects a transcription protocol opencode has no entrypoint for", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const error = yield* generate
+        .transcription({ model: ref("greenpt", "green-s"), audio: { data: "AAAA", mime: "audio/wav" } })
+        .pipe(Effect.flip)
+      expect(error).toMatchObject({ _tag: "Generate.UnsupportedModelError", capability: "transcription" })
+      expect(requests).toHaveLength(0)
+    }),
+  )
+
   mediaIt.effect("rejects models of another type and unknown models", () =>
     Effect.gen(function* () {
       const generate = yield* Generate.Service
@@ -682,6 +755,19 @@ describe("image and decision generation", () => {
       expect(text._tag).toBe("Generate.UnsupportedModelError")
       const unknownText = yield* generate.text({ model: ref("openai", "nope"), prompt: "x" }).pipe(Effect.flip)
       expect(unknownText._tag).toBe("Generate.ModelNotFoundError")
+      const audio = { data: "AAAA", mime: "audio/wav" }
+      const chatTranscription = yield* generate
+        .transcription({ model: ref("openai", "gpt-5"), audio })
+        .pipe(Effect.flip)
+      expect(chatTranscription).toMatchObject({ _tag: "Generate.UnsupportedModelError", capability: "transcription" })
+      const transcriber = yield* generate
+        .image({ model: ref("opencode", "grok-voice-transcribe-2.0"), prompt: "x" })
+        .pipe(Effect.flip)
+      expect(transcriber._tag).toBe("Generate.UnsupportedModelError")
+      const unknownTranscription = yield* generate
+        .transcription({ model: ref("openai", "nope"), audio })
+        .pipe(Effect.flip)
+      expect(unknownTranscription._tag).toBe("Generate.ModelNotFoundError")
     }),
   )
 })
@@ -746,5 +832,7 @@ function decisionCatalog() {
 
 const DECISION_RESPONSE =
   '{"model":"typesafe/jev-1.13-20260917","answers":{"department":{"type":"choice","choice":"billing","probabilities":{"billing":1,"sales":0,"technical":0},"confidence":1},"urgency":{"type":"score","score":1.02,"legend":{"0":"Can wait for normal support","1":"Needs prompt attention","2":"Actively blocking revenue"},"probabilities":{"0":0.01,"1":0.96,"2":0.03},"confidence":0.95},"refund":{"type":"noul","noul":0.99}},"usage":{"input_tokens":422,"output_tokens":69,"cost":0.000017724},"id":"gen-dec-1790088886-JRlffOLUwQdx4Lltu2se","provider":"TypeSafe"}'
+
+const WAV = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])

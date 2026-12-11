@@ -228,7 +228,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       content: [
         {
           type: "text",
-          text: `Unable to remove ${location.directory}: it is not a worktree of this project. Use worktree_list to see the project's worktrees.`,
+          text: `Error: Unable to remove ${location.directory}: it is not a worktree of this project. Use worktree_list to see the project's worktrees.\n    at <program>:1:14`,
         },
       ],
       metadata: { error: true },
@@ -238,7 +238,12 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     // A dirty worktree is kept, and the failure leaves the choice to force removal to the model.
     yield* Effect.promise(() => fs.writeFile(path.join(directory, "draft.txt"), "draft"))
     expect(yield* call("worktree_remove", { directory })).toMatchObject({
-      content: [{ type: "text", text: `Unable to remove worktree ${directory}: it has modified or untracked files.` }],
+      content: [
+        {
+          type: "text",
+          text: `Error: Unable to remove worktree ${directory}: it has modified or untracked files.\n    at <program>:1:14`,
+        },
+      ],
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "draft.txt")).exists())).toBe(true)
     yield* Effect.promise(() => fs.rm(path.join(directory, "draft.txt")))
@@ -248,7 +253,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     approvals.assertions.length = 0
     approvals.rejectEdit = true
     expect(yield* call("worktree_remove", { directory })).toMatchObject({
-      content: [{ type: "text", text: "Keep this worktree" }],
+      content: [{ type: "text", text: "Error: Keep this worktree\n    at <program>:1:14" }],
       metadata: { error: true },
     })
     expect(
@@ -389,7 +394,7 @@ it.effect("refuses to move a session that belongs to a workspace environment", (
       content: [
         {
           type: "text",
-          text: `Unable to move session ${sandboxed.id}: a session in a workspace environment cannot change directories.`,
+          text: `Error: Unable to move session ${sandboxed.id}: a session in a workspace environment cannot change directories.\n    at <program>:1:14`,
         },
       ],
       metadata: { error: true },

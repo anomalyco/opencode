@@ -1,6 +1,7 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
+import { getFilename } from "@opencode/util/path"
 import { uuid } from "@opencode/util/uuid"
 import { FileSelection } from "@/workspaces/files/types"
 import { durableNote, LegacyBrowserNote, NoteComment, QuoteComment, type ContextItem } from "./schema"
@@ -18,11 +19,18 @@ type PromptFileComment = typeof PromptFileComment.Type
 
 export type PromptComment = PromptFileComment | NoteComment | QuoteComment
 
+const PromptAttachmentMention = Persistence.struct({
+  start: Schema.Finite,
+  end: Schema.Finite,
+  text: Schema.String,
+})
+
 /** An attachment the model receives as a path on the server rather than inline bytes. */
 export const PromptAttachmentReference = Persistence.struct({
   name: Schema.String,
   mime: Schema.String,
   path: Schema.String,
+  mentions: Persistence.optional(Persistence.array(PromptAttachmentMention)),
 })
 
 export type PromptAttachmentReference = typeof PromptAttachmentReference.Type
@@ -52,6 +60,12 @@ export function readPromptPresentation(metadata: SessionMessageUser["metadata"])
 }
 
 export function formatAttachmentReference(input: PromptAttachmentReference) {
+  const label = input.mentions?.[0]?.text
+  const name = label?.startsWith("@") ? label.slice(1) : label
+
+  if (name && name !== input.path && name !== getFilename(input.path))
+    return `Attached file (${label}): \`${input.path}\``
+
   return `Attached file: \`${input.path}\``
 }
 

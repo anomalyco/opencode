@@ -1,31 +1,31 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
-import { Azure } from "../../src/providers.js"
+import { Azure } from "../../src/providers/azure.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
 const resourceName = process.env.AZURE_OPENAI_RESOURCE_NAME ?? "aiden-azury-group"
 
-const chatModel = Azure.configure({
+const chatModel = Azure.azure({
   resourceName,
   apiKey: process.env.AZURE_OPENAI_API_KEY ?? "fixture",
-}).chat("gpt-5.6-luna")
+}).model("gpt-5.6-luna", { api: "chat-completions" })
 
-const responsesModel = Azure.configure({
+const responsesModel = Azure.azure({
   resourceName,
   apiKey: process.env.AZURE_OPENAI_API_KEY ?? "fixture",
-}).responses("gpt-5.6-luna")
+}).model("gpt-5.6-luna", { api: "responses" })
 
-const messagesModel = Azure.configure({
+const messagesModel = Azure.azure({
   resourceName,
   apiKey: process.env.AZURE_OPENAI_API_KEY ?? "fixture",
-}).messages("claude-haiku-4-5")
+}).model("claude-haiku-4-5", { api: "messages" })
 
-const foundryChatModel = Azure.configure({
+const foundryChatModel = Azure.azure({
   baseURL: `https://${resourceName}.services.ai.azure.com/models`,
   apiKey: process.env.AZURE_OPENAI_API_KEY ?? "fixture",
-}).chat("Kimi-K2.5")
+}).model("Kimi-K2.5", { api: "chat-completions" })
 
 const lookupWeather = ToolDefinition.make({
   name: "lookup_weather",

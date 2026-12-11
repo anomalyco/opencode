@@ -19,6 +19,10 @@ export class WindowFullscreenChanged extends Schema.TaggedClass<WindowFullscreen
   fullscreen: Schema.Boolean,
 }) {}
 
+export class WindowNavigate extends Schema.TaggedClass<WindowNavigate>()("WindowNavigate", {
+  url: Schema.String,
+}) {}
+
 // The BrowserWindow's own focus: focus moving into one of its embeds keeps it.
 export class WindowFocusChanged extends Schema.TaggedClass<WindowFocusChanged>()("WindowFocusChanged", {
   focused: Schema.Boolean,
@@ -89,6 +93,7 @@ export const DesktopEvent = Schema.Union([
   SystemResumed,
   MenuCommandTriggered,
   WindowFullscreenChanged,
+  WindowNavigate,
   WindowFocusChanged,
   WindowPinchZoomChanged,
   WindowZoomChanged,

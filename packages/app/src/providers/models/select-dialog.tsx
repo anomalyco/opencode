@@ -63,18 +63,12 @@ import { createEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { matchesModelSearch } from "./search"
 import { SettingsList } from "@/settings/list"
-import {
-  CONSOLE_GROUP_KEY,
-  consoleModelGroup,
-  ProviderModelIcon,
-  ProviderModelSections,
-} from "@/providers/models/provider-group"
-import { consoleProviderName } from "@/providers/catalog/console"
+import { ProviderModelIcon, ProviderModelSections } from "@/providers/models/provider-group"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { providerAccounts } from "@/settings/providers/accounts"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
-import { pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
+import { accountSection, pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
 import { WorkspaceHeader } from "./picker-header"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
@@ -137,26 +131,14 @@ const ModelList: Component<{
 
   const models = createMemo(() => controller.models(store.search))
   const modelGroups = createMemo(() => controller.groups(models()))
-  const managed = createMemo(() => consoleModelGroup(controller.all()))
   const expanded = (provider: string) => store.search.length > 0 || !store.collapsed[provider]
-  const managedIDs = createMemo(() => new Set(managed()?.providers.map((provider) => provider.id) ?? []))
 
-  // Rows in display order: ProviderModelSections nests every managed provider at the first one's position and lists
-  // the free models last.
+  // Rows in display order: ProviderModelSections lists the free models last.
   const visibleModels = () => {
     const split = splitFreeModels(modelGroups())
-    const first = split.groups.findIndex((group) => managedIDs().has(group.category))
 
     return [
-      ...split.groups.flatMap((group, index) => {
-        if (!managedIDs().has(group.category)) return expanded(group.category) ? group.items : []
-
-        if (index !== first || !expanded(CONSOLE_GROUP_KEY)) return []
-
-        return split.groups
-          .filter((item) => managedIDs().has(item.category) && expanded(item.category))
-          .flatMap((item) => item.items)
-      }),
+      ...split.groups.flatMap((group) => (expanded(group.category) ? group.items : [])),
       ...(split.free && expanded(split.free.category) ? split.free.items : []),
     ]
   }
@@ -304,7 +286,6 @@ const ModelList: Component<{
           >
             <ProviderModelSections
               groups={modelGroups()}
-              managed={managed()}
               expanded={expanded}
               disabled={store.search.length > 0}
               onExpandedChange={(key, value) => setStore("collapsed", key, !value)}
@@ -492,17 +473,18 @@ function createModelSelectorController(input: {
   onSelect: () => void
 }) {
   const model = input.model ?? useLocal().model
+  const visible = (item: ModelItem) => model.visible({ modelID: item.id, providerID: item.provider.id })
+  const inProvider = (item: ModelItem) => !input.provider() || item.provider.id === input.provider()
 
   const allModels = createMemo(() =>
     model
       .list()
-      .filter((item) => model.visible({ modelID: item.id, providerID: item.provider.id }))
-      .filter((item) => (input.provider() ? item.provider.id === input.provider() : true))
+      .filter((item) => visible(item) && inProvider(item))
       .toSorted((a, b) => a.name.localeCompare(b.name)),
   )
 
   return {
-    all: () => model.list().filter((item) => (input.provider() ? item.provider.id === input.provider() : true)),
+    all: () => model.list().filter(inProvider),
     models: (search: string) => {
       const query = search.trim()
 
@@ -529,44 +511,9 @@ function createModelSelectorController(input: {
       })
     },
     variant: (item: ModelItem) => model.variant.current({ providerID: item.provider.id, modelID: item.id }),
-    favorites: () => model.favorite.list().filter((item) => !input.provider() || item.provider.id === input.provider()),
-    recent: () =>
-      model
-        .recent()
-        .flatMap((item) => (item && (!input.provider() || item.provider.id === input.provider()) ? [item] : [])),
+    favorites: () => model.favorite.list().filter((item) => visible(item) && inProvider(item)),
+    recent: () => model.recent().flatMap((item) => (item && visible(item) && inProvider(item) ? [item] : [])),
     toggleFavorite: (item: ModelItem) => model.favorite.toggle({ providerID: item.provider.id, modelID: item.id }),
-  }
-}
-
-function createProviderLabels(all: () => ModelItem[]) {
-  const managed = createMemo(() => consoleModelGroup(all()))
-  const managedIDs = createMemo(() => new Set(managed()?.providers.map((provider) => provider.id)))
-  const canonical = (provider: ModelItem["provider"]) => provider.canonical ?? provider.id.replace(/^console-/, "")
-
-  const direct = createMemo(
-    () =>
-      new Set(
-        all()
-          .filter((item) => !managedIDs().has(item.provider.id))
-          .map((item) => canonical(item.provider)),
-      ),
-  )
-
-  return {
-    group: managed,
-    name: (provider: ModelItem["provider"]) => {
-      const group = managed()
-
-      return group && managedIDs().has(provider.id) ? consoleProviderName(group, provider.name) : provider.name
-    },
-    // The workspace badge only disambiguates a managed provider that is also connected directly.
-    workspace: (provider: ModelItem["provider"]) => {
-      const group = managed()
-
-      if (!group || !managedIDs().has(provider.id) || !direct().has(canonical(provider))) return
-
-      return group.workspace
-    },
   }
 }
 
@@ -585,7 +532,6 @@ type ModelRow = {
   item: ModelItem
   section: string
   list: PickerSection<ModelItem>["list"]
-  workspace: PickerSection<ModelItem>["workspace"]
 }
 
 function createChatgptPlan(current: () => string | undefined) {
@@ -646,7 +592,6 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const currentKey = createMemo(() => controller.current())
   const isSelected = createSelector(currentKey)
 
-  const labels = createProviderLabels(controller.all)
   const chatgptPlan = createChatgptPlan(controller.current)
   const usage = createModelUsage({ refresh: true })
 
@@ -654,7 +599,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     signInAccounts(providerAccounts(integrations.list().find((integration) => integration.id === CONSOLE_INTEGRATION))),
   )
 
-  const go = () => !!labels.group()?.providers.some((provider) => provider.id === "opencode-go")
+  const go = () => controller.all().some((item) => item.provider.id === "opencode-go")
 
   // Loaded with the budgets above. Only a workspace the member subscribes to Go in has an allowance.
   const goUsage = () => data.location.usage.limits(location().ref)?.go
@@ -676,12 +621,13 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
   const sections = createMemo(() =>
     pickerSections({
       groups: controller.groups(controller.models(query.search)),
-      all: controller.all(),
       favorites: controller.favorites(),
       recent: controller.recent(),
       searching: query.search.trim().length > 0,
     }),
   )
+
+  const headed = createMemo(() => (accounts().length > 0 ? accountSection(sections()) : undefined))
 
   // A row that still shows the same model in the same section keeps its object, so a narrower search re-renders none of
   // the rows that stay.
@@ -692,12 +638,9 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
       section.items.map((item): ModelRow => {
         const row = kept.get(modelKey(item))
 
-        return row?.item === item &&
-          row.section === section.key &&
-          row.list === section.list &&
-          row.workspace === section.workspace
+        return row?.item === item && row.section === section.key && row.list === section.list
           ? row
-          : { id: modelKey(item), item, section: section.key, list: section.list, workspace: section.workspace }
+          : { id: modelKey(item), item, section: section.key, list: section.list }
       }),
     )
   }, [])
@@ -1187,12 +1130,9 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           <span class="min-w-0 truncate">
             <SearchHighlight text={item().name} />
           </span>
-          {/* Favorites and Recent mix providers, so their rows name one, with its workspace when its header has one. */}
+          {/* Favorites and Recent mix providers, so their rows name one. */}
           <Show when={row.model.list === "favorite" || row.model.list === "recent"}>
-            <span class="min-w-0 shrink-[999] truncate text-v2-text-text-faint">{labels.name(item().provider)}</span>
-            <Show when={labels.workspace(item().provider)}>
-              {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
-            </Show>
+            <span class="min-w-0 shrink-[999] truncate text-v2-text-text-faint">{item().provider.name}</span>
           </Show>
           {/* The Free group's header already says so. */}
           <Show when={isFreeModel(item()) && row.model.list !== "free"}>
@@ -1283,51 +1223,33 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             section={(row) => row.section}
             header={(row) => (
               <span data-slot="model-dialog-header-label" class="flex min-w-0 flex-1 flex-col">
-                <Show when={row.workspace === "lead" && labels.group()}>
-                  {(group) => (
-                    <WorkspaceHeader
-                      workspace={group().workspace}
-                      accounts={accounts()}
-                      go={go()}
-                      usage={goUsage()}
-                      onActivate={(account) =>
-                        void accountActions.activate({
-                          integrationID: CONSOLE_INTEGRATION,
-                          provider: language.t("provider.connect.opencode.name"),
-                          account,
-                        })
-                      }
-                      onAdd={() => void connectOpenCode(false)}
-                      onManage={() => void connectOpenCode(true)}
-                      onViewUsage={() => void dialog.show(() => <DialogUsage location={location().ref} />)}
-                    />
-                  )}
-                </Show>
-                {/* OpenCode's own models sit right under the group's header, which also heads Go's when they lead. */}
+                {/* OpenCode's or Go's first section carries the signed-in account and its Go usage. */}
                 <Show
-                  when={
-                    !(
-                      row.workspace === "lead" &&
-                      (row.item.provider.id === "opencode" || row.item.provider.id === "opencode-go")
-                    )
+                  when={!row.list && row.section === headed()}
+                  fallback={
+                    <span data-slot="model-dialog-header-line" class="flex min-w-0 items-center gap-1.5">
+                      <span class="min-w-0 truncate">
+                        {row.list ? language.t(listTitles[row.list]) : row.item.provider.name}
+                      </span>
+                    </span>
                   }
                 >
-                  <span
-                    data-slot="model-dialog-header-line"
-                    data-sub={row.workspace === "lead" ? "" : undefined}
-                    class="flex min-w-0 items-center gap-1.5"
-                  >
-                    <span class="min-w-0 truncate">
-                      {row.list
-                        ? language.t(listTitles[row.list])
-                        : row.workspace && row.item.provider.id === "opencode-go"
-                          ? language.t("dialog.model.group.go")
-                          : labels.name(row.item.provider)}
-                    </span>
-                    <Show when={!row.list && labels.workspace(row.item.provider)}>
-                      {(workspace) => <Badge class="shrink-0">{workspace()}</Badge>}
-                    </Show>
-                  </span>
+                  <WorkspaceHeader
+                    provider={row.item.provider.name}
+                    accounts={accounts()}
+                    go={go()}
+                    usage={goUsage()}
+                    onActivate={(account) =>
+                      void accountActions.activate({
+                        integrationID: CONSOLE_INTEGRATION,
+                        provider: row.item.provider.name,
+                        account,
+                      })
+                    }
+                    onAdd={() => void connectOpenCode(false)}
+                    onManage={() => void connectOpenCode(true)}
+                    onViewUsage={() => void dialog.show(() => <DialogUsage location={location().ref} />)}
+                  />
                 </Show>
               </span>
             )}
@@ -1427,13 +1349,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                   <Keybind keys={formatKeybindParts("mod+f", language.t)} variant="neutral" class="shrink-0" />
                 </div>
                 <div data-slot="menu-v2-separator" role="separator" />
-                {/* The full name, "Workspace / Provider", where a workspace badge tells the connections apart. */}
-                <ModelDetails
-                  model={item()}
-                  provider={labels.workspace(item().provider) ? item().provider.name : labels.name(item().provider)}
-                  compact
-                  standalone
-                />
+                <ModelDetails model={item()} provider={item().provider.name} compact standalone />
               </MenuScroll>
             </div>
           )}

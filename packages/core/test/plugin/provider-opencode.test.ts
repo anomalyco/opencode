@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI, ai } from "@opencode/ai/effect"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Money } from "@opencode/schema/money"
@@ -16,6 +15,7 @@ import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
+import { ManagedPolicy } from "@opencode/core/managed-policy"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Credential } from "@opencode/core/credential"
@@ -1054,6 +1054,175 @@ describe("OpencodePlugin", () => {
           expect(yield* rejected(Provider.ID.opencode)).toEqual(explained)
           expect(yield* rejected(Provider.ID.anthropic)).toEqual(denied)
           expect(state.requests).toBe(2)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.effect("refreshes Console's config when a free-limit refusal says the workspace has Go", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { requests: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            return Response.json({ providers: {} })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = (body: unknown = refusal) =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(body, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+          expect(state.requests).toBe(1)
+
+          // A config from moments ago is still stale for this refusal, so the first one refreshes anyway.
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          yield* TestClock.adjust("30 seconds")
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+
+          // Another provider's 429, and Console's plain free limit, say nothing about the workspace's Go.
+          expect(
+            yield* rejected({
+              type: "error",
+              error: { type: "FreeUsageLimitError", message: "Free usage limit reached." },
+            }),
+          ).toMatchObject({ status: 429 })
+          expect(state.requests).toBe(3)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.effect("skips a Go-active config refresh while another load holds the permit", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state: { requests: number; hold: boolean; release: (() => void) | undefined } = {
+          requests: 0,
+          hold: false,
+          release: undefined,
+        }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            if (!state.hold) return Response.json({ providers: {} })
+            return new Promise<Response>((resolve) => {
+              state.release = () => resolve(Response.json({ providers: {} }))
+            })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          expect(state.requests).toBe(1)
+
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = () =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(refusal, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+
+          // Walk the clock to the next poll and stop once its config request is in flight, leaving that request's own
+          // timeout pending so the permit stays held.
+          state.hold = true
+          yield* eventually(
+            TestClock.adjust("4 seconds").pipe(Effect.andThen(Effect.sync(() => state.release !== undefined))),
+            (started) => started,
+          )
+          expect(state.requests).toBe(2)
+
+          // The refusal returns without waiting for the load that holds the permit, and asks Console for nothing.
+          const hook = yield* Effect.forkChild(rejected(), { startImmediately: true })
+          yield* eventually(
+            Effect.sync(() => hook.pollUnsafe()),
+            (exit) => exit !== undefined,
+          ).pipe(Effect.mapError(() => new Error("the refusal waited for a busy config load")))
+          expect(yield* Fiber.join(hook)).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          // Once the permit frees, the next refusal retries the refresh the skipped one did not do.
+          state.release!()
+          yield* drain
+          state.hold = false
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
@@ -2137,10 +2306,9 @@ describe("OpencodePlugin", () => {
               })
               expect(projected.settings).toBeUndefined()
               const resolved = yield* ModelResolver.resolveModel(model, Model.VariantID.make(variant.id), credential)
-              yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
-                Stream.runDrain,
-                Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer))),
-              )
+              yield* ai
+                .stream(ai.request({ model: resolved, prompt: "Hello" }))
+                .pipe(Stream.runDrain, Effect.provide(AI.layer))
               expect(requests).toHaveLength(index + 1)
               const request = required(requests.at(-1))
               expect(request.variant).toBe(variant.id)
@@ -2397,7 +2565,6 @@ describe("OpencodePlugin with a Console config", () => {
         Effect.gen(function* () {
           const credentials = yield* Credential.Service
           const config = yield* Config.Service
-          const hooks = yield* PluginHooks.Service
           yield* credentials.create({
             integrationID: Integration.ID.make("opencode"),
             value: Credential.Key.make({
@@ -2414,11 +2581,9 @@ describe("OpencodePlugin with a Console config", () => {
           expect(document.info.providers?.remote?.name).toBe("Remote")
           expect(document.organization).toBe("Acme")
           expect(
-            yield* hooks.trigger("permission", "evaluate", {
-              sessionID: Session.ID.make("ses_console_policy"),
+            ManagedPolicy.toolPolicy(ManagedPolicy.statements(yield* config.entries()), {
               action: "shell",
               resources: ["ls"],
-              effect: "allow",
             }),
           ).toMatchObject({ effect: "deny", message: "Blocked by Acme's policy" })
         }),

@@ -316,7 +316,7 @@ function MessageTimelineView(
             keybind: "ctrl+r",
             slash: "rename",
             slashArguments: true,
-            disabled: !sessionID() || !!parentID() || title().editing,
+            disabled: !sessionID() || !!parentID() || title().editing || props.title.generating(),
             skip: (event) => pluginScoped(event.target),
             onSelect: (source, input) => (source === "slash" ? props.title.set(input ?? "") : props.title.edit()),
           },
@@ -525,11 +525,24 @@ function MessageTimelineView(
     return projection.rows().some((row) => Predicate.isTagged(row, "Thinking") && row.userMessageID === active)
   })
 
+  // A running compaction shows its own Compacting indicator, so Working steps aside for it too.
+  const liveCompaction = createMemo(() => {
+    if (!props.next) return false
+    const active = projection.activeMessageID()
+
+    return projection.rows().some((row) => {
+      if (row.userMessageID !== active || !Predicate.isTagged(row, "Notice")) return false
+      const message = messageByID().get(row.messageID)
+
+      return message?.type === "compaction" && message.status === "running"
+    })
+  })
+
   const working = () => {
     if (!props.next) return showWorking()
     const status = nextStatus()
 
-    return !!status && (status !== "working" || !liveThought())
+    return !!status && (status !== "working" || (!liveThought() && !liveCompaction()))
   }
 
   // Undelivered input waits below the work the model has seen, so live status moves into the row above it.
@@ -711,11 +724,14 @@ function MessageTimelineView(
                         type="button"
                         dir="auto"
                         data-slot="session-title-child"
+                        aria-busy={props.title.generating() || undefined}
                         class="truncate hover:bg-v2-overlay-simple-overlay-hover"
-                        onClick={props.title.edit}
+                        onClick={() => {
+                          if (!props.title.generating()) props.title.edit()
+                        }}
                       >
                         <Show when={props.title.generating()} fallback={childTitle()}>
-                          <TextShimmer text={childTitle() ?? ""} active />
+                          <TextShimmer class="max-w-full overflow-hidden" text={childTitle() ?? ""} active />
                         </Show>
                       </button>
                     </h1>
@@ -782,7 +798,15 @@ function MessageTimelineView(
                           props.title.menuClosed()
                         }}
                       >
-                        <Menu.Item onSelect={props.title.chooseRename}>{language.t("common.rename")}</Menu.Item>
+                        <Menu.Item disabled={props.action.regeneratingTitle(id)} onSelect={props.title.chooseRename}>
+                          {language.t("common.rename")}
+                        </Menu.Item>
+                        <Menu.Item
+                          disabled={title().editing || props.action.regeneratingTitle(id)}
+                          onSelect={() => props.action.regenerateTitle(id)}
+                        >
+                          {language.t("common.regenerateTitle")}
+                        </Menu.Item>
                         <Menu.Item disabled={props.action.exporting(id)} onSelect={() => props.action.export(id)}>
                           {language.t("common.export")}…
                         </Menu.Item>

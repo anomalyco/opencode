@@ -1,6 +1,8 @@
 //! Runs each script plugin activation in its own confined psychoscript VM on the UI thread.
 
+mod asi;
 pub(crate) mod bind;
+mod regex;
 pub(crate) mod value;
 pub(crate) mod vm;
 
@@ -45,12 +47,13 @@ pub fn enabled() -> bool {
     !crate::turned_off(std::env::var_os("OPENCODE_PLUGIN_SCRIPT").as_deref())
 }
 
-/// Reads `plugin.toml` and every `.ts` (excluding `.d.ts`) and `.js` file in `dir`.
+/// Reads `plugin.toml` and every `.js` file in `dir`, and any `.ts` left so [`parse_manifest`] can refuse it.
 pub fn read(dir: &Path) -> Result<Sources, String> {
     Sources::read(dir)
 }
 
-/// Parses `plugin.toml`, defaulting `entry` to `init.ts` (or `init.js` when only `init.js` is present).
+/// Parses `plugin.toml`, defaulting `entry` to `init.js`. Script plugins are JavaScript: an `init.ts` entry is
+/// refused, naming the `init.js` to rename it to.
 pub fn parse_manifest(sources: &Sources) -> Result<Manifest, String> {
     Manifest::parse(sources)
 }
@@ -64,7 +67,7 @@ pub struct Built {
 impl Built {
     pub fn new(sources: &Sources) -> Result<Self, String> {
         let manifest = parse_manifest(sources)?;
-        let compiled = vm::Compiled::new(sources, &manifest.id, &manifest.entry, bind::PRELUDE)?;
+        let compiled = bind::compile(sources, &manifest.id, &manifest.entry)?;
         Ok(Self { manifest, compiled })
     }
 
@@ -94,7 +97,8 @@ pub fn idle_memory(sources: &Sources) -> Result<u64, String> {
     let built = Built::new(sources)?;
     let mut registered = opencode_plugin_abi::Registered::new(&built.manifest.id, None);
     let limit = crate::contain::Limits::default().overrun;
-    let plugin = bind::setup(&built.compiled, &mut registered.setup(), limit, MEMORY, None)?;
+    let plugin =
+        vm::measuring_idle_heap(|| bind::setup(&built.compiled, &mut registered.setup(), limit, MEMORY, None))?;
     let vm = plugin.vm.borrow();
     let vm = vm.as_ref().ok_or("the plugin has ended")?;
     vm.heap_bytes().ok_or_else(|| "the activation did not measure its heap".to_owned())

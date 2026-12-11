@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { inspect } from "node:util"
-import { Cause, Deferred, Effect, Exit, PlatformError, Redacted, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, PlatformError, Redacted, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -11,7 +11,9 @@ import { Teardown } from "@opencode/util/teardown"
 import { appExecutionAlias } from "../fixture/app-execution-alias"
 import { testEffect } from "../lib/effect"
 
-const live = LayerNode.compile(CrossSpawnSpawner.node)
+const live = LayerNode.compile(CrossSpawnSpawner.node).pipe(
+  Layer.provideMerge(Layer.succeed(CrossSpawnSpawner.CaptureDeadline, "300 millis")),
+)
 const fx = testEffect(live)
 const pwsh = appExecutionAlias("pwsh.exe")
 
@@ -502,6 +504,28 @@ describe("cross-spawn spawner", () => {
           ),
         )
         expect(code).toBe(ChildProcessSpawner.ExitCode(0))
+      }),
+    )
+
+    fx.effect(
+      "fails with a PlatformError for a line break sent to a cmd script on Windows",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+
+        const tmp = yield* Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+        )
+        const file = path.join(tmp.path, "echo.cmd")
+        yield* Effect.promise(() => fs.writeFile(file, "@echo off\r\necho %*\r\n"))
+
+        const exit = yield* Effect.exit(
+          ChildProcessSpawner.ChildProcessSpawner.use((svc) => svc.exitCode(ChildProcess.make(file, ["one\ntwo"]))),
+        )
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isSuccess(exit)) return
+        expect(Cause.hasDies(exit.cause)).toBe(false)
+        expect(PlatformError.isPlatformError(Cause.squash(exit.cause))).toBe(true)
       }),
     )
 

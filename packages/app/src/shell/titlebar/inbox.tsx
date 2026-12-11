@@ -34,9 +34,17 @@ import type { LocalProject } from "@/shell/state/layout"
 import { sessionTabTitle } from "./tab-title"
 import { sessionLabel, sessionTitle } from "@/session/title"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { RenameDialog } from "./project-session-row"
+import {
+  isSidebarSelectionModifier,
+  SidebarBulkMenuItems,
+  useSidebarSelection,
+  type SidebarSelectableHandlers,
+  type SidebarSelectableSession,
+} from "./sidebar-selection"
 import { createSessionInbox, inboxArchived, inboxWaiting, type InboxEntry, type InboxStatus } from "./inbox-model"
 import { inboxArchivedPassesCutoff, inboxPassesCutoff, reconcileInboxServerCutoffs } from "./inbox-cutoff"
 import { compareWorking, workingSince } from "./inbox-working"
@@ -190,9 +198,7 @@ export function SidebarInbox() {
 
     const current = list.find((entry) => inbox.selected(entry))
 
-    const visibleArchived = state.archivedExpanded
-      ? archived
-      : archived.filter((entry) => entry.key === current?.key)
+    const visibleArchived = state.archivedExpanded ? archived : archived.filter((entry) => entry.key === current?.key)
 
     const shown = [...needs, ...recent, ...working, ...visibleArchived]
 
@@ -318,7 +324,7 @@ export function SidebarInbox() {
 
   // The store's own tab objects, so typing in a draft doesn't remount its row.
   const drafts = createMemo(() =>
-    tabs.store
+    tabs.visible
       .filter((tab): tab is DraftTab => {
         if (tab.type !== "draft") return false
 
@@ -401,6 +407,17 @@ export function SidebarInbox() {
                   onTogglePin={() => (pinned(entry()) ? pins.unpin(pinRef(entry())) : pins.pin(pinRef(entry())))}
                 />
               }
+              selection={{
+                key: entry().key,
+                session: () => ({
+                  server: entry().server,
+                  session: entry().session,
+                  archived: inboxArchived(entry()),
+                }),
+                onArchive: () => inbox.archive(entry()).then(() => undefined),
+                onUnarchive: () => inbox.unarchive(entry()).then(() => undefined),
+                onDelete: () => inbox.remove(entry()).then(() => undefined),
+              }}
               onOpen={() => inbox.open(entry())}
               onArchive={() => void inbox.archive(entry())}
               onUnarchive={() => void inbox.unarchive(entry())}
@@ -922,9 +939,21 @@ export function InboxSessionMenuItems(props: {
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
+  const target = () => ({ server: props.server, sessionID: props.session.id })
+
   return (
     <>
-      <Menu.Item onSelect={props.onRename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(target())} onSelect={props.onRename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!!props.session.parentID || titleRegenerator.regenerating(target())}
+        onSelect={() => titleRegenerator.regenerate({ ...target(), previousTitle: props.session.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <Menu.Item onSelect={props.onTogglePin}>
         {language.t(props.pinned ? "sidebar.recent.unpin" : "sidebar.recent.pin")}
       </Menu.Item>
@@ -962,10 +991,32 @@ export function InboxSessionCard(props: {
   onUnarchive: () => void
   onDelete: () => void
   actions?: JSX.Element
+  selection?: SidebarSelectableHandlers & { readonly session: () => SidebarSelectableSession | undefined }
 }) {
   const language = useLanguage()
   const navigation = useContext(InboxNavigation)
+  const sidebarSelection = useSidebarSelection()
   const id = createUniqueId()
+
+  createEffect(() => {
+    if (!sidebarSelection) return
+    const key = props.selection?.key
+
+    if (!key) return
+
+    onCleanup(
+      sidebarSelection.register({
+        key,
+        active: () => props.selected,
+        session: () => props.selection?.session(),
+        archive: () => props.selection?.onArchive,
+        unarchive: () => props.selection?.onUnarchive,
+        remove: () => props.selection?.onDelete,
+      }),
+    )
+  })
+
+  const multiSelected = () => !!props.selection && !!sidebarSelection?.isSelected(props.selection.key)
 
   const status = () => props.status
 
@@ -1000,6 +1051,8 @@ export function InboxSessionCard(props: {
         tabIndex={navigation ? (navigation() === id ? 0 : -1) : 0}
         aria-current={props.selected ? "page" : undefined}
         data-slot="sidebar-inbox-item"
+        data-sidebar-select-key={sidebarSelection ? props.selection?.key : undefined}
+        data-selected={multiSelected() ? "true" : undefined}
         data-focus-key={props.focusKey}
         data-roving
         onPointerDown={(event: PointerEvent) => event.stopPropagation()}
@@ -1007,10 +1060,23 @@ export function InboxSessionCard(props: {
         data-state={props.selected ? "active" : undefined}
         class="group flex h-[54px] w-full shrink-0 flex-col gap-1.5 rounded-[6px] p-2 text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
         classList={{
+          // Shift-click would otherwise extend a text selection across the rows it selects.
+          "select-none": !!sidebarSelection,
           "transition-opacity hover:opacity-100 focus-visible:opacity-100": !props.selected,
           "opacity-50": props.archived && !props.selected && !inboxWaiting(props),
         }}
-        onClick={props.onOpen}
+        onContextMenu={() => {
+          if (props.selection) sidebarSelection?.prepareContextMenu(props.selection.key)
+        }}
+        onMouseDown={(event: MouseEvent) => {
+          if (event.button === 0 && props.selection && sidebarSelection && isSidebarSelectionModifier(event))
+            event.preventDefault()
+        }}
+        onClick={(event: MouseEvent) => {
+          if (props.selection && sidebarSelection?.handleClick(props.selection.key, event)) return
+          sidebarSelection?.clear()
+          props.onOpen()
+        }}
       >
         <span class="flex h-4 w-full min-w-0 shrink-0 items-center gap-2">
           <span class="flex size-4 shrink-0 items-center justify-center">
@@ -1085,15 +1151,24 @@ export function InboxSessionCard(props: {
       </Menu.Context.Trigger>
       <Menu.Context.Portal>
         <Menu.Context.Content>
-          {props.actions}
-          <Menu.Separator />
           <Show
-            when={props.archived}
-            fallback={<Menu.Item onSelect={props.onArchive}>{language.t("common.archive")}</Menu.Item>}
+            when={props.selection && sidebarSelection?.isBulkMenu(props.selection.key)}
+            fallback={
+              <>
+                {props.actions}
+                <Menu.Separator />
+                <Show
+                  when={props.archived}
+                  fallback={<Menu.Item onSelect={props.onArchive}>{language.t("common.archive")}</Menu.Item>}
+                >
+                  <Menu.Item onSelect={props.onUnarchive}>{language.t("sidebar.inbox.unarchive")}</Menu.Item>
+                </Show>
+                <Menu.Item onSelect={props.onDelete}>{language.t("common.delete")}…</Menu.Item>
+              </>
+            }
           >
-            <Menu.Item onSelect={props.onUnarchive}>{language.t("sidebar.inbox.unarchive")}</Menu.Item>
+            <SidebarBulkMenuItems />
           </Show>
-          <Menu.Item onSelect={props.onDelete}>{language.t("common.delete")}…</Menu.Item>
         </Menu.Context.Content>
       </Menu.Context.Portal>
     </Menu.Context>

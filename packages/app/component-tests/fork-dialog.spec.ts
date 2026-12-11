@@ -21,7 +21,7 @@ test("fork search anchors filtering and keyboard scrolling", async ({ mount, pag
     })
 
   await expect(input).toBeFocused()
-  await expect(dialog.getByRole("option")).toHaveCount(8)
+  await expect(dialog.getByRole("option")).toHaveCount(9)
   await expect(dialog).toHaveAccessibleDescription("Choose a message to fork from")
   await expect(dialog.getByText("Choose a message to fork from", { exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
@@ -35,7 +35,7 @@ test("fork search anchors filtering and keyboard scrolling", async ({ mount, pag
   await expect.poll(async () => (await geometry()).inputTop).toBeCloseTo(initial.inputTop, 0)
 
   await input.clear()
-  await expect(dialog.getByRole("option")).toHaveCount(8)
+  await expect(dialog.getByRole("option")).toHaveCount(9)
   const scroll = dialog.locator("[data-scrollable]")
 
   await expect.poll(() => scroll.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)

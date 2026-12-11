@@ -566,8 +566,8 @@ pub(super) fn resolve_integration<'a>(
 // ---------------------------------------------------------------------------------------------------------------
 
 // Picker order under “Popular”.
-const PRIORITY: [&str; 7] =
-    ["opencode-go", "opencode", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+const PRIORITY: [&str; 8] =
+    ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 
 fn login(context: &Context, args: &AuthLoginArgs) -> error::Result<()> {
     if args.target.is_none() {
@@ -884,6 +884,9 @@ pub(super) fn oauth_login(
     };
     progress.stop("Authorization started");
     prompt::log::info(&attempt.instructions);
+    if let Some(notice) = &attempt.notice {
+        prompt::log::info(notice);
+    }
     prompt::log::info(&attempt.url);
     if prompt::is_interactive() {
         // Best effort: without a browser opener, the URL is printed above.
@@ -1691,6 +1694,7 @@ mod tests {
             integration("anthropic", "Anthropic", None, ""),
             integration("google", "Google", None, ""),
             integration("openai", "OpenAI", None, ""),
+            integration("google-ai-plan", "Google AI Ultra plan", None, ""),
             integration("linear", "Linear", Some(r#"{"source":"mcp"}"#), ""),
             integration("github", "GitHub", Some(r#"{"source":"mcp"}"#), ""),
             integration("opencode", "OpenCode Console", None, ""),
@@ -1705,6 +1709,7 @@ mod tests {
                 ("linear", "MCP", false),
                 ("opencode-go", "Popular", true),
                 ("opencode", "Popular", false),
+                ("google-ai-plan", "Popular", false),
                 ("openai", "Popular", false),
                 ("anthropic", "Popular", false),
                 ("claude-agent", "Popular", false),

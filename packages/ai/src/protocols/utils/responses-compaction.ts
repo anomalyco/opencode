@@ -1,7 +1,7 @@
+import { resolve } from "../../route/credential.js"
 import { Effect, Schema } from "effect"
 import {
   AIError,
-  InvalidProviderOutputError,
   CompactionPart,
   CompactionResponse,
   type LLMRequest,
@@ -10,15 +10,18 @@ import {
   type TextPart,
   mergeJsonRecords,
 } from "../../schema/index.js"
-import type { CompactOperation } from "../../route/client.js"
+import { endpoint, type CompactOperation } from "../../route/client.js"
+import { Protocol } from "../../route/protocol.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
 import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
 import { RequestExecutor } from "../../route/executor.js"
-import { HttpTransport } from "../../route/transport/index.js"
+import { HttpTransport } from "../../route/transport/http.js"
 import { OpenResponses } from "../open-responses.js"
-import { JsonObject, optionalNull, ProviderShared } from "../shared.js"
+import { JsonObject, optionalArray, optionalNull, ProviderShared } from "../shared.js"
+import { OpenResponsesOptions } from "./open-responses-options.js"
 import { Media } from "../../media.js"
+import { reportedCode } from "../../utils/provider-codes.js"
 
 // /compact has a smaller wire contract than /responses; keep the request controls it accepts.
 const Body = Schema.Struct({
@@ -29,8 +32,8 @@ const Body = Schema.Struct({
   service_tier: optionalNull(Schema.String),
   reasoning: Schema.optional(JsonObject),
   text: Schema.optional(JsonObject),
-  include: OpenResponses.coreFields.include,
-  parallel_tool_calls: OpenResponses.coreFields.parallel_tool_calls,
+  include: optionalArray(OpenResponsesOptions.ResponseIncludableSchema),
+  parallel_tool_calls: Schema.optional(Schema.Boolean),
   tools: Schema.optional(Schema.Array(JsonObject)),
   prompt_cache_key: optionalNull(Schema.String),
   prompt_cache_retention: optionalNull(Schema.String),
@@ -56,6 +59,7 @@ const MessageFields = {
   type: Schema.Literal("message"),
   id: Schema.optional(Schema.String),
   status: Schema.optional(Schema.String),
+  // Intentionally strict: do not loosen without asking the owner.
   phase: Schema.optional(OpenResponses.MessagePhase),
 }
 const Response = Schema.Struct({
@@ -87,8 +91,7 @@ export const make = (
   adapter: OpenResponses.ProviderAdapter,
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
 ): CompactOperation =>
-  Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
-    const route = request.model.route
+  Effect.fn("ResponsesCompaction.execute")(function* (request, api, executor, options) {
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
     // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
     // track of them more often.
@@ -98,7 +101,7 @@ export const make = (
     const native = yield* OpenResponses.lowerConversation(folded, adapter)
     const generation = OpenResponses.lowerGeneration(request)
     const tools = folded.tools.length === 0 ? undefined : yield* lowerTools(folded)
-    const body = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
+    const decoded = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
       mergeJsonRecords(
         {
           ...native,
@@ -113,7 +116,8 @@ export const make = (
         request.http?.body,
       ),
     )
-    const url = Endpoint.render(route.endpoint, { request, body: native })
+    const body = Protocol.withNative(api.protocol, request, decoded)
+    const url = yield* Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({
       request: {
@@ -122,8 +126,8 @@ export const make = (
       },
       body,
       endpoint: Endpoint.path(url.toString()),
-      auth: route.auth,
-      encodeBody: Schema.encodeSync(Schema.fromJsonString(Body)),
+      auth: resolve(api.auth, request.model.auth, request.apiKey),
+      encodeBody: ProviderShared.encodeJson,
     })
     const post = yield* ProviderShared.jsonPostEffect({
       url: parts.url,
@@ -138,12 +142,13 @@ export const make = (
     const text = yield* RequestExecutor.responseText(response)
     const invalid = (message: string, cause?: unknown) =>
       new AIError({
-        reason: new InvalidProviderOutputError({
-          route: route.id,
+        reason: new AIError.InvalidOutput({
+          route: api.name,
           message,
           body: text,
           cause,
           http: RequestExecutor.responseHttp(response),
+          code: reportedCode(text, RequestExecutor.responseHttp(response)),
         }),
       })
     const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Response))(text).pipe(
@@ -174,27 +179,27 @@ function toMessage(item: Output, model: LLMRequest["model"]): Message {
       summary.map((part) => ({
         type: "reasoning" as const,
         text: part.text,
-        providerMetadata: { [key]: { itemId: item.id, reasoningEncryptedContent: item.encrypted_content } },
+        native: { [key]: { itemId: item.id, reasoningEncryptedContent: item.encrypted_content } },
       })),
     )
   }
 
   return Message.make({
     role: item.role,
-    providerMetadata: { [key]: { itemId: item.id, type: item.type, status: item.status, phase: item.phase } },
+    native: { [key]: { itemId: item.id, type: item.type, status: item.status, phase: item.phase } },
     content: item.content.map((part): TextPart | MediaPart => {
       if (part.type === "input_text" || part.type === "output_text") return { type: "text", text: part.text }
       if (part.type === "input_image")
         return {
           type: "media",
           media: replayMedia(part.image_url, "image/*"),
-          providerMetadata: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
+          native: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
         }
       return {
         type: "media",
         media: replayMedia(part.file_url === undefined ? part.file_data : part.file_url, "application/octet-stream"),
         filename: part.filename,
-        providerMetadata: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
+        native: part.detail === undefined ? undefined : { [key]: { detail: part.detail } },
       }
     }),
   })

@@ -47,6 +47,11 @@ describe("deep links", () => {
     { url: "opencode://session/", link: undefined },
     { url: "opencode://session/msg_abc", link: undefined },
     { url: "opencode://session/ses_abc/extra", link: undefined },
+    { url: "opencode://session/ses_abc%2Fextra", link: undefined },
+    { url: "opencode://session/ses..abc", link: undefined },
+    { url: "opencode://session/ses_abc%00", link: undefined },
+    { url: "opencode://session/ses_abc%E2%80%AE", link: undefined },
+    { url: "opencode://session/ses%20abc", link: undefined },
     { url: "https://session/ses_abc", link: undefined },
     { url: "opencode://open-project", link: undefined },
     { url: "opencode://open-project?directory=%2Frepo%0A", link: undefined },
@@ -67,6 +72,10 @@ describe("deep links", () => {
     { url: "opencode://open-project/%E0%A4%A%", link: undefined },
   ])("reads $url", ({ url, link }) => {
     expect(parseDeepLink(url)).toEqual(link)
+  })
+
+  test("rejects a session id too long to be one", () => {
+    expect(parseDeepLink(`opencode://session/ses_${"a".repeat(256)}`)).toBeUndefined()
   })
 
   test("a link opens nothing until the user accepts its folder", () => {

@@ -29,6 +29,8 @@ import {
 import { useMarkdown } from "../context/markdown"
 import { useSources } from "../context/sources"
 import { SourcesChip } from "../sources/sources-chip"
+import { TurnMediaGallery } from "../media/turn-gallery"
+import type { TurnMediaFiles } from "../media/turn-media"
 import type { TurnSources } from "../sources/sources"
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { getFilename } from "@opencode/util/path"
@@ -57,8 +59,9 @@ import type {
 } from "@opencode/client/promise"
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { agentLabel } from "./agent-label"
+import { relativeAge, useNow } from "./relative-time"
 import { isInterruptedError } from "../timeline/turn-phase-machine"
-import { attached, typeLabel } from "../components/message-file"
+import { attached, deduplicateAttached, typeLabel } from "../components/message-file"
 import { resolveAttachmentMediaTarget } from "./attachment-media-machine"
 import { createAttachmentMedia } from "./attachment-media"
 import {
@@ -86,8 +89,20 @@ import {
   type PacedTextEvent,
 } from "./paced-text-machine"
 import { createCopyFeedback, writeClipboard } from "../components/copy"
+import { Option, Schema } from "effect"
 
-type MetaItem = { label: string; variant?: boolean }
+const AttachedSecretSchema = Schema.Struct({
+  name: Schema.String,
+  scope: Schema.Literals(["global", "project"]),
+})
+
+const decodeAttachedSecrets = Schema.decodeUnknownOption(
+  Schema.Struct({
+    secrets: Schema.Array(AttachedSecretSchema),
+  }),
+)
+
+type MetaItem = { label: string; variant?: boolean; tooltip?: () => JSX.Element }
 
 // The variant follows the model name without a separator, so the model leads.
 function modelItems(data: ReturnType<typeof useData>, model: SessionMessageAssistant["model"]): MetaItem[] {
@@ -111,16 +126,54 @@ function MetaItems(props: { items: MetaItem[]; slot: "user-message" | "text-part
               {"\u00B7"}
             </span>
           </Show>
-          <span
-            data-slot={`${props.slot}-meta-item`}
-            data-variant={item.variant ? "" : undefined}
-            dir={props.slot === "text-part" ? "auto" : undefined}
-          >
-            {item.label}
-          </span>
+          <Tooltip appearance="compact" inactive={!item.tooltip} value={item.tooltip?.()} placement="top" gutter={4}>
+            <span
+              data-slot={`${props.slot}-meta-item`}
+              data-variant={item.variant ? "" : undefined}
+              dir={props.slot === "text-part" ? "auto" : undefined}
+            >
+              {item.label}
+            </span>
+          </Tooltip>
         </>
       )}
     </For>
+  )
+}
+
+function SentTimeTooltip(props: { timestamp: number }) {
+  const i18n = useI18n()
+  const now = useNow()
+
+  const relative = createMemo(() => {
+    const age = relativeAge(props.timestamp, now())
+
+    if (age.unit === "now") return i18n.t("ui.message.time.justNow")
+
+    return new Intl.RelativeTimeFormat(i18n.locale(), { numeric: "always" }).format(-age.count, age.unit)
+  })
+
+  const absolute = createMemo(() =>
+    new Intl.DateTimeFormat(i18n.locale(), {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(props.timestamp),
+  )
+
+  return (
+    <>
+      <span>{relative()}</span>
+      <span data-slot="text-part-time-tooltip-muted" aria-hidden="true">
+        {"\u00B7"}
+      </span>
+      <time data-slot="text-part-time-tooltip-muted" dateTime={new Date(props.timestamp).toISOString()}>
+        {absolute()}
+      </time>
+    </>
   )
 }
 
@@ -204,7 +257,7 @@ function createPacedValue(getValue: () => string, live?: () => boolean) {
   return value
 }
 
-export function PacedMarkdown(props: { text: string; cacheKey: string; streaming: boolean }) {
+export function PacedMarkdown(props: { text: string; cacheKey: string; streaming: boolean; media?: boolean }) {
   const value = createPacedValue(
     () => props.text,
     () => props.streaming,
@@ -212,7 +265,13 @@ export function PacedMarkdown(props: { text: string; cacheKey: string; streaming
 
   return (
     <Show when={value()}>
-      <Markdown text={value()} cacheKey={props.cacheKey} streaming={props.streaming} deferUntilReady />
+      <Markdown
+        text={value()}
+        cacheKey={props.cacheKey}
+        streaming={props.streaming}
+        media={props.media}
+        deferUntilReady
+      />
     </Show>
   )
 }
@@ -261,7 +320,7 @@ export function CurrentUserMessageDisplay(props: {
   const waiting = createMemo(() => status() === "steering" || status() === "stranded" || sending())
   // SAFETY: opted-in reads leave stored files as `media:` refs, a PromptAttachment variant the generated message type does not list.
   const files = createMemo(() => (props.message.files ?? []) as PromptAttachment[])
-  const attachments = createMemo(() => files().filter(attached))
+  const attachments = createMemo(() => deduplicateAttached(files().filter(attached)))
   const references = createMemo(() => props.references ?? [])
   const inlineFiles = createMemo(() => files().filter((file) => !!file.mention))
   const agents = createMemo(() => props.message.agents ?? [])
@@ -472,9 +531,21 @@ export function CurrentUserMessageDisplay(props: {
     </Show>
   )
 
+  const secrets = createMemo(() => Option.getOrUndefined(decodeAttachedSecrets(props.message.metadata))?.secrets ?? [])
+
   const renderAttachments = () => (
-    <Show when={attachments().length > 0 || references().length > 0}>
+    <Show when={attachments().length > 0 || references().length > 0 || secrets().length > 0}>
       <div data-slot="user-message-attachments">
+        <For each={secrets()}>
+          {(secret) => (
+            <AttachmentCard title={secret.name}>
+              <Icon name="lock" />
+              <span data-slot="attachment-card-label">
+                {secret.scope === "project" ? i18n.t("ui.secret.card.project") : i18n.t("ui.secret.card.global")}
+              </span>
+            </AttachmentCard>
+          )}
+        </For>
         <For each={references()}>
           {(file) => (
             <AttachmentCard title={file.name} hover={file.path}>
@@ -571,7 +642,7 @@ export function CurrentUserMessageDisplay(props: {
   const renderBody = () => (
     <>
       <Show when={props.text}>
-        <CurrentHighlightedText text={props.text} files={inlineFiles()} agents={agents()} />
+        <CurrentHighlightedText text={props.text} files={inlineFiles()} agents={agents()} references={references()} />
       </Show>
       <Show when={comments().length > 0}>
         <UserMessageQuotes comments={comments()} />
@@ -605,11 +676,7 @@ export function CurrentUserMessageDisplay(props: {
               </Tooltip>
             </div>
           </Show>
-          <div
-            data-slot="user-message-text"
-            dir="auto"
-            onCopy={copySessionReferences}
-          >
+          <div data-slot="user-message-text" dir="auto" onCopy={copySessionReferences}>
             <Show when={props.fold} fallback={renderBody()}>
               <UserMessageFold
                 id={`${props.message.id}-text`}
@@ -744,11 +811,19 @@ function scrollParent(element: HTMLElement) {
   return document.scrollingElement
 }
 
-function CurrentHighlightedText(props: { text: string; files: PromptAttachment[]; agents: PromptAgentAttachment[] }) {
+function CurrentHighlightedText(props: {
+  text: string
+  files: PromptAttachment[]
+  agents: PromptAgentAttachment[]
+  references?: SessionUserAttachmentReference[]
+}) {
   const segments = createMemo(() => {
     const references = [
       ...props.files.flatMap((file) =>
         file.mention ? [{ start: file.mention.start, end: file.mention.end, type: "file" as const }] : [],
+      ),
+      ...(props.references ?? []).flatMap((file) =>
+        (file.mentions ?? []).map((mention) => ({ start: mention.start, end: mention.end, type: "file" as const })),
       ),
       ...props.agents.flatMap((agent) =>
         agent.mention ? [{ start: agent.mention.start, end: agent.mention.end, type: "agent" as const }] : [],
@@ -1074,6 +1149,8 @@ export function AssistantTextContent(props: {
   /** The finished turn's web searches and fetches, shown as a chip in its footer. */
   sources?: TurnSources
   onOpenSources?: () => void
+  /** The media files the finished turn named, shown as a gallery above its footer. */
+  media?: TurnMediaFiles
 }) {
   const data = useData()
   const i18n = useI18n()
@@ -1118,12 +1195,29 @@ export function AssistantTextContent(props: {
   // Mobile omits the per-response agent and model; see CurrentUserMessageDisplay.
   const mobile = createMediaQuery("(max-width: 767px)")
 
-  const meta = createMemo<MetaItem[]>(() => [
-    ...(mobile() ? [] : labels()),
-    ...[duration(), interrupted() ? i18n.t("ui.message.interrupted") : ""].flatMap((label) =>
-      label ? [{ label }] : [],
-    ),
-  ])
+  const sentAt = createMemo(() => {
+    const at = props.message.time.completed ?? props.message.time.created
+
+    return Number.isFinite(at) ? at : undefined
+  })
+
+  const meta = createMemo<MetaItem[]>(() => {
+    const dur = duration()
+    const at = sentAt()
+
+    return [
+      ...(mobile() ? [] : labels()),
+      ...(dur
+        ? [
+            {
+              label: dur,
+              tooltip: at !== undefined ? () => <SentTimeTooltip timestamp={at} /> : undefined,
+            },
+          ]
+        : []),
+      ...(interrupted() ? [{ label: i18n.t("ui.message.interrupted") }] : []),
+    ]
+  })
 
   const speed = createMemo(() => {
     if (props.turnTokensPerSecond === undefined) return undefined
@@ -1142,8 +1236,16 @@ export function AssistantTextContent(props: {
     <Show when={props.text}>
       <div data-component="text-part" data-timeline-part-id={props.id}>
         <div data-slot="text-part-body">
-          <PacedMarkdown text={props.text} cacheKey={props.id} streaming={props.message.time.completed === undefined} />
+          <PacedMarkdown
+            text={props.text}
+            cacheKey={props.id}
+            streaming={props.message.time.completed === undefined}
+            media
+          />
         </div>
+        <Show when={props.showCopy && props.media?.paths.length ? props.media : undefined}>
+          {(media) => <TurnMediaGallery media={media()} />}
+        </Show>
         <Show when={sources()} fallback={<Show when={props.showCopy}>{copyFooter()}</Show>}>
           {(value) => (
             <div data-slot="text-part-footer">
@@ -1163,11 +1265,7 @@ export function AssistantTextContent(props: {
 
   function copyFooter() {
     return (
-      <div
-        data-slot="text-part-copy-wrapper"
-        data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}
-        data-interrupted={interrupted() ? "" : undefined}
-      >
+      <div data-slot="text-part-copy-wrapper" data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}>
         <MessageActionButton
           copied={copy.copied()}
           size="small"

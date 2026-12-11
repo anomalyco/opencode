@@ -73,6 +73,8 @@ export const api: ElectronAPI = {
   showToast: (toast) => invoke("WindowShowToast", toast),
   dismissToast: (tag) => invoke("WindowDismissToast", { tag }),
   onToastActivated: (cb) => listen("ToastActivated", (event) => cb(event.tag)),
+  openSettingsWindow: (url) => invoke("WindowOpenSettings", { url }),
+  onWindowNavigate: (cb) => listen("WindowNavigate", (event) => cb(event.url)),
   relaunch: () => send("AppRelaunch"),
   getZoomFactor: () => invoke("WindowGetZoomFactor"),
   setZoomFactor: (factor) => invoke("WindowSetZoomFactor", { factor }),
