@@ -1616,11 +1616,12 @@ async fn media_download_keeps_credentials_off_cross_origin_redirects() {
         .transport(Arc::new(crate::ReqwestTransport::default()))
         .build()
         .unwrap();
-    let asset = MediaAsset::url(format!("{issuer_url}/file"), "video/mp4")
+    let asset = MediaAsset::from_url(format!("{issuer_url}/file"))
+        .media_type("video/mp4")
         .with_download_header("x-goog-api-key", "media-secret");
 
     assert_eq!(
-        client.bytes(&asset).await.unwrap(),
+        client.media().bytes(&asset).await.unwrap(),
         Bytes::from_static(b"abc")
     );
     let (first, second) = issuer_task.await.unwrap();
