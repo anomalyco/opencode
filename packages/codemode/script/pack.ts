@@ -16,8 +16,9 @@ try {
     JSON.stringify({ private: true, type: "module", dependencies: { "@opencode/codemode": `file:${tarball}` } }),
   )
   await $`npm install --ignore-scripts --no-audit --no-fund`.cwd(consumer)
-  await $`node --input-type=module -e ${'await import("@opencode/codemode")'}`.cwd(consumer)
-  await $`bun --conditions=workerd -e ${'await import("@opencode/codemode")'}`.cwd(consumer)
+  await Bun.write(path.join(consumer, "verify.mjs"), Bun.file(new URL("./verify-package.mjs", import.meta.url)))
+  await $`node verify.mjs`.cwd(consumer)
+  await $`bun --conditions=workerd verify.mjs`.cwd(consumer)
 } finally {
   await rm(consumer, { recursive: true, force: true })
 }
