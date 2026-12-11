@@ -4,18 +4,7 @@
 use serde_json::Value;
 
 /// `normalizeServerUrl`: trimmed, `http://` when it names no scheme, no trailing slashes.
-pub fn normalize(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_owned()
-    } else {
-        format!("http://{trimmed}")
-    };
-    Some(with_scheme.trim_end_matches('/').to_owned())
-}
+pub use opencode_kit::servers::key::normalize_server_url as normalize;
 
 /// The parts of an `http(s)` URL this form looks at.
 struct Parsed {
@@ -51,7 +40,7 @@ fn parse(value: &str) -> Option<Parsed> {
 /// `serverAddress`: an `http(s)` address without credentials, query or fragment, normalized.
 pub fn server_address(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if trimmed.contains("://") && !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+    if trimmed.split_once("://").is_some_and(|(scheme, _)| !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https")) {
         return None;
     }
     let normalized = normalize(value)?;
@@ -77,11 +66,18 @@ pub fn bare_server_address(value: &str) -> Option<String> {
 }
 
 /// A pairing link's code and every address it names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Link {
     pub urls: Vec<String>,
     pub code: String,
     pub name: Option<String>,
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link").field("addresses", &self.urls.len())
+            .field("code", &"[REDACTED]").field("name", &self.name).finish()
+    }
 }
 
 fn valid_code(code: &str) -> bool {

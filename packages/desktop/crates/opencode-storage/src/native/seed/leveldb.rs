@@ -4,7 +4,7 @@
 //! Safety invariants:
 //! 1. **Zero writes / zero locks on Electron's folder:** files are read via plain shared
 //!    `File::open` into a private `rusty_leveldb::in_memory()` `MemEnv` (never opens Electron's
-//!    directory with `PosixDiskEnv`, skips `LOCK` and symlinks/reparse points). Replays the WAL
+//!    directory with `PosixDiskEnv`, skips `LOCK` and non-regular files). Replays the WAL
 //!    log inside `MemEnv` so deleted values stay deleted.
 //! 2. **Coherent snapshot check:** verifies directory file listing and lengths match before and
 //!    after reading; retries once on concurrent compaction, returning empty on mismatch.
@@ -57,7 +57,7 @@ pub(super) struct RendererStorage {
 /// Never touches disk for scratch and never fails the overall migration.
 pub(super) fn read_renderer_storage(official_dir: &Path, notes: &mut Vec<String>) -> RendererStorage {
     let dir = official_dir.join("Local Storage").join("leveldb");
-    let meta = match fs::symlink_metadata(&dir) {
+    let meta = match fs::metadata(&dir) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return RendererStorage::default(),
         Err(e) => {
@@ -65,7 +65,7 @@ pub(super) fn read_renderer_storage(official_dir: &Path, notes: &mut Vec<String>
             return RendererStorage::default();
         }
     };
-    if !meta.is_dir() || meta.file_type().is_symlink() {
+    if !meta.is_dir() {
         return RendererStorage::default();
     }
 
@@ -99,8 +99,8 @@ fn list_db_files(dir: &Path) -> Result<Vec<(String, u64)>, String> {
         if !is_ldb {
             continue;
         }
-        let meta = fs::symlink_metadata(entry.path()).map_err(|e| format!("stat {name}: {e}"))?;
-        if !meta.is_file() || meta.file_type().is_symlink() {
+        let meta = fs::metadata(entry.path()).map_err(|e| format!("stat {name}: {e}"))?;
+        if !meta.is_file() {
             continue;
         }
         let len = meta.len();

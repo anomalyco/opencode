@@ -36,6 +36,7 @@ mod drafts;
 mod image;
 mod legacy;
 mod leveldb;
+mod merge;
 mod panels;
 mod plugins;
 mod server;
@@ -95,7 +96,7 @@ const MAIN_DEFAULT_SIZE: (u32, u32) = (1280, 800);
 const SETTINGS_DEFAULT_SIZE: (u32, u32) = (980, 720);
 pub(super) const SETTINGS_WINDOW_ID: &str = "settings";
 
-/// Bounded number of launches that retry after a transient lock / torn copy before settling.
+/// Maximum verified content failures; transient I/O and checkpoint races never exhaust retries.
 pub(crate) const MAX_SEED_ATTEMPTS: u32 = 5;
 /// Internal storage metadata namespace (ignored by fresh-DB checks).
 pub(crate) const META_NS: &str = "rune.storage";
@@ -104,8 +105,8 @@ pub(crate) const ATTEMPTS_KEY: &str = "official_seed_attempts";
 /// Outcome of a first-run seed attempt.
 pub(crate) enum SeedOutcome {
     /// No Official Desktop profile existed in any candidate folder.
-    /// `settled` is `true` only if `FLAG_SEED_SETTLED` actually committed to SQLite.
-    NoSource { settled: bool, error: Option<String> },
+    /// The empty seed was durably settled.
+    NoSource,
     /// Migrated rows + boot record + settled flags committed in one atomic transaction.
     Seeded {
         rows: Vec<(String, String, String)>,
@@ -118,38 +119,51 @@ pub(crate) enum SeedOutcome {
     Failed { settled: bool, reason: String, report: String },
 }
 
-fn seed_scratch_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("opencode-rune-seed-{}", std::process::id()))
+/// Private, exclusively created per reader (recent tabs can run concurrently in two windows).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Option<Self> {
+        use std::hash::{BuildHasher, RandomState};
+        let nonce = RandomState::new().hash_one(std::process::id());
+        let path = std::env::temp_dir().join(format!("opencode-rune-seed-{nonce:016x}"));
+        snapshot::private_dir(&path).ok()?;
+        Some(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
 }
 
 fn recent_tabs_from_snap(dir: &Path, snap: &snapshot::Snapshot) -> Option<(Value, Value)> {
     let mut notes = Vec::new();
-    let legacy = LegacyStores::load(dir, &mut notes);
-    let state = OfficialState::new(snap.conn_opt(), snap.has_table("state"), &legacy);
+    let legacy = LegacyStores::load(dir, &mut notes).ok()?;
+    let state = OfficialState::new(snap.conn_opt(), snap.has_table("state").ok()?, &legacy);
     recent_tabs_from_state(&state)
 }
 
 /// The tabs (`tabs`, `tabs.info`) of the window Desktop wrote last, obeying the exact same
 /// deterministic channel-priority selection and read-only guarantees as first-run [`collect`].
 pub fn recent_tabs_in(dirs: &[PathBuf]) -> Option<(Value, Value)> {
-    let scratch = seed_scratch_dir();
+    let scratch = Scratch::create()?;
     let res = [true, false].into_iter().find_map(|in_place| {
-        let PickResult::Picked(dir, snap) = pick_dir(dirs, &scratch, in_place) else { return Some(None) };
+        let PickResult::Picked(dir, snap) = pick_dir(dirs, &scratch.0, in_place) else { return Some(None) };
         let res = recent_tabs_from_snap(&dir, &snap);
         snap.held().then_some(res)
     });
-    let _ = std::fs::remove_dir_all(&scratch);
     res.flatten()
 }
 
 /// Legacy single-file helper kept safe via a private read (never writes `-shm` beside `db`).
 pub fn recent_tabs(db: &Path) -> Option<(Value, Value)> {
     let dir = db.parent()?;
-    let scratch = seed_scratch_dir();
-    let snap = open_snapshot(dir, &scratch).ok()?;
+    let scratch = Scratch::create()?;
+    let snap = open_snapshot(dir, &scratch.0).ok()?;
     let res = recent_tabs_from_snap(dir, &snap);
     drop(snap);
-    let _ = std::fs::remove_dir_all(&scratch);
     res
 }
 
@@ -219,7 +233,6 @@ pub(crate) struct SeedBundle {
     pub(super) frames: Vec<(String, WindowFrame)>,
     pub(super) settings_frame: Option<WindowFrame>,
     pub(super) window_count: usize,
-    pub(super) has_server: bool,
     pub(super) dropped_drafts: usize,
     pub(super) notes: Vec<String>,
 }
@@ -231,14 +244,20 @@ fn parse_doc_strict(raw: &str, conn: Option<&rusqlite::Connection>, has_blobs: b
     }
 }
 
-fn read_window_frame(dir: &Path, file: &str, default_size: (u32, u32), notes: &mut Vec<String>) -> Option<WindowFrame> {
+fn read_window_frame(
+    dir: &Path,
+    file: &str,
+    default_size: (u32, u32),
+    notes: &mut Vec<String>,
+) -> Result<Option<WindowFrame>, String> {
     match read_capped(&dir.join(file), MAX_WINDOW_STATE_BYTES) {
-        Ok(Some(raw)) => serde_json::from_str::<Value>(&raw).ok().and_then(|v| parse_window_frame(&v, default_size)),
-        Ok(None) => None,
-        Err(e) => {
+        Ok(Some(raw)) => Ok(serde_json::from_str::<Value>(&raw).ok().and_then(|v| parse_window_frame(&v, default_size))),
+        Ok(None) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             notes.push(format!("skipped {file}: {e}"));
-            None
+            Ok(None)
         }
+        Err(e) => Err(format!("read {file}: {e}")),
     }
 }
 
@@ -253,17 +272,18 @@ fn push_budgeted(dst: &mut Vec<(String, String, String)>, budget: &mut usize, ma
 
 fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<SeedBundle, String> {
     let conn = snap.conn_opt();
-    let has_state = snap.has_table("state");
-    let has_doc = snap.has_table("document");
-    let has_blobs = snap.has_table("blob");
+    let has_state = snap.has_table("state").map_err(|e| e.to_string())?;
+    let has_doc = snap.has_table("document").map_err(|e| e.to_string())?;
+    let has_blobs = snap.has_table("blob").map_err(|e| e.to_string())?;
 
     let mut notes = Vec::new();
-    let legacy = LegacyStores::load(dir, &mut notes);
+    let legacy = LegacyStores::load(dir, &mut notes)?;
     let state = OfficialState::new(conn, has_state, &legacy);
 
     let native_settings: Value = match read_capped(&dir.join("opencode.settings"), MAX_SETTINGS_JSON_BYTES) {
         Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or(Value::Null),
         Ok(None) => Value::Null,
+        Err(e) if e.kind() != std::io::ErrorKind::InvalidData => return Err(format!("read opencode.settings: {e}")),
         Err(e) => {
             notes.push(format!("skipped opencode.settings: {e}"));
             Value::Null
@@ -328,6 +348,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
         globals.raw_review_panel.as_ref(),
         ext.raw_v3.as_ref(),
         &mut plugin_budget,
+        &mut notes,
     )?;
     global_rows.extend(plugin_rows);
 
@@ -440,7 +461,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
                         let doc_res = (|| -> Result<Option<String>, String> {
                             if let Some(c) = conn
                                 && has_doc
-                                && let Some(val) = read_official_doc(c, &official_key, has_blobs)?
+                                && let Some(val) = read_official_doc(c, &official_key, has_blobs, &mut notes)?
                             {
                                 return convert_composer_value(&val, Some(c), has_blobs, &mut draft_blobs, &mut draft_budget);
                             }
@@ -492,7 +513,7 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
                             notes.push(format!("skipped ambiguous unsent draft for colliding session {}", sess.session_id));
                         } else if let Some(ref dir) = dir_opt {
                             let scope = source_server.scope().to_string();
-                            match read_session_doc_exact(conn, has_doc, &state, &scope, dir, &sess.session_id) {
+                            match read_session_doc_exact(conn, has_doc, &state, &scope, dir, &sess.session_id, &mut notes) {
                                 Ok(Some(raw_doc)) => {
                                     let mut draft_blobs = Vec::new();
                                     let mut draft_budget = blob_budget;
@@ -578,17 +599,23 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
         ) {
             optional_window_rows.push((ns.clone(), "side".into(), side_json));
         }
-        if let Some(v) = tabs_closed_raw {
-            optional_window_rows.push((ns.clone(), "tabs.closed".into(), v));
+        if let Some(raw) = tabs_closed_raw
+            && let Ok(mut closed) = serde_json::from_str::<Vec<Value>>(&raw)
+        {
+            for entry in &mut closed {
+                let tab = if entry.get("tab").is_some() { &mut entry["tab"] } else { entry };
+                drop(canonicalize_tab_server(tab));
+            }
+            optional_window_rows.push((ns.clone(), "tabs.closed".into(), Value::Array(closed).to_string()));
         }
 
-        if let Some(frame) = read_window_frame(dir, &format!("window-state-{wid}.json"), MAIN_DEFAULT_SIZE, &mut notes) {
+        if let Some(frame) = read_window_frame(dir, &format!("window-state-{wid}.json"), MAIN_DEFAULT_SIZE, &mut notes)? {
             frames.push((wid.clone(), frame));
         }
     }
 
     // Pop-out Settings window frame (never appended to `windowIds`).
-    let settings_frame = read_window_frame(dir, "window-state-settings.json", SETTINGS_DEFAULT_SIZE, &mut notes);
+    let settings_frame = read_window_frame(dir, "window-state-settings.json", SETTINGS_DEFAULT_SIZE, &mut notes)?;
 
     // Spend remaining window budget on optional per-window rows only after all windows' critical rows fit.
     for (ns, k, v) in optional_window_rows {
@@ -610,11 +637,12 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
     let mut global_docs: Vec<(String, String)> = Vec::new();
     if let Some(c) = conn
         && has_doc
-        && let Some(hist) = convert_prompt_history(c, has_blobs)
+        && let Some(hist) = convert_prompt_history(c, has_blobs, &mut notes)
     {
         global_docs.push((crate::PROMPT_HISTORY_DOCUMENT.into(), hist));
     }
 
+    state.report_skips(&mut notes);
     Ok(SeedBundle {
         global_rows,
         window_rows,
@@ -624,10 +652,23 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
         frames,
         settings_frame,
         window_count: window_ids.len(),
-        has_server: globals.has_server,
         dropped_drafts,
         notes,
     })
+}
+
+pub(crate) enum SeedFailure {
+    Transient(String),
+    Invalid(String),
+}
+
+impl SeedFailure {
+    fn sqlite(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => Self::Invalid(error.to_string()),
+            _ => Self::Transient(error.to_string()),
+        }
+    }
 }
 
 /// What the seed read from Official Desktop, before any of it is written.
@@ -635,7 +676,7 @@ pub(crate) enum Collected {
     /// No Official Desktop profile in any candidate folder.
     NoSource,
     /// One was there and couldn't be read or verified cleanly.
-    Failed(String),
+    Failed(SeedFailure),
     Bundle { dir: PathBuf, bundle: Box<SeedBundle> },
 }
 
@@ -677,10 +718,10 @@ pub(crate) fn collect(dirs: &[PathBuf], scratch_parent: &Path, now_ms: i64) -> C
         drop(snap);
         match bundle {
             Ok(bundle) if held => return Collected::Bundle { dir, bundle: Box::new(bundle) },
-            Err(why) if held => return Collected::Failed(why),
+            Err(why) if held => return Collected::Failed(SeedFailure::Transient(why)),
             _ => failed = format!("{}: drafts.sqlite was written to while it was read", dir.display()),
         }
     }
-    Collected::Failed(failed)
+    Collected::Failed(SeedFailure::Transient(failed))
 }
 

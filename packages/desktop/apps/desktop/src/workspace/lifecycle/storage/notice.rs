@@ -20,6 +20,8 @@ pub(super) enum Opened {
 
 impl Opened {
     pub(super) fn of(report: opencode_storage::BootReport) -> Opened {
+        #[cfg(not(target_arch = "wasm32"))]
+        SEED_DEFERRED.get_or_init(|| report.import.seeded_error.is_some() && !report.import.seeded_failed_final);
         match (report.error, report.damaged) {
             (Some(why), _) if why == opencode_storage::IN_USE => Opened::InUse,
             (Some(why), _) => Opened::Memory(why),
@@ -176,3 +178,14 @@ pub fn take_notice() -> Option<Notice> {
 
 /// True when an existing draft journal from the previous run attached and replayed cleanly.
 pub fn drafts_replayed() -> bool { told().boot.drafts_replayed() }
+
+// Keep the report's disposition independent of which one-time notice a window consumes.
+#[cfg(not(target_arch = "wasm32"))]
+static SEED_DEFERRED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub fn seed_deferred() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    { SEED_DEFERRED.get() == Some(&true) }
+    #[cfg(target_arch = "wasm32")]
+    { false }
+}

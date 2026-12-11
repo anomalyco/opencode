@@ -44,9 +44,8 @@ pub fn list(s: &App) -> Vec<Entry> {
         out.push(Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() });
     }
     for x in crate::servers::list() {
-        let Some(ServerConn::Http { http, auth_token, label, .. }) = ServerConn::http_server(&x.url) else { continue };
-        let conn = ServerConn::Http { http: HttpBase { url: http.url, username: x.username.clone(), password: x.password.clone() }, auth_token, display_name: x.name.clone(), label };
-        out.push(Entry { conn, name: x.label() });
+        let name = x.label();
+        out.push(Entry { conn: x.into_conn(), name });
     }
     for c in crate::plugin_host::contributed_servers(s).into_iter().filter(|c| !c.by_address() && c.rec.listed) {
         let status = match c.rec.state {

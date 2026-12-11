@@ -161,7 +161,7 @@ pub struct Server {
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Server").field("base", &self.base).finish_non_exhaustive()
+        f.debug_struct("Server").field("base", &crate::servers::redact_url_userinfo(&self.base)).finish_non_exhaustive()
     }
 }
 
@@ -190,7 +190,6 @@ impl Server {
             .ok()
             .or_else(|| crate::local_service::password_for_base(&clean));
         let auth = password
-            .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty())
             .map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
         Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth, media_refs: false, remote_files: false }
@@ -206,7 +205,7 @@ impl Server {
     /// and `password`) in place of any credentials `new` found.
     pub fn with_basic_auth(mut self, username: Option<&str>, password: &str) -> Server {
         let user = username.map(str::trim).filter(|u| !u.is_empty()).unwrap_or("opencode");
-        let next = Some(format!("Basic {}", base64(format!("{user}:{}", password.trim()).as_bytes())));
+        let next = (!password.is_empty()).then(|| format!("Basic {}", base64(format!("{user}:{password}").as_bytes())));
         if self.auth != next {
             self.auth = next;
             self.agent = std::sync::Arc::new(std::sync::OnceLock::new());

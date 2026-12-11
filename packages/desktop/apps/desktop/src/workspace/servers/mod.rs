@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rune::Tx;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::App;
 use crate::jobs::Apply;
@@ -165,20 +165,33 @@ pub struct Server {
     pub username: Option<String>,
     pub password: Option<String>,
     pub name: Option<String>,
+    pub label: Option<String>,
+    pub auth_token: Option<bool>,
 }
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Server")
-            .field("url", &self.url)
+            .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("name", &self.name)
+            .field("label", &self.label)
+            .field("has_auth_token", &self.auth_token.is_some())
             .finish()
     }
 }
 
 impl Server {
+    fn into_conn(self) -> opencode_servers::registry::ServerConn {
+        opencode_servers::registry::ServerConn::Http {
+            http: opencode_kit::servers::HttpBase { url: self.url, username: self.username, password: self.password },
+            display_name: self.name,
+            label: self.label,
+            auth_token: self.auth_token,
+        }
+    }
+
     /// `serverName`: its name, else its address without the scheme.
     pub fn label(&self) -> String {
         self.name.clone().unwrap_or_else(|| self.url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/').to_owned())
@@ -253,10 +266,9 @@ fn load() -> Vec<Server> {
         .into_iter()
         .flatten()
         .filter_map(|s| {
-            let url = pairing::normalize(s["http"]["url"].as_str()?)?;
-            let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
-            let username = s["http"]["username"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
-            Some(Server { url, username, password: text(&s["http"]["password"]), name: text(&s["displayName"]) })
+            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token } =
+                opencode_servers::registry::http_from_json(s)? else { return None };
+            Some(Server { url: http.url, username: http.username, password: http.password, name: display_name.filter(|s| !s.is_empty()), label, auth_token })
         })
         .collect()
 }
@@ -264,20 +276,7 @@ fn load() -> Vec<Server> {
 fn save(list: &[Server]) {
     let list: Vec<Value> = list
         .iter()
-        .map(|s| {
-            let mut http = json!({ "url": s.url });
-            if let Some(u) = s.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                http["username"] = json!(u);
-            }
-            if let Some(p) = &s.password {
-                http["password"] = json!(p);
-            }
-            let mut v = json!({ "type": "http", "http": http });
-            if let Some(n) = &s.name {
-                v["displayName"] = json!(n);
-            }
-            v
-        })
+        .map(|s| opencode_servers::registry::saved_http_json(&s.url, s.username.as_deref(), s.password.as_deref(), s.name.as_deref(), s.label.as_deref(), s.auth_token))
         .collect();
     crate::storage::update("opencode.global.dat", "server", |m| {
         m.insert("list".into(), Value::Array(list));
@@ -308,11 +307,13 @@ pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout:
 /// `servers.add`: by address, replacing the one saved there; its health is checked afresh.
 pub fn add(s: &mut App, server: machine::Saved) {
     let Some(url) = pairing::normalize(&server.http.url) else { return };
-    let entry = Server {
+    let mut entry = Server {
         url: url.clone(),
         username: server.http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
         password: server.http.password.as_ref().map(|pw| pw.expose_secret(str::to_owned)),
         name: server.name,
+        label: None,
+        auth_token: None,
     };
     with(|r| {
         match r.list.iter_mut().find(|x| x.url == url) {
@@ -320,6 +321,8 @@ pub fn add(s: &mut App, server: machine::Saved) {
                 if let Some(pw) = x.password.as_mut() {
                     machine::wipe_string(pw);
                 }
+                entry.label = x.label.take();
+                entry.auth_token = x.auth_token;
                 *x = entry;
             }
             None => r.list.push(entry),

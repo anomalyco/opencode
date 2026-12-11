@@ -166,11 +166,16 @@ pub fn http_from_json(v: &Value) -> Option<ServerConn> {
 /// The inverse of [`http_from_json`] for an HTTP server; None for the others, which no file keeps.
 pub fn http_to_json(conn: &ServerConn) -> Option<Value> {
     let ServerConn::Http { http, auth_token, display_name, label } = conn else { return None };
-    let mut base = json!({ "url": http.url });
-    if let Some(u) = http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+    Some(saved_http_json(&http.url, http.username.as_deref(), http.password.as_deref(), display_name.as_deref(), label.as_deref(), *auth_token))
+}
+
+/// The saved HTTP record shared by the desktop list and the connection registry.
+pub fn saved_http_json(url: &str, username: Option<&str>, password: Option<&str>, display_name: Option<&str>, label: Option<&str>, auth_token: Option<bool>) -> Value {
+    let mut base = json!({ "url": url });
+    if let Some(u) = username.map(str::trim).filter(|u| !u.is_empty()) {
         base["username"] = json!(u);
     }
-    if let Some(p) = &http.password {
+    if let Some(p) = password {
         base["password"] = json!(p);
     }
     let mut v = json!({ "type": "http", "http": base });
@@ -183,5 +188,5 @@ pub fn http_to_json(conn: &ServerConn) -> Option<Value> {
     if let Some(l) = label {
         v["label"] = json!(l);
     }
-    Some(v)
+    v
 }

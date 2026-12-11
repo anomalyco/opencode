@@ -23,7 +23,7 @@ use opencode_storage::{AppStorage, BootPacket, FlushReason, ImportGroup, Lookup,
 use rune::Waker;
 use serde_json::Value;
 
-pub use self::notice::{Notice, drafts_replayed, take_notice};
+pub use self::notice::{Notice, drafts_replayed, seed_deferred, take_notice};
 use self::notice::{BootNoticeEvent, Opened, told};
 use self::queued::{Queued, StorageTask};
 

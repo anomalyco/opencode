@@ -16,11 +16,21 @@ use serde_json::Value;
 use crate::client::DEFAULT_SERVER;
 use crate::client::Server;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalService {
     pub base: String,
     pub port: u16,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for LocalService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalService")
+            .field("base", &crate::servers::redact_url_userinfo(&self.base))
+            .field("port", &self.port)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// Parses a `service.json` written by `opencode serve --service`: the registration (`url`) or the
@@ -44,7 +54,6 @@ pub fn parse_service_json(text: &str) -> Option<LocalService> {
     let password = v
         .get("password")
         .and_then(Value::as_str)
-        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     Some(LocalService { base: format!("http://{host}:{port}"), port, password })

@@ -122,11 +122,22 @@ pub struct Saved {
     pub name: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Save {
     Add(Saved),
     /// The edit moved the server to another address.
     Replace { original: String, server: Saved },
+}
+
+impl fmt::Debug for Save {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Add(server) => f.debug_tuple("Add").field(server).finish(),
+            Self::Replace { original, server } => f.debug_struct("Replace")
+                .field("original", &opencode_kit::servers::redact_url_userinfo(original))
+                .field("server", server).finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,7 +171,7 @@ pub enum Event {
     Disposed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Effect {
     /// Redeem the link, then check the server: the edited address first, since the token works on
     /// every address of its server.
@@ -170,6 +181,19 @@ pub enum Effect {
     TimerStop,
     Save(Save),
     Close { saved: bool },
+}
+
+impl fmt::Debug for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ConnectLink { attempt, .. } => f.debug_struct("ConnectLink").field("attempt", attempt).finish_non_exhaustive(),
+            Self::ConnectHttp { attempt, http } => f.debug_struct("ConnectHttp").field("attempt", attempt).field("http", http).finish(),
+            Self::TimerStart { attempt } => f.debug_struct("TimerStart").field("attempt", attempt).finish(),
+            Self::TimerStop => f.write_str("TimerStop"),
+            Self::Save(save) => f.debug_tuple("Save").field(save).finish(),
+            Self::Close { saved } => f.debug_struct("Close").field("saved", saved).finish(),
+        }
+    }
 }
 
 impl State {
@@ -310,7 +334,7 @@ impl State {
             return vec![Effect::Close { saved: false }];
         }
         let username = match &self.target {
-            Target::Edit(o) if password.is_some() => o.username.clone(),
+            Target::Edit(o) if password.is_some() && url == o.url => o.username.clone(),
             _ => None,
         };
         let attempt = next_attempt();

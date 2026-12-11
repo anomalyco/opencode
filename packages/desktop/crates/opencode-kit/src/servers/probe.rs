@@ -8,14 +8,19 @@ use std::time::Duration;
 use rune_core::time::Instant;
 use serde_json::Value;
 
-/// Masks any `userinfo@` in a `scheme://userinfo@host...` URL as `scheme://[REDACTED]@host...`,
-/// returning the input borrowed unchanged when no scheme or authority userinfo is present.
+/// Masks userinfo in an authority, including scheme-less addresses and older double-prefixed URLs.
 pub fn redact_url_userinfo(raw: &str) -> Cow<'_, str> {
-    let Some(scheme_end) = raw.find("://") else {
-        return Cow::Borrowed(raw);
-    };
-    let after_scheme = scheme_end + 3;
-    let rest = &raw[after_scheme..];
+    let mut rest = raw.trim_start();
+    while let Some((scheme, tail)) = rest.split_once("://") {
+        if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        {
+            break;
+        }
+        rest = tail;
+    }
+    rest = rest.strip_prefix("//").unwrap_or(rest);
+    let after_scheme = raw.len() - rest.len();
     let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let Some(at) = rest[..authority_end].rfind('@') else {
         return Cow::Borrowed(raw);
@@ -65,20 +70,17 @@ impl HttpBase {
     /// Applies this endpoint's HTTP Basic credentials to `server` when a password is present,
     /// using `username` (defaulting to `"opencode"` when absent or empty).
     pub fn apply_auth(&self, server: crate::client::Server) -> crate::client::Server {
-        match self.password.as_deref().filter(|p| !p.trim().is_empty()) {
+        match self.password.as_deref().filter(|p| !p.is_empty()) {
             Some(p) => server.with_basic_auth(self.username.as_deref(), p),
             None => server,
         }
     }
 
-    /// `endpointCredentials` (`runtime/server/machine.ts:92-94`): `<url>\n<password>` (or
-    /// `<url>\n<username>\n<password>` when a non-empty username is set), what a probe answered
-    /// for and what a controller is bound to.
+    /// Identity of the endpoint a probe answered for. NUL separates the fields so a newline
+    /// in a password cannot be mistaken for an explicit username.
     pub fn credentials(&self) -> String {
-        match self.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-            Some(u) => [self.url.as_str(), "\n", u, "\n", self.password.as_deref().unwrap_or("")].concat(),
-            None => [self.url.as_str(), "\n", self.password.as_deref().unwrap_or("")].concat(),
-        }
+        let user = self.username.as_deref().map(str::trim).unwrap_or("");
+        [self.url.as_str(), "\0", user, "\0", self.password.as_deref().unwrap_or("")].concat()
     }
 }
 

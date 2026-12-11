@@ -24,7 +24,14 @@ pub(super) fn first_launch(s: &mut App, tx: &mut Tx) {
     {
         return;
     }
-    if FIRST_LAUNCH.swap(true, Ordering::Relaxed) {
+    // The packet can arrive before the import report. Recheck all conditions after adoption
+    // so a returning user never gets a default tab while Desktop's snapshot is unavailable.
+    if !crate::storage::is_ready() {
+        let deliver = s.deliverer();
+        crate::storage::with_storage(move |_| deliver(Box::new(first_launch)));
+        return;
+    }
+    if crate::storage::seed_deferred() || FIRST_LAUNCH.swap(true, Ordering::Relaxed) {
         return;
     }
     let Some(dir) = documents_dir().map(|d| d.join(opencode_i18n::t!("desktop.onboarding.defaultProject"))) else { return };

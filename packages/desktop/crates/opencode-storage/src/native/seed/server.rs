@@ -4,7 +4,7 @@
 
 mod global_rows;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -38,12 +38,6 @@ pub(super) fn copy_bool_keys(src: &Map<String, Value>, dst: &mut Map<String, Val
 
 pub(super) fn copy_enum_str(src: &Map<String, Value>, dst: &mut Map<String, Value>, key: &str, allowed: &[&str]) {
     if let Some(s) = src.get(key).and_then(Value::as_str).filter(|s| allowed.contains(s)) {
-        dst.insert(key.to_owned(), Value::from(s));
-    }
-}
-
-fn copy_nonempty_str(src: &Map<String, Value>, dst: &mut Map<String, Value>, key: &str) {
-    if let Some(s) = src.get(key).and_then(nonempty_str) {
         dst.insert(key.to_owned(), Value::from(s));
     }
 }
@@ -105,7 +99,6 @@ pub(super) fn parse_trimmed_url(raw: &str, max_len: usize) -> Option<(&str, url:
 struct CleanHttpUrl {
     url: String,
     same_origin: bool,
-    username: Option<String>,
     password: Option<String>,
 }
 
@@ -139,14 +132,13 @@ pub(super) fn strip_url_userinfo(raw: &str) -> Option<String> {
 }
 
 /// Strips userinfo/`?query`/`#fragment` from `raw`, confirms `clean.origin() == orig.origin()`
-/// (`same_origin`), and extracts any embedded basic-auth `username`/`password` without logging.
+/// (`same_origin`), and extracts any embedded password without logging.
 fn parse_clean_http_url(raw: &str) -> Option<CleanHttpUrl> {
     let (trimmed, orig) = parse_trimmed_url(raw, usize::MAX)?;
     if !matches!(orig.scheme(), "http" | "https") || orig.host_str().is_none_or(str::is_empty) {
         return None;
     }
     let orig_origin = orig.origin().ascii_serialization();
-    let username = (!orig.username().is_empty()).then(|| percent_decode_userinfo(orig.username())).flatten();
     let password = orig.password().filter(|p| !p.is_empty()).and_then(percent_decode_userinfo);
     let mut clean = orig;
     clean.set_username("").ok()?;
@@ -158,12 +150,12 @@ fn parse_clean_http_url(raw: &str) -> Option<CleanHttpUrl> {
     if clean.path() == "/" && !trimmed.ends_with('/') {
         out.pop();
     }
-    Some(CleanHttpUrl { url: out, same_origin, username, password })
+    Some(CleanHttpUrl { url: out, same_origin, password })
 }
 
 /// Sanitizes any server key or scope reference (`"sidecar"`, `"local"`, plugin id, or HTTP(S) URL).
 pub(super) fn scrub_server_key(k: &str) -> Option<String> {
-    if k.is_empty() || k.len() > 512 || k.contains('\0') {
+    if k.is_empty() || k.contains('\0') {
         return None;
     }
     if k.contains("://") {
@@ -188,65 +180,126 @@ fn scrub_scoped_pair(raw: &str) -> Option<String> {
     Some(format!("{srv}\0{rest}"))
 }
 
-fn scrub_server_entry(entry: &Value, imported_urls: &mut HashSet<String>) -> Option<Value> {
-    match entry {
-        Value::String(raw_url) => {
-            let parsed = parse_clean_http_url(raw_url)?;
-            imported_urls.insert(parsed.url.trim_end_matches('/').to_owned());
-            let mut clean_http = Map::new();
-            clean_http.insert("url".into(), Value::String(parsed.url));
-            if parsed.same_origin {
-                if let Some(u) = parsed.username {
-                    clean_http.insert("username".into(), Value::String(u));
-                }
-                if let Some(p) = parsed.password {
-                    clean_http.insert("password".into(), Value::String(p));
-                }
-            }
-            Some(json!({ "type": "http", "http": Value::Object(clean_http) }))
-        }
-        Value::Object(em) => {
-            if em.get("type").and_then(Value::as_str).is_some_and(|t| t != "http") {
-                return None;
-            }
-            let src = em.get("http").and_then(Value::as_object).unwrap_or(em);
-            let parsed = parse_clean_http_url(src.get("url")?.as_str()?)?;
-            imported_urls.insert(parsed.url.trim_end_matches('/').to_owned());
-            let mut clean_http = Map::new();
-            clean_http.insert("url".into(), Value::String(parsed.url));
-            copy_nonempty_str(src, &mut clean_http, "username");
-            if parsed.same_origin {
-                if !clean_http.contains_key("username")
-                    && let Some(u) = parsed.username
-                {
-                    clean_http.insert("username".into(), Value::String(u));
-                }
-                copy_nonempty_str(src, &mut clean_http, "password");
-                if !clean_http.contains_key("password")
-                    && let Some(p) = parsed.password
-                {
-                    clean_http.insert("password".into(), Value::String(p));
-                }
-            }
-            let mut clean = Map::new();
-            clean.insert("type".into(), Value::from("http"));
-            copy_nonempty_str(em, &mut clean, "displayName");
-            copy_nonempty_str(em, &mut clean, "label");
-            clean.insert("http".into(), Value::Object(clean_http));
-            Some(Value::Object(clean))
-        }
-        _ => None,
+/// Official Desktop (`packages/app/src/runtime/server/api.ts:6-8` & `packages/server/src/auth.ts`)
+/// always authenticates as `opencode` (`btoa("opencode:" + password)`) and ignores any saved
+/// `username` field on disk; `opencode serve` rejects other usernames with 401. Drop Electron's
+/// ignored `username` on migration while preserving `url`, `password`, `displayName`, `label`,
+/// and `authToken`.
+fn scrub_server_entry(entry: &Value) -> Option<Value> {
+    if entry.get("type").and_then(Value::as_str).is_some_and(|t| t != "http") {
+        return None;
     }
+    let base = entry.get("http").unwrap_or(entry);
+    let parsed = parse_clean_http_url(base.as_str().or_else(|| base.get("url")?.as_str())?)?;
+    let mut http = json!({ "url": parsed.url });
+    if parsed.same_origin
+        && let Some(password) = base.get("password").and_then(nonempty_str).or(parsed.password.as_deref())
+    {
+        http["password"] = Value::from(password);
+    }
+    let mut clean = json!({ "type": "http", "http": http });
+    for field in ["displayName", "label"] {
+        if let Some(name) = entry.get(field).and_then(nonempty_str) {
+            clean[field] = Value::from(name);
+        }
+    }
+    if let Some(token) = entry.get("authToken").and_then(Value::as_bool) {
+        clean["authToken"] = Value::Bool(token);
+    }
+    Some(clean)
+}
+
+/// Preserve first position and metadata. Credentials move as one pair: a password adopted from
+/// Desktop authenticates as `opencode` and must not inherit an unrelated Rune `username`.
+pub(super) fn union_http(entries: impl IntoIterator<Item = Value>) -> (Vec<Value>, HashSet<String>) {
+    let mut out: Vec<Value> = Vec::new();
+    let mut positions = HashMap::<String, usize>::new();
+    for entry in entries {
+        let base = entry.get("http").unwrap_or(&entry);
+        let Some(key) = base.as_str().or_else(|| base.get("url")?.as_str()).and_then(strip_url_userinfo)
+            .map(|s| s.trim_end_matches('/').to_owned()) else {
+            out.push(entry);
+            continue;
+        };
+        if let Some(&i) = positions.get(&key) {
+            let Some(other) = scrub_server_entry(&entry) else { continue };
+            let first = &mut out[i];
+            if !first["http"].is_object() {
+                let Some(clean) = scrub_server_entry(first) else { continue };
+                *first = clean;
+            }
+            if first["http"]["password"].as_str().is_none_or(str::is_empty)
+                && other["http"]["password"].as_str().is_some_and(|p| !p.is_empty())
+            {
+                if let Some(marker) = other.get("authToken") { first["authToken"] = marker.clone(); }
+                let http = first["http"].as_object_mut().expect("HTTP base is an object");
+                http.remove("username");
+                http.insert("password".into(), other["http"]["password"].clone());
+            }
+            for field in ["displayName", "label", "authToken"] {
+                if first[field].is_null() && let Some(v) = other.get(field) {
+                    first[field] = v.clone();
+                }
+            }
+        } else {
+            positions.insert(key, out.len());
+            out.push(entry);
+        }
+    }
+    (out, positions.into_keys().collect())
+}
+
+pub(super) fn read_server(state: &super::legacy::OfficialState<'_>) -> Result<Option<String>, String> {
+    const CAP: usize = 2 * 1024 * 1024;
+    if state.exists("opencode.global.dat", "server")? {
+        state.get("opencode.global.dat", "server", CAP)
+    } else {
+        state.get("default.dat", "server.v3", CAP)
+    }
+}
+
+/// Keep equal-length prefixes of each scope's history until the serialized row fits.
+/// Everything else, especially credentials, survives even if it alone exceeds the soft cap.
+fn limit_history(mut server: Value, cap: usize, notes: &mut Vec<String>) -> String {
+    let raw = server.to_string();
+    if raw.len() <= cap {
+        return raw;
+    }
+    let mut costs = Vec::<usize>::new();
+    let fields = ["usedProjectIDs", "closedProjectIDs"];
+    for field in fields {
+        for (_, ids) in obj_entries(server.get(field)) {
+            for (i, id) in arr_slice(Some(ids)).iter().enumerate() {
+                if i == costs.len() { costs.push(0); }
+                costs[i] += id.to_string().len() + usize::from(i != 0);
+            }
+        }
+    }
+    let mut bytes = raw.len();
+    let mut keep = costs.len();
+    while bytes > cap && keep > 0 {
+        keep -= 1;
+        bytes -= costs[keep];
+    }
+    for field in fields {
+        if let Some(scopes) = server.get_mut(field).and_then(Value::as_object_mut) {
+            for ids in scopes.values_mut().filter_map(Value::as_array_mut) {
+                ids.truncate(keep);
+            }
+        }
+    }
+    notes.push(format!("server row exceeded {cap} B; retained all connections and up to {keep} project IDs per history ({bytes} B)"));
+    server.to_string()
 }
 
 /// Allow-lists and normalizes Official's `opencode.global.dat / server` JSON for seamless cutover:
 /// - Preserves server `list` order, `type`, `displayName`, `label`, `http.url` (normalized),
-///   `http.username`, and `http.password` so password-protected remote servers stay connected
-///   without 401 failures (matching `apps/desktop/src/workspace/servers/mod.rs:101-134`).
-/// - Drops transient `authToken` (cleared by Electron on `add()`) and strips `?query`/`#fragment`.
+///   and `http.password` (dropping Electron's ignored `http.username`) so password-protected remote
+///   servers stay connected without 401 failures (matching `packages/app/src/runtime/server/api.ts:6-8`).
+/// - Retains the boolean pairing marker and strips URL query and fragment.
 /// - Validates `usedProjectIDs` (preserving exact project ordering per server scope),
 ///   `lastProjectID`, `hostnames`, `projects`, and `hidden`.
-pub(super) fn scrub_server_json(raw: &str) -> Option<(String, HashSet<String>)> {
+pub(super) fn scrub_server_json(raw: &str, cap: usize, notes: &mut Vec<String>) -> Option<(String, HashSet<String>)> {
     let root = serde_json::from_str::<Value>(raw).ok()?;
     let obj = root.as_object()?;
     let mut out = Map::new();
@@ -255,17 +308,9 @@ pub(super) fn scrub_server_json(raw: &str) -> Option<(String, HashSet<String>)> 
             out.insert(key.into(), Value::Object(clean_server_map(m, usize::MAX, f)));
         }
     };
-    copy_map("hidden", |v| (v.as_bool() == Some(true)).then_some(Value::Bool(true)));
+    copy_map("hidden", |v| v.as_bool().map(Value::Bool));
     for k in ["lastProjectID", "hostnames"] {
         copy_map(k, |v| nonempty_str(v).map(Value::from));
-    }
-    for k in ["usedProjectIDs", "closedProjectIDs"] {
-        copy_map(k, |v| {
-            let mut seen = HashSet::new();
-            Some(Value::Array(
-                v.as_array()?.iter().filter_map(nonempty_str).filter(|id| seen.insert(*id)).map(Value::from).collect(),
-            ))
-        });
     }
     copy_map("projects", |v| {
         let entries: Vec<Value> = v
@@ -276,11 +321,27 @@ pub(super) fn scrub_server_json(raw: &str) -> Option<(String, HashSet<String>)> 
         (!entries.is_empty()).then_some(Value::Array(entries))
     });
 
-    let mut imported_urls = HashSet::new();
-    if let Some(list) = obj.get("list").and_then(Value::as_array) {
-        out.insert("list".into(), Value::Array(list.iter().filter_map(|e| scrub_server_entry(e, &mut imported_urls)).collect()));
+    for field in ["usedProjectIDs", "closedProjectIDs"] {
+        if let Some(scopes) = obj.get(field).and_then(Value::as_object) {
+            let mut merged = Map::new();
+            let mut seen = HashMap::<String, HashSet<&str>>::new();
+            for (raw_scope, values) in scopes {
+                let (Some(scope), Some(ids)) = (scrub_server_key(raw_scope), values.as_array()) else { continue };
+                let known = seen.entry(scope.clone()).or_default();
+                let dest = merged.entry(scope).or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(dest) = dest.as_array_mut() {
+                    dest.extend(ids.iter().filter_map(nonempty_str)
+                        .filter(|id| known.insert(*id)).map(Value::from));
+                }
+            }
+            out.insert(field.into(), Value::Object(merged));
+        }
     }
-    Some((Value::Object(out).to_string(), imported_urls))
+    let (list, urls) = union_http(arr_slice(obj.get("list")).iter().filter_map(scrub_server_entry));
+    if obj.get("list").is_some_and(Value::is_array) {
+        out.insert("list".into(), Value::Array(list));
+    }
+    Some((limit_history(Value::Object(out), cap, notes), urls))
 }
 
 pub(super) struct GlobalCollected {
@@ -290,5 +351,4 @@ pub(super) struct GlobalCollected {
     pub(super) list_snapshot: Option<String>,
     pub(super) raw_review_panel: Option<Value>,
     pub(super) imported_server_urls: HashSet<String>,
-    pub(super) has_server: bool,
 }

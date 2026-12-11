@@ -24,7 +24,11 @@ use super::legacy::OfficialState;
 use super::server::{bounded_str, copy_bool_keys, parse_trimmed_url};
 
 const MAX_PLUGIN_VALUE_BYTES: usize = 128 * 1024;
-const MAX_SSH_SERVERS: usize = 256;
+const MAX_SSH_BYTES: usize = 512 * 1024;
+
+fn row_cap(ns: &str, key: &str) -> usize {
+    if matches!(ns, "plugin.ssh" | "extension.ssh") && key == "servers" { MAX_SSH_BYTES } else { MAX_PLUGIN_VALUE_BYTES }
+}
 const MAX_WSL_SERVERS: usize = 128;
 const MAX_SITE_PERMS: usize = 512;
 
@@ -81,7 +85,7 @@ fn lookup_row(state: &OfficialState<'_>, ns: &str, key: &str) -> Result<RowLooku
     if !state.exists(ns, key)? {
         return Ok(RowLookup::Absent);
     }
-    let Some(raw) = state.get(ns, key, MAX_PLUGIN_VALUE_BYTES)? else {
+    let Some(raw) = state.get(ns, key, row_cap(ns, key))? else {
         return Ok(RowLookup::PresentInvalid);
     };
     match serde_json::from_str::<Value>(&raw) {
@@ -119,7 +123,7 @@ fn read_main_plugin_strict(state: &OfficialState<'_>, plugin_id: &str, key: &str
 /// Unwraps a legacy JSON value.
 fn unwrap_json_string(v: Value) -> Value {
     match v {
-        Value::String(ref s) => serde_json::from_str::<Value>(s).unwrap_or(v),
+        Value::String(ref s) => serde_json::from_str::<Value>(s.strip_prefix('\u{feff}').unwrap_or(s)).unwrap_or(v),
         other => other,
     }
 }
@@ -137,22 +141,29 @@ pub(super) fn collect_plugin_prefs(
     raw_review_panel: Option<&Value>,
     raw_v3: Option<&Value>,
     budget: &mut usize,
+    notes: &mut Vec<String>,
 ) -> Result<Vec<(String, String, String)>, String> {
     let mut rows = Vec::new();
-    let mut push = |ns: &str, key: &str, val: Value| {
-        let text = val.to_string();
-        if text.len() <= MAX_PLUGIN_VALUE_BYTES && text.len() <= *budget {
-            *budget -= text.len();
-            rows.push((ns.to_owned(), key.to_owned(), text));
+    // packages/gui-plugins/src/ssh/main.ts: a current invalid row must not resurrect stale hosts.
+    let ssh = match read_main_plugin_strict(state, "ssh", "servers")? {
+        RowLookup::Absent => native_settings.get("ssh.servers").cloned(),
+        RowLookup::Present(v) => Some(v),
+        RowLookup::PresentInvalid => {
+            notes.push("skipped invalid or oversized saved SSH server list".into());
+            None
         }
     };
-
-    // 1. Saved SSH servers (`plugin.ssh/servers`, fallback `extension.ssh/servers`,
-    //    then legacy `opencode.settings["ssh.servers"]`; `gui-plugins/src/ssh/main.ts:14-18`).
-    if let Some(clean) = read_main_plugin_strict(state, "ssh", "servers")?
-        .or_else_absent(|| native_settings.get("ssh.servers").cloned())
-        .and_then(sanitize_ssh_servers)
-    {
+    let ssh = ssh.and_then(|v| sanitize_ssh_servers(v, notes));
+    let mut push = |ns: &str, key: &str, val: Value| {
+        let text = val.to_string();
+        if text.len() <= *budget && (ns == "plugin.ssh" || text.len() <= MAX_PLUGIN_VALUE_BYTES) {
+            *budget -= text.len();
+            rows.push((ns.to_owned(), key.to_owned(), text));
+        } else {
+            notes.push(format!("skipped {ns}/{key}: plugin byte limit reached"));
+        }
+    };
+    if let Some(clean) = ssh {
         push("plugin.ssh", "servers", clean);
     }
 
@@ -267,20 +278,21 @@ pub(super) fn collect_plugin_prefs(
     Ok(rows)
 }
 
-fn sanitize_ssh_servers(raw: Value) -> Option<Value> {
+fn sanitize_ssh_servers(raw: Value, notes: &mut Vec<String>) -> Option<Value> {
     let v = unwrap_json_string(raw);
-    let out: Vec<Value> = v
-        .as_array()?
-        .iter()
-        .take(MAX_SSH_SERVERS)
-        .filter_map(|item| {
-            let obj = item.as_object()?;
-            let id = bounded_str(obj.get("id")?, 256)?;
-            let target = bounded_str(obj.get("target")?, 512)?;
-            let name = obj.get("name").and_then(Value::as_str).filter(|s| s.len() <= 256).unwrap_or("");
-            Some(json!({ "id": id, "target": target, "name": name }))
-        })
-        .collect();
+    let Some(list) = v.as_array() else {
+        notes.push("skipped malformed saved SSH server list".into());
+        return None;
+    };
+    let out: Vec<Value> = list.iter().filter_map(|item| {
+        let id = item.get("id").and_then(super::server::nonempty_str)?;
+        let target = item.get("target").and_then(super::server::nonempty_str)?;
+        let name = item["name"].as_str().unwrap_or("");
+        Some(json!({ "id": id, "target": target, "name": name }))
+    }).collect();
+    if out.len() != list.len() {
+        notes.push(format!("skipped {} saved SSH hosts without an ID or target", list.len() - out.len()));
+    }
     (!out.is_empty()).then_some(Value::Array(out))
 }
 

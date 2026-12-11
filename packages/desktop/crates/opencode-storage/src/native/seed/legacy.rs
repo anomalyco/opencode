@@ -6,6 +6,7 @@
 //! `document`/`blob`-only `drafts.sqlite` beside `.dat` files). When `drafts.sqlite` holds a
 //! `state` row for the same `(name, key)`, SQLite always wins.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -15,7 +16,7 @@ use std::time::SystemTime;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
-use super::snapshot::read_capped;
+use super::snapshot::{read_capped, strip_bom};
 
 /// Builds an error message out of line, so the happy path keeps only a call on its error edges.
 #[cold]
@@ -25,7 +26,7 @@ fn fail(args: std::fmt::Arguments<'_>) -> String {
 }
 
 const MAX_LEGACY_FILES: usize = 256;
-const MAX_LEGACY_FILE_BYTES: usize = 1024 * 1024;
+const MAX_LEGACY_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_LEGACY_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 /// Parsed legacy `.dat` namespaces kept in memory for a single seed collection.
@@ -42,43 +43,49 @@ pub(super) fn is_legacy_dat_name(name: &str) -> bool {
     name == "default.dat" || (name.starts_with("opencode.") && name.ends_with(".dat") && name.len() > "opencode..dat".len())
 }
 
-/// Quick check whether `dir` contains at least one non-symlink legacy `.dat` file.
+/// Quick check whether `dir` contains at least one legacy `.dat` file.
 pub(super) fn has_legacy_dat_files(dir: &Path) -> Result<bool, String> {
     let entries = match fs::read_dir(dir) {
         Ok(it) => it,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(fail(format_args!("read_dir {}: {e}", dir.display()))),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if !is_legacy_dat_name(&name) {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(entry.path())
-            && meta.is_file()
-            && !meta.file_type().is_symlink()
-        {
-            return Ok(true);
+        match fs::metadata(entry.path()) {
+            Ok(meta) if meta.is_file() => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
         }
     }
     Ok(false)
 }
 
 impl LegacyStores {
-    /// Reads bounded non-symlink `default.dat` / `opencode.*.dat` files in `dir` read-only.
-    /// Skips unreadable or malformed JSON files (recording notes) and never modifies `dir`.
-    pub(super) fn load(dir: &Path, notes: &mut Vec<String>) -> Self {
+    /// Reads bounded `default.dat` / `opencode.*.dat` files in `dir` read-only.
+    /// Skips malformed files with a note; returns I/O errors so an inaccessible profile retries.
+    pub(super) fn load(dir: &Path, notes: &mut Vec<String>) -> Result<Self, String> {
         let mut out = Self::default();
-        let Ok(entries) = fs::read_dir(dir) else { return out };
+        let entries = fs::read_dir(dir).map_err(|e| format!("read legacy directory: {e}"))?;
         let mut candidates: Vec<(SystemTime, String, std::path::PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
             if !is_legacy_dat_name(&name) {
                 continue;
             }
             let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-            if !meta.is_file() || meta.file_type().is_symlink() {
+            let meta = match fs::metadata(&path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("stat {name}: {e}")),
+            };
+            if !meta.is_file() {
                 continue;
             }
             let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -107,6 +114,7 @@ impl LegacyStores {
             let raw = match read_capped(&path, remain) {
                 Ok(Some(s)) => s,
                 Ok(None) => continue,
+                Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err(format!("read {name}: {e}")),
                 Err(e) => {
                     notes.push(format!("skipped legacy {name}: {e}"));
                     continue;
@@ -123,7 +131,7 @@ impl LegacyStores {
                 // `legacy.ts:71`: string values may already hold serialized JSON text; non-string
                 // JSON values are serialized verbatim.
                 let text = match v {
-                    Value::String(s) => s,
+                    Value::String(s) => strip_bom(s),
                     other => other.to_string(),
                 };
                 kv.insert(k, text);
@@ -136,7 +144,7 @@ impl LegacyStores {
             }
         }
         out.window_order.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        out
+        Ok(out)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -164,11 +172,32 @@ pub(super) struct OfficialState<'a> {
     conn: Option<&'a Connection>,
     has_state: bool,
     legacy: &'a LegacyStores,
+    corrupt_reads: Cell<usize>,
 }
 
 impl<'a> OfficialState<'a> {
     pub(super) fn new(conn: Option<&'a Connection>, has_state: bool, legacy: &'a LegacyStores) -> Self {
-        Self { conn, has_state, legacy }
+        Self { conn, has_state, legacy, corrupt_reads: Cell::new(0) }
+    }
+
+    pub(super) fn report_skips(&self, notes: &mut Vec<String>) {
+        if self.corrupt_reads.get() > 0 {
+            notes.push(format!("skipped {} non-text or invalid UTF-8 state values", self.corrupt_reads.get()));
+        }
+    }
+
+    fn bounded_text(&self, row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<String>> {
+        match row.get_ref(idx)? {
+            rusqlite::types::ValueRef::Null => return Ok(None), // over the byte limit
+            rusqlite::types::ValueRef::Text(bytes) => {
+                if let Ok(value) = std::str::from_utf8(bytes) {
+                    return Ok(Some(value.strip_prefix('\u{feff}').unwrap_or(value).to_owned()));
+                }
+            }
+            _ => {}
+        }
+        self.corrupt_reads.set(self.corrupt_reads.get() + 1);
+        Ok(None)
     }
 
     pub(super) fn has_any(&self) -> bool {
@@ -185,10 +214,10 @@ impl<'a> OfficialState<'a> {
             let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
             let hit: Option<Option<String>> = conn
                 .prepare_cached(
-                    "SELECT CASE WHEN LENGTH(CAST(value AS BLOB)) <= ?3 THEN value ELSE NULL END \
+                    "SELECT CASE WHEN typeof(value) != 'text' THEN 0 WHEN LENGTH(CAST(value AS BLOB)) <= ?3 THEN value ELSE NULL END \
                      FROM state WHERE name = ?1 AND key = ?2",
                 )
-                .and_then(|mut s| s.query_row((name, key, cap), |r| r.get(0)).optional())
+                .and_then(|mut s| s.query_row((name, key, cap), |r| self.bounded_text(r, 0)).optional())
                 .map_err(|e| fail(format_args!("read state({name}, {key}): {e}")))?;
             if let Some(opt) = hit {
                 // Row existed in SQLite (even if oversized, do NOT fall back to a stale `.dat` file).
@@ -214,18 +243,22 @@ impl<'a> OfficialState<'a> {
         Ok(self.legacy.namespace(name).is_some_and(|m| m.contains_key(key)))
     }
 
-    /// Returns true if `(name, key)` exists in SQLite `state` and exceeded `max_bytes`.
+    /// Returns true if `(name, key)` exists in SQLite `state` (or legacy `.dat`) and exceeded `max_bytes`.
     pub(super) fn is_oversized(&self, name: &str, key: &str, max_bytes: usize) -> bool {
-        let Some(conn) = self.conn else { return false };
-        if !self.has_state {
-            return false;
+        if let Some(conn) = self.conn
+            && self.has_state
+        {
+            let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+            match conn
+                .prepare_cached("SELECT LENGTH(CAST(value AS BLOB)) > ?3 FROM state WHERE name = ?1 AND key = ?2")
+                .and_then(|mut s| s.query_row((name, key, cap), |r| r.get::<_, bool>(0)).optional())
+            {
+                Ok(Some(over)) => return over,
+                Ok(None) => {}
+                Err(_) => return false,
+            }
         }
-        let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
-        conn.prepare_cached("SELECT LENGTH(CAST(value AS BLOB)) > ?3 FROM state WHERE name = ?1 AND key = ?2")
-            .and_then(|mut s| s.query_row((name, key, cap), |r| r.get::<_, bool>(0)).optional())
-            .ok()
-            .flatten()
-            .unwrap_or(false)
+        self.legacy.namespace(name).and_then(|m| m.get(key)).is_some_and(|v| v.len() > max_bytes)
     }
 
     /// Reads all `Persist.serverGlobal(scope, base_key)` rows from `opencode.global.dat`:
@@ -233,8 +266,14 @@ impl<'a> OfficialState<'a> {
     /// - `<scope>\0<base_key>` -> scope `<scope>`
     ///
     /// Uses `CAST(key AS BLOB)` matching so embedded NUL bytes are handled accurately in SQLite.
-    pub(super) fn list_server_global(&self, base_key: &str, max_bytes: usize) -> Result<Vec<(String, String)>, String> {
-        let mut seen = HashMap::<String, String>::new();
+    pub(super) fn list_server_global(
+        &self,
+        base_key: &str,
+        max_bytes: usize,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut seen = HashMap::<String, Option<String>>::new();
+        let mut oversized = 0usize;
         let suffix = format!("\0{base_key}");
         let suffix_bytes = suffix.as_bytes();
 
@@ -244,15 +283,18 @@ impl<'a> OfficialState<'a> {
             let cap = i64::try_from(max_bytes).unwrap_or(i64::MAX);
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT CAST(key AS BLOB), CASE WHEN LENGTH(CAST(value AS BLOB)) <= ?1 THEN value ELSE NULL END \
-                     FROM state WHERE name = 'opencode.global.dat'",
+                    "SELECT CAST(key AS BLOB), CASE WHEN typeof(value) != 'text' THEN 0 WHEN LENGTH(CAST(value AS BLOB)) <= ?1 THEN value ELSE NULL END \
+                     FROM state WHERE name = 'opencode.global.dat' AND (CAST(key AS BLOB) = ?2 OR substr(CAST(key AS BLOB), -length(?3)) = ?3)",
                 )
                 .map_err(|e| fail(format_args!("prepare serverGlobal {base_key}: {e}")))?;
             let rows = stmt
-                .query_map([cap], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Option<String>>(1)?)))
+                .query_map((cap, base_key.as_bytes(), suffix_bytes), |r| {
+                    let over = matches!(r.get_ref(1)?, rusqlite::types::ValueRef::Null);
+                    Ok((r.get::<_, Vec<u8>>(0)?, self.bounded_text(r, 1)?, over))
+                })
                 .map_err(|e| fail(format_args!("query serverGlobal {base_key}: {e}")))?;
             for item in rows {
-                let (kbytes, val_opt) = item.map_err(|e| fail(format_args!("read serverGlobal {base_key}: {e}")))?;
+                let (kbytes, val_opt, over) = item.map_err(|e| fail(format_args!("read serverGlobal {base_key}: {e}")))?;
                 let scope = if kbytes == base_key.as_bytes() {
                     "local".to_owned()
                 } else if let Some(prefix) = kbytes.strip_suffix(suffix_bytes)
@@ -264,17 +306,15 @@ impl<'a> OfficialState<'a> {
                 } else {
                     continue;
                 };
-                if let Some(v) = val_opt {
-                    seen.insert(scope, v);
+                if over {
+                    oversized += 1;
                 }
+                seen.insert(scope, val_opt);
             }
         }
 
         if let Some(ns) = self.legacy.namespace("opencode.global.dat") {
             for (k, v) in ns {
-                if v.len() > max_bytes {
-                    continue;
-                }
                 let scope = if k == base_key {
                     "local".to_owned()
                 } else if let Some(prefix) = k.strip_suffix(&suffix)
@@ -285,11 +325,22 @@ impl<'a> OfficialState<'a> {
                 } else {
                     continue;
                 };
-                seen.entry(scope).or_insert_with(|| v.clone());
+                if seen.contains_key(&scope) {
+                    continue;
+                }
+                if v.len() > max_bytes {
+                    oversized += 1;
+                    seen.insert(scope, None);
+                    continue;
+                }
+                seen.insert(scope, Some(v.clone()));
             }
         }
 
-        let mut out: Vec<(String, String)> = seen.into_iter().collect();
+        if oversized > 0 {
+            notes.push(format!("skipped {oversized} oversized opencode.global.dat/{base_key} row(s) (> {max_bytes} B)"));
+        }
+        let mut out: Vec<(String, String)> = seen.into_iter().filter_map(|(scope, value)| Some((scope, value?))).collect();
         out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
@@ -301,7 +352,7 @@ impl<'a> OfficialState<'a> {
         {
             let hit: Option<String> = conn
                 .query_row(
-                    "SELECT name FROM state WHERE name LIKE 'opencode.window.%.dat' \
+                    "SELECT name FROM state WHERE typeof(value) = 'text' AND name LIKE 'opencode.window.%.dat' \
                      GROUP BY name ORDER BY MAX(updated_at) DESC LIMIT 1",
                     [],
                     |r| r.get(0),

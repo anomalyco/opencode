@@ -240,14 +240,10 @@ fn drive(state: &mut ImportState, effects: Effects<ImportEffect>, d: &mut Driver
                 // Read by the open before the database existed (a new profile), or here.
                 let collected = d.collected.take().unwrap_or_else(|| super::seed::collect(d.official, &scratch, d.now_ms));
                 match super::seed::commit(d.conn, collected, settle_flags, d.now_ms) {
-                    super::seed::SeedOutcome::NoSource { settled: true, .. } => {
+                    super::seed::SeedOutcome::NoSource => {
                         d.flags = settle_flags;
                         d.summary.reports.push("no Desktop database to seed from".into());
                         Some(ImportEvent::OfficialSeedSettled)
-                    }
-                    super::seed::SeedOutcome::NoSource { settled: false, error } => {
-                        let msg = error.unwrap_or_else(|| "failed to settle empty seed".into());
-                        Some(ImportEvent::OfficialSeedFailed { error: msg })
                     }
                     super::seed::SeedOutcome::Seeded { rows, dropped_drafts, source_dir, report } => {
                         d.flags = settle_flags;
@@ -318,7 +314,10 @@ fn scan(d: &mut Driver<'_>) -> ImportEvent {
                 |r| r.get::<_, bool>(0),
             )
             .unwrap_or(true);
-        let retrying = super::seed::prior_attempts(d.conn) > 0;
+        let retrying = match super::seed::prior_attempts(d.conn) {
+            Ok(attempts) => attempts.is_some(),
+            Err(e) => return ImportEvent::ImportFailed { error: format!("read Desktop retry marker: {e}") },
+        };
         return ImportEvent::NoRuneFiles { fresh: (empty || retrying) && !any };
     }
     ImportEvent::FoundRuneFiles { files: d.files.len() }

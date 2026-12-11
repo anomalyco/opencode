@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     ATTEMPTS_KEY, Collected, MAX_SEED_ATTEMPTS, META_NS, SETTINGS_WINDOW_ID, SeedBundle,
-    SeedOutcome,
+    SeedOutcome, SeedFailure, merge,
 };
 use crate::native::{boot_record, schema, sql};
 
@@ -14,12 +14,16 @@ use crate::native::{boot_record, schema, sql};
 /// Unix before committing migrated credentials (covers both fresh creation and retry launches).
 #[cfg(unix)]
 fn ensure_private_db_files(conn: &Connection) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let Some(db_path) = conn.path().filter(|p| !p.is_empty()) else {
-        return Ok(());
-    };
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt as _};
+    use std::path::Path;
+    // Connection::path returns None for non-UTF-8 paths, which still need private permissions.
+    let bytes: Vec<u8> = conn.query_row("SELECT coalesce(CAST(file AS BLOB), x'') FROM pragma_database_list WHERE name = 'main'", [], |r| r.get(0))
+        .map_err(|e| format!("locate Rune database: {e}"))?;
+    if bytes.is_empty() { return Ok(()) }
+    let db = Path::new(OsStr::from_bytes(&bytes));
     for suffix in ["", "-wal", "-shm"] {
-        let p = std::path::PathBuf::from([db_path, suffix].concat());
+        let p = super::snapshot::sidecar(db, suffix);
         let meta = match std::fs::symlink_metadata(&p) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -41,25 +45,26 @@ fn ensure_private_db_files(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns how many prior failed seed attempts are recorded in `rune.storage`.
-pub(crate) fn prior_attempts(conn: &Connection) -> u32 {
+/// Presence marks a retry, including zero permanent failures after an OS lock.
+pub(crate) fn prior_attempts(conn: &Connection) -> rusqlite::Result<Option<u32>> {
     conn.query_row(
         "SELECT value FROM state WHERE name = ?1 AND key = ?2",
         [META_NS, ATTEMPTS_KEY],
         |r| r.get::<_, String>(0),
     )
     .optional()
-    .ok()
-    .flatten()
-    .and_then(|s| s.parse::<u32>().ok())
-    .unwrap_or(0)
+    .map(|value| value.map(|s| s.parse().unwrap_or(0)))
 }
 
-fn record_attempt(conn: &mut Connection, settle_flags: u32, now_ms: i64, why: String) -> SeedOutcome {
-    let next = prior_attempts(conn).saturating_add(1);
-    let exhausted = next >= MAX_SEED_ATTEMPTS;
-    let commit_res = (|| -> rusqlite::Result<()> {
+fn record_attempt(conn: &mut Connection, settle_flags: u32, now_ms: i64, failure: SeedFailure) -> SeedOutcome {
+    let (why, permanent) = match failure {
+        SeedFailure::Transient(why) => (why, false),
+        SeedFailure::Invalid(why) => (why, true),
+    };
+    let result = (|| -> rusqlite::Result<(u32, bool)> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let next = prior_attempts(&tx)?.unwrap_or(0).saturating_add(u32::from(permanent));
+        let exhausted = permanent && next >= MAX_SEED_ATTEMPTS;
         if exhausted {
             tx.execute("DELETE FROM state WHERE name = ?1 AND key = ?2", [META_NS, ATTEMPTS_KEY])?;
             schema::set_flags(&tx, settle_flags)?;
@@ -70,23 +75,21 @@ fn record_attempt(conn: &mut Connection, settle_flags: u32, now_ms: i64, why: St
                 (META_NS, ATTEMPTS_KEY, next.to_string(), now_ms),
             )?;
         }
-        tx.commit()
+        tx.commit()?;
+        Ok((next, exhausted))
     })();
-    let settled = exhausted && commit_res.is_ok();
-    let suffix = match (exhausted, commit_res) {
-        (true, Ok(())) => format!("giving up after {next}/{MAX_SEED_ATTEMPTS} launches; official Desktop data untouched"),
-        (true, Err(e)) => format!("exhausted {next}/{MAX_SEED_ATTEMPTS} launches, but recording settled flag failed: {e}"),
-        (false, Ok(())) => format!("attempt {next}/{MAX_SEED_ATTEMPTS}; will retry on next launch"),
-        (false, Err(e)) => format!("attempt {next}/{MAX_SEED_ATTEMPTS} (counter update failed: {e}); will retry"),
+    let settled = matches!(result, Ok((_, true)));
+    let suffix = match result {
+        Ok((next, true)) => format!("giving up after {next} content failures; official Desktop data untouched"),
+        Ok((next, false)) if permanent => format!("content failure {next}/{MAX_SEED_ATTEMPTS}; will retry on next launch"),
+        Ok(_) => "temporary failure; will retry on next launch".into(),
+        Err(e) => format!("could not record retry marker: {e}; will retry"),
     };
     let report = format!("seed from Desktop deferred ({why}); {suffix}");
     SeedOutcome::Failed { settled, reason: why, report }
 }
 
-/// On a retry launch (`prior_attempts > 0`), clears ONLY strictly blank default rows written by
-/// a prior locked launch (a single empty Home window with no tabs, no closed tabs, no closed
-/// drafts, and no draft documents; or a genuinely empty `server` row) when the incoming bundle
-/// provides replacements. Malformed JSON is NEVER treated as empty.
+/// Remove a prior launch's blank Home window only when the import supplies replacements.
 fn clear_blank_retry_defaults(tx: &Transaction<'_>, bundle: &SeedBundle) -> rusqlite::Result<()> {
     let json_empty_arr = |ns: &str, key: &str| -> rusqlite::Result<bool> {
         let raw: Option<String> = tx
@@ -148,49 +151,31 @@ fn clear_blank_retry_defaults(tx: &Transaction<'_>, bundle: &SeedBundle) -> rusq
             }
         }
     }
-    if bundle.has_server {
-        let map_empty = |v: &Value, k: &str| match v.get(k) {
-            None | Some(Value::Null) => true,
-            Some(Value::Object(m)) => m.is_empty(),
-            _ => false,
-        };
-        let srv_blank = tx
-            .query_row("SELECT value FROM state WHERE name = 'opencode.global.dat' AND key = 'server'", [], |r| r.get::<_, String>(0))
-            .optional()?
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .is_some_and(|v| {
-                v.is_object()
-                    && v.get("list").is_none_or(|l| l.as_array().is_some_and(Vec::is_empty))
-                    && v.get("usedProjectIDs")
-                        .is_none_or(|u| u.as_object().is_some_and(|m| m.values().all(|a| a.as_array().is_some_and(Vec::is_empty))))
-                    && v.get("closedProjectIDs")
-                        .is_none_or(|u| u.as_object().is_some_and(|m| m.values().all(|a| a.as_array().is_some_and(Vec::is_empty))))
-                    && map_empty(&v, "hidden")
-                    && map_empty(&v, "lastProjectID")
-                    && map_empty(&v, "hostnames")
-                    && map_empty(&v, "projects")
-            });
-        if srv_blank {
-            tx.execute("DELETE FROM state WHERE name = 'opencode.global.dat' AND key = 'server'", [])?;
-        }
-    }
     Ok(())
 }
 
 /// Writes what [`super::collect`] read inside ONE atomic transaction (migrated rows, drafts,
 /// blobs, frames, boot record, and `settle_flags` commit together). Never swallows commit errors.
 pub(crate) fn commit(conn: &mut Connection, collected: Collected, settle_flags: u32, now_ms: i64) -> SeedOutcome {
-    let (dir, bundle) = match collected {
+    let (dir, mut bundle) = match collected {
         Collected::NoSource => {
-            let res = (|| -> rusqlite::Result<()> {
+            let res = (|| -> rusqlite::Result<bool> {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                tx.execute("DELETE FROM state WHERE name = ?1 AND key = ?2", [META_NS, ATTEMPTS_KEY])?;
+                if prior_attempts(&tx)?.is_some() {
+                    // A previously seen profile can disappear while a redirected home is offline.
+                    return Ok(false);
+                }
                 schema::set_flags(&tx, settle_flags)?;
-                tx.commit()
+                tx.commit()?;
+                Ok(true)
             })();
             return match res {
-                Ok(()) => SeedOutcome::NoSource { settled: true, error: None },
-                Err(e) => SeedOutcome::NoSource { settled: false, error: Some(format!("couldn't settle empty seed: {e}")) },
+                Ok(true) => SeedOutcome::NoSource,
+                Ok(false) => record_attempt(conn, settle_flags, now_ms, SeedFailure::Transient("previous Desktop profile is unavailable".into())),
+                Err(e) => {
+                    let why = format!("couldn't settle empty seed: {e}");
+                    SeedOutcome::Failed { settled: false, reason: why.clone(), report: why }
+                }
             };
         }
         Collected::Failed(why) => return record_attempt(conn, settle_flags, now_ms, why),
@@ -199,21 +184,17 @@ pub(crate) fn commit(conn: &mut Connection, collected: Collected, settle_flags: 
 
     #[cfg(unix)]
     if let Err(why) = ensure_private_db_files(conn) {
-        return record_attempt(conn, settle_flags, now_ms, why);
+        return record_attempt(conn, settle_flags, now_ms, SeedFailure::Transient(why));
     }
 
-    let is_retry = prior_attempts(conn) > 0;
     type CommitRows = (Vec<(String, String, String)>, bool);
     let commit = (|| -> rusqlite::Result<CommitRows> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let is_retry = prior_attempts(&tx)?.is_some();
         if is_retry {
             clear_blank_retry_defaults(&tx, &bundle)?;
         }
-        let import_windows = !is_retry
-            || tx
-                .query_row("SELECT 1 FROM state WHERE name = 'opencode.settings' AND key = 'windowIds'", [], |_| Ok(()))
-                .optional()?
-                .is_none();
+        let import_windows = !is_retry || merge::windows(&tx, &mut bundle)?;
 
         let mut inserted = Vec::new();
         for (key, value) in &bundle.global_docs {
@@ -230,6 +211,14 @@ pub(crate) fn commit(conn: &mut Connection, collected: Collected, settle_flags: 
             )? > 0
             {
                 inserted.push((name.clone(), key.clone(), value.clone()));
+            } else if is_retry && merge::supported(name, key) {
+                let current: String = tx.query_row("SELECT value FROM state WHERE name = ?1 AND key = ?2", (name, key), |r| r.get(0))?;
+                if let Some(merged) = merge::global(name, key, &current, value)
+                    && merged != current
+                {
+                    tx.execute("UPDATE state SET value = ?3, updated_at = ?4 WHERE name = ?1 AND key = ?2", (name, key, &merged, now_ms))?;
+                    inserted.push((name.clone(), key.clone(), merged));
+                }
             }
         }
         if let Some(sf) = &bundle.settings_frame
@@ -296,6 +285,6 @@ pub(crate) fn commit(conn: &mut Connection, collected: Collected, settle_flags: 
             ));
             SeedOutcome::Seeded { rows: inserted, dropped_drafts: dropped, source_dir: dir, report }
         }
-        Err(e) => record_attempt(conn, settle_flags, now_ms, format!("commit failed: {e}")),
+        Err(e) => record_attempt(conn, settle_flags, now_ms, SeedFailure::Transient(format!("commit failed: {e}"))),
     }
 }

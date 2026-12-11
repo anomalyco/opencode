@@ -67,9 +67,15 @@ impl From<&str> for ServerKey {
 /// The namespace a server's client-side state is stored under: `"local"` for the app's own
 /// server (and the web app's canonical one), the key itself for every other server
 /// (`scope.ts:23-31`). Project use, drafts and side-panel state key by it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ServerScope(pub Arc<str>);
+
+impl fmt::Debug for ServerScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ServerScope").field(&super::probe::redact_url_userinfo(self.as_str())).finish()
+    }
+}
 
 impl ServerScope {
     pub const LOCAL: &'static str = "local";
@@ -252,7 +258,11 @@ pub fn normalize_server_url(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let mut url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") { trimmed.to_owned() } else { ["http://", trimmed].concat() };
+    let mut url = match trimmed.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => ["https://", rest].concat(),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => ["http://", rest].concat(),
+        _ => ["http://", trimmed].concat(),
+    };
     // Drops the trailing `/`s in place instead of copying the trimmed slice a second time.
     let keep = url.trim_end_matches('/').len();
     url.truncate(keep);
