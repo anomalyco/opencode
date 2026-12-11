@@ -16,7 +16,8 @@ pub use renderer::effective_launch_renderer;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
 pub use renderer::explicit_renderer_arg;
 pub use renderer::{
-    confirm_renderer_frame, launch_cpu_first, launch_renderer, renderer_override,
+    confirm_renderer_frame, disarm_gpu_probe_on_quit, launch_cpu_first, launch_renderer,
+    renderer_override,
 };
 
 use std::cell::Cell;

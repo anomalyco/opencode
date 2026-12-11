@@ -472,6 +472,9 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
 /// idle one can't hold it.
 #[cfg(not(target_arch = "wasm32"))]
 fn quit_last() {
+    // Clear an armed GPU startup probe marker before teardown so quitting cleanly while background
+    // GPU init is still pending is not misclassified as a crash on the next launch.
+    appearance::disarm_gpu_probe_on_quit();
     // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
     plugin_host::finish_app_quit();
     // Release waiters on local server startup and stop the local daemon when the user turned
@@ -715,7 +718,7 @@ pub fn run_native() {
             files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            appearance::confirm_renderer_frame();
+            appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);
@@ -744,6 +747,7 @@ pub fn run_native() {
         })
         .on_rest(App::rest);
     app.run();
+    appearance::disarm_gpu_probe_on_quit();
     plugin_host::finish_app_quit();
     storage::close();
     // A headless run's marks too (`--launch-trace`): the harness's realtime probes, such as the

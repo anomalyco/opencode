@@ -321,7 +321,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             crate::files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            crate::appearance::confirm_renderer_frame();
+            crate::appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
                 rt.state.workspace_panes.browser.host.set_display_hz(hz);

@@ -81,10 +81,15 @@ named_enum! {
 
 impl Renderer {
     /// Maps this preference to Rune's CPU-first startup and handover policy (`App::cpu_first`).
+    ///
+    /// `Self::Gpu` maps to [`rune::CpuFirst::Gpu`] so startup still opens on the CPU renderer
+    /// (`CpuPainter` on desktop, 2D canvas on web) instead of blocking on synchronous GPU
+    /// initialization, then hands over to the GPU in the background once ready—including
+    /// software/fallback adapters (WARP, lavapipe/llvmpipe, software WebGPU/WebGL2).
     pub const fn cpu_first(self) -> rune::CpuFirst {
         match self {
             Self::Auto => rune::CpuFirst::Auto,
-            Self::Gpu => rune::CpuFirst::Off,
+            Self::Gpu => rune::CpuFirst::Gpu,
             Self::Cpu => rune::CpuFirst::Only,
         }
     }
@@ -103,11 +108,15 @@ impl Renderer {
         }
     }
 
-    /// Parses a `RUNE_CPU_FIRST` environment override (`"auto"`, `"0"`/`"off"`, `"only"`),
-    /// matching Rune's `CpuFirst::parse_env`.
+    /// Parses a `RUNE_CPU_FIRST` environment override (`"auto"`, `"gpu"`/`"prefer-gpu"`,
+    /// `"0"`/`"off"`, `"only"`), matching Rune's `CpuFirst::parse_env`.
     pub fn from_cpu_first_env(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
-        if trimmed == "0" || trimmed.eq_ignore_ascii_case("off") {
+        if trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("gpu")
+            || trimmed.eq_ignore_ascii_case("prefer-gpu")
+        {
             Some(Self::Gpu)
         } else if trimmed.eq_ignore_ascii_case("only") {
             Some(Self::Cpu)

@@ -168,7 +168,7 @@ fn build_system_json(app: &App) -> Value {
 fn allowlisted_env() -> Value {
     let mut flags = Map::new();
     const ENUMS: &[(&str, &str, &[&str])] = &[
-        ("RUNE_CPU_FIRST", "runeCpuFirst", &["0", "1", "true", "false", "on", "off", "only"]),
+        ("RUNE_CPU_FIRST", "runeCpuFirst", &["0", "1", "true", "false", "on", "off", "only", "auto", "gpu", "prefer-gpu"]),
         ("RUNE_GPU_BACKEND", "runeGpuBackend", &["metal", "wgpu", "vulkan", "dx12", "gl", "auto", "default"]),
         ("WGPU_BACKEND", "wgpuBackend", &["vulkan", "vk", "metal", "dx12", "gl", "gles", "opengl", "browser-webgpu", "primary", "all"]),
         ("WGPU_POWER_PREF", "wgpuPowerPref", &["low", "low_power", "low-power", "high", "high_performance", "high-performance", "none"]),
