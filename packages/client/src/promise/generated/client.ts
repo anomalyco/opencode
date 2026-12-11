@@ -2409,7 +2409,7 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/model`,
-            query: { location: input?.["location"], types: input?.["types"] },
+            query: { location: input?.["location"], mime: input?.["mime"], types: input?.["types"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 503],
             empty: false,
@@ -2421,7 +2421,7 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/model/default`,
-            query: { location: input?.["location"] },
+            query: { location: input?.["location"], mime: input?.["mime"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 503],
             empty: false,

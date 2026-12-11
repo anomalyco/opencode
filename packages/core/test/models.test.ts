@@ -419,7 +419,10 @@ describe("ModelsDev Service", () => {
         ["acme-image", "image"],
         ["acme-image-fast", "image"],
       ])
-      expect(acme?.models[1]?.capabilities).toMatchObject({ input: ["text", "image", "pdf"], output: ["image"] })
+      expect(acme?.models[1]?.capabilities).toMatchObject({
+        input: ["text", "image", "image/png", "pdf", "application/pdf"],
+        output: ["image", "image/png", "image/webp"],
+      })
       expect(acme?.models[1]?.package).toBe("@opencode/ai/providers/openai-compatible/images")
       // Without an opencode package a non-chat model is left out ("acme-sdk-image" above).
     }),

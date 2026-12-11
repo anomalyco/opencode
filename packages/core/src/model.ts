@@ -31,6 +31,8 @@ export type Compatibility = Model.Compatibility
 export const Capabilities = Model.Capabilities
 export type Capabilities = Model.Capabilities
 
+export const withKinds = Model.withKinds
+
 /** Merges partial config capabilities onto a base model's capabilities, defaulting unset fields. */
 export const mergeCapabilities = (config: Partial<Capabilities>, base: Capabilities | undefined) => {
   const fallback = base ?? Capabilities.default()
@@ -185,7 +187,10 @@ const layer = Layer.effect(
             const models = writable(providerID)
             if (!models) return
             const model = draft(providerID, modelID) ?? (Info.default(providerID, modelID) as MutableInfo)
+            const before = { input: [...model.capabilities.input], output: [...model.capabilities.output] }
             update(model)
+            model.capabilities.input = Model.withKinds(model.capabilities.input, before.input)
+            model.capabilities.output = Model.withKinds(model.capabilities.output, before.output)
             model.id = modelID
             model.providerID = providerID
             const provider = input?.records.get(providerID)?.provider

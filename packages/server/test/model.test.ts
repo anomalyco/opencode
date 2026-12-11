@@ -17,7 +17,7 @@ it.live("lists configured models filtered by type", () =>
             custom: {
               package: "aisdk:@ai-sdk/openai-compatible",
               settings: { apiKey: "secret" },
-              models: { chat: {} },
+              models: { chat: { capabilities: { input: ["text", "image/png", "application/pdf"] } } },
             },
           },
         }),
@@ -37,9 +37,11 @@ it.live("lists configured models filtered by type", () =>
     expect(response.status).toBe(200)
     const body: unknown = yield* Effect.promise(() => response.json())
     if (!isRecord(body) || !Array.isArray(body["data"])) throw new Error("Expected a model list response")
-    expect(
-      body["data"].some((model) => isRecord(model) && model["providerID"] === "custom" && model["id"] === "chat"),
-    ).toBeTrue()
+    expect(body["data"].find((model) => model.id === "chat").capabilities.input).toEqual(["text", "image", "pdf"])
+    url.searchParams.set("mime", "true")
+    const mime = yield* Effect.promise(() => server.fetch(url).then((response) => response.json()))
+    const exact = mime.data.find((model: { id: string }) => model.id === "chat").capabilities.input
+    expect(exact).toEqual(["text", "image", "image/png", "pdf", "application/pdf"])
 
     url.searchParams.set("types", "image")
     const images = yield* Effect.promise(() => server.fetch(url))
