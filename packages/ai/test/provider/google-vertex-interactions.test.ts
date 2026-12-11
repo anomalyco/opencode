@@ -198,7 +198,7 @@ describe("Google Vertex Interactions", () => {
         { event_type: "step.delta", delta: { type: "text", text: "OK" } },
         { event_type: "interaction.completed", interaction: { status: "completed" } },
       ).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
     }),
   )
 
@@ -218,7 +218,7 @@ describe("Google Vertex Interactions", () => {
           tag: "QuotaExceeded",
           message: "Out of credits\nAdd billing",
         },
-        { errors: [], tag: "UnknownProvider", message: "Google Interactions failed" },
+        { errors: [], tag: "Provider", message: "Google Interactions failed" },
       ]
       for (const item of cases) {
         const event = { event_type: "interaction.completed", interaction: { status: "failed", errors: item.errors } }

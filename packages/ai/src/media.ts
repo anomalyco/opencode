@@ -3,7 +3,7 @@ export * as Media from "./media.js"
 import { Result, Schema, SchemaGetter } from "effect"
 import { Base64 } from "effect/encoding"
 import { ProviderID } from "./schema/ids.js"
-import { AIError, InvalidRequestError } from "./schema/errors.js"
+import { AIError } from "./schema/errors.js"
 import { NativeMetadata } from "./schema/options.js"
 import { assetState, stateOf } from "./media-state.js"
 import type { HttpMiddleware } from "./route/executor.js"
@@ -89,7 +89,7 @@ export type Info = Schema.Schema.Type<typeof Info>
 // ---------------------------------------------------------------------------
 
 const invalid = (message: string, cause?: unknown) =>
-  new AIError({ reason: new InvalidRequestError({ message, cause }) })
+  new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })
 
 /** Synchronous view of an inline payload; `undefined` for `url` and `ref` sources, which carry no local bytes. */
 export interface Inline {

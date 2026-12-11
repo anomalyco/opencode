@@ -5,7 +5,6 @@ import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   NativeMetadata,
   NativeOptions,
   Usage,
@@ -143,9 +142,9 @@ export const collectTranscriptionResponse = (
   if (finish === undefined)
     return Effect.fail(
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.Provider({
           message: "The transcription stream completed without a finish event",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     )
@@ -191,7 +190,7 @@ export function stream(input: TranscriptionRequestInput, options?: AwaitOptions)
   )
 }
 
-/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
+/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
 ): Effect.Effect<TranscriptionJob, AIError, AIService>
@@ -215,7 +214,7 @@ export const result = (
 ): Effect.Effect<TranscriptionResponse, AIError, AIService> =>
   AIService.use((ai) => ai.transcription.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
 export const cancel = (
   model: TranscriptionModel,
   id: string,

@@ -219,7 +219,7 @@ describe("AI promise client", () => {
     expect(response.videos[0]).toBeInstanceOf(Media.Asset)
     expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation" },
+      reason: { _tag: "Unsupported" },
     })
 
     expect(seen).toEqual([
@@ -246,7 +246,7 @@ describe("AI promise client", () => {
     expect(reasons).toEqual(
       ["start", "status", "result", "cancel"].map((operation) =>
         expect.objectContaining({
-          reason: expect.objectContaining({ _tag: "UnsupportedOperation", operation: `image.${operation}` }),
+          reason: expect.objectContaining({ _tag: "Unsupported", operation: `image.${operation}` }),
         }),
       ),
     )
@@ -285,7 +285,7 @@ describe("AI promise client", () => {
     expect(await ai.transcription.status(assemblyai, job.id)).toEqual({ status: "completed" })
     expect((await ai.transcription.result(assemblyai, job.id)).text).toBe("Hello there.")
     expect(await ai.transcription.cancel(assemblyai, job.id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation", operation: "transcription.cancel" },
+      reason: { _tag: "Unsupported", operation: "transcription.cancel" },
     })
     await ai.dispose()
   })
@@ -737,7 +737,7 @@ describe("AI promise client", () => {
       // @ts-expect-error Untyped callers on routes without a compact endpoint must reject with AIError.
       .compact(ai.request({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }))
       .catch((error: unknown) => error)
-    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("UnsupportedOperation")
+    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("Unsupported")
     expect(paths).toHaveLength(2)
     await ai.dispose()
   })

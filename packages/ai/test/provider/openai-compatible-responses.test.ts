@@ -230,7 +230,14 @@ describe("Open Responses-compatible route", () => {
       )
 
       expect(prepared.body.input).toEqual([
-        { type: "function_call", call_id: "call_1", name: "crm_lookup", namespace: undefined, arguments: "{}", status: "completed" },
+        {
+          type: "function_call",
+          call_id: "call_1",
+          name: "crm_lookup",
+          namespace: undefined,
+          arguments: "{}",
+          status: "completed",
+        },
         { type: "function_call_output", call_id: "call_1", output: "done" },
       ])
     }),
@@ -832,7 +839,7 @@ describe("Open Responses-compatible route", () => {
                   ),
                   Effect.flip,
                 )
-                expect(error.reason._tag).toBe("InvalidProviderOutput")
+                expect(error.reason._tag).toBe("InvalidOutput")
               }),
             ),
         )
@@ -858,7 +865,7 @@ describe("Open Responses-compatible route", () => {
                     ),
                     Effect.flip,
                   )
-                expect(error.reason._tag).toBe("InvalidProviderOutput")
+                expect(error.reason._tag).toBe("InvalidOutput")
               }),
             ),
           ),

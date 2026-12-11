@@ -5,7 +5,6 @@ import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   NativeMetadata,
   NativeOptions,
   Usage,
@@ -116,9 +115,9 @@ export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effec
   if (finish === undefined)
     return Effect.fail(
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.Provider({
           message: "The speech stream completed without a finish event",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     )

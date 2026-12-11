@@ -7,7 +7,7 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http"
-import { AIError, HttpContext, HttpRateLimitDetails, TransportError } from "../schema/errors.js"
+import { AIError, HttpContext, HttpRateLimitDetails } from "../schema/errors.js"
 import { decodeTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
@@ -65,7 +65,7 @@ const addRateLimitValue = (target: Record<string, string>, key: string, value: s
   if (key.length > 0) target[key] = value
 }
 
-const rateLimitDetails = (headers: Record<string, string>, retryAfter: number | undefined) => {
+const rateLimitDetails = (headers: Record<string, string>) => {
   const limit: Record<string, string> = {}
   const remaining: Record<string, string> = {}
   const reset: Record<string, string> = {}
@@ -87,16 +87,10 @@ const rateLimitDetails = (headers: Record<string, string>, retryAfter: number | 
     return addRateLimitValue(reset, anthropic[1], value)
   })
 
-  if (
-    retryAfter === undefined &&
-    Object.keys(limit).length === 0 &&
-    Object.keys(remaining).length === 0 &&
-    Object.keys(reset).length === 0
-  )
+  if (Object.keys(limit).length === 0 && Object.keys(remaining).length === 0 && Object.keys(reset).length === 0)
     return undefined
 
   return new HttpRateLimitDetails({
-    retryAfterMs: retryAfter,
     limit: Object.keys(limit).length === 0 ? undefined : limit,
     remaining: Object.keys(remaining).length === 0 ? undefined : remaining,
     reset: Object.keys(reset).length === 0 ? undefined : reset,
@@ -154,16 +148,14 @@ export const httpFailure = (input: {
   readonly cause?: unknown
 }) => {
   const headers = normalizedHeaders(Headers.fromInput(input.responseHeaders))
-  const retryAfter = retryAfterMs(headers)
-  const rateLimit = rateLimitDetails(headers, retryAfter)
   return new AIError({
     reason: classifyProviderFailure({
       message: input.message,
       status: input.status,
       data: input.data,
       rawBody: input.responseBody,
-      retryAfterMs: retryAfter,
-      rateLimit,
+      retryAfterMs: retryAfterMs(headers),
+      rateLimit: rateLimitDetails(headers),
       cause: input.cause,
       http:
         input.status === undefined || input.url === undefined
@@ -177,20 +169,9 @@ const timeoutError = (
   url: string,
   operation: HttpOperation,
   message: string,
-  timeout: TransportError["timeout"],
+  scope: AIError.Timeout["scope"],
   http?: HttpContext,
-) =>
-  new AIError({
-    reason: new TransportError({
-      message,
-      transport: "http",
-      operation,
-      code: "Timeout",
-      timeout,
-      url,
-      http,
-    }),
-  })
+) => new AIError({ reason: new AIError.Timeout({ message, operation, scope, url, http }) })
 
 const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, scope: BodyTimeoutError["scope"]) =>
   new HttpClientError.HttpClientError({
@@ -326,7 +307,7 @@ export const clientContext = (execute: Interface["execute"], middleware: HttpMid
   )
 
 const clientError = (request: HttpClientRequest.HttpClientRequest, error: AIError) => {
-  const http = error.reason._tag === "Transport" ? undefined : error.reason.http
+  const http = error.reason._tag === "Network" || error.reason._tag === "Timeout" ? undefined : error.reason.http
   return new HttpClientError.HttpClientError({
     reason:
       http === undefined

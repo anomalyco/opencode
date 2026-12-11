@@ -7,7 +7,6 @@ import {
   type LLMLoopInput,
   type LLMRequestInput,
   StreamEvent,
-  ProviderInternalError,
   tool,
   ToolFailure,
   Message,
@@ -150,7 +149,7 @@ describe("ai.loop", () => {
 
       yield* client.push(TestLLM.toolCall("call-2", "add", { a: -1, b: 0 }), TestLLM.text("Done.", "text-2"))
       const error = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect, Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Tool add returned a value that doesn't match its output schema")
       expect(error.isRetryable).toBe(false)
       // The broken value never reaches the model.
@@ -305,7 +304,7 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.failAfter(
-          new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) }),
+          new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) }),
           StreamEvent.stepStart({ index: 0 }),
           StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
@@ -459,7 +458,7 @@ describe("ai.collect", () => {
   it.effect("fails when the stream ends without a finish event", () =>
     Effect.gen(function* () {
       const error = yield* ai.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
 })

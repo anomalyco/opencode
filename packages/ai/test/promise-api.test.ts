@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { AIError, Api, ai, InvalidRequestError, Message, Provider, StreamEvent, type LLMRequest } from "@opencode/ai"
+import { AIError, Api, ai, Message, Provider, StreamEvent, type LLMRequest } from "@opencode/ai"
 import { sseEvents } from "./lib/sse.js"
 
 const custom = (stream: Api.StreamFunction) =>
@@ -67,7 +67,7 @@ describe("custom providers from the Promise entry", () => {
       auth: Provider.apiKey("MY_HOST_API_KEY"),
       apis: { language: ChatCompletions },
     })
-    const refusal = new AIError({ reason: new InvalidRequestError({ message: "refused by middleware" }) })
+    const refusal = new AIError({ reason: new AIError.InvalidRequest({ message: "refused by middleware" }) })
     const refused = await ai
       .text(
         { model: host({ apiKey: "secret" }).model("my-model"), prompt: "Hello" },
@@ -149,7 +149,7 @@ describe("custom providers from the Promise entry", () => {
   })
 
   test("classify what an Api.make generator throws", async () => {
-    const refusal = new AIError({ reason: new InvalidRequestError({ message: "refused by middleware" }) })
+    const refusal = new AIError({ reason: new AIError.InvalidRequest({ message: "refused by middleware" }) })
     // What its fetch threw, here as an SDK error's cause, keeps its own failure.
     const wrapped = custom(async function* (_request, { fetch }) {
       await fetch("https://custom.test").catch((cause: unknown) => {
@@ -188,14 +188,14 @@ describe("custom providers from the Promise entry", () => {
       throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })
     })
     await expect(ai.text({ model: reset, prompt: "hi" })).rejects.toMatchObject({
-      reason: { _tag: "Transport", code: "ECONNRESET", operation: "request" },
+      reason: { _tag: "Network", code: "ECONNRESET", operation: "request" },
     })
     // oxlint-disable-next-line require-yield
     const throwing = custom(async function* () {
       throw new Error("boom")
     })
     await expect(ai.text({ model: throwing, prompt: "hi" })).rejects.toMatchObject({
-      reason: { _tag: "UnknownProvider", message: "boom" },
+      reason: { _tag: "Provider", problem: "unknown", message: "boom" },
     })
   })
 })

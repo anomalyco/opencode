@@ -254,7 +254,7 @@ describe("xAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("ProviderInternal")
+      expect(error.reason._tag).toBe("Provider")
       expect(error.message).toContain("Argument not supported: instructions and previous_response_id together")
       expect(error.reason.body).toBe(envelope)
     }),

@@ -2,15 +2,7 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import {
-  AI,
-  ai,
-  AIError,
-  HttpContext,
-  InvalidProviderOutputError,
-  LanguageModel,
-  TransportError,
-} from "../src/effect.js"
+import { AI, ai, AIError, HttpContext, LanguageModel } from "../src/effect.js"
 import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -131,7 +123,7 @@ describe("RequestExecutor", () => {
         ),
       )
 
-      expect(error.reason._tag).toBe("ProviderInternal")
+      expect(error.reason._tag).toBe("Provider")
       expect(error.reason.cause).toBe(cause)
       expect(error.reason.body).toBeUndefined()
       expect(error.reason.http).toMatchObject({ status: 503, headers: { "x-request-id": "req_failed_body" } })
@@ -150,7 +142,7 @@ describe("RequestExecutor", () => {
       expect(error.reason.http).toMatchObject({ status: 200, url: secretRequest.url })
       expect(error.reason.cause).toMatchObject({ code: "ECONNRESET" })
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         transport: "http",
         operation: "read",
         code: "ECONNRESET",
@@ -179,7 +171,7 @@ describe("RequestExecutor", () => {
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed")
       expect(error.reason.cause).toBeInstanceOf(TypeError)
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         operation: "read",
         code: "ECONNRESET",
       })
@@ -221,7 +213,7 @@ describe("RequestExecutor", () => {
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: other side closed")
       expect(error.reason.cause).toBeInstanceOf(TypeError)
       expect(error.reason.http).toMatchObject({ status: 200 })
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "ECONNRESET" })
+      expect(error.reason).toMatchObject({ _tag: "Network", operation: "read", code: "ECONNRESET" })
       expect(error.isRetryable).toBeTrue()
     }).pipe(
       Effect.provide(
@@ -240,7 +232,7 @@ describe("RequestExecutor", () => {
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: undefined })
+      expect(error.reason).toMatchObject({ _tag: "Network", operation: "read", code: undefined })
       expect(error.isRetryable).toBeTrue()
     }).pipe(Effect.provide(truncatedStream(['data: {"type":"ping"}\n\n'], new DOMException("aborted", "AbortError")))),
   )
@@ -277,7 +269,7 @@ describe("RequestExecutor", () => {
       expect(error.message).toBe("ECONNRESET: proxy disconnected proxy-secret")
       expect(error.reason.http).toBeUndefined()
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         url: "https://proxy.test/v1/chat?api_key=proxy-secret",
       })
     }).pipe(
@@ -406,7 +398,7 @@ describe("RequestExecutor", () => {
       const error = yield* executor.execute(request).pipe(Effect.flip)
 
       expectAIError(error)
-      expect(error.reason).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
+      expect(error.reason).toMatchObject({ _tag: "ContextOverflow" })
     }).pipe(
       Effect.provide(
         fixedResponse('{"error":{"code":"context_length_exceeded","message":"prompt too long"}}', {
@@ -423,8 +415,7 @@ describe("RequestExecutor", () => {
 
       expectAIError(error)
       expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        classification: "payload-too-large",
+        _tag: "PayloadTooLarge",
       })
       expect(error.reason.http?.status).toBe(413)
     }).pipe(Effect.provide(fixedResponse("request too large", { status: 413 }))),
@@ -437,8 +428,7 @@ describe("RequestExecutor", () => {
 
       expectAIError(error)
       expect(error.reason).toMatchObject({
-        _tag: "InvalidRequest",
-        classification: "payload-too-large",
+        _tag: "PayloadTooLarge",
       })
       expect(error.reason.http?.status).toBe(413)
     }).pipe(
@@ -457,7 +447,6 @@ describe("RequestExecutor", () => {
 
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "InvalidRequest" })
-      expect("classification" in error.reason ? error.reason.classification : undefined).toBeUndefined()
       expect(error.message).toBe("Provider request failed with HTTP 400: invalid parameter")
     }).pipe(Effect.provide(fixedResponse("invalid parameter", { status: 400 }))),
   )
@@ -606,7 +595,6 @@ describe("RequestExecutor", () => {
       expect(error.reason).toMatchObject({
         _tag: "RateLimit",
         retryAfterMs: 0,
-        rateLimit: { retryAfterMs: 0 },
         http: {
           url: "https://provider.test/v1/chat?api_key=secret&key=secret&debug=1",
           status: 429,
@@ -649,7 +637,6 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "RateLimit" })
       expect(error.reason._tag === "RateLimit" ? error.reason.rateLimit : undefined).toEqual({
-        retryAfterMs: 0,
         limit: { requests: "500", tokens: "30000" },
         remaining: { requests: "499", tokens: "29900" },
         reset: { requests: "1s", tokens: "10s" },
@@ -680,7 +667,6 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "RateLimit" })
       expect(error.reason._tag === "RateLimit" ? error.reason.rateLimit : undefined).toEqual({
-        retryAfterMs: 0,
         limit: { requests: "100", "input-tokens": "10000" },
         remaining: { requests: "12", "input-tokens": "9000" },
         reset: { requests: "2026-05-06T12:00:00Z", "input-tokens": "2026-05-06T12:00:10Z" },
@@ -723,7 +709,7 @@ describe("RequestExecutor", () => {
       )
 
       expectAIError(error)
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.reason.http?.status).toBe(503)
       expect(yield* Ref.get(attempts)).toBe(1)
     }),
@@ -737,7 +723,7 @@ describe("RequestExecutor", () => {
           const error = yield* executor.execute(request).pipe(Effect.flip)
 
           expectAIError(error)
-          expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+          expect(error.reason).toMatchObject({ _tag: "Provider" })
           expect(error.reason.http?.status).toBe(status)
         }).pipe(
           Effect.provide(
@@ -839,7 +825,7 @@ describe("RequestExecutor", () => {
         )
 
       expectAIError(error)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
+      expect(error.reason).toMatchObject({ _tag: "InvalidOutput" })
       expect(error.reason.body).toBe("not-json")
       expect(error.reason.cause).toBeDefined()
       expect(error.reason.http).toMatchObject({ status: 200, headers: { "content-type": "text/event-stream" } })
@@ -881,7 +867,7 @@ describe("WebSocket channel execution", () => {
       socket.dispatchEvent(event)
       const error = yield* connection.receive.pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", code: "1011", phase: "close" })
+      expect(error.reason).toMatchObject({ _tag: "Network", code: "1011", phase: "close" })
       expect(error.message).toBe("WebSocket closed with code 1011")
       expect(error.reason.body).toBe(event.reason)
       expect(error.reason.cause).toBe(event)
@@ -948,7 +934,7 @@ describe("WebSocket channel execution", () => {
             Effect.succeed({
               type: "provider-failure",
               error: new AIError({
-                reason: new InvalidProviderOutputError({
+                reason: new AIError.InvalidOutput({
                   message: "Driver failed",
                   cause,
                   body: "narrowed",
@@ -975,7 +961,7 @@ describe("WebSocket channel execution", () => {
           send: () => Effect.void,
           receive: Stream.fail(
             new AIError({
-              reason: new TransportError({
+              reason: new AIError.Network({
                 message: "Socket closed",
                 transport: "websocket",
                 operation: "read",
@@ -1064,7 +1050,7 @@ describe("WebSocket channel execution", () => {
 
       const error = yield* connection.send("create").pipe(Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", phase: "send", delivery: "not-sent" })
+      expect(error.reason).toMatchObject({ _tag: "Network", phase: "send", delivery: "not-sent" })
       expect(socket.sends).toBe(0)
       yield* connection.close
     }),
@@ -1088,7 +1074,7 @@ describe("WebSocket channel execution", () => {
       socket.dispatchEvent(new MessageEvent("message", { data: "x".repeat(16 * 1024 * 1024 + 1) }))
       const error = yield* connection.receive.pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", code: "message-too-large", phase: "receive" })
+      expect(error.reason).toMatchObject({ _tag: "Network", code: "message-too-large", phase: "receive" })
       expect(error.reason.body).toBe("x".repeat(2000))
       expect(socket.closes).toEqual([1009])
       yield* connection.close

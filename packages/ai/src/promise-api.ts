@@ -7,7 +7,7 @@ import { fromWebRequest } from "./fetch-middleware.js"
 import { providerErrorMessage } from "./provider-error.js"
 import { RequestExecutor } from "./route/executor.js"
 import { networkError, responseStream } from "./route/executor-service.js"
-import { AIError, InvalidRequestError, type LLMRequest, type StreamEvent } from "./schema/index.js"
+import { AIError, type LLMRequest, type StreamEvent } from "./schema/index.js"
 import { encodeJson } from "./utils/json.js"
 import { isRecord } from "./utils/record.js"
 
@@ -83,7 +83,7 @@ export const make = <const Name extends string>(input: {
                   ),
                 catch: (cause) =>
                   new AIError({
-                    reason: new InvalidRequestError({
+                    reason: new AIError.InvalidRequest({
                       message: `Failed to read the request body: ${cause instanceof Error ? cause.message : String(cause)}`,
                       cause,
                     }),

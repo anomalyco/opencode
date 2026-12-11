@@ -23,7 +23,6 @@ import {
   AIError,
   LanguageModel,
   NativeMetadata,
-  TransportError,
   ToolResultValue,
   type ContentPart,
   type HttpMiddleware,
@@ -968,7 +967,7 @@ function llmError(error: unknown, operation: "request" | "read") {
   const network = networkFailure(error)
   if (network)
     return new AIError({
-      reason: new TransportError({
+      reason: new AIError.Network({
         message: network.message.trim() === "" ? unknownErrorMessage(error) : network.message,
         cause: error,
         transport: "http",
@@ -992,7 +991,7 @@ const errorValue = (error: unknown) => (isRecord(error) ? error.value : undefine
 // Bun network error list in handleFetchError, plus the unreachable-host codes that list leaves out and
 // ModelRetry gives a longer budget; the messages are undici's fetch
 // TypeError and stream termination strings plus our header and chunk timeout errors.
-// Unrecognized shapes still retry via the UnknownProvider default; this match
+// Unrecognized shapes still retry as an `unknown` Provider failure; this match
 // only adds transport semantics (continuation eligibility, display).
 const NETWORK_ERROR_CODES = new Set([
   "ECONNRESET",
@@ -1053,7 +1052,7 @@ function apiCallError(error: APICallError) {
   // "Cannot connect to API" wraps the runtime's error; keep its code so retry and display can tell why.
   const code = networkFailure(error.cause)?.code
   return new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: failure.message,
       body: failure.reason.body,
       http: failure.reason.http,

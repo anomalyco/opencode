@@ -6,20 +6,7 @@ import { ModelRetry } from "@opencode/core/model-retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
-import {
-  AI,
-  ai,
-  AIError,
-  CompactionPart,
-  HttpContext,
-  InvalidRequestError,
-  Media,
-  Message,
-  ProviderID,
-  RateLimitError,
-  TransportError,
-  UnknownProviderError,
-} from "@opencode/ai/effect"
+import { AI, ai, AIError, CompactionPart, HttpContext, Media, Message, ProviderID } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
@@ -91,9 +78,9 @@ it.effect("rejects native provider compaction rather than silently dropping repl
         ],
       }),
     ).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("UnsupportedOperation")
+    expect(error.reason._tag).toBe("Unsupported")
     expect(error.message).toContain("cannot replay")
-    if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("compaction-replay")
+    if (error.reason._tag === "Unsupported") expect(error.reason.operation).toBe("compaction-replay")
   }),
 )
 
@@ -862,7 +849,7 @@ it.effect("fails with a retryable transport error when response headers time out
       .pipe(Effect.provide(client), Effect.flip)
 
     expect(error.reason).toMatchObject({
-      _tag: "Transport",
+      _tag: "Network",
       operation: "request",
       message: "Response headers timed out",
     })
@@ -966,7 +953,7 @@ it.effect("preserves non-empty AI SDK error messages", () =>
     const error = yield* streamFailure(cause)
     expect(error).toBeInstanceOf(AIError)
     expect(error.message).toBe("Bad Request")
-    expect(error.reason).toBeInstanceOf(UnknownProviderError)
+    expect(error.reason).toBeInstanceOf(AIError.Provider)
     expect(error.reason).toBeInstanceOf(Error)
     expect(error.cause).toBe(error.reason)
     expect(error.reason.cause).toBe(cause)
@@ -999,7 +986,7 @@ Object.entries({
     Effect.gen(function* () {
       const error = yield* streamFailure(failure, true)
       expect(error.message).toBe("Bad max_tokens")
-      expect(error.reason).toBeInstanceOf(InvalidRequestError)
+      expect(error.reason).toBeInstanceOf(AIError.InvalidRequest)
     }),
   ),
 )
@@ -1021,7 +1008,7 @@ it.effect("does not copy Error request internals into the provider body", () =>
 it.effect("preserves existing AI errors and their retry semantics unchanged", () =>
   Effect.gen(function* () {
     const failure = new AIError({
-      reason: new RateLimitError({
+      reason: new AIError.RateLimit({
         message: "Provider is busy",
         retryAfterMs: 7000,
         body: '{"error":"busy"}',
@@ -1032,7 +1019,7 @@ it.effect("preserves existing AI errors and their retry semantics unchanged", ()
     const error = yield* streamFailure(failure)
     expect(error).toBe(failure)
     expect(error.reason).toBe(failure.reason)
-    expect(error.reason).toBeInstanceOf(RateLimitError)
+    expect(error.reason).toBeInstanceOf(AIError.RateLimit)
     expect(error.cause).toBe(error.reason)
     expect(error.isRetryable).toBeTrue()
   }),
@@ -1145,8 +1132,7 @@ it.effect("detects context overflow from data-only AI SDK errors", () =>
         data: { error: { code: "context_length_exceeded" } },
       }),
     )
-    expect(error.reason).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
-    expect(error.details.kind === "context-overflow").toBeTrue()
+    expect(error.reason._tag).toBe("ContextOverflow")
   }),
 )
 
@@ -1159,13 +1145,13 @@ it.effect("retries status-less AI SDK transport failures", () =>
     })
     const error = yield* streamFailure(cause)
     expect(error.reason).toMatchObject({
-      _tag: "Transport",
+      _tag: "Network",
       transport: "http",
       operation: "request",
     })
     expect(error.reason).not.toHaveProperty("code")
     expect(error.isRetryable).toBeTrue()
-    expect(error.reason).toBeInstanceOf(TransportError)
+    expect(error.reason).toBeInstanceOf(AIError.Network)
     expect(error.reason).toBeInstanceOf(Error)
     expect(error.cause).toBe(error.reason)
     expect(error.reason.cause).toBe(cause)
@@ -1183,7 +1169,7 @@ it.effect("classifies native fetch failures as request transport errors", () =>
     })
     const error = yield* streamFailure(cause)
     expect(error.reason).toMatchObject({
-      _tag: "Transport",
+      _tag: "Network",
       transport: "http",
       operation: "request",
       code: "ECONNREFUSED",
@@ -1198,13 +1184,13 @@ it.effect("keeps the code of a host name that didn't resolve", () =>
   Effect.gen(function* () {
     const dns = Object.assign(new Error("getaddrinfo ENOTFOUND api.example.com"), { code: "ENOTFOUND" })
     const raw = yield* streamFailure(dns)
-    expect(raw.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "ENOTFOUND" })
+    expect(raw.reason).toMatchObject({ _tag: "Network", operation: "request", code: "ENOTFOUND" })
     expect(ModelRetry.isUnreachable(raw)).toBeTrue()
 
     const wrapped = yield* streamFailure(
       apiCallError({ message: "Cannot connect to API: getaddrinfo ENOTFOUND", isRetryable: true, cause: dns }),
     )
-    expect(wrapped.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "ENOTFOUND" })
+    expect(wrapped.reason).toMatchObject({ _tag: "Network", operation: "request", code: "ENOTFOUND" })
     expect(ModelRetry.isUnreachable(wrapped)).toBeTrue()
   }),
 )
@@ -1216,7 +1202,7 @@ it.effect("classifies mid-stream socket drops as read transport errors", () =>
     })
     const error = yield* streamFailure(cause, true)
     expect(error.reason).toMatchObject({
-      _tag: "Transport",
+      _tag: "Network",
       transport: "http",
       operation: "read",
       code: "UND_ERR_SOCKET",
@@ -1228,7 +1214,7 @@ it.effect("classifies mid-stream socket drops as read transport errors", () =>
 it.effect("classifies the SSE chunk timeout as a read transport error", () =>
   Effect.gen(function* () {
     const error = yield* streamFailure(new Error("SSE read timed out"), true)
-    expect(error.reason).toMatchObject({ _tag: "Transport", transport: "http", operation: "read" })
+    expect(error.reason).toMatchObject({ _tag: "Network", transport: "http", operation: "read" })
     expect(error.isRetryable).toBeTrue()
   }),
 )
@@ -1236,7 +1222,7 @@ it.effect("classifies the SSE chunk timeout as a read transport error", () =>
 it.effect("keeps unrecognized error codes on the unknown provider path", () =>
   Effect.gen(function* () {
     const error = yield* streamFailure(Object.assign(new Error("kaput"), { code: "E_SOMETHING_ELSE" }), true)
-    expect(error.reason).toBeInstanceOf(UnknownProviderError)
+    expect(error.reason).toBeInstanceOf(AIError.Provider)
   }),
 )
 
@@ -1262,7 +1248,7 @@ it.effect("falls back to the status alone for malformed response bodies", () =>
         responseBody: "<html>Bad Gateway</html>",
       }),
     )
-    expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+    expect(error.reason).toMatchObject({ _tag: "Provider" })
     expect(error.reason.http?.status).toBe(502)
     expect(error.message).toBe("Provider request failed with HTTP 502")
   }),

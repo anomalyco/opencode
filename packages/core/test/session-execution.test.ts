@@ -1,6 +1,6 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect, test } from "bun:test"
-import { AIError, TransportError } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -92,7 +92,7 @@ describe("SessionExecution lifecycle", () => {
       SessionExecution.terminal(
         Exit.fail(
           new AIError({
-            reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+            reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
           }),
         ),
       ),

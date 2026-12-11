@@ -169,7 +169,7 @@ export const result = (
   options?: JobOptions,
 ): Effect.Effect<VideoResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.video.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
 export const cancel = (model: VideoModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
   AI.Service.use((ai) => ai.video.cancel(model, id, options))
 

@@ -136,7 +136,7 @@ describe("llm route", () => {
     Effect.gen(function* () {
       const error = yield* (yield* AI.Service).stream(request).pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.message).toContain("The provider response ended unexpectedly.")
     }),
   )

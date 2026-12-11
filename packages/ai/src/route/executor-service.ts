@@ -1,6 +1,6 @@
 import { Cause, Context, Effect, Option, Schema, Stream } from "effect"
 import { HttpClientError, type Headers, type HttpClientRequest, type HttpClientResponse } from "effect/http"
-import { AIError, HttpContext, TransportError } from "../schema/errors.js"
+import { AIError, HttpContext } from "../schema/errors.js"
 import { decodeTimeouts, type ClientTls, type Timeouts } from "../schema/options.js"
 
 // The service tag lives in its own leaf module so `Media.Asset` (imported by the schema layer) can require the
@@ -155,7 +155,7 @@ export const networkError = (error: unknown, operation: HttpOperation) => {
   )
   if (native === undefined) return undefined
   return new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: operation === "read" ? `${CONNECTION_LOST}: ${transportDetail(native)}` : transportDetail(native),
       cause: error,
       transport: "http",
@@ -188,20 +188,15 @@ export const httpError = (input: {
   readonly http?: HttpContext
 }) => {
   const request = HttpClientError.isHttpClientError(input.error) ? input.error.request : input.request
-  const transportError = (failure: {
-    readonly message: string
-    readonly code?: string | undefined
-    readonly timeout?: "chunk" | "total" | undefined
-  }) =>
+  const transportError = (failure: { readonly message: string; readonly code?: string | undefined }) =>
     new AIError({
-      reason: new TransportError({
+      reason: new AIError.Network({
         message: failure.message,
         cause: source,
         http: input.http,
         transport: "http",
         operation: input.operation,
         code: failure.code,
-        timeout: failure.timeout,
         url: request.url,
       }),
     })
@@ -212,16 +207,24 @@ export const httpError = (input: {
   const detail = native && transportDetail(native)
   const message = detail ?? (input.error instanceof Error ? input.error.message : undefined)
 
+  // A runtime that names its own code for the timeout reports a connection failure.
+  if ((Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source)) && code !== undefined)
+    return transportError({ message: message ?? "HTTP transport timed out", code })
   if (Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source))
-    return transportError({
-      message: message ?? "HTTP transport timed out",
-      code: code ?? "Timeout",
-      timeout: source instanceof BodyTimeoutError ? source.scope : undefined,
+    return new AIError({
+      reason: new AIError.Timeout({
+        message: message ?? "HTTP transport timed out",
+        cause: source,
+        http: input.http,
+        operation: input.operation,
+        scope: source instanceof BodyTimeoutError ? source.scope : undefined,
+        url: request.url,
+      }),
     })
   if (!HttpClientError.isHttpClientError(input.error))
     return transportError({ message: message ?? "HTTP transport failed", code })
   // Effect reports every response body read failure as a DecodeError, but the raw byte stream decodes
-  // nothing: provider output parsing happens later and fails as InvalidProviderOutput.
+  // nothing: provider output parsing happens later and fails as InvalidOutput.
   if (input.operation === "read" && input.error.reason._tag === "DecodeError")
     return transportError({ message: detail ? `${CONNECTION_LOST}: ${detail}` : CONNECTION_LOST, code })
   if (input.error.reason._tag === "TransportError") {

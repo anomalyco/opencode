@@ -1,14 +1,7 @@
 export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import {
-  ai,
-  LanguageModel,
-  ProviderConfigurationError,
-  type DecisionModel,
-  type ImageModel,
-  type VideoModel,
-} from "@opencode/ai/effect"
+import { ai, LanguageModel, type DecisionModel, type ImageModel, type VideoModel, AIError } from "@opencode/ai/effect"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -412,7 +405,7 @@ const byKind =
     model.kind === kind
 
 const constructionError = (model: RuntimeInfo, cause: unknown) =>
-  cause instanceof ProviderConfigurationError
+  cause instanceof AIError && cause.reason._tag === "ProviderConfiguration"
     ? new ModelConfigurationError({
         providerID: model.providerID,
         modelID: model.id,

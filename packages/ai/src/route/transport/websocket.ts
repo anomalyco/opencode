@@ -1,12 +1,6 @@
 import { Cause, Effect, Queue, Stream } from "effect"
 import { Socket } from "effect/socket"
-import {
-  AIError,
-  AIErrorReason,
-  TransportError,
-  type HttpContext,
-  type TransportOperation,
-} from "../../schema/index.js"
+import { AIError, type HttpContext, type TransportOperation, withContext } from "../../schema/index.js"
 import type { ChannelObservation, WebSocketChannelExecutor } from "./websocket-channel.js"
 
 /** Where a socket connects: the URL and handshake headers. */
@@ -36,14 +30,14 @@ const transportError = (
     readonly operation: TransportOperation
     readonly url?: string
     readonly code?: string
-    readonly phase?: TransportError["phase"]
-    readonly delivery?: TransportError["delivery"]
+    readonly phase?: AIError.Network["phase"]
+    readonly delivery?: AIError.Network["delivery"]
     readonly body?: string
     readonly cause?: unknown
   },
 ) =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message,
       body: input.body,
       cause: input.cause,
@@ -58,11 +52,11 @@ const transportError = (
 
 const annotateTransportError = (
   error: AIError,
-  input: { readonly phase: TransportError["phase"]; readonly delivery: TransportError["delivery"] },
+  input: { readonly phase: AIError.Network["phase"]; readonly delivery: AIError.Network["delivery"] },
 ) =>
-  error.reason._tag === "Transport"
+  error.reason._tag === "Network"
     ? new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           ...error.reason,
           message: error.reason.message,
           cause: error.reason.cause,
@@ -361,12 +355,7 @@ export const makeDirect = (
         Effect.mapError(
           (error) =>
             new AIError({
-              reason: AIErrorReason.make({
-                ...error.reason,
-                message: error.reason.message,
-                cause: error.reason.cause,
-                http: error.reason.http ?? connection.http,
-              }),
+              reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
             }),
         ),
       )
@@ -381,7 +370,7 @@ export const makeDirect = (
           }),
           Stream.mapError((error) =>
             annotateTransportError(error, {
-              phase: error.reason._tag === "Transport" && error.reason.phase === "close" ? "close" : "receive",
+              phase: error.reason._tag === "Network" && error.reason.phase === "close" ? "close" : "receive",
               delivery: observed ? "accepted" : "ambiguous",
             }),
           ),
@@ -390,12 +379,7 @@ export const makeDirect = (
               Effect.mapError(
                 (error) =>
                   new AIError({
-                    reason: AIErrorReason.make({
-                      ...error.reason,
-                      message: error.reason.message,
-                      cause: error.reason.cause,
-                      body: frame,
-                    }),
+                    reason: withContext(error.reason, { body: frame }),
                   }),
               ),
               Effect.map((observation) =>
@@ -403,12 +387,7 @@ export const makeDirect = (
                   ? {
                       ...observation,
                       error: new AIError({
-                        reason: AIErrorReason.make({
-                          ...observation.error.reason,
-                          message: observation.error.reason.message,
-                          cause: observation.error.reason.cause,
-                          body: frame,
-                        }),
+                        reason: withContext(observation.error.reason, { body: frame }),
                       }),
                     }
                   : observation,
@@ -420,12 +399,7 @@ export const makeDirect = (
           Stream.mapError(
             (error) =>
               new AIError({
-                reason: AIErrorReason.make({
-                  ...error.reason,
-                  message: error.reason.message,
-                  cause: error.reason.cause,
-                  http: error.reason.http ?? connection.http,
-                }),
+                reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
               }),
           ),
         ),

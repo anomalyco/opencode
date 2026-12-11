@@ -266,7 +266,7 @@ describe("Api.make", () => {
           Effect.flip,
           Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
         )
-      expect(error.reason).toMatchObject({ classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
 })

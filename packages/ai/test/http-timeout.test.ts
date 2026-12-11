@@ -74,13 +74,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("5 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({
-        _tag: "Transport",
-        transport: "http",
-        operation: "request",
-        code: "Timeout",
-      })
-      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers" })
     }),
   )
 
@@ -95,9 +89,9 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("15 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", transport: "http", operation: "read", code: "Timeout" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read" })
       expect(error.reason.http).toMatchObject({ status: 200 })
-      expect(error.details).toEqual({ kind: "timeout", scope: "chunk" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "chunk" })
     }),
   )
 
@@ -109,7 +103,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
     }),
   )
 
@@ -123,7 +117,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "headers" })
     }),
   )
 
@@ -135,7 +129,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("30 seconds")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
     }),
   )
 
@@ -147,7 +141,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("5 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "headers" })
     }),
   )
 
@@ -190,8 +184,8 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 minute")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "Timeout" })
-      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
     }),
   )
 
@@ -203,8 +197,8 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
-      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
     }),
   )
 
@@ -354,8 +348,8 @@ describe("HTTP transport timeouts", () => {
           // the 5 min default header timeout), so finishing here proves the 1 s configured timeout applied.
           for (let i = 0; i < 240 && fiber.pollUnsafe() === undefined; i++) yield* TestClock.adjust("1 second")
           const error = yield* Fiber.join(fiber)
-          if (error.reason._tag === "UnsupportedOperation") return
-          expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+          if (error.reason._tag === "Unsupported") return
+          expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
         })
 
       for (const effect of Object.values(calls)) yield* check(effect)

@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import {
   AIError,
-  InvalidProviderOutputError,
   StreamEvent,
   type ToolCallPart,
   ToolFailure,
@@ -75,7 +74,7 @@ const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: T
             Effect.mapError(
               (error) =>
                 new AIError({
-                  reason: new InvalidProviderOutputError({
+                  reason: new AIError.InvalidOutput({
                     message: `Tool ${tool.name} returned a value that doesn't match its output schema: ${error.message}`,
                   }),
                 }),

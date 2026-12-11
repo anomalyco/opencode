@@ -1,20 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import {
-  AuthenticationError,
-  ContentPolicyError,
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  UnsupportedOperationError,
-  AIError,
-  ProviderID,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  TransportError,
-  UnknownProviderError,
-  ToolFailure,
-  HttpContext,
-} from "@opencode/ai/effect"
+import { AIError, ProviderID, ToolFailure, HttpContext } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { Permission } from "@opencode/core/permission"
 import { ID } from "@opencode/core/model"
@@ -27,34 +12,36 @@ const llm = (reason: AIError["reason"]) => new AIError({ reason })
 
 describe("toSessionError", () => {
   test("maps every AI error reason to the open wire type", () => {
-    expect(toSessionError(llm(new RateLimitError({ message: "rate", retryAfterMs: 123 })))).toEqual({
+    expect(toSessionError(llm(new AIError.RateLimit({ message: "rate", retryAfterMs: 123 })))).toEqual({
       type: "provider.rate-limit",
       message: "rate",
       retryAfterMs: 123,
     })
-    expect(toSessionError(llm(new AuthenticationError({ message: "auth" }))).type).toBe("provider.auth")
-    expect(toSessionError(llm(new QuotaExceededError({ message: "quota", retryAfterMs: 456 })))).toEqual({
+    expect(toSessionError(llm(new AIError.Authentication({ message: "auth" }))).type).toBe("provider.auth")
+    expect(toSessionError(llm(new AIError.QuotaExceeded({ message: "quota", retryAfterMs: 456 })))).toEqual({
       type: "provider.quota",
       message: "quota",
       retryAfterMs: 456,
     })
-    expect(toSessionError(llm(new ContentPolicyError({ message: "blocked" }))).type).toBe("provider.content-filter")
+    expect(toSessionError(llm(new AIError.ContentFilter({ message: "blocked" }))).type).toBe("provider.content-filter")
     expect(
-      toSessionError(llm(new TransportError({ message: "transport", transport: "http", operation: "request" }))).type,
+      toSessionError(llm(new AIError.Network({ message: "transport", transport: "http", operation: "request" }))).type,
     ).toBe("provider.transport")
-    expect(toSessionError(llm(new ProviderInternalError({ message: "internal", retryAfterMs: 789 })))).toEqual({
+    expect(
+      toSessionError(llm(new AIError.Provider({ problem: "internal", message: "internal", retryAfterMs: 789 }))),
+    ).toEqual({
       type: "provider.internal",
       message: "internal",
       retryAfterMs: 789,
     })
-    expect(toSessionError(llm(new InvalidProviderOutputError({ message: "output" }))).type).toBe(
-      "provider.invalid-output",
+    expect(toSessionError(llm(new AIError.InvalidOutput({ message: "output" }))).type).toBe("provider.invalid-output")
+    expect(toSessionError(llm(new AIError.InvalidRequest({ message: "request" }))).type).toBe(
+      "provider.invalid-request",
     )
-    expect(toSessionError(llm(new InvalidRequestError({ message: "request" }))).type).toBe("provider.invalid-request")
     expect(
       toSessionError(
         llm(
-          new UnsupportedOperationError({
+          new AIError.Unsupported({
             message: "no compact endpoint",
             operation: "compact",
             provider: ProviderID.make("provider"),
@@ -63,7 +50,9 @@ describe("toSessionError", () => {
         ),
       ),
     ).toEqual({ type: "provider.unsupported-operation", message: "no compact endpoint" })
-    expect(toSessionError(llm(new UnknownProviderError({ message: "unknown" }))).type).toBe("provider.unknown")
+    expect(toSessionError(llm(new AIError.Provider({ problem: "unknown", message: "unknown" }))).type).toBe(
+      "provider.unknown",
+    )
   })
 
   test("separates the free and Go usage limits from paid rate limits, credit limits, and other providers' 429s", () => {
@@ -221,8 +210,8 @@ describe("toSessionError", () => {
   test("types the ChatGPT usage limit whichever way the failure arrives", () => {
     const body = JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded", message: "Limit" } })
     for (const reason of [
-      new RateLimitError({ message: "Too many requests", body }),
-      new UnknownProviderError({ message: "Request failed", body }),
+      new AIError.RateLimit({ message: "Too many requests", body }),
+      new AIError.Provider({ problem: "unknown", message: "Request failed", body }),
     ])
       expect(toSessionError(llm(reason))).toEqual({
         type: "provider.chatgpt-limit",
@@ -235,7 +224,7 @@ describe("toSessionError", () => {
     const body = JSON.stringify({
       error: { code: "subscription_sharing_workplace_individual_usage_limit_exceeded", message: "Limit" },
     })
-    expect(toSessionError(llm(new RateLimitError({ message: "Too many requests", body })))).toMatchObject({
+    expect(toSessionError(llm(new AIError.RateLimit({ message: "Too many requests", body })))).toMatchObject({
       type: "provider.chatgpt-workspace-limit",
       message: expect.stringContaining("workspace admin"),
     })
@@ -266,10 +255,8 @@ describe("toSessionError", () => {
     expect(
       toSessionError(
         llm(
-          new InvalidRequestError({
+          new AIError.ContextOverflow({
             message: "too large",
-            classification: "context-overflow",
-            parameter: "messages",
             body: '{"error":"context limit"}',
             http,
             cause: new Error("request failed"),
@@ -285,7 +272,8 @@ describe("toSessionError", () => {
     expect(
       toSessionError(
         llm(
-          new ProviderInternalError({
+          new AIError.Provider({
+            problem: "internal",
             message: "bad gateway",
             http: new HttpContext({ url: "https://example.com", status: 502, headers: {} }),
           }),
@@ -299,7 +287,9 @@ describe("toSessionError", () => {
   })
 
   test("preserves provider response body without HTTP status", () => {
-    expect(toSessionError(llm(new RateLimitError({ message: "Slow down", body: '{"error":"rate limit"}' })))).toEqual({
+    expect(
+      toSessionError(llm(new AIError.RateLimit({ message: "Slow down", body: '{"error":"rate limit"}' }))),
+    ).toEqual({
       type: "provider.rate-limit",
       message: "Slow down",
       response: { body: '{"error":"rate limit"}' },
@@ -324,7 +314,7 @@ describe("toSessionError", () => {
         JSON.stringify({ error: { code, message: "Request failed" } }),
         JSON.stringify({ type: "response.failed", response: { error: { code, message: "Request failed" } } }),
       ]) {
-        const error = toSessionError(llm(new UnknownProviderError({ message: "Request failed", body })))
+        const error = toSessionError(llm(new AIError.Provider({ problem: "unknown", message: "Request failed", body })))
         expect(error.message).toContain(guidance)
         expect(error.response).toEqual({ body })
       }
@@ -370,18 +360,18 @@ describe("toSessionError", () => {
 
   test("retries rate limits, provider-internal, transport, and unrecognized failures", () => {
     const eligible = [
-      llm(new RateLimitError({ message: "rate" })),
-      llm(new ProviderInternalError({ message: "internal" })),
-      llm(new TransportError({ message: "transport", transport: "http", operation: "request" })),
-      llm(new UnknownProviderError({ message: "unknown" })),
+      llm(new AIError.RateLimit({ message: "rate" })),
+      llm(new AIError.Provider({ problem: "internal", message: "internal" })),
+      llm(new AIError.Network({ message: "transport", transport: "http", operation: "request" })),
+      llm(new AIError.Provider({ problem: "unknown", message: "unknown" })),
     ]
     const ineligible = [
-      llm(new AuthenticationError({ message: "auth" })),
-      llm(new QuotaExceededError({ message: "quota" })),
-      llm(new ContentPolicyError({ message: "blocked" })),
-      llm(new InvalidProviderOutputError({ message: "output" })),
-      llm(new InvalidRequestError({ message: "request" })),
-      llm(new UnsupportedOperationError({ message: "unsupported", operation: "compact" })),
+      llm(new AIError.Authentication({ message: "auth" })),
+      llm(new AIError.QuotaExceeded({ message: "quota" })),
+      llm(new AIError.ContentFilter({ message: "blocked" })),
+      llm(new AIError.InvalidOutput({ message: "output" })),
+      llm(new AIError.InvalidRequest({ message: "request" })),
+      llm(new AIError.Unsupported({ message: "unsupported", operation: "compact" })),
     ]
 
     expect(eligible.map((error) => error.isRetryable)).toEqual([true, true, true, true])
@@ -390,9 +380,9 @@ describe("toSessionError", () => {
 
   test("retries accepted transport reads but not accepted writes or rejected requests", () => {
     const retryable = [
-      llm(new TransportError({ message: "http transport", transport: "http", operation: "request" })),
+      llm(new AIError.Network({ message: "http transport", transport: "http", operation: "request" })),
       llm(
-        new TransportError({
+        new AIError.Network({
           message: "connect failed",
           transport: "websocket",
           operation: "request",
@@ -401,7 +391,7 @@ describe("toSessionError", () => {
         }),
       ),
       llm(
-        new TransportError({
+        new AIError.Network({
           message: "send uncertain",
           transport: "websocket",
           operation: "write",
@@ -410,7 +400,7 @@ describe("toSessionError", () => {
         }),
       ),
       llm(
-        new TransportError({
+        new AIError.Network({
           message: "response interrupted",
           transport: "websocket",
           operation: "read",
@@ -421,7 +411,7 @@ describe("toSessionError", () => {
     ]
     const ineligible = [
       llm(
-        new TransportError({
+        new AIError.Network({
           message: "accepted write failed",
           transport: "websocket",
           operation: "write",
@@ -430,7 +420,7 @@ describe("toSessionError", () => {
         }),
       ),
       llm(
-        new TransportError({
+        new AIError.Network({
           message: "continuation rejected",
           transport: "websocket",
           operation: "read",
@@ -455,21 +445,22 @@ describe("toSessionError", () => {
 
     expect(
       llm(
-        new ProviderInternalError({
+        new AIError.Provider({
+          problem: "internal",
           message: "do not retry",
           http: http({ "x-should-retry": "false" }),
         }),
       ).isRetryable,
     ).toBeFalse()
     expect(
-      llm(new InvalidRequestError({ message: "retry", http: http({ "x-should-retry": "true" }) })).isRetryable,
+      llm(new AIError.InvalidRequest({ message: "retry", http: http({ "x-should-retry": "true" }) })).isRetryable,
     ).toBeTrue()
   })
 
   test("retries a stream that drops after a successful response that said not to retry", () => {
     expect(
       llm(
-        new TransportError({
+        new AIError.Network({
           message: "Connection lost while reading the response: ECONNRESET",
           transport: "http",
           operation: "read",

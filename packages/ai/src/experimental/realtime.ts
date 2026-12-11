@@ -1,9 +1,10 @@
 import { Clock, Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { RequestExecutor } from "../route/executor.js"
-import { AIError, InvalidProviderOutputError, InvalidRequestError, type RequestTimeout } from "../schema/index.js"
+import { AIError, type RequestTimeout } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { Secret, type ApiKeyInput } from "../secret.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 const OPENAI_BASE_URL = "https://api.openai.com/v1"
 const XAI_BASE_URL = "https://api.x.ai/v1"
@@ -153,7 +154,7 @@ const AuthTokenResponse = Schema.fromJsonString(
   }),
 )
 
-const invalidRequest = (message: string) => new AIError({ reason: new InvalidRequestError({ message }) })
+const invalidRequest = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 
 const post = <A>(
   route: string,
@@ -185,7 +186,9 @@ const post = <A>(
     )
     const http = RequestExecutor.responseHttp(res)
     const fail = (message: string, cause?: unknown, raw?: string) =>
-      new AIError({ reason: new InvalidProviderOutputError({ route, message, body: raw, http, cause }) })
+      new AIError({
+        reason: new AIError.InvalidOutput({ route, message, body: raw, http, cause, code: reportedCode(raw, http) }),
+      })
     const text = yield* RequestExecutor.responseText(res)
     return yield* Schema.decodeEffect(response)(text).pipe(
       Effect.mapError((cause) => fail(`${route} returned an invalid response`, cause, text)),
