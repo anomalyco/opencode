@@ -13,6 +13,11 @@ import {
   MACHINE_LINK_PATH,
 } from "@opencode/protocol/groups/machine"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
+import {
+  SESSION_ASSET_CONTENT_PATH,
+  SESSION_ASSET_THUMB_PATH,
+  SESSION_ASSET_TICKET_QUERY,
+} from "@opencode/protocol/groups/session"
 import { Effect, Layer, Redacted } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -141,6 +146,21 @@ export const authorizationLayer = Layer.effect(
           const ticket = singleSearchParam(params, MACHINE_FILE_TICKET_QUERY)
           const path = singleSearchParam(params, "path")
           if (ticket !== undefined && path !== undefined && ServerAuth.verifyFileTicket(ticket, path, config))
+            return yield* effect
+        }
+        // Session asset content and thumbnails load in media elements too, so they may carry a signed ticket for the
+        // session in the route instead. Verify it against the router's parsed route and query for the same reason.
+        if (
+          (route.route.path === SESSION_ASSET_CONTENT_PATH || route.route.path === SESSION_ASSET_THUMB_PATH) &&
+          (request.method === "GET" || request.method === "HEAD")
+        ) {
+          const ticket = singleSearchParam(params, SESSION_ASSET_TICKET_QUERY)
+          const sessionID = route.params.sessionID
+          if (
+            ticket !== undefined &&
+            sessionID !== undefined &&
+            ServerAuth.verifySessionAssetTicket(ticket, sessionID, config)
+          )
             return yield* effect
         }
         // Browser stream tunnel upgrades authenticate with a short-lived, single-use attachment-bound ticket

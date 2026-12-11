@@ -15,7 +15,10 @@ import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Context, Schema, SchemaGetter, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
+  AssetNotFoundError,
   ConflictError,
+  FileNotFoundError,
+  ForbiddenError,
   LocationNotFoundError,
   CommandExecutionError,
   CommandNotFoundError,
@@ -30,6 +33,7 @@ import {
   SessionNotFoundError,
   SkillLoadError,
   SkillNotFoundError,
+  UnauthorizedError,
   UnknownError,
 } from "../errors.js"
 import { Agent } from "@opencode/schema/agent"
@@ -42,6 +46,17 @@ import { EventLog } from "@opencode/schema/event-log"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
+
+export const SESSION_ASSET_CONTENT_PATH = "/api/experimental/session/:sessionID/asset/:assetID/content"
+export const SESSION_ASSET_THUMB_PATH = "/api/experimental/session/:sessionID/asset/:assetID/thumb"
+export const SESSION_ASSET_TICKET_QUERY = "ticket"
+
+const SESSION_ASSET_TICKET_PATH_PATTERN = /^\/api\/experimental\/session\/[^/]+\/asset\/[^/]+\/(?:content|thumb)$/
+
+/** Whether a URL reads a session asset's content or thumbnail with a ticket, which replaces credentials for that session. */
+export function hasSessionAssetTicketURL(url: URL) {
+  return SESSION_ASSET_TICKET_PATH_PATTERN.test(url.pathname) && !!url.searchParams.get(SESSION_ASSET_TICKET_QUERY)
+}
 
 const SessionActive = Schema.Struct({
   type: Schema.Literal("running"),
@@ -95,6 +110,16 @@ const ImportedMessages = Schema.Array(Schema.Json).pipe(
     encode: SchemaGetter.passthrough({ strict: false }),
   }),
 )
+
+const SessionAssetTicket = Schema.Struct({
+  ticket: Schema.optional(Schema.String).annotate({
+    description:
+      "A session-scoped read-only ticket valid for an hour, omitted when server authentication is disabled.",
+  }),
+  expires: Schema.optional(Schema.Int).annotate({
+    description: "When the ticket expires, in milliseconds.",
+  }),
+}).annotate({ identifier: "SessionAsset.Ticket" })
 
 const FormCreatePayload = Schema.Struct({
   id: Form.ID.pipe(Schema.optional),
@@ -663,6 +688,49 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "List session assets",
           description:
             "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.assetTicket", "/api/experimental/session/:sessionID/asset/ticket", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: SessionAssetTicket }),
+        error: [SessionNotFoundError, ServiceUnavailableError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.assetTicket",
+          summary: "Create a session asset ticket",
+          description:
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Issue a 1-hour read-only ticket bound to this session so media elements can load /content and /thumb without credentials; changing the server password revokes it. Returns an empty object when server authentication is disabled.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.assetContent", SESSION_ASSET_CONTENT_PATH, {
+        params: { sessionID: Session.ID, assetID: Schema.String },
+        query: Schema.Struct({
+          [SESSION_ASSET_TICKET_QUERY]: Schema.optional(Schema.String).annotateKey({
+            description:
+              "A ticket from experimental.session.assetTicket for this session, which authorizes the read without the usual credentials.",
+          }),
+        }),
+        success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        error: [
+          UnauthorizedError,
+          ForbiddenError,
+          SessionNotFoundError,
+          AssetNotFoundError,
+          FileNotFoundError,
+          ConflictError,
+          ServiceUnavailableError,
+          UnknownError,
+        ],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.assetContent",
+          summary: "Read session asset content",
+          description:
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Stream an indexed session asset's bytes with ETag, 304 Not Modified and single byte Range support, serving blobs, live local/workspace/machine files and inline or legacy bytes uniformly. Accepts a session asset ticket in place of credentials.",
         }),
       ),
     )

@@ -208,6 +208,8 @@ export type SessionAssetListCursor = string
 
 export type SessionAssetCounts = { image: number; video: number; audio: number; document: number }
 
+export type SessionAssetTicket = { ticket?: string | undefined; expires?: number | undefined }
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -3779,6 +3781,19 @@ export type SkillNotFoundError = {
 export const isSkillNotFoundError = (value: unknown): value is SkillNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SkillNotFoundError"
 
+export type AssetNotFoundError = {
+  readonly _tag: "AssetNotFoundError"
+  readonly sessionID: string
+  readonly assetID: string
+  readonly message: string
+}
+export const isAssetNotFoundError = (value: unknown): value is AssetNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "AssetNotFoundError"
+
+export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
+export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileNotFoundError"
+
 export type InstructionEntryValueTooLargeError = {
   readonly _tag: "InstructionEntryValueTooLargeError"
   readonly actualBytes: number
@@ -3894,10 +3909,6 @@ export type PermissionNotFoundError = {
 }
 export const isPermissionNotFoundError = (value: unknown): value is PermissionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PermissionNotFoundError"
-
-export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
-export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileNotFoundError"
 
 export type RpcError = {
   readonly _tag: "RpcError"
@@ -4627,6 +4638,18 @@ export type ExperimentalSessionAssetInput = {
 }
 
 export type ExperimentalSessionAssetOutput = SessionAssetListResponse
+
+export type ExperimentalSessionAssetTicketInput = { readonly sessionID: string }
+
+export type ExperimentalSessionAssetTicketOutput = { data: SessionAssetTicket }["data"]
+
+export type ExperimentalSessionAssetContentInput = {
+  readonly sessionID: string
+  readonly assetID: string
+  readonly ticket?: string | undefined
+}
+
+export type ExperimentalSessionAssetContentOutput = globalThis.Uint8Array
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 

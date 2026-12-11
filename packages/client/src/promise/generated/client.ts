@@ -101,6 +101,10 @@ import type {
   ExperimentalSessionContextRawOutput,
   ExperimentalSessionAssetInput,
   ExperimentalSessionAssetOutput,
+  ExperimentalSessionAssetTicketInput,
+  ExperimentalSessionAssetTicketOutput,
+  ExperimentalSessionAssetContentInput,
+  ExperimentalSessionAssetContentOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1247,6 +1251,30 @@ export function make(options: ClientOptions) {
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 500, 503],
               empty: false,
+            },
+            requestOptions,
+          ),
+        assetTicket: (input: ExperimentalSessionAssetTicketInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionAssetTicketOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/asset/ticket`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        assetContent: (input: ExperimentalSessionAssetContentInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionAssetContentOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/asset/${encodeURIComponent(input.assetID)}/content`,
+              query: { ticket: input["ticket"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409, 500, 503],
+              empty: false,
+              binary: true,
             },
             requestOptions,
           ),

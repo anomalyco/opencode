@@ -3284,6 +3284,11 @@ declare module "opencode:plugin" {
   /** Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote. */
   export type SessionAssetSource = "user" | "tool" | "generated" | "reply" | "written"
 
+  export type SessionAssetTicket = {
+    ticket?: string | null
+    expires?: number | null
+  }
+
   export type SessionAssetTime = {
     created: number
     updated: number
@@ -5408,6 +5413,14 @@ declare module "opencode:plugin" {
           limit?: number
           cursor?: string
         }) => Promise<SessionAssetListResponse>
+        assetContent: (input: {
+          sessionID: string
+          assetID: string
+          ticket?: string
+        }) => Promise<string>
+        assetTicket: (input: {
+          sessionID: string
+        }) => Promise<SessionAssetTicket>
         contextRaw: (input: {
           sessionID: string
           includePrompt?: boolean

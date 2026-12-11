@@ -16,6 +16,7 @@ import {
 } from "@opencode/util/media"
 import { SessionAsset } from "@opencode/schema/session-asset"
 import type { Session } from "@opencode/schema/session"
+import { BlobStore } from "../blob-store.js"
 import { BlobV2Table } from "../blob-store/sql.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -23,11 +24,12 @@ import { Environment } from "../environment/index.js"
 import { EnvironmentPath } from "../environment/path.js"
 import { Environments } from "../environments.js"
 import { DatabaseBatch } from "../database/batch.js"
+import { SessionBlob } from "./blob.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
-import { BlobRefTable, SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
+import { BlobRefTable, LegacyBlobTable, SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -48,6 +50,15 @@ export interface Interface {
   readonly list: (session: Session.Info, input?: SessionAsset.ListInput) => Effect.Effect<ListResult>
   /** One asset the session shows now: nothing for an unknown ID or one a staged revert hides. */
   readonly get: (session: Session.Info, assetID: string) => Effect.Effect<SessionAsset.Info | undefined>
+  /** The blob holding the bytes with this hash, if one is stored. */
+  readonly findBlob: (hash: BlobStore.Hash) => Effect.Effect<BlobStore.ID | undefined>
+  /**
+   * The bytes of an asset keyed by its hash, from its stored blob, a blob from before the blob store, or the base64 its
+   * message still holds inline, with their type. Nothing for an asset keyed any other way.
+   */
+  readonly readFallback: (
+    asset: SessionAsset.Info,
+  ) => Effect.Effect<{ readonly mime: string; readonly data: Uint8Array } | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionAsset") {}
@@ -290,7 +301,53 @@ const layer = Layer.effect(
       return row ? toInfo(row) : undefined
     })
 
-    return Service.of({ list, get })
+    // Rows with the same bytes share a hash, so the oldest is the one every lookup settles on.
+    const findBlob = (hash: BlobStore.Hash) =>
+      db
+        .select({ id: BlobV2Table.id })
+        .from(BlobV2Table)
+        .where(eq(BlobV2Table.hash, hash))
+        .orderBy(asc(BlobV2Table.time_created), asc(BlobV2Table.id))
+        .limit(1)
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((row) => row?.id),
+        )
+
+    const readFallback = Effect.fnUntraced(function* (asset: SessionAsset.Info) {
+      if (!asset.key.startsWith("sha256:")) return undefined
+      const hash = BlobStore.Hash.make(asset.key.slice("sha256:".length))
+      const stored = yield* SessionBlob.read(db, hash)
+      if (stored) return { mime: stored.mime, data: stored.data }
+      // Media from before the blob store stay readable in the legacy SQLite table.
+      const legacy = yield* db
+        .select({ mime: LegacyBlobTable.mime, data: LegacyBlobTable.data })
+        .from(LegacyBlobTable)
+        .where(eq(LegacyBlobTable.hash, hash))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (legacy) return { mime: legacy.mime, data: legacy.data }
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, asset.sessionID), eq(SessionMessageTable.id, asset.messageID)))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (!row) return undefined
+      const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
+        Effect.catchTag("Session.MessageDecodeError", () => Effect.succeed([])),
+      )
+      // Rows indexed before the blob store still show the base64 their message carried. Only bytes that hash to the key
+      // are served, so a row whose slot changed or holds an unavailable placeholder shows nothing.
+      const data = message ? inlineBytes(message, asset) : undefined
+      if (data === undefined || sha256(data) !== hash) return undefined
+      return { mime: asset.mime, data }
+    })
+
+    return Service.of({ list, get, findBlob, readFallback })
   }),
 )
 
@@ -1012,6 +1069,42 @@ const readCall = (data: SQLiteColumn) => sql`(instr(${data}, '"name":"read"') or
 // none of them.
 const namesMedia = (data: SQLiteColumn): SQL =>
   or(...Object.keys(ASSET_EXTENSIONS).map((extension) => sql`${data} like ${sql.raw(`'%${extension}%'`)}`))!
+
+/** The base64 bytes an asset's message still holds inline for its slot, if it holds any. */
+function inlineBytes(message: SessionMessage.MediaInfo, asset: SessionAsset.Info) {
+  const prefix = `${asset.messageID}:`
+  if (!asset.id.startsWith(prefix)) return undefined
+  const slot = asset.id.slice(prefix.length)
+  if (slot.startsWith("file:")) return userFileBytes(message, slot)
+  if (slot.startsWith("tool:")) return toolFileBytes(message, slot)
+  return undefined
+}
+
+function userFileBytes(message: SessionMessage.MediaInfo, slot: string) {
+  if (message.type !== "user") return undefined
+  const index = Number(slot.slice("file:".length))
+  const file = Number.isInteger(index) ? message.files?.[index] : undefined
+  if (!file || !("data" in file)) return undefined
+  return Buffer.from(file.data, "base64")
+}
+
+function toolFileBytes(message: SessionMessage.MediaInfo, slot: string) {
+  if (message.type !== "assistant") return undefined
+  const separator = slot.lastIndexOf(":")
+  if (separator <= "tool:".length) return undefined
+  const callID = slot.slice("tool:".length, separator)
+  const index = Number(slot.slice(separator + 1))
+  if (!Number.isInteger(index)) return undefined
+  const part = message.content.find(
+    (part): part is SessionMessage.AssistantTool & { readonly state: SessionMessage.ToolStateCompleted } =>
+      part.type === "tool" && part.id === callID && part.state.status === "completed",
+  )
+  if (!part) return undefined
+  const item = part.state.content[index]
+  if (item?.type !== "file") return undefined
+  const match = /^data:[^,]*;base64,([\s\S]*)$/i.exec(item.uri)
+  return match ? Buffer.from(match[1]!, "base64") : undefined
+}
 
 function toInfo(row: Row): SessionAsset.Info {
   return {

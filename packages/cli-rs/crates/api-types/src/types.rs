@@ -3523,6 +3523,31 @@ pub struct SessionAssetListResponse {
 /// Output of `Client::experimental_session_asset`.
 pub type ExperimentalSessionAssetOutput = SessionAssetListResponse;
 
+/// Input of `Client::experimental_session_asset_ticket`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionAssetTicketInput {
+    pub session_id: SessionID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetTicket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+}
+
+/// Output of `Client::experimental_session_asset_ticket`.
+pub type ExperimentalSessionAssetTicketOutput = SessionAssetTicket;
+
+/// Input of `Client::experimental_session_asset_content`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionAssetContentInput {
+    pub session_id: SessionID,
+    pub asset_id: String,
+    pub ticket: Option<String>,
+}
+
 /// Input of `Client::experimental_session_instructions_entry_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionInstructionsEntryListInput {
@@ -15241,6 +15266,33 @@ impl crate::TaggedError for SkillNotFoundError {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AssetNotFoundError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "assetID")]
+    pub asset_id: String,
+    pub message: String,
+}
+
+impl crate::TaggedError for AssetNotFoundError {
+    const TAG: &'static str = "AssetNotFoundError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FileNotFoundError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    pub path: String,
+    pub message: String,
+}
+
+impl crate::TaggedError for FileNotFoundError {
+    const TAG: &'static str = "FileNotFoundError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InstructionEntryValueTooLargeError {
     #[serde(rename = "_tag")]
     pub tag: String,
@@ -15432,18 +15484,6 @@ pub struct PermissionNotFoundError {
 
 impl crate::TaggedError for PermissionNotFoundError {
     const TAG: &'static str = "PermissionNotFoundError";
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct FileNotFoundError {
-    #[serde(rename = "_tag")]
-    pub tag: String,
-    pub path: String,
-    pub message: String,
-}
-
-impl crate::TaggedError for FileNotFoundError {
-    const TAG: &'static str = "FileNotFoundError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

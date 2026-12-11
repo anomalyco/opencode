@@ -12,6 +12,7 @@ import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/pers
 import { hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { hasMcpClientTicketURL } from "@opencode/protocol/groups/mcp"
 import { hasMachineFileTicketURL, isMachineLinkUpgrade } from "@opencode/protocol/groups/machine"
+import { hasSessionAssetTicketURL } from "@opencode/protocol/groups/session"
 import { isPairingConnectURL } from "@opencode/protocol/groups/server"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Scope } from "effect"
@@ -237,7 +238,8 @@ function dispatch(
         (hasPtyConnectTicketURL(url) ||
           hasPersistentPtyConnectTicketURL(url) ||
           hasMcpClientTicketURL(url))) ||
-        ((request.method === "GET" || request.method === "HEAD") && hasMachineFileTicketURL(url)))
+        ((request.method === "GET" || request.method === "HEAD") &&
+          (hasMachineFileTicketURL(url) || hasSessionAssetTicketURL(url))))
     if (
       !(url !== undefined && isPairingConnectURL(url)) &&
       (!ready ||

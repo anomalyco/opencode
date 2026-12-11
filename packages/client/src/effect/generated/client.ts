@@ -107,6 +107,10 @@ import type {
   ExperimentalSessionContextRawOutput,
   ExperimentalSessionAssetInput,
   ExperimentalSessionAssetOutput,
+  ExperimentalSessionAssetTicketInput,
+  ExperimentalSessionAssetTicketOutput,
+  ExperimentalSessionAssetContentInput,
+  ExperimentalSessionAssetContentOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -966,6 +970,24 @@ const EndpointExperimentalSessionAsset = (raw: RawClient["server.session"]) => (
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionAssetTicket =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionAssetTicketInput) =>
+    preserveEffect<ExperimentalSessionAssetTicketOutput>()(
+      raw["session.assetTicket"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionAssetContent =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionAssetContentInput) =>
+    preserveEffect<ExperimentalSessionAssetContentOutput>()(
+      raw["session.assetContent"]({
+        params: { sessionID: input["sessionID"], assetID: input["assetID"] },
+        query: { ticket: input["ticket"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -1014,6 +1036,8 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),
   asset: EndpointExperimentalSessionAsset(raw),
+  assetTicket: EndpointExperimentalSessionAssetTicket(raw),
+  assetContent: EndpointExperimentalSessionAssetContent(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),

@@ -637,6 +637,29 @@ pub fn experimental_session_asset(input: &ExperimentalSessionAssetInput) -> Call
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/asset/ticket` (`assetTicket`)
+pub fn experimental_session_asset_ticket(
+    input: &ExperimentalSessionAssetTicketInput,
+) -> Call<ExperimentalSessionAssetTicketOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 500, 503]);
+    call.path = format!("/api/experimental/session/{}/asset/ticket", call.param(&input.session_id));
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/asset/:assetID/content` (`assetContent`)
+pub fn experimental_session_asset_content(input: &ExperimentalSessionAssetContentInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 403, 404, 409, 500, 503]);
+    call.path = format!(
+        "/api/experimental/session/{}/asset/{}/content",
+        call.param(&input.session_id),
+        call.param(&input.asset_id)
+    );
+    if let Some(value) = &input.ticket {
+        call.query("ticket", value);
+    }
+    call
+}
+
 /// `GET /api/experimental/session/:sessionID/instructions/entries` (`instructions.entry.list`)
 pub fn experimental_session_instructions_entry_list(
     input: &ExperimentalSessionInstructionsEntryListInput,
@@ -2917,6 +2940,20 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 distinct: field(input, "distinct")?,
                 limit: field(input, "limit")?,
                 cursor: field(input, "cursor")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.assetTicket" => Some((|| {
+            Ok(experimental_session_asset_ticket(&ExperimentalSessionAssetTicketInput {
+                session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.assetContent" => Some((|| {
+            Ok(experimental_session_asset_content(&ExperimentalSessionAssetContentInput {
+                session_id: field(input, "sessionID")?,
+                asset_id: field(input, "assetID")?,
+                ticket: field(input, "ticket")?,
             })
             .cast())
         })()),
