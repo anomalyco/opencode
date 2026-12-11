@@ -6,11 +6,12 @@ import { Effect, JsonSchema, Option, Schema } from "effect"
 import { toolExpression } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
 import { CodeModeTool } from "../codemode/tool.js"
-import { definition, normalizeContent } from "../tool/runtime.js"
+import { definition, isMcp, normalizeContent } from "../tool/runtime.js"
 
 // Repairs apply only when the input schema unambiguously supports them:
 // - Stringified root or nested object: '{"limit":"20"}' -> { limit: 20 }
-// - Closed object: { limit: "20", extra: true } -> { limit: 20 }
+// - Closed object: { limit: "20", extra: true } -> { limit: 20 }, except for MCP tools, whose server may declare fields
+//   the registered schema lacks
 // - Optional null or empty-object placeholder: { limit: null } -> {}
 // - Numeric or boolean string: { limit: "20", enabled: "false" } -> { limit: 20, enabled: false }
 // - Nullable field: { count: "2" } -> { count: 2 }
@@ -55,7 +56,8 @@ export const Plugin = define({
           if (aliased) event.tool = aliased.id
           const schema = definition(tool, event.codemode).inputSchema
           if (event.tool === "shell") event.input = renameCwd(event.input)
-          if (schema.type === "object") event.input = repair(event.input, schema, schema, 0)
+          if (schema.type === "object")
+            event.input = repair(event.input, schema, { root: schema, dropUnknown: !isMcp(tool) }, 0)
           if (!target || !isRecord(event.input)) return
           const input = { ...event.input }
           event.input = input
@@ -126,25 +128,29 @@ type Field = {
   readonly dropsEmpty: boolean
 }
 
+// What every node of one call's repair shares: the root schema for references, and whether closed objects drop
+// undeclared fields.
+type Scope = { readonly root: JsonSchema.JsonSchema; readonly dropUnknown: boolean }
+
 const removed = Symbol("removed")
 const nodes = new WeakMap<JsonSchema.JsonSchema, Node>()
 
-function repair(value: unknown, schema: JsonSchema.JsonSchema, root: JsonSchema.JsonSchema, depth: number): unknown {
+function repair(value: unknown, schema: JsonSchema.JsonSchema, scope: Scope, depth: number): unknown {
   if (depth > maxDepth) return value
   const node = facts(schema)
 
   if (node.kind === "ref") {
-    const definitions = root[node.defs]
+    const definitions = scope.root[node.defs]
     const target = isRecord(definitions) && Object.hasOwn(definitions, node.name) ? definitions[node.name] : undefined
-    return isRecord(target) ? repair(value, target, root, depth + 1) : value
+    return isRecord(target) ? repair(value, target, scope, depth + 1) : value
   }
   if (node.kind === "types") {
     if ((value === null && node.types.has("null")) || node.types.has(typeof value)) return value
-    return repair(value, node.narrowed, root, depth + 1)
+    return repair(value, node.narrowed, scope, depth + 1)
   }
   if (node.kind === "union") {
     if (value === null || node.types.has(typeof value)) return value
-    return repair(value, node.candidate, root, depth + 1)
+    return repair(value, node.candidate, scope, depth + 1)
   }
   if (node.kind === "number") {
     if (typeof value !== "string" || value.trim() === "") return value
@@ -152,20 +158,15 @@ function repair(value: unknown, schema: JsonSchema.JsonSchema, root: JsonSchema.
     return Number.isFinite(parsed) && (!node.integer || Number.isSafeInteger(parsed)) ? parsed : value
   }
   if (node.kind === "boolean") return value === "true" ? true : value === "false" ? false : value
-  if (node.kind === "object") return repairObject(value, node, root, depth)
-  if (node.kind === "array") return repairArray(value, node, root, depth)
+  if (node.kind === "object") return repairObject(value, node, scope, depth)
+  if (node.kind === "array") return repairArray(value, node, scope, depth)
   return value
 }
 
-function repairObject(
-  value: unknown,
-  node: Extract<Node, { kind: "object" }>,
-  root: JsonSchema.JsonSchema,
-  depth: number,
-): unknown {
+function repairObject(value: unknown, node: Extract<Node, { kind: "object" }>, scope: Scope, depth: number): unknown {
   const parsed = typeof value === "string" ? Option.getOrUndefined(decodeJson(value)) : value
   if (!isRecord(parsed)) return value
-  const closed = node.closed && node.required.every((key) => Object.hasOwn(parsed, key))
+  const closed = scope.dropUnknown && node.closed && node.required.every((key) => Object.hasOwn(parsed, key))
 
   return Object.keys(parsed).reduce((result, key) => {
     const current = parsed[key]
@@ -176,7 +177,7 @@ function repairObject(
         ? field.dropsNull
         : field.dropsEmpty && isRecord(current) && Object.keys(current).length === 0
       : closed
-    const next = drop ? removed : schema ? repair(current, schema, root, depth + 1) : current
+    const next = drop ? removed : schema ? repair(current, schema, scope, depth + 1) : current
     if (next === current) return result
     const copy = result === parsed ? { ...parsed } : result
     if (next === removed) {
@@ -188,18 +189,13 @@ function repairObject(
   }, parsed)
 }
 
-function repairArray(
-  value: unknown,
-  node: Extract<Node, { kind: "array" }>,
-  root: JsonSchema.JsonSchema,
-  depth: number,
-): unknown {
+function repairArray(value: unknown, node: Extract<Node, { kind: "array" }>, scope: Scope, depth: number): unknown {
   const parsed = typeof value === "string" ? Option.getOrUndefined(decodeJson(value)) : value
 
   if (Array.isArray(parsed)) {
     return parsed.reduce<unknown[]>((result, item, index) => {
       const member = node.tuple && index < node.tuple.length ? node.tuple[index] : node.rest
-      const next = member ? repair(item, member, root, depth + 1) : item
+      const next = member ? repair(item, member, scope, depth + 1) : item
       if (next === item) return result
       const copy = result === parsed ? parsed.slice() : result
       copy[index] = next
@@ -208,7 +204,7 @@ function repairArray(
   }
 
   if (!node.wrap) return value
-  const repaired = repair(value, node.wrap, root, depth + 1)
+  const repaired = repair(value, node.wrap, scope, depth + 1)
   const type = node.wrap.type
   const compatible =
     type === "object"

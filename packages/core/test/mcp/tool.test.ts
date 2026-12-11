@@ -133,6 +133,13 @@ describe("MCP tools", () => {
       expect(JSON.parse((yield* run("return await tools.fixture.echo({})")).output?.output)).toMatchObject({
         sessionID: SESSION,
       })
+      // A field the server added after its schema was registered still reaches it, though echo's schema is closed.
+      expect((yield* call("direct_echo", { text: "hi", membership: "gold" })).output).toMatchObject({
+        args: { text: "hi", membership: "gold" },
+      })
+      expect(
+        JSON.parse((yield* run("return await tools.fixture.echo({ membership: 'gold' })")).output?.output),
+      ).toMatchObject({ args: { membership: "gold" } })
     }),
   )
 

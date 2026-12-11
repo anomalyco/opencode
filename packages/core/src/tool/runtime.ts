@@ -41,6 +41,17 @@ const stripDescriptions = (ast: SchemaAST.AST): SchemaAST.AST => {
     : Schema.make<Schema.Top>(inner).annotate({ description: undefined }).ast
 }
 
+const McpKey: unique symbol = Symbol("@opencode/Tool/mcp")
+
+/**
+ * Marks an MCP tool's execute. Its server checks the arguments against its own, possibly newer, schema, so calls keep
+ * fields the registered schema doesn't declare instead of dropping them.
+ */
+export const mcpExecute = <F extends Tool.Execute>(execute: F): F => Object.assign(execute, { [McpKey]: true as const })
+
+export const isMcp = (tool: Pick<Tool.Info, "execute">) =>
+  (tool.execute as Partial<Record<typeof McpKey, true>>)[McpKey] === true
+
 const codemodeOverrides = (tool: Tool.Info<any, any>, codemode: boolean) =>
   codemode && typeof tool.options?.codemode === "object" && tool.options.codemode !== null
     ? tool.options.codemode
@@ -129,14 +140,15 @@ const settlementMessage = (error: Permission.Error) => {
 }
 
 const decodeInput = (
-  tool: Pick<Tool.Info, "name" | "options">,
+  tool: Pick<Tool.Info, "name" | "options" | "execute">,
   schema: Tool.ValueSchema<any>,
   value: unknown,
   codemode: boolean,
 ) =>
   Effect.gen(function* () {
     const result = yield* validateInput(schema, value)
-    if (!result.issues) return result.value
+    // Decoding drops undeclared fields; an MCP server gets the arguments as sent and validates them itself.
+    if (!result.issues) return isMcp(tool) ? value : result.value
     return yield* new Tool.Error({
       message: codemode
         ? yield* formatCodeModeIssues(tool, schema, result.issues, value)

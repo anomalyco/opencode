@@ -17,7 +17,7 @@ import { SessionErrors } from "../session/error.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 import { ReadToolFileSystem } from "./read-filesystem.js"
-import { effectiveName, normalizedName } from "./runtime.js"
+import { effectiveName, mcpExecute, normalizedName } from "./runtime.js"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeAppResult = Schema.decodeUnknownEffect(Mcp.AppCallResult)
@@ -100,7 +100,7 @@ export const layer = Layer.effect(
                 description: tool.description ?? "",
                 input: tool.inputSchema as JsonSchema.JsonSchema,
                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
-                execute: (input, context) =>
+                execute: mcpExecute((input, context) =>
                   Effect.gen(function* () {
                     yield* permission.assert({
                       action: name(tool.server, tool.name),
@@ -176,6 +176,7 @@ export const layer = Layer.effect(
                       return new ToolFailure({ message: `Unable to execute ${name(tool.server, tool.name)}`, error })
                     }),
                   ),
+                ),
               })
             }
           })
