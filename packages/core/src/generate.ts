@@ -371,9 +371,8 @@ const providerFailure = {
   Network: "provider",
   InvalidOutput: "provider",
   Timeout: "provider",
-  // `runText` calls `generate`, not `ai.text` or `ai.object`, so it never sees these.
+  // `runText` calls `generate`, not `ai.text`, so it never sees these.
   Incomplete: "provider",
-  StructuredOutput: "provider",
   JobIncomplete: "provider",
 } satisfies Record<
   Exclude<AIError["reason"]["_tag"], "Unsupported" | "ProviderConfiguration">,

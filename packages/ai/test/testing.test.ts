@@ -15,7 +15,7 @@ import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestAI, TestLLM } from "../src/testing.js"
-import { Cause, Effect, Exit, Fiber, Latch, Schema, Stream } from "effect"
+import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
 import { testEffect } from "./lib/effect.js"
 import { languageModel } from "./lib/model.js"
 
@@ -400,16 +400,10 @@ describe("TestAI", () => {
       expect(yield* ai.text(input)).toBe("mocked")
       expect(Message.text((yield* ai.generate(input)).message)).toBe("mocked")
       expect(Message.text((yield* ai.collect(ai.loop({ ...input, tools: [] }))).message)).toBe("mocked")
-      expect(yield* ai.object({ ...input, schema: Schema.Struct({ city: Schema.String }) })).toEqual({ city: "Paris" })
     }).pipe(
       Effect.provide(
         TestAI.layer({
-          stream: (request) =>
-            Stream.fromIterable(
-              request.toolChoice?.type === "tool"
-                ? TestLLM.toolCall("call-1", request.toolChoice.name, { city: "Paris" })
-                : TestLLM.text("mocked", "text-1"),
-            ),
+          stream: () => Stream.fromIterable(TestLLM.text("mocked", "text-1")),
         }),
       ),
     ),

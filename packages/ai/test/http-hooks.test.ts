@@ -33,7 +33,6 @@ type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | Asyn
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
   text: (ai, middleware) => ai.text(chat, { middleware }),
-  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>

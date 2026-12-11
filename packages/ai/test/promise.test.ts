@@ -679,31 +679,6 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
-  test("generates a decoded object", async () => {
-    const ai = AI.make({
-      fetch: handlerFetch((input) =>
-        Effect.succeed(
-          input.respond(
-            sseEvents(
-              toolCallChunk("call-1", "generate_object", JSON.stringify({ city: "Paris" })),
-              finishChunk("tool_calls"),
-            ),
-            { headers: { "content-type": "text/event-stream" } },
-          ),
-        ),
-      ),
-    })
-
-    const response = await ai.generate({
-      model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
-      prompt: "Pick a city.",
-      schema: Schema.Struct({ city: Schema.String }),
-    })
-
-    expect(response.object.city).toBe("Paris")
-    await ai.dispose()
-  })
-
   test("compacts through the endpoint and the trigger, and rejects unsupported routes with AIError", async () => {
     const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
     const paths: Array<string> = []
@@ -746,12 +721,11 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
-  test("text and object reject built requests and tools at runtime without sending", async () => {
+  test("text rejects built requests and tools at runtime without sending", async () => {
     const seen: Array<string> = []
     const client = AI.make({ fetch: executor(seen) })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
     const built = client.request({ model, prompt: "Hello" })
-    const City = Schema.Struct({ city: Schema.String })
 
     const calls = [
       // @ts-expect-error Built requests are rejected at compile time and runtime.
@@ -760,10 +734,6 @@ describe("AI promise client", () => {
       () => client.text({ model, prompt: "Hello", tools: [] }),
       // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
       () => client.text({ model, prompt: "Hello", toolChoice: "auto" }),
-      // @ts-expect-error Built requests with `schema` are rejected at compile time and runtime.
-      () => client.object({ ...built, schema: City }),
-      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
-      () => client.object({ model, prompt: "Pick a city.", tools: [], schema: City }),
       () =>
         client.text({
           model,
@@ -771,15 +741,6 @@ describe("AI promise client", () => {
             Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
             Message.user("Hello"),
           ],
-        }),
-      () =>
-        client.object({
-          model,
-          messages: [
-            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
-            Message.user("Pick a city."),
-          ],
-          schema: City,
         }),
     ]
     for (const call of calls) {

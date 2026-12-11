@@ -75,6 +75,5 @@ export declare namespace PromiseAIError {
   export type Unsupported = PlainReason<AIError.Unsupported>
   export type ProviderConfiguration = PlainReason<AIError.ProviderConfiguration>
   export type Incomplete = PlainReason<AIError.Incomplete>
-  export type StructuredOutput = PlainReason<AIError.StructuredOutput>
   export type JobIncomplete = PlainReason<AIError.JobIncomplete>
 }

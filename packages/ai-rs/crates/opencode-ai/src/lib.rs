@@ -83,8 +83,8 @@ pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest, LanguageProtocol};
 pub use client::{Client, ClientBuilder, RunOptions};
 pub use error::{
     AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
-    NetworkPhase, NetworkRecovery, ProviderProblem, Result, StructuredOutputProblem, TimeoutScope,
-    TransportOperation, TransportType,
+    NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
+    TransportType,
 };
 pub use provider::{AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
