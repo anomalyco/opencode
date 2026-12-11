@@ -1,6 +1,5 @@
 import { FileDiff } from "@opencode/schema/file-diff"
 import { formatPatch, structuredPatch } from "diff"
-import { MAX_BYTES } from "../../tool-output.js"
 
 export function fileDiff(
   file: string,
@@ -42,17 +41,19 @@ function whole(file: string, before: string, after: string, status: typeof FileD
   }
 }
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/
+
+const rangeStart = (start: number, count: number) => (count === 0 ? Math.max(0, start - 1) : start)
 
 const hunkHeader = (oldStart: number, oldLines: number, newStart: number, newLines: number, tail: string) =>
-  `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@${tail}`
+  `@@ -${rangeStart(oldStart, oldLines)},${oldLines} +${rangeStart(newStart, newLines)},${newLines} @@${tail}`
 
 /**
  * Bounds a unified diff's `patch` to at most `maxBytes` UTF-8 bytes while preserving `file`, `status`, `additions`,
  * and `deletions`. Kept hunks retain valid headers so diff parsers render the leading preview cleanly; if not even one
  * changed line fits, `patch` becomes empty.
  */
-export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes = MAX_BYTES): typeof FileDiff.Info.Type {
+export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes: number): typeof FileDiff.Info.Type {
   if (Buffer.byteLength(diff.patch, "utf-8") <= maxBytes) return diff
   const firstHunk = diff.patch.search(/^@@ /m)
   if (firstHunk === -1) return { ...diff, patch: "" }
@@ -69,8 +70,8 @@ export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes = MAX_BY
     const match = HUNK_HEADER.exec(rawLines[index]!)
     if (!match) break
     const oldStart = Number(match[1])
-    const newStart = Number(match[3])
-    const tail = match[5] ?? ""
+    const newStart = Number(match[2])
+    const tail = match[3] ?? ""
     index++
 
     const keptLines: string[] = []
@@ -83,7 +84,6 @@ export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes = MAX_BY
     while (index < rawLines.length && !rawLines[index]!.startsWith("@@ ")) {
       const line = rawLines[index]!
       const marker = rawLines[index + 1]?.startsWith("\\") ? rawLines[index + 1] : undefined
-      const step = marker === undefined ? 1 : 2
       const nextOld = keptOld + (line.startsWith(" ") || line.startsWith("-") ? 1 : 0)
       const nextNew = keptNew + (line.startsWith(" ") || line.startsWith("+") ? 1 : 0)
       const unitBytes =
@@ -99,7 +99,7 @@ export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes = MAX_BY
       keptOld = nextOld
       keptNew = nextNew
       if (line.startsWith("+") || line.startsWith("-")) hasChange = true
-      index += step
+      index += marker === undefined ? 1 : 2
     }
 
     if (keptLines.length > 0 && hasChange) {

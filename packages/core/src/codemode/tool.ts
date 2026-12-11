@@ -32,6 +32,7 @@ import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
 import { Location } from "../location.js"
+import { Mime } from "../mime.js"
 import { Permission } from "../permission.js"
 import { PositiveInt } from "../schema.js"
 import { CodeModeAgents } from "./agents.js"
@@ -683,7 +684,7 @@ export const create = (options: {
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
-      const shown = { chars: 0 }
+      const shown = { chars: 0, appChars: 0 }
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -794,12 +795,16 @@ export const create = (options: {
                     const row = keys.get(key)
                     if (row === undefined || row >= items.length) return
                     // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
-                    // row's capped copy. Both count toward the rows' budget, since every update resends them; past
-                    // it, the row keeps no metadata.
+                    // row's capped copy. MCP App views keep their own ceiling so earlier calls' inputs don't hide them.
                     const args = displayInput(input)
                     const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
-                    if (shown.chars + size > ROW_BUDGET_CHARS) return
-                    shown.chars += size
+                    if (metadata.mcpApp !== undefined) {
+                      if (shown.appChars + size > ROW_APP_BUDGET_CHARS) return
+                      shown.appChars += size
+                    } else {
+                      if (shown.chars + size > ROW_BUDGET_CHARS) return
+                      shown.chars += size
+                    }
                     const entry = { ...items[row], metadata }
                     items[row] = args === undefined ? entry : { ...entry, input: args }
                   })
@@ -1482,6 +1487,7 @@ const PROGRESS_INTERVAL_MS = 250
 // rows hold the budget, long strings keep a short preview.
 const ROW_STRING_CHARS = 1_024
 const ROW_BUDGET_CHARS = 32_000
+const ROW_APP_BUDGET_CHARS = 1_000_000
 const ROW_PREVIEW_CHARS = 200
 
 function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars: number }) {
@@ -1541,10 +1547,7 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)
-      .map(
-        (call) =>
-          `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`,
-      ),
+      .map((call) => `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`),
   ]
 }
 
@@ -1561,11 +1564,11 @@ function formatValue(value: CodeMode.DataValue) {
 function outputFiles(content: ReadonlyArray<Content>): Array<typeof ExecuteFile.Type> {
   return content.flatMap((part) => {
     if (part.type !== "file") return []
-    const prefix = `data:${part.mime};base64,`
-    if (!part.uri.startsWith(prefix)) return []
+    const data = Mime.dataUriBase64(part.uri)
+    if (data === undefined) return []
     return [
       {
-        data: part.uri.slice(prefix.length),
+        data,
         mime: part.mime,
         ...(part.name === undefined ? {} : { name: part.name }),
       },

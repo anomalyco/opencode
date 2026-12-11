@@ -33,6 +33,12 @@ export function detectMedia(bytes: Uint8Array) {
 /** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
 export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
 
+// Only lowercase `;base64` data URIs are emitted internally and accepted as inline tool files.
+const DATA_BASE64_URI = /^data:[^,]*;base64,(.*)$/s
+
+/** Returns the base64 payload of a `data:...;base64,...` URI, or undefined for any other URI. */
+export const dataUriBase64 = (uri: string) => DATA_BASE64_URI.exec(uri)?.[1]
+
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
 const validBase64 = (value: string) =>
   value.length > 0 &&
@@ -74,6 +80,12 @@ export const audioVideo = new Set([
   "video/x-ms-wmv",
   "video/3gpp",
 ])
+
+/** Media types models accept inline and that are governed by media/image size limits. */
+export const isInlineMedia = (mime: string) => {
+  const bare = essence(mime)
+  return bare.startsWith("image/") || bare === "application/pdf" || audioVideo.has(bare)
+}
 
 export const isTextual = (mime: string) =>
   !mime ||

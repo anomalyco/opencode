@@ -137,6 +137,62 @@ test("execute rows keep small tool metadata and drop row metadata that exceeds t
   expect(rows[1]?.metadata).toBeUndefined()
 })
 
+test("execute rows preserve mcpApp metadata and full input even after earlier calls exhaust the row budget", async () => {
+  const echoInput = Schema.Struct({ text: Schema.String })
+  const echo = {
+    name: "echo",
+    description: "Echo text",
+    input: echoInput,
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok" }),
+  } satisfies Info<typeof echoInput, typeof Schema.String>
+  const viewInput = Schema.Struct({ query: Schema.String })
+  const mcpApp = { server: "weather", resourceUri: "ui://weather/card", result: { temp: 18 } }
+  const view = {
+    name: "forecast",
+    description: "Render view",
+    input: viewInput,
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok", metadata: { mcpApp } }),
+  } satisfies Info<typeof viewInput, typeof Schema.String>
+  const report = {
+    name: "report",
+    description: "Return ordinary metadata",
+    input: Schema.Struct({}),
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok", metadata: { payload: "m".repeat(256) } }),
+  } satisfies Info
+  const longQuery = "q".repeat(1_500)
+  const result = await Effect.runPromise(
+    createCodeMode(
+      new Map<string, Info>([
+        ["echo", echo],
+        ["forecast", view],
+        ["report", report],
+      ]),
+    ).execute(
+      {
+        code: `for (let i = 0; i < 33; i++) await tools.echo({ text: "x".repeat(2000) })
+await tools.forecast({ query: "${longQuery}" })
+await tools.report({})`,
+      },
+      context,
+    ),
+  )
+  const rows = result.metadata?.toolCalls as Array<{
+    tool: string
+    input?: Record<string, unknown>
+    metadata?: Record<string, unknown>
+  }>
+  expect(rows[33]).toMatchObject({
+    tool: "forecast",
+    input: { query: longQuery },
+    metadata: { mcpApp },
+  })
+  expect(rows[34]?.tool).toBe("report")
+  expect(rows[34]?.metadata).toBeUndefined()
+})
+
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
   const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = LanguageModel.update(base, {
@@ -282,10 +338,7 @@ test("permission settlements keep their reason through tool error wrappers", asy
     new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
   ]
   for (const settlement of settlements) {
-    for (const failure of [
-      settlement,
-      new Tool.Error({ message: "Unable to load skill private", error: settlement }),
-    ]) {
+    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
       const tool: Info = {
         name: "settled",
         description: "Fails with a permission settlement",

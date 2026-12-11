@@ -85,6 +85,15 @@ const layer = Layer.effect(
       }),
     })
 
+    const persist = Effect.fnUntraced(function* (file: string, data: string | Uint8Array, warning: string) {
+      return yield* fs.ensureDir(directory).pipe(
+        Effect.andThen(typeof data === "string" ? fs.writeFileString(file, data) : fs.writeFile(file, data)),
+        Effect.tap(() => Effect.sync(sweeper.wake)),
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.logWarning(warning, { file, cause: error }).pipe(Effect.as(describe(error)))),
+      )
+    })
+
     const truncate = Effect.fnUntraced(function* (result: Result) {
       if (result.metadata?.truncated !== undefined) return result
       const content = result.content
@@ -101,68 +110,44 @@ const layer = Layer.effect(
       const limits = state.get()
       const totalLines = countLines(text)
       const textFits = totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes
-      let inlineFileBytes = 0
-      for (const item of content) {
-        if (item.type === "file" && inlineFileBase64(item) !== undefined)
-          inlineFileBytes += Buffer.byteLength(item.uri, "utf-8")
-      }
-      const filesFit = inlineFileBytes <= limits.maxInlineFileBytes
-      if (textFits && filesFit) return { ...result, metadata: { ...result.metadata, truncated: false } }
 
-      let keptInlineFileBytes = 0
-      const boundFile = Effect.fnUntraced(function* (item: Extract<Tool.Content, { readonly type: "file" }>) {
-        const base64 = inlineFileBase64(item)
-        if (base64 === undefined) return item
+      // Model-inline media (images, PDF, audio/video) is already governed by media/image limits; only non-media
+      // inline `data:` blobs are capped and externalized here.
+      let inlineFileBytes = 0
+      let filesTruncated = false
+      const items = yield* Effect.forEach(content, (item): Effect.Effect<Tool.Content> => {
+        if (item.type !== "file" || Mime.isInlineMedia(item.mime)) return Effect.succeed(item)
+        const base64 = Mime.dataUriBase64(item.uri)
+        if (base64 === undefined) return Effect.succeed(item)
         const uriBytes = Buffer.byteLength(item.uri, "utf-8")
-        if (keptInlineFileBytes + uriBytes <= limits.maxInlineFileBytes) {
-          keptInlineFileBytes += uriBytes
-          return item
+        if (inlineFileBytes + uriBytes <= limits.maxInlineFileBytes) {
+          inlineFileBytes += uriBytes
+          return Effect.succeed(item)
         }
-        const bytes = Buffer.from(base64, "base64")
-        const file = path.join(directory, fileName() + fileExtension(item.name, item.mime))
-        const failure = yield* fs.ensureDir(directory).pipe(
-          Effect.andThen(fs.writeFile(file, bytes)),
-          Effect.tap(() => Effect.sync(sweeper.wake)),
-          Effect.as(undefined),
-          Effect.catch((error) =>
-            Effect.logWarning("failed to save oversized tool file", { file, cause: error }).pipe(
-              Effect.as(describe(error)),
-            ),
-          ),
-        )
-        const label = item.name
-          ? `${item.name} (${item.mime}, ${bytes.byteLength} bytes)`
-          : `${item.mime}, ${bytes.byteLength} bytes`
-        return {
-          type: "text" as const,
-          text: `[file ${label}; ${failure === undefined ? `saved to ${file}` : `could not be saved: ${failure}`}]`,
-        }
+        filesTruncated = true
+        return Effect.gen(function* () {
+          const bytes = Buffer.from(base64, "base64")
+          const file = path.join(directory, fileName() + fileExtension(item.name, item.mime))
+          const failure = yield* persist(file, bytes, "failed to save oversized tool file")
+          const label = item.name
+            ? `${item.name} (${item.mime}, ${bytes.byteLength} bytes)`
+            : `${item.mime}, ${bytes.byteLength} bytes`
+          return {
+            type: "text" as const,
+            text: `[file ${label}; ${failure === undefined ? `saved to ${file}` : `could not be saved: ${failure}`}]`,
+          }
+        })
       })
 
-      if (textFits) {
-        const bounded = yield* Effect.forEach(content, (item) =>
-          item.type === "file" ? boundFile(item) : Effect.succeed(item),
-        )
-        return {
-          ...result,
-          content: bounded,
-          metadata: { ...result.metadata, truncated: true },
-        }
-      }
+      if (textFits && !filesTruncated) return { ...result, metadata: { ...result.metadata, truncated: false } }
+      if (textFits) return { ...result, content: items, metadata: { ...result.metadata, truncated: true } }
 
       // Cut once, at the line or byte limit, whichever comes first, so a line too long for the space left shows its
       // start. The preview never ends on a line break.
       const end = Math.min(afterLines(text, limits.maxLines), byteBoundary(text, limits.maxBytes))
       const shown = text.slice(0, text.endsWith("\r\n", end) ? end - 2 : text.endsWith("\n", end) ? end - 1 : end)
       const file = path.join(directory, fileName())
-      const failure = yield* fs.ensureDir(directory).pipe(
-        Effect.andThen(fs.writeFileString(file, text)),
-        Effect.tap(() => Effect.sync(sweeper.wake)),
-        Effect.as(undefined),
-        Effect.catch((error) =>
-          Effect.logWarning("failed to save full tool output", { file, cause: error }).pipe(Effect.as(describe(error))),
-        ),
-      )
+      const failure = yield* persist(file, text, "failed to save full tool output")
       // Counted before the final line break is stripped, so a blank last line still counts.
       const shownLines = countLines(text.slice(0, end))
       const lastLineCut =
@@ -178,9 +163,9 @@ const layer = Layer.effect(
       let remaining = shown.length
       let separator = false
       let marked = false
-      for (const item of content) {
+      for (const [index, item] of content.entries()) {
         if (item.type === "file") {
-          bounded.push(yield* boundFile(item))
+          bounded.push(items[index]!)
           continue
         }
         if (separator && remaining > 0) remaining--
@@ -253,13 +238,6 @@ export const node = makeLocationNode({
   layer,
   deps: [FSUtil.node, Global.node, cleanupNode],
 })
-
-const DATA_BASE64_URI = /^data:[^,]*;base64,(.*)$/s
-
-function inlineFileBase64(item: Tool.Content) {
-  if (item.type !== "file") return undefined
-  return DATA_BASE64_URI.exec(item.uri)?.[1]
-}
 
 function fileExtension(name: string | undefined, mime: string) {
   const fromName = name ? path.extname(name) : ""

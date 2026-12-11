@@ -247,16 +247,56 @@ describe("ToolOutput", () => {
     ),
   )
 
-  it.live("keeps small inline data files and externalizes oversized ones to retained files", () =>
+  it.live("keeps model-inline media untouched above the inline file cap while externalizing non-media blobs", () =>
+    withStore((output, fs) =>
+      Effect.gen(function* () {
+        const mediaBytes = new Uint8Array(400 * 1024).fill(0x89)
+        const image = {
+          type: "file" as const,
+          uri: `data:image/png;base64,${Buffer.from(mediaBytes).toString("base64")}`,
+          mime: "image/png",
+          name: "screenshot.png",
+        }
+        expect(Buffer.byteLength(image.uri, "utf-8")).toBeGreaterThan(ToolOutput.MAX_INLINE_FILE_BYTES)
+        const mediaResult = yield* output.truncate({ content: [{ type: "text", text: "ok" }, image] })
+        expect(mediaResult).toEqual({
+          content: [{ type: "text", text: "ok" }, image],
+          metadata: { truncated: false },
+        })
+
+        const blobBytes = new Uint8Array(400 * 1024).fill(0x41)
+        const blob = {
+          type: "file" as const,
+          uri: `data:application/octet-stream;base64,${Buffer.from(blobBytes).toString("base64")}`,
+          mime: "application/octet-stream",
+          name: "dump.bin",
+        }
+        const blobResult = yield* output.truncate({ content: [{ type: "text", text: "ok" }, blob] })
+        expect(blobResult.metadata).toEqual({ truncated: true })
+        expect(blobResult.content[0]).toEqual({ type: "text", text: "ok" })
+        const notice = blobResult.content[1]
+        expect(notice?.type).toBe("text")
+        if (notice?.type !== "text") return
+        const match = /^\[file dump\.bin \(application\/octet-stream, 409600 bytes\); saved to (.+\.bin)\]$/.exec(
+          notice.text,
+        )
+        expect(match).not.toBeNull()
+        if (!match) return
+        expect(yield* fs.readFile(match[1]!)).toEqual(blobBytes)
+      }),
+    ),
+  )
+
+  it.live("keeps small non-media inline data files and externalizes oversized ones to retained files", () =>
     withStore(
       (output, fs) =>
         Effect.gen(function* () {
           const smallBytes = new Uint8Array([1, 2, 3, 4])
           const small = {
             type: "file" as const,
-            uri: `data:image/png;base64,${Buffer.from(smallBytes).toString("base64")}`,
-            mime: "image/png",
-            name: "thumb.png",
+            uri: `data:text/plain;base64,${Buffer.from(smallBytes).toString("base64")}`,
+            mime: "text/plain",
+            name: "note.txt",
           }
           const smallResult = yield* output.truncate({ content: [{ type: "text", text: "ok" }, small] })
           expect(smallResult).toEqual({
@@ -267,9 +307,9 @@ describe("ToolOutput", () => {
           const largeBytes = new Uint8Array(64).fill(0x41)
           const large = {
             type: "file" as const,
-            uri: `data:image/png;base64,${Buffer.from(largeBytes).toString("base64")}`,
-            mime: "image/png",
-            name: "large.png",
+            uri: `data:text/plain;base64,${Buffer.from(largeBytes).toString("base64")}`,
+            mime: "text/plain",
+            name: "large.txt",
           }
           const largeResult = yield* output.truncate({ content: [{ type: "text", text: "ok" }, small, large] })
           expect(largeResult.metadata).toEqual({ truncated: true })
@@ -278,7 +318,7 @@ describe("ToolOutput", () => {
           const notice = largeResult.content[2]
           expect(notice?.type).toBe("text")
           if (notice?.type !== "text") return
-          const match = /^\[file large\.png \(image\/png, 64 bytes\); saved to (.+\.png)\]$/.exec(notice.text)
+          const match = /^\[file large\.txt \(text\/plain, 64 bytes\); saved to (.+\.txt)\]$/.exec(notice.text)
           expect(match).not.toBeNull()
           if (!match) return
           expect(yield* fs.readFile(match[1]!)).toEqual(largeBytes)
@@ -287,7 +327,7 @@ describe("ToolOutput", () => {
     ),
   )
 
-  it.live("keeps a failure marker when an oversized inline data file cannot be saved", () =>
+  it.live("keeps a failure marker when an oversized non-media inline data file cannot be saved", () =>
     withStore(
       (output, fs, root) =>
         Effect.gen(function* () {
@@ -297,8 +337,8 @@ describe("ToolOutput", () => {
             content: [
               {
                 type: "file",
-                uri: `data:application/pdf;base64,${Buffer.from(largeBytes).toString("base64")}`,
-                mime: "application/pdf",
+                uri: `data:application/octet-stream;base64,${Buffer.from(largeBytes).toString("base64")}`,
+                mime: "application/octet-stream",
               },
             ],
           })
@@ -306,7 +346,9 @@ describe("ToolOutput", () => {
           expect(result.content).toEqual([
             {
               type: "text",
-              text: expect.stringMatching(/^\[file application\/pdf, 64 bytes; could not be saved: E[A-Z]+: [^\n]+\]$/),
+              text: expect.stringMatching(
+                /^\[file application\/octet-stream, 64 bytes; could not be saved: E[A-Z]+: [^\n]+\]$/,
+              ),
             },
           ])
         }),
@@ -318,7 +360,7 @@ describe("ToolOutput", () => {
     withStore(
       (output) =>
         Effect.gen(function* () {
-          const ref = { type: "file" as const, uri: `media:${"a".repeat(64)}`, mime: "image/png", name: "shot.png" }
+          const ref = { type: "file" as const, uri: `media:${"a".repeat(64)}`, mime: "text/plain", name: "note.txt" }
           const result = yield* output.truncate({ content: [ref] })
           expect(result).toEqual({ content: [ref], metadata: { truncated: false } })
         }),
@@ -326,7 +368,7 @@ describe("ToolOutput", () => {
     ),
   )
 
-  it.live("truncates text and externalizes oversized inline files in the same result", () =>
+  it.live("truncates text and externalizes oversized non-media inline files in the same result", () =>
     withStore(
       (output, fs) =>
         Effect.gen(function* () {
@@ -336,8 +378,8 @@ describe("ToolOutput", () => {
               { type: "text", text: "one\ntwo\nthree" },
               {
                 type: "file",
-                uri: `data:image/webp;base64,${Buffer.from(raw).toString("base64")}`,
-                mime: "image/webp",
+                uri: `data:application/json;base64,${Buffer.from(raw).toString("base64")}`,
+                mime: "application/json",
               },
             ],
           })
@@ -350,7 +392,7 @@ describe("ToolOutput", () => {
           const fileNotice = result.content[2]
           expect(fileNotice?.type).toBe("text")
           if (fileNotice?.type !== "text") return
-          const match = /^\[file image\/webp, 64 bytes; saved to (.+\.webp)\]$/.exec(fileNotice.text)
+          const match = /^\[file application\/json, 64 bytes; saved to (.+\.json)\]$/.exec(fileNotice.text)
           expect(match).not.toBeNull()
           if (!match) return
           expect(yield* fs.readFile(match[1]!)).toEqual(raw)

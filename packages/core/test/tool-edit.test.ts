@@ -974,7 +974,7 @@ describe("EditTool", () => {
     }),
   )
 
-  it.live("bounds huge edit diffs in metadata and permission previews while keeping accurate counts", () =>
+  it.live("bounds huge edit diffs in returned metadata while leaving the permission preview full", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
       const target = path.join(tmp.path, "huge.txt")
@@ -1009,7 +1009,7 @@ describe("EditTool", () => {
             expect(parsePatch(files[0]!.patch)[0]?.hunks.length).toBeGreaterThan(0)
 
             const preview = edit.assertions[0]?.metadata?.files as Array<{ patch: string }> | undefined
-            expect(Buffer.byteLength(preview?.[0]?.patch ?? "", "utf-8")).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
+            expect(Buffer.byteLength(preview?.[0]?.patch ?? "", "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
           }),
         ),
       )

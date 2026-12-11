@@ -1,6 +1,8 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
+import { parsePatch } from "diff"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { Effect, Exit, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -1261,5 +1263,48 @@ describe("PatchTool", () => {
         ),
       )
     }),
+  )
+
+  it.live("bounds huge patch diffs in returned metadata while leaving the permission preview full", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        const target = path.join(directory, "huge.txt")
+        const beforeLines = Array.from({ length: 1_500 }, (_, i) => `line ${i}: ${"a".repeat(40)}`)
+        const afterLines = Array.from({ length: 1_500 }, (_, i) => `line ${i}: ${"b".repeat(40)}`)
+        yield* Effect.promise(() => fs.writeFile(target, beforeLines.join("\n") + "\n"))
+        const patchText = [
+          "*** Begin Patch",
+          "*** Update File: huge.txt",
+          "@@",
+          ...beforeLines.map((line) => `-${line}`),
+          ...afterLines.map((line) => `+${line}`),
+          "*** End Patch",
+        ].join("\n")
+
+        const settled = yield* executeTool(registry, call(patchText))
+        expect(settled.status).toBe("completed")
+        if (settled.status !== "completed") return
+        const files = settled.metadata?.files as Array<{
+          file: string
+          status: string
+          additions: number
+          deletions: number
+          patch: string
+        }>
+        expect(files).toHaveLength(1)
+        expect(files[0]).toMatchObject({
+          file: "huge.txt",
+          status: "modified",
+          additions: 1_500,
+          deletions: 1_500,
+        })
+        expect(Buffer.byteLength(files[0]!.patch, "utf-8")).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
+        expect(files[0]!.patch.length).toBeGreaterThan(0)
+        expect(parsePatch(files[0]!.patch)[0]?.hunks.length).toBeGreaterThan(0)
+
+        const preview = assertions[0]?.metadata?.files as Array<{ patch: string }> | undefined
+        expect(Buffer.byteLength(preview?.[0]?.patch ?? "", "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
+      }),
+    ),
   )
 })

@@ -207,7 +207,7 @@ const layer = Layer.effect(
         if (item.type !== "file") return Effect.succeed(item)
         const declared = Mime.essence(item.mime)
         if (!declared.startsWith("image/")) return Effect.succeed(item)
-        const base64 = /^data:[^,]*;base64,(.*)$/s.exec(item.uri)?.[1]
+        const base64 = Mime.dataUriBase64(item.uri)
         if (base64 === undefined) return Effect.succeed(item)
         if (!Mime.isValidBase64(base64)) return Effect.succeed("decode" as const)
         const detected = Mime.detectMediaFromBase64(base64)
