@@ -154,10 +154,15 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Only Gemini's protocols carry audio and video, and Responses carries audio; other protocols reject them, even for a
-// model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
-const VIDEO_APIS = new Set(["generate-content", "interactions"])
+// Only Gemini's protocols carry audio and video, and OpenAI's own Responses API carries audio; other protocols reject
+// them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route). Other
+// providers on a `responses` API send audio as a file, which fails.
+const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+
+const carriesMedia = (modality: string, provider: string | undefined, api: string | undefined) =>
+  api === undefined ||
+  AUDIO_VIDEO_APIS.has(api) ||
+  (modality === "audio" && api === "responses" && provider === "openai")
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -193,10 +198,9 @@ const unsupportedMedia = (
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
     if (detected !== undefined) mime = detected
   }
-  const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
   const unsupported =
     !capabilities.input.some((item) => item.startsWith(modality)) ||
-    (apis !== undefined && api !== undefined && !apis.has(api))
+    ((modality === "audio" || modality === "video") && !carriesMedia(modality, provider, api))
       ? modality
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime

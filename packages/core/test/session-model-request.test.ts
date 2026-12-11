@@ -346,7 +346,7 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     ])
   })
 
-  test("carries audio but not video on Responses for models that list audio", () => {
+  test("carries audio but not video on OpenAI Responses for models that list audio", () => {
     const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
     const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" })
 
@@ -356,6 +356,9 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     ])
     expect(unsupportedParts([video], capabilities(["text", "video"]), "openai", "responses")[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+    ])
+    expect(unsupportedParts([audio], capabilities(["text", "audio"]), "meta", "responses")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
   })
 })
