@@ -250,21 +250,23 @@ describe("OptimizePlugin", () => {
     }),
   )
 
-  it.effect("preserves tools for model aliases and catalog-ID prompt selection by default", () =>
+  it.effect("matches API model IDs when catalog IDs have no prompt match", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service
       const hooks = yield* PluginHooks.Service
       const pluginHost = yield* makeHost
       const cases = [
+        ["sol", "gpt-6.1", undefined, PROMPT_GPT],
+        ["latest", "gpt-6.2-sol", undefined, PROMPT_GPT_6_2],
         ["gpt-5-alias", "custom-model", undefined, PROMPT_GPT],
         ["gpt-6-alias", "custom-model", undefined, PROMPT_GPT],
         ["gpt-5-astra-alias", "custom-model", undefined, PROMPT_ASTRA],
-        ["openai-alias", "GPT-5", undefined, fallback],
+        ["openai-alias", "GPT-5", undefined, PROMPT_GPT],
         ["codex-family-alias", "custom-deployment", "GPT-CODEX", fallback],
-        ["astra-api-alias", "gpt-6-astra", undefined, fallback],
+        ["astra-api-alias", "gpt-6-astra", undefined, PROMPT_ASTRA],
         ["astra-family-alias", "custom-deployment", "gpt-6", fallback],
-        ["claude-catalog-alias", "custom-model", undefined, appended],
-        ["anthropic-api-alias", "Claude-Opus-4-8", undefined, fallback],
+        ["claude-catalog-alias", "gpt-6.2-sol", undefined, appended],
+        ["anthropic-api-alias", "Claude-Opus-4-8", undefined, appended],
         ["anthropic-family-alias", "custom-deployment", "CLAUDE-SONNET", fallback],
       ] as const
       yield* catalog.transform((editor) => {
@@ -277,12 +279,15 @@ describe("OptimizePlugin", () => {
       yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
       yield* Effect.forEach(
         cases,
-        ([id, , , prompt]) =>
+        ([id, modelID, , prompt]) =>
           Effect.gen(function* () {
             const event = context(id)
             yield* hooks.trigger("session", "context", event)
-            expect(event.system[0]?.text).toBe(SessionSystemPrompt.render(prompt, Object.keys(event.tools)))
-            expect(Object.keys(event.tools).sort()).toEqual(["edit", "glob", "grep", "patch", "read", "shell", "write"])
+            const toolNames = Object.keys(event.tools)
+            const expected = SessionSystemPrompt.render(prompt, toolNames)
+            expect(event.system[0]?.text).toBe(expected)
+            expect(OptimizePlugin.apply(fallback, { id, modelID }, toolNames)).toBe(expected)
+            expect(toolNames.sort()).toEqual(["edit", "glob", "grep", "patch", "read", "shell", "write"])
           }),
         { discard: true },
       )

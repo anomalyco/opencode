@@ -15,12 +15,13 @@ import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
 const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-astra-latest", "gpt-terra-latest"]
 
+type PromptModel = { readonly id: string; readonly modelID?: string }
+
 const rules: Array<{
-  readonly optimize: (model: { readonly id: string }) => string | undefined
+  readonly optimize: (id: string) => string | undefined
   readonly mode: "override" | "append"
 }> = []
-export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
-  const id = model.id.toLowerCase()
+export const OpenAIPlugin = make("opencode.prompt.openai", (id) => {
   // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
   if (GPT_6_2.some((prefix) => id.includes(prefix))) return PROMPT_GPT_6_2
   if (!id.includes("gpt")) return undefined
@@ -29,35 +30,37 @@ export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
 
 export const AnthropicPlugin = make(
   "opencode.prompt.anthropic",
-  (model) => {
-    const id = model.id.toLowerCase()
-    if (!id.includes("claude")) return undefined
-    return PROMPT_ANTHROPIC
-  },
+  (id) => (id.includes("claude") ? PROMPT_ANTHROPIC : undefined),
   "append",
 )
 
-export const ArceePlugin = make("opencode.prompt.arcee", (model) =>
-  model.id.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined,
-)
+export const ArceePlugin = make("opencode.prompt.arcee", (id) => (id.includes("trinity") ? PROMPT_TRINITY : undefined))
 export const MetaPlugin = make(
   "opencode.prompt.meta",
-  (model) => (model.id.toLowerCase().includes("muse") ? PROMPT_META : undefined),
+  (id) => (id.includes("muse") ? PROMPT_META : undefined),
   "append",
 )
 
 export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin] as const
 
 /** Pure single-source-of-truth prompt transform matching the registered `make()` plugins above. */
-export function apply(base: string, modelID: string, toolNames: readonly string[]): string {
+export function apply(base: string, model: PromptModel, toolNames: readonly string[]): string {
+  const id = promptID(model)
   let text = base
   for (const rule of rules) {
-    const template = rule.optimize({ id: modelID })
+    const template = rule.optimize(id)
     if (!template) continue
     const rendered = SessionSystemPrompt.render(template, [...toolNames])
     text = rule.mode === "append" ? `${text}\n\n${rendered}` : rendered
   }
   return text
+}
+
+function promptID(model: PromptModel): string {
+  const id = model.id.toLowerCase()
+  // Keep existing catalog matches and select one ID for all prompt plugins.
+  if (model.modelID === undefined || model.modelID === model.id || rules.some((rule) => rule.optimize(id))) return id
+  return model.modelID.toLowerCase()
 }
 
 const models = new WeakMap<SessionHooks["context"], Model.Info>()
@@ -74,11 +77,7 @@ export const resolveModel = (ctx: Context, event: SessionHooks["context"]) =>
     return model
   })
 
-function make(
-  id: string,
-  optimize: (model: { readonly id: string }) => string | undefined,
-  mode: "override" | "append" = "override",
-) {
+function make(id: string, optimize: (id: string) => string | undefined, mode: "override" | "append" = "override") {
   rules.push({ optimize, mode })
   return define({
     id,
@@ -86,7 +85,7 @@ function make(
       const hook = (event: SessionHooks["context"]) =>
         Effect.gen(function* () {
           const model = yield* resolveModel(ctx, event)
-          const template = optimize(model)
+          const template = optimize(promptID(model))
           if (!template) return
           if ((yield* ctx.agent.get({ agentID: event.agent })).data.system) return
           const system = event.system[0]
