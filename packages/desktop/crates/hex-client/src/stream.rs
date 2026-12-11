@@ -237,7 +237,8 @@ impl Hex {
     /// Hex's code: [`BACKLOG_FULL`] means push the same samples again shortly.
     pub fn push(&self, s: &Stream, samples: &[f32]) -> Result<(), String> {
         for piece in samples.chunks(MAX_PUSH_SAMPLES) {
-            let bytes: Vec<u8> = piece.iter().flat_map(|f| f.to_le_bytes()).collect();
+            let mut bytes: Vec<u8> = Vec::with_capacity(piece.len() * 4);
+            bytes.extend(piece.iter().flat_map(|f| f.to_le_bytes()));
             self.stream_call(
                 &format!("/streams/{}/audio", s.id),
                 Some(s),

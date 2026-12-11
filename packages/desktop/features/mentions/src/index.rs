@@ -279,11 +279,11 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         recent: false,
     });
     let file = |path: &str, recent: bool| Item {
-        key: format!("file:{path}"),
+        key: ["file:", path].concat(),
         kind: Kind::File,
         label: path.to_owned(),
         description: String::new(),
-        content: format!("@{path}"),
+        content: ["@", path].concat(),
         recent,
     };
     let recent = key.recent.iter().map(|p| file(p, true));
@@ -347,9 +347,9 @@ fn search_sessions(rows: &[Session], query: &str) -> Vec<Item> {
     found
         .into_iter()
         .map(|(s, _)| Item {
-            key: format!("session:{}", s.id),
+            key: ["session:", s.id.as_str()].concat(),
             kind: Kind::Session,
-            content: format!("@{}", s.title),
+            content: ["@", s.title.as_str()].concat(),
             label: s.title.clone(),
             description: s.description.clone(),
             recent: false,
@@ -389,11 +389,11 @@ fn collapse_whitespace(s: &str) -> String {
 
 fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
     Item {
-        key: format!("attachment:{id}"),
+        key: ["attachment:", id].concat(),
         kind: Kind::Attachment,
         label: label.to_owned(),
         description: detail.to_owned(),
-        content: format!("@{label}"),
+        content: ["@", label].concat(),
         recent: false,
     }
 }

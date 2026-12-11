@@ -413,7 +413,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             let prev_seen = untracked(s).seen_tabs.clone();
             let reconciled = model::reconcile(&prev_seen, &keys, &untracked(s).doc.manual_assignments);
             history::note_promotions(s, &prev_seen, &keys);
-            state_mut(s).seen_tabs = keys.clone();
+            state_mut(s).seen_tabs.clone_from(&keys);
             changed = true;
             if let Some(assignments) = reconciled {
                 update(s, |d| { d.manual_assignments = assignments; history::prune_manual_meta(d); });

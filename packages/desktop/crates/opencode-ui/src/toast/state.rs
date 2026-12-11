@@ -163,10 +163,14 @@ pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option
         .chain(parts)
         .map(str::trim)
         .filter(|w| !w.is_empty())
-        .fold(String::new(), |out, w| match out.chars().last() {
-            None => w.to_owned(),
-            Some('.' | ':' | '!' | '?') => format!("{out} {w}"),
-            Some(_) => format!("{out}. {w}"),
+        .fold(String::new(), |mut out, w| {
+            match out.chars().next_back() {
+                None => {}
+                Some('.' | ':' | '!' | '?') => out.push(' '),
+                Some(_) => out.push_str(". "),
+            }
+            out.push_str(w);
+            out
         });
     s.announce(words, LiveRegion::Polite);
     step(s, ToastEvent::Shown { key, options: Shown::Status(Box::new(entry)), secs, now }, None);
@@ -350,7 +354,7 @@ pub fn fail<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl
 /// cut at 240 characters, or `None`.
 pub fn noted<S: ToastHost>(s: &mut S, title: String, desc: String) -> (String, Option<String>) {
     let trimmed = desc.trim();
-    s.set_status(if trimmed.is_empty() { title.clone() } else { format!("{title}: {trimmed}") });
+    s.set_status(if trimmed.is_empty() { title.clone() } else { [title.as_str(), ": ", trimmed].concat() });
     let description = (!trimmed.is_empty()).then(|| trimmed.chars().take(240).collect());
     (title, description)
 }

@@ -412,11 +412,11 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
         render_gallery(s, p, session, gkey, row_key, paths, mentioned, &folders, cfg, width, true, message)
     };
     if cfg.placement == Placement::Reply {
-        let mut all_paths = Vec::new();
-        let mut all_mentioned = Vec::new();
+        let mut all_paths = Vec::with_capacity(groups.iter().map(|g| g.paths.len()).sum());
+        let mut all_mentioned = Vec::with_capacity(groups.iter().map(|g| g.mentioned.len()).sum());
         for g in &groups {
-            all_paths.extend(g.paths.iter().cloned());
-            all_mentioned.extend(g.mentioned.iter().cloned());
+            all_paths.extend_from_slice(&g.paths);
+            all_mentioned.extend_from_slice(&g.mentioned);
         }
         let gallery = render(&format!("{row_key}-media-end"), &all_paths, &all_mentioned)?;
         return Some(col().w_full().gap(GALLERY_GAP).child(render_slice(0..src.len(), "").key("md-0")).child(gallery.mb(8.0)));

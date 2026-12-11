@@ -72,7 +72,7 @@ impl BrowserHost {
             }
             let (last_eng_fav, url_favs) = self.tab_favicons.entry(snap.tab_id).or_default();
             let engine_fav_changed = *last_eng_fav != snap.favicon;
-            *last_eng_fav = snap.favicon.clone();
+            last_eng_fav.clone_from(&snap.favicon);
             let resolved_favicon = if engine_fav_changed {
                 snap.favicon
             } else if url_changed {
@@ -196,7 +196,7 @@ impl BrowserHost {
         }
         if snap.favicon.is_some() && !snap.url.is_empty() && snap.url != "about:blank" {
             let (last, map) = self.tab_favicons.entry(snap.tab_id).or_default();
-            *last = snap.favicon.clone();
+            last.clone_from(&snap.favicon);
             cache_url_favicon(map, &snap.url, snap.favicon.as_ref());
         }
         let residency = self.initial_residency(snap.tab_id);

@@ -66,7 +66,7 @@ pub(crate) fn build_rail<S: 'static>(
         return None;
     }
 
-    let rail_key = format!("{root_key}-overview-track");
+    let rail_key = [root_key, "-overview-track"].concat();
     if doc.overview.viewport.rail_h.get() <= 0.0
         && let Some(h) = rune::memo::layout_with(&rail_key, |r| r[3])
         && h.is_finite()
@@ -81,7 +81,7 @@ pub(crate) fn build_rail<S: 'static>(
     let rail_h_q = rail_h.round() as i32;
 
     let markers = memo(
-        format!("{root_key}-overview-markers"),
+        [root_key, "-overview-markers"].concat(),
         (p.theme, p.generation, key, rail_h_q, scrubbing),
         || {
             let borrow = doc.overview.cache.borrow();
@@ -125,7 +125,7 @@ pub(crate) fn build_rail<S: 'static>(
         get_mut.clone(),
         get_mut.clone(),
     );
-    let scroll_target = format!("{root_key}/scroll-scroll-area/scroll");
+    let scroll_target = [root_key, "/scroll-scroll-area/scroll"].concat();
     let track = col()
         .key(rail_key)
         .w(RAIL_W)
@@ -179,7 +179,7 @@ pub(crate) fn build_rail<S: 'static>(
             .border_layout()
     });
     let rail = col()
-        .key(format!("{root_key}-overview"))
+        .key([root_key, "-overview"].concat())
         .w(RAIL_W)
         .h_full()
         .children(cap)

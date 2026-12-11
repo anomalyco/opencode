@@ -310,10 +310,10 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
     let full_label = outcome_label(ctx.outcome);
     let sum = script_summary(s, ctx.session, ctx.job_id);
     let expandable = sum.has_code || has_clean_text(ctx.notice_body, ctx.job_id) || sum.has_call_result;
-    let key = format!("ev-{}", ctx.notice_id);
+    let key = ["ev-", ctx.notice_id].concat();
     let open = s.expanded().contains(&key);
     let shutting = crate::disclosure::is_shutting(s, &key);
-    let words = sum.first_line.as_ref().map_or_else(|| full_label.clone(), |c| format!("{full_label} {c}"));
+    let words = sum.first_line.as_ref().map_or_else(|| full_label.clone(), |c| [full_label.as_str(), " ", c.as_str()].concat());
     let (base_trigger, wrap_row) = match style {
         NoticeStyle::Tiled(opts) => {
             let pres = tiles::present_script(p, ctx.outcome, opts.status);
@@ -366,7 +366,7 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
     let body_shown = open || shutting;
     let (trigger, open_args) = if expandable {
         let fold_row = row_key.to_owned();
-        let hold = format!("{row_key}/trigger");
+        let hold = [row_key, "/trigger"].concat();
         let (press_key, press_row, press_hold, args) = if body_shown {
             (key.clone(), fold_row.clone(), hold.clone(), Some((key, fold_row, hold)))
         } else {
@@ -379,7 +379,7 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
             .on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
         (trigger, args)
     } else {
-        let args = body_shown.then(|| (key, row_key.to_owned(), format!("{row_key}/trigger")));
+        let args = body_shown.then(|| (key, row_key.to_owned(), [row_key, "/trigger"].concat()));
         let trigger = base_trigger.hover(rune::Color::TRANSPARENT).disabled(true).focusable(false).role("status").label(words);
         (trigger, args)
     };

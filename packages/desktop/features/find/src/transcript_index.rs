@@ -100,7 +100,7 @@ impl Source {
     /// The timeline's key for the row: `u-{id}` for a bubble, `t-{id}-{n}` for a reply's text.
     pub fn key(&self, row: usize) -> String {
         match self.rows[row].kind {
-            Kind::Bubble | Kind::UserMarkdown => format!("u-{}", self.id(row)),
+            Kind::Bubble | Kind::UserMarkdown => ["u-", self.id(row)].concat(),
             Kind::Reply | Kind::Outline => format!("t-{}-{}", self.id(row), self.rows[row].n),
         }
     }
@@ -362,7 +362,7 @@ impl Results {
     /// Where message `id`'s first match is among all of them: its bubble (`u-{id}`) or its
     /// first reply part with one (`t-{id}-{n}`).
     pub fn first_in_message(&self, id: &str) -> Option<usize> {
-        let (bubble, part) = (format!("u-{id}"), format!("t-{id}-"));
+        let (bubble, part) = (["u-", id].concat(), ["t-", id, "-"].concat());
         self.hits.iter().find(|h| *h.key == *bubble || h.key.starts_with(&part)).map(|h| h.first)
     }
 

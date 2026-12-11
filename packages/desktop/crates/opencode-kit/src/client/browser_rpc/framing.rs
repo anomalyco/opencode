@@ -209,7 +209,7 @@ pub(super) fn parse_proxy_url(raw: &str) -> Option<ProxyUrl> {
     let (authority, path_and_query) = match rest_no_frag.find(['/', '?']) {
         Some(idx) => {
             let tail = &rest_no_frag[idx..];
-            let pq = if tail.starts_with('?') { format!("/{tail}") } else { tail.to_owned() };
+            let pq = if tail.starts_with('?') { ["/", tail].concat() } else { tail.to_owned() };
             (&rest_no_frag[..idx], pq)
         }
         None => (rest_no_frag, "/".to_owned()),
@@ -361,7 +361,7 @@ fn has_ctl(s: &str, allow_htab: bool) -> bool {
 }
 
 pub(super) fn write_status(stream: &mut TcpStream, status: &str) -> std::io::Result<()> {
-    let resp = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let resp = ["HTTP/1.1 ", status, "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"].concat();
     stream.write_all(resp.as_bytes())
 }
 

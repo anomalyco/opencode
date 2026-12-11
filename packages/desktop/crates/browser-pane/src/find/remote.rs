@@ -38,7 +38,7 @@ impl crate::BrowserHost {
     pub(crate) fn resolve_remote_context(&mut self, context: &mut ContextKind) -> Option<&'static str> {
         let ContextKind::RemoteServer { server_id, proxy } = context else { return None };
         let sid = server_id.trim().to_owned();
-        *server_id = sid.clone();
+        server_id.clone_from(&sid);
         if sid.is_empty() { return Some("browser.context.invalid"); }
         let explicit = proxy.is_some();
         if !explicit {

@@ -105,8 +105,8 @@ pub fn insert_attachment_mention(
     let leading_space = before_char.is_some_and(|c| !c.is_whitespace());
     let trailing_space = after_char.is_none_or(|c| !c.is_whitespace());
     let step_existing_space = !trailing_space && matches!(after_char, Some(' ' | '\t'));
-    let pill_id = format!("attachment:{attachment_id}");
-    let content = format!("@{label}");
+    let pill_id = ["attachment:", attachment_id].concat();
+    let content = ["@", label].concat();
     edit.undo_group(|e| {
         if leading_space {
             e.set_selection(start, end);
@@ -130,7 +130,7 @@ pub fn insert_attachment_mention(
 /// Converts any `attachment:<attachment_id>` pills in `edit` back into plain text without moving
 /// the caret (`removeAttachment`, `packages/app/src/composer/editor/actions.ts`, `opencode#68157`).
 pub fn demote_attachment_pills(edit: &mut TextEdit, attachment_id: &str) {
-    let target = format!("attachment:{attachment_id}");
+    let target = ["attachment:", attachment_id].concat();
     if !edit.marks().iter().any(|m| matches!(&m.mark, Mark::Pill(id) if id == &target)) {
         return;
     }
