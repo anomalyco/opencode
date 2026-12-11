@@ -30,12 +30,32 @@ curl --fail-with-body "https://opencode.ai/console/api/v2/me" \
 | `POST`   | `/api/v2/invitations/{id}/resend` | `members:write`       | [Resends an invitation](#resend-an-invitation).                               |
 | `DELETE` | `/api/v2/invitations/{id}`        | `members:write`       | [Revokes an invitation](#revoke-an-invitation).                               |
 
-Two public documents describe the same API, and neither needs a key:
+## Discovery
 
-- [Agent reference](https://opencode.ai/console/api/v2/llms.txt): every endpoint, its scopes, and the error codes, in
-  Markdown.
-- [OpenAPI 3.1 spec](https://opencode.ai/console/api/v2/openapi.json): the same operations as a machine-readable
-  document.
+Three public URLs describe the API, and none needs a key:
+
+| URL                                               | What it returns                                                                                                                                       |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | A JSON index of every endpoint a key can reach, with its `access` and `conditional_access`, and the deployment's `links`.                             |
+| `https://opencode.ai/console/api/v2/llms.txt`     | The agent reference: every endpoint, its scopes, and the error codes, in Markdown. The same file is served at `https://opencode.ai/console/llms.txt`. |
+| `https://opencode.ai/console/api/v2/openapi.json` | The OpenAPI 3.1 document: the same operations as a machine-readable spec.                                                                             |
+
+The index lists each endpoint's `group`, `method`, `path` and `summary`, and what a key must hold in `access`:
+`any_key`, `all_access_key`, or `{ "any_of": ["members:read"] }`. An operation that needs a scope only in some
+requests carries `conditional_access`, a list of `{ when, requires }` rules. The OpenAPI document writes the same two
+as `x-required-access` and `x-conditional-access`.
+
+A response value whose set may grow, such as an error's `code` or an invitation's `role`, is an open string with this
+release's values in `x-known-values`, so a generated client accepts a value a later release adds. Request bodies and
+parameters keep closed enums.
+
+Every response under `/console/api/v2` also carries a `Link` header naming both documents:
+
+```text
+Link: <https://opencode.ai/console/api/v2/openapi.json>; rel="service-desc", <https://opencode.ai/console/api/v2/llms.txt>; rel="describedby"
+```
+
+A path that matches no endpoint returns `404 not_found`, and its `hint` names those URLs.
 
 ## Authentication
 
@@ -67,7 +87,8 @@ A key created before its member was demoted keeps its scopes but returns `403 in
 ## Inspect the credential
 
 `GET https://opencode.ai/console/api/v2/me` returns the workspace, the credential, its `effective_role`, its
-`permissions`, and the exact `scopes` it holds. Any valid key can call it, whatever its scopes.
+`permissions`, the exact `scopes` it holds, and where this deployment serves the API's documents. Any valid key can
+call it, whatever its scopes.
 
 ```bash
 curl --fail-with-body "https://opencode.ai/console/api/v2/me" \
@@ -86,7 +107,12 @@ curl --fail-with-body "https://opencode.ai/console/api/v2/me" \
   },
   "effective_role": "admin",
   "permissions": "restricted",
-  "scopes": ["members:read", "members:write"]
+  "scopes": ["members:read", "members:write"],
+  "links": {
+    "index": "https://opencode.ai/console/api/v2",
+    "llms": "https://opencode.ai/console/api/v2/llms.txt",
+    "openapi": "https://opencode.ai/console/api/v2/openapi.json"
+  }
 }
 ```
 
@@ -97,9 +123,12 @@ curl --fail-with-body "https://opencode.ai/console/api/v2/me" \
 | `effective_role` | The role the credential acts with: `admin` for a service account, the member's own role otherwise.                                                                                |
 | `permissions`    | The key's preset: `all` is **Full access**, `read` is **Read only**, and `restricted` is **Custom** or **Models only**. It is `null` for a browser session, which carries no key. |
 | `scopes`         | Every scope the credential may use, as resolved from its preset and listed scopes.                                                                                                |
+| `links`          | The `index`, `llms`, and `openapi` URLs for this deployment.                                                                                                                      |
 
 A browser session reports `scopes: []` and acts with its whole `effective_role`. A key's scopes are its upper bound,
 not a grant: each call still needs its endpoint's scope and a role that permits it.
+
+`credential.key_prefix` is always a string, never `null`.
 
 ## Members
 
@@ -311,7 +340,7 @@ curl --fail-with-body "https://opencode.ai/console/api/v2/invitations?status=pen
 {
   "items": [
     {
-      "id": "inv_42",
+      "id": "inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2",
       "email": "grace@example.com",
       "role": "member",
       "tags": ["design"],
@@ -326,10 +355,11 @@ curl --fail-with-body "https://opencode.ai/console/api/v2/invitations?status=pen
 }
 ```
 
-An invitation's `id` is `inv_` followed by its numeric ID. Accepted and revoked invitations are never listed,
-whatever the status filter, and `all` adds expired invitations to pending ones. `sent_at` is when the address was last
-emailed, so a resend moves it without moving the invitation's place in the list. An invitation that grants the `owner` role appears
-with `role: "admin"`, because no key can name the owner role.
+An invitation's `id` is opaque and always starts with `inv_`. Don't parse it. Accepted and revoked invitations
+are never listed, whatever the status filter, and `all` adds expired invitations to pending ones. `sent_at` is when the
+address was last emailed, so a resend moves it without moving the invitation's place in the list. An invitation that
+grants the `owner` role reads back as `role: "owner"`, so a caller that lists one can see why resending or revoking it
+returns `403 owner_role_protected`. Items leave out `email_delivery`, because their emails went out already.
 
 ### Invite someone
 
@@ -350,6 +380,25 @@ curl --fail-with-body --request POST "https://opencode.ai/console/api/v2/invitat
 | `role`  | No       | `admin` or `member`. Defaults to `member`.        |
 | `tags`  | No       | The tags the person joins with. Defaults to none. |
 
+The response is the invitation, plus `email_delivery`:
+
+```json
+{
+  "id": "inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2",
+  "email": "grace@example.com",
+  "role": "member",
+  "tags": ["design"],
+  "status": "pending",
+  "send_count": 1,
+  "sent_at": "2026-12-10T10:00:00.000Z",
+  "expires_at": "2026-12-17T10:00:00.000Z",
+  "email_delivery": "sent"
+}
+```
+
+`email_delivery` is `sent` when the email left, or `failed` when the provider refused it. The invitation stands either
+way, and a resend tries the email again.
+
 An address with no invitation, an expired one, or a revoked one is invited: the role and tags you send are stored, the
 expiry is set seven days from now, and one email goes out. An address with a pending invitation returns
 `409 invitation_exists` with `details.invitation_id` and changes nothing, and no email is sent. Resend that invitation
@@ -365,15 +414,36 @@ of inviting a second identity. A workspace at its member and pending-invitation 
 `200 OK` with the invitation. It needs `members:write`.
 
 ```bash
-curl --fail-with-body --request POST "https://opencode.ai/console/api/v2/invitations/inv_42/resend" \
-  --header "Authorization: Bearer oc_sk_..."
+curl --fail-with-body --request POST "https://opencode.ai/console/api/v2/invitations/inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2/resend" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Idempotency-Key: 4f6c1d2e-8a3b-4c5d-9e0f-1a2b3c4d5e6f"
 ```
 
 A resend keeps the invitation's existing role and tags, refreshes `expires_at` to seven days from now, sets `sent_at`
 to now, and adds one to `send_count`. It doesn't need `members:roles:write` or `members:tags:write`, because it
-changes neither.
+changes neither. The response is the invitation as it now reads, with `email_delivery` saying whether the email left.
 
-An unknown or revoked invitation returns `404 invitation_not_found`. Three conflicts stop a resend:
+```json
+{
+  "id": "inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2",
+  "email": "grace@example.com",
+  "role": "member",
+  "tags": ["design"],
+  "status": "pending",
+  "send_count": 2,
+  "sent_at": "2026-12-10T12:30:00.000Z",
+  "expires_at": "2026-12-17T12:30:00.000Z",
+  "email_delivery": "sent"
+}
+```
+
+The optional `Idempotency-Key` header takes 1 to 128 characters. The API keeps the answer a completed resend sent for
+24 hours, so repeating the key within that window returns that invitation without sending another email or spending
+more quota. A second request carrying the key while the first is still sending returns
+`409 idempotency_in_progress`; wait for the first to answer, then retry with the same key. A key that is empty or
+longer than 128 characters returns `400 invalid_input`.
+
+An unknown or revoked invitation returns `404 invitation_not_found`. These conflicts stop a resend:
 
 - `409 invitation_already_accepted`: the address joined using this invitation. `details.member_id` names the member
   when Console finds them.
@@ -388,7 +458,7 @@ An invitation that grants `owner`, which no key can create, returns `403 owner_r
 `204 No Content`. It needs `members:write`.
 
 ```bash
-curl --fail-with-body --request DELETE "https://opencode.ai/console/api/v2/invitations/inv_42" \
+curl --fail-with-body --request DELETE "https://opencode.ai/console/api/v2/invitations/inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
@@ -401,9 +471,10 @@ already-revoked invitation returns `404 invitation_not_found`. An invitation the
 
 - Requests count toward the Console API's limit of 300 requests per minute for each member or service account. A
   personal API key counts against the member who owns it, and a service account key against its service account.
-- A workspace without a payment method sends at most 25 invitation emails a day, and so does each inviter across
-  workspaces. At either limit, invites and resends return `429 invite_quota_exceeded` with `details.resets_at` naming
-  the next UTC midnight.
+- A workspace with no payment method and no billing agreement sends at most 25 invitation emails in a rolling
+  24-hour window, counted per workspace and per inviter across workspaces. At either limit, invites and resends return
+  `429 invite_quota_exceeded` with a `Retry-After` header and `details.resets_at`, and both name the exact time room
+  opens up, not the next UTC midnight.
 - A `GET` can briefly lag a write you just made, so re-read before retrying a write.
 
 ## Errors
@@ -412,7 +483,6 @@ Every failure returns the same JSON envelope:
 
 ```json
 {
-  "_tag": "PublicApiError.Conflict",
   "error": {
     "code": "tags_conflict",
     "message": "The member's tags changed since expected_tags was read.",
@@ -426,28 +496,34 @@ Every failure returns the same JSON envelope:
 `details` carries what a retry needs. Branch on `code`, and ignore codes and fields you don't recognize so a later
 addition can't break your client.
 
-| Status | Code                          | Meaning                                                                                                              |
-| ------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `400`  | `invalid_input`               | A parameter, query string, or JSON body didn't decode, or a value is out of range.                                   |
-| `400`  | `org_required`                | The request needs a workspace.                                                                                       |
-| `401`  | `unauthorized`                | The credential is missing or invalid.                                                                                |
-| `401`  | `api_key_expired`             | The key expired.                                                                                                     |
-| `403`  | `missing_scope`               | The key lacks the endpoint's scope, which `details.required_scope` names.                                            |
-| `403`  | `insufficient_role`           | The caller's role can't do this, such as a member's key on a management endpoint.                                    |
-| `403`  | `forbidden`                   | The workspace refuses the request.                                                                                   |
-| `403`  | `owner_role_protected`        | The request changes an owner's role or membership, which no key can do.                                              |
-| `404`  | `member_not_found`            | No member with that ID is in the workspace.                                                                          |
-| `404`  | `tag_not_found`               | No tag with that slug is in the workspace.                                                                           |
-| `404`  | `invitation_not_found`        | No invitation with that ID, or it was revoked.                                                                       |
-| `404`  | `not_found`                   | The path and method don't match an endpoint.                                                                         |
-| `409`  | `tags_conflict`               | `expected_tags` doesn't match the member's current tags, which `details.current_tags` holds.                         |
-| `409`  | `directory_managed_tag`       | A directory group grants the tag, so it can't be renamed.                                                            |
-| `409`  | `last_owner_protected`        | The change would leave the workspace without an owner. Only a Console browser session hits this.                     |
-| `409`  | `cannot_remove_self`          | A personal key tried to remove the member who owns it.                                                               |
-| `409`  | `already_member`              | The address is a member already. `details.member_id` names them.                                                     |
-| `409`  | `invitation_exists`           | A pending invitation exists. `details.invitation_id` names it.                                                       |
-| `409`  | `invitation_already_accepted` | The address joined using this invitation. `details.member_id` names the member when found.                           |
-| `409`  | `workspace_member_limit`      | The workspace reached its member and invitation limit, which `details.limit` holds.                                  |
-| `429`  | `rate_limited`                | Over 300 requests a minute. Retry after the seconds in `Retry-After`.                                                |
-| `429`  | `invite_quota_exceeded`       | The inviter or workspace used its 25 invitation emails for the day. `details.resets_at` names the next UTC midnight. |
-| `503`  | `service_unavailable`         | A dependency is down for now. Retry later.                                                                           |
+`/api/v1/models`, `/api/v2/usage/export`, and the budget endpoints keep their own error formats, except for
+`403 missing_scope`, which every public path answers with this envelope.
+
+| Status | Code                          | Meaning                                                                                                                                              |
+| ------ | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | `invalid_input`               | A parameter, query string, or JSON body didn't decode, or a value is out of range.                                                                   |
+| `400`  | `org_required`                | The request needs a workspace.                                                                                                                       |
+| `401`  | `unauthorized`                | The credential is missing or invalid.                                                                                                                |
+| `401`  | `api_key_expired`             | The key expired.                                                                                                                                     |
+| `403`  | `missing_scope`               | The key lacks the endpoint's scope, which `details.required_scope` names.                                                                            |
+| `403`  | `insufficient_role`           | The caller's role can't do this, such as a member's key on a management endpoint.                                                                    |
+| `403`  | `forbidden`                   | The workspace refuses the request.                                                                                                                   |
+| `403`  | `sso_required`                | The workspace enforces SSO, so the caller must sign in through its SSO connection.                                                                   |
+| `403`  | `ip_not_allowed`              | A service account key was called from outside its IP allowlist.                                                                                      |
+| `403`  | `owner_role_protected`        | The request changes an owner's role or membership, which no key can do.                                                                              |
+| `404`  | `member_not_found`            | No member with that ID is in the workspace.                                                                                                          |
+| `404`  | `tag_not_found`               | No tag with that slug is in the workspace.                                                                                                           |
+| `404`  | `invitation_not_found`        | No invitation with that ID, or it was revoked.                                                                                                       |
+| `404`  | `not_found`                   | The path and method don't match an endpoint.                                                                                                         |
+| `409`  | `tags_conflict`               | `expected_tags` doesn't match the member's current tags, which `details.current_tags` holds.                                                         |
+| `409`  | `directory_managed_tag`       | A directory group grants the tag, so it can't be renamed.                                                                                            |
+| `409`  | `last_owner_protected`        | The change would leave the workspace without an owner. Only a Console browser session hits this.                                                     |
+| `409`  | `cannot_remove_self`          | A personal key tried to remove the member who owns it.                                                                                               |
+| `409`  | `already_member`              | The address is a member already. `details.member_id` names them.                                                                                     |
+| `409`  | `invitation_exists`           | A pending invitation exists. `details.invitation_id` names it.                                                                                       |
+| `409`  | `invitation_already_accepted` | The address joined using this invitation. `details.member_id` names the member when found.                                                           |
+| `409`  | `workspace_member_limit`      | The workspace reached its member and invitation limit, which `details.limit` holds.                                                                  |
+| `409`  | `idempotency_in_progress`     | Another resend with this `Idempotency-Key` is still sending. Retry with the same key once it answers.                                                |
+| `429`  | `rate_limited`                | Over 300 requests a minute. Retry after the seconds in `Retry-After`.                                                                                |
+| `429`  | `invite_quota_exceeded`       | The workspace or inviter used its 25 invitation emails in the rolling 24-hour window. `details.resets_at` and `Retry-After` name when room opens up. |
+| `503`  | `service_unavailable`         | A dependency is down for now. Retry later.                                                                                                           |

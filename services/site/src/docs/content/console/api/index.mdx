@@ -21,9 +21,24 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 | [Usage export](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
 | [Management](/console/api/management)     | `https://opencode.ai/console/api/v2/...`          |
 
-The [Console API reference](https://opencode.ai/console/api/v2/llms.txt) is the Markdown version for agents, and the
-[OpenAPI 3.1 document](https://opencode.ai/console/api/v2/openapi.json) sits beside it. Both cover the Console API at
-`/console/api/v1` and `/console/api/v2`, not the [Inference](/console/api/inference) or
+## Discovery
+
+Three public URLs describe the API, and none needs a key:
+
+| URL                                               | What it returns                                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | A JSON index of every endpoint a key can reach, with its `access` and `conditional_access`, and the deployment's `links`. |
+| `https://opencode.ai/console/api/v2/llms.txt`     | The agent reference in Markdown, also served at `https://opencode.ai/console/llms.txt`.                                   |
+| `https://opencode.ai/console/api/v2/openapi.json` | The OpenAPI 3.1 document.                                                                                                 |
+
+The index and the OpenAPI document name what a key must hold for each operation, as `access` in the index and
+`x-required-access` in the document. A scope an operation needs only in some requests carries `conditional_access` in
+the index and `x-conditional-access` in the document, both a list of `{ when, requires }` rules. A response value
+whose set may grow, such as an error's `code`, is an open string with this release's values in `x-known-values`.
+
+Every response under `/console/api/v2` carries a `Link` header naming the OpenAPI document and the agent reference,
+and a path that matches no endpoint returns `404 not_found` with those URLs in its `hint`. All three documents cover
+the Console API at `/console/api/v1` and `/console/api/v2`, not the [Inference](/console/api/inference) or
 [Batches](/console/api/batches) APIs.
 
 ## API keys
