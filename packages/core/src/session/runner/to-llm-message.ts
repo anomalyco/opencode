@@ -9,6 +9,7 @@ import {
   type NativeMetadata,
   TextPart,
 } from "@opencode/ai/effect"
+import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
@@ -216,9 +217,18 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadataKey: string) => {
+const assistant = (
+  message: SessionMessage.Assistant,
+  model: Model.Ref,
+  metadataKey: string,
+  credentialID: Credential.ID | undefined,
+) => {
   const sameProvider = message.model.providerID === model.providerID
-  const sameModel = sameProvider && message.model.id === model.id
+  // Item IDs, encrypted reasoning and signatures also belong to the account that produced them.
+  const sameModel =
+    sameProvider &&
+    message.model.id === model.id &&
+    SessionHistory.sameCredential(message.credentialID, credentialID)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
@@ -320,6 +330,7 @@ function toLLMMessage(
   model: Model.Ref,
   metadataKey: string,
   paths?: AttachmentPaths,
+  credentialID?: Credential.ID,
 ): Message[] {
   switch (message.type) {
     case "agent-switched":
@@ -366,7 +377,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey)
+      return assistant(message, model, metadataKey, credentialID)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -415,4 +426,6 @@ export const toLLMMessages = (
   model: Model.Ref,
   metadataKey: string = model.providerID,
   paths?: AttachmentPaths,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths))
+  /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
+  credentialID?: Credential.ID,
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))

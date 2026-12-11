@@ -79,6 +79,7 @@ import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { McpInstructions } from "@opencode/core/mcp/instructions"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { ID, Model } from "@opencode/core/model"
+import { Credential } from "@opencode/schema/credential"
 import { Location } from "@opencode/core/location"
 import { Provider } from "@opencode/core/provider"
 import {
@@ -244,6 +245,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    credentialID: undefined as Credential.ID | undefined,
     compaction,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
@@ -379,6 +381,7 @@ const layer = Layer.unwrap(
               cost: [],
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
+              credentialID: state.credentialID,
               compaction: state.compaction,
             })
           }),
@@ -4082,6 +4085,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
+    s.credentialID = Credential.ID.make("cred_native")
     const checkpoint = (encrypted: string) =>
       CompactionCheckpointResponse.make({
         responseID: `resp_${encrypted}`,
@@ -4103,7 +4107,7 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[2].messages)).toContain("recovered-window")
     expect(JSON.stringify(s.requests[2].messages)).not.toContain('"encrypted":"native-window"')
     expect(yield* s.context).toMatchObject([
-      { type: "compaction", status: "completed", native: { messages: expect.any(Array) } },
+      { type: "compaction", status: "completed", credentialID: s.credentialID, native: { messages: expect.any(Array) } },
       { type: "assistant" },
     ])
   })
@@ -4930,6 +4934,33 @@ describe("SessionRunnerLLM", () => {
         native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
       },
     ])
+  })
+
+  scenario("drops reasoning provider metadata once another credential serves the session", function* (s) {
+    const first = Credential.ID.make("cred_first")
+    s.credentialID = first
+    yield* s.admit("Think first")
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.reasoningStart({ id: "reasoning" }),
+        StreamEvent.reasoningDelta({ id: "reasoning", text: "Encrypted thought" }),
+        StreamEvent.reasoningEnd({
+          id: "reasoning",
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+        }),
+      ),
+    )
+    yield* s.resume
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Think first"),
+      Expected.assistant({ credentialID: first }, [Expected.reasoning("Encrypted thought")]),
+    ])
+
+    s.credentialID = Credential.ID.make("cred_second")
+    yield* s.admit("Other account")
+    yield* s.llm.push([])
+    yield* s.resume
+    expect(s.requests[1]?.messages[1]?.content).toEqual([{ type: "reasoning", text: "Encrypted thought" }])
   })
 
   scenario("keeps one durable reasoning part when reasoning closes after text", function* (s) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
+import { Credential } from "@opencode/schema/credential"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@opencode/schema/prompt"
@@ -1364,6 +1365,41 @@ Earlier work
     ])
   })
 
+  test("drops reasoning provider state recorded under another credential, and keeps it when either side has none", () => {
+    const recorded = Credential.ID.make("cred_recorded")
+    const lower = (stamp: Credential.ID | undefined, current: Credential.ID | undefined) =>
+      toLLMMessages(
+        [
+          SessionMessage.Assistant.make({
+            id: id("assistant-credential"),
+            type: "assistant",
+            agent: build,
+            model,
+            credentialID: stamp,
+            content: [
+              SessionMessage.AssistantReasoning.make({
+                type: "reasoning",
+                text: "Visible thought",
+                native: { signature: "sig" },
+              }),
+            ],
+            finish: "stop",
+            time: { created, completed: created },
+          }),
+        ],
+        model,
+        undefined,
+        undefined,
+        current,
+      )[0]?.content.map((part) => ("native" in part ? part.native : undefined))
+    const kept = [{ provider: { signature: "sig" } }]
+
+    expect(lower(recorded, recorded)).toEqual(kept)
+    // A step recorded before credentials were, and a request served by an environment key.
+    expect(lower(undefined, recorded)).toEqual(kept)
+    expect(lower(recorded, undefined)).toEqual(kept)
+    expect(lower(recorded, Credential.ID.make("cred_other"))).toEqual([undefined])
+  })
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
       [

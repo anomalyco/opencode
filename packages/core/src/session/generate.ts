@@ -93,7 +93,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             database.db,
             selection.session.id,
             selection.instructions,
-            model.ref,
+            model,
           )
           const transcript = SessionModelRequest.baseTranscript({
             agent: selection.agent.info,
