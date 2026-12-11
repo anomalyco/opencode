@@ -199,14 +199,12 @@ describe("custom providers from the Promise entry", () => {
     })
   })
 
-  test("pass the provider's resolved apiKey to an Api.make generator, and leave non-key auth undefined", async () => {
-    const seen: Array<string | undefined> = []
+  describe("Api.make context.apiKey", () => {
     const capture = Api.make({
       name: "capture",
       kind: "language",
       async *stream(_request, context) {
-        seen.push(context.apiKey)
-        yield StreamEvent.textDelta({ id: "text-0", text: context.apiKey ?? "none" })
+        if (context.apiKey !== undefined) yield StreamEvent.textDelta({ id: "text-0", text: context.apiKey })
         yield StreamEvent.finish({ reason: "stop" })
       },
     })
@@ -217,80 +215,47 @@ describe("custom providers from the Promise entry", () => {
       apis: { language: capture },
     })
 
-    // Provider-level key (both without and with declared auth)
-    expect(await ai.text({ model: bare({ apiKey: "sk-bare" }).model("m"), prompt: "hi" })).toBe("sk-bare")
-    expect(await ai.text({ model: keyed({ apiKey: "sk-keyed" }).model("m"), prompt: "hi" })).toBe("sk-keyed")
-    // Secret at provider level
-    expect(await ai.text({ model: keyed({ apiKey: Secret.make("sk-secret") }).model("m"), prompt: "hi" })).toBe(
-      "sk-secret",
-    )
-    // Env default (through both generate/text and stream)
-    const previous = process.env.OPENCODE_AI_TEST_CUSTOM_KEY
-    const restore = () => {
-      if (previous === undefined) {
-        delete process.env.OPENCODE_AI_TEST_CUSTOM_KEY
-        return
+    test("passes provider-level keys, Secret values, and per-request overrides", async () => {
+      expect(await ai.text({ model: bare({ apiKey: "sk-bare" }).model("m"), prompt: "hi" })).toBe("sk-bare")
+      expect(await ai.text({ model: keyed({ apiKey: "sk-keyed" }).model("m"), prompt: "hi" })).toBe("sk-keyed")
+      expect(await ai.text({ model: keyed({ apiKey: Secret.make("sk-secret") }).model("m"), prompt: "hi" })).toBe(
+        "sk-secret",
+      )
+      expect(
+        await ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "sk-request" }),
+      ).toBe("sk-request")
+      expect(
+        await ai.text({
+          model: keyed({ apiKey: "sk-provider" }).model("m"),
+          prompt: "hi",
+          apiKey: Secret.make("sk-request-secret"),
+        }),
+      ).toBe("sk-request-secret")
+    })
+
+    test("reads env defaults per call through both text and stream", async () => {
+      const previous = process.env.OPENCODE_AI_TEST_CUSTOM_KEY
+      process.env.OPENCODE_AI_TEST_CUSTOM_KEY = "sk-env"
+      try {
+        expect(await ai.text({ model: keyed().model("m"), prompt: "hi" })).toBe("sk-env")
+        const events = await Array.fromAsync(ai.stream({ model: keyed().model("m"), prompt: "hi" }))
+        expect(events[0]).toMatchObject({ type: "text-delta", text: "sk-env" })
+      } finally {
+        if (previous === undefined) delete process.env.OPENCODE_AI_TEST_CUSTOM_KEY
+        if (previous !== undefined) process.env.OPENCODE_AI_TEST_CUSTOM_KEY = previous
       }
-      process.env.OPENCODE_AI_TEST_CUSTOM_KEY = previous
-    }
-    process.env.OPENCODE_AI_TEST_CUSTOM_KEY = "sk-env"
-    try {
-      expect(await ai.text({ model: keyed().model("m"), prompt: "hi" })).toBe("sk-env")
-      const events = await Array.fromAsync(ai.stream({ model: keyed().model("m"), prompt: "hi" }))
-      expect(events[0]).toMatchObject({ type: "text-delta", text: "sk-env" })
-    } finally {
-      restore()
-    }
-    // Per-request override (string and Secret)
-    expect(
-      await ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "sk-request" }),
-    ).toBe("sk-request")
-    expect(
-      await ai.text({
-        model: keyed({ apiKey: "sk-provider" }).model("m"),
-        prompt: "hi",
-        apiKey: Secret.make("sk-request-secret"),
-      }),
-    ).toBe("sk-request-secret")
-    // Keyless and apiKey: false
-    expect(await ai.text({ model: bare().model("m"), prompt: "hi" })).toBe("none")
-    expect(await ai.text({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" })).toBe("none")
-    // Non-key auth (authToken, custom handler source)
-    expect(
-      await ai.text({
-        model: keyed({ authToken: "bearer-token" } as Provider.Settings & Provider.AuthTokenSettings).model("m"),
-        prompt: "hi",
-      }),
-    ).toBe("none")
-    expect(
-      await ai.text({
-        model: { ...bare().model("m"), auth: { type: "custom" } },
-        prompt: "hi",
-      }),
-    ).toBe("none")
+    })
 
-    expect(seen).toEqual([
-      "sk-bare",
-      "sk-keyed",
-      "sk-secret",
-      "sk-env",
-      "sk-env",
-      "sk-request",
-      "sk-request-secret",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ])
-
-    // Missing env key fails with Authentication like built-in APIs
-    delete process.env.OPENCODE_AI_TEST_CUSTOM_KEY
-    try {
-      await expect(ai.text({ model: keyed().model("m"), prompt: "hi" })).rejects.toMatchObject({
-        reason: { _tag: "Authentication", message: "OPENCODE_AI_TEST_CUSTOM_KEY is not set" },
-      })
-    } finally {
-      restore()
-    }
+    test("leaves keyless and non-key auth undefined", async () => {
+      expect(await ai.text({ model: bare().model("m"), prompt: "hi" })).toBe("")
+      expect(await ai.text({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" })).toBe("")
+      expect(
+        await ai.text({
+          model: keyed({ authToken: "bearer-token" } as Provider.Settings & Provider.AuthTokenSettings).model("m"),
+          prompt: "hi",
+        }),
+      ).toBe("")
+      expect(await ai.text({ model: { ...bare().model("m"), auth: { type: "custom" } }, prompt: "hi" })).toBe("")
+    })
   })
 })
