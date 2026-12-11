@@ -1,5 +1,5 @@
 import { Duration, Effect, Schedule, Schema, Stream } from "effect"
-import { Headers, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { Headers, HttpClientRequest } from "effect/http"
 import { Auth, type AuthInput } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import type { Interface } from "./executor-service.js"
@@ -171,39 +171,29 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     exchange: Exchange,
     execute: Execute,
   ): GenerationRoute<Response> => {
+    const context: MediaProtocol.PollContext<Token> = {
+      token,
+      model,
+      credentials: (url) =>
+        Effect.gen(function* () {
+          const headers = yield* transport.headers(url, exchange)
+          if (headers === undefined) return {}
+          return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
+        }),
+    }
     // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `Provider` failure too, and
     // re-reading it would spin until the caller's deadline.
-    const get = (path: string) =>
-      transport.call("GET", path, exchange, execute).pipe(
+    const read = () =>
+      transport.call("GET", protocol.job.path(token), exchange, execute).pipe(
         Effect.retry({ schedule: READ_RETRY, while: (error) => error.isRetryable }),
-        Effect.map((sent) => sent.response),
+        Effect.flatMap((sent) => protocol.job.decode(sent.response, context)),
       )
-    const poll = <A>(operation: {
-      readonly path: (token: Token) => string
-      readonly decode: (
-        response: HttpClientResponse.HttpClientResponse,
-        context: MediaProtocol.PollContext<Token>,
-      ) => Effect.Effect<A, AIError>
-    }) =>
-      get(operation.path(token)).pipe(
-        Effect.flatMap((response) =>
-          operation.decode(response, {
-            token,
-            model,
-            credentials: (url) =>
-              Effect.gen(function* () {
-                const headers = yield* transport.headers(url, exchange)
-                if (headers === undefined) return {}
-                return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
-              }),
-          }),
-        ),
-      )
-    const status = poll(protocol.status)
+    const status = read().pipe(Effect.map((job) => job.status))
+    const result = read().pipe(Effect.flatMap((job) => job.result))
     const cancel = protocol.cancel
     return {
       status,
-      result: poll(protocol.result),
+      result,
       cancel:
         cancel === undefined
           ? undefined
