@@ -173,7 +173,9 @@ fn build_grouped_words<'a>(
     (trigger, items, label)
 }
 
-fn bucket_phrases(buckets: &[events::Bucket], failed: usize, total: usize) -> (Vec<(&'static str, String)>, Option<(String, bool)>, String) {
+type BucketPhrases = (Vec<(&'static str, String)>, Option<(String, bool)>, String);
+
+fn bucket_phrases(buckets: &[events::Bucket], failed: usize, total: usize) -> BucketPhrases {
     let mut parts = Vec::with_capacity(buckets.len());
     let mut label = Vec::with_capacity(buckets.len() + usize::from(failed > 0));
     for b in buckets {
@@ -234,8 +236,6 @@ pub enum Mark {
     Completed,
     Failed,
     Stopped,
-    /// A session notice that only tells: a server restart, a job's report.
-    Info,
 }
 
 impl Mark {
@@ -259,14 +259,13 @@ impl Mark {
             Mark::Completed => "word-completed",
             Mark::Failed => "word-failed",
             Mark::Stopped => "word-stopped",
-            Mark::Info => "word-info",
         }
     }
 }
 
 /// A bare status mark: a 14 pt glyph with no box, its `word` the tooltip and the name a screen
 /// reader hears. Started a faint ring, Updated a quiet blue ↻, Completed a green ✓, Failed a red
-/// ✕, Stopped a muted ■, Info a faint ⓘ.
+/// ✕, Stopped a muted ■.
 pub fn mark(p: &Pal, m: Mark, word: &str) -> El {
     mark_with(p, m, word, false)
 }
@@ -278,7 +277,6 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
         Mark::Completed => &CHECK,
         Mark::Failed => &CROSS,
         Mark::Stopped => &SQUARE,
-        Mark::Info => &INFO,
     };
     let ink = state_ink(p, m);
     let glyph_el = icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink);
@@ -287,6 +285,18 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
     } else {
         glyph_el.transition(Transition::none())
     };
+    mark_frame(word).child(glyph_el)
+}
+
+/// A notice's bare mark: the very glyph its `22 pt` tile leads with, in `p.danger` when it failed
+/// and `p.faint` otherwise, so a notice never changes icon or loses its failure state in a group.
+pub fn notice_mark(p: &Pal, glyph: &'static Icon, failed: bool, word: &str) -> El {
+    let ink = if failed { p.danger } else { p.faint };
+    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()))
+}
+
+/// A bare mark's `14 pt` slot: no box, its `word` the tooltip and the name a screen reader hears.
+fn mark_frame(word: &str) -> El {
     el()
         .key("mark")
         .size(GLYPH, GLYPH)
@@ -294,7 +304,6 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
         .role("img")
         .label(word.to_owned())
         .help(word.to_owned())
-        .child(glyph_el)
 }
 
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words
@@ -339,11 +348,6 @@ static SQUARE: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="4.75" y="4.75" width="6.5" height="6.5" rx="1.2" fill="currentColor"/>"#,
 };
-static INFO: Icon = Icon {
-    name: "event-info",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.4v3.4M8 5.3v.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
-};
 
 /// State colour for a subagent status pill or mark (`timeline-next.css:309-328`).
 fn state_ink(p: &Pal, m: Mark) -> Color {
@@ -353,7 +357,6 @@ fn state_ink(p: &Pal, m: Mark) -> Color {
         Mark::Completed => p.success,
         Mark::Failed => p.danger,
         Mark::Stopped => p.muted,
-        Mark::Info => p.faint,
     }
 }
 

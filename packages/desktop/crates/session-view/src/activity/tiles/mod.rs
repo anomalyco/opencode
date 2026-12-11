@@ -12,7 +12,9 @@ mod motion;
 use rune::{Color, El, TextStyle, Transition, el, icon, row};
 use rune_knobs::{Knob, Knobs};
 
-pub use icons::{ANTENNA_TWIN_O_14, BOLT_SF_F_14, PROMPT_O_14, SHIELD_CHECK_O_14, glyph_of};
+pub use icons::{
+    ANTENNA_TWIN_O_14, BOLT_SF_F_14, IMAGE_O_14, INFO_O_14, PROMPT_O_14, SHIELD_CHECK_O_14, VIDEO_O_14, glyph_of,
+};
 pub use meta::{RightWord, SubagentPresentation, TimeSpec, present_script, present_subagent, right_meta, time_slot};
 
 use crate::palette::Pal;
@@ -35,7 +37,14 @@ pub enum TileKind {
     Subagent,
     Script,
     Shell,
+    /// Instructions a session picked up, and nothing else: a shield with a check.
     Rule,
+    /// A generated image's notice.
+    Image,
+    /// A generated video's notice.
+    Video,
+    /// A notice that only tells: a restart, a job's report, a plain line.
+    Info,
 }
 
 /// Lifecycle state shown on the tile's glyph ink and bottom-right corner pip.

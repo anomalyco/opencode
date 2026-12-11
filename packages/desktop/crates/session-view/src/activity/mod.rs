@@ -6,6 +6,7 @@
 pub mod event_row;
 pub mod events;
 pub mod label;
+pub mod notice_glyph;
 pub mod rules;
 pub(crate) mod script_notice;
 pub mod tiles;
