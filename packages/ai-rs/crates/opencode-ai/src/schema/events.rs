@@ -40,6 +40,15 @@ pub struct VideoMeter {
     pub seconds: Option<f64>,
 }
 
+/// Input/output modality meter flow attached to [`Usage`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageFlow<T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<T>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UsageCostSource {
@@ -88,6 +97,12 @@ pub struct Usage {
     #[serde(rename = "webSearches", skip_serializing_if = "Option::is_none")]
     pub web_searches: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<UsageFlow<ImageMeter>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<UsageFlow<AudioMeter>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<UsageFlow<VideoMeter>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
@@ -99,6 +114,107 @@ impl Usage {
         self.output_tokens
             .unwrap_or(0)
             .saturating_sub(self.reasoning_tokens.unwrap_or(0))
+    }
+
+    /// Combine two optional [`Usage`] records across steps or batched requests (mirrors TS `addUsage`).
+    #[cfg(feature = "embedding")]
+    pub(crate) fn add(left: Option<Self>, right: Option<Self>) -> Option<Self> {
+        let (Some(a), Some(b)) = (left.as_ref(), right.as_ref()) else {
+            return left.or(right);
+        };
+        let sum_u64 = |x: Option<u64>, y: Option<u64>| match (x, y) {
+            (None, None) => None,
+            (l, r) => Some(l.unwrap_or(0).saturating_add(r.unwrap_or(0))),
+        };
+        let sum_f64 = |x: Option<f64>, y: Option<f64>| match (x, y) {
+            (None, None) => None,
+            (l, r) => Some(l.unwrap_or(0.0) + r.unwrap_or(0.0)),
+        };
+        let add_image = |x: Option<&ImageMeter>, y: Option<&ImageMeter>| match (x, y) {
+            (None, None) => None,
+            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
+            (Some(l), Some(r)) => Some(ImageMeter {
+                tokens: sum_u64(l.tokens, r.tokens),
+                images: sum_u64(l.images, r.images),
+                megapixels: sum_f64(l.megapixels, r.megapixels),
+            }),
+        };
+        let add_audio = |x: Option<&AudioMeter>, y: Option<&AudioMeter>| match (x, y) {
+            (None, None) => None,
+            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
+            (Some(l), Some(r)) => Some(AudioMeter {
+                tokens: sum_u64(l.tokens, r.tokens),
+                seconds: sum_f64(l.seconds, r.seconds),
+            }),
+        };
+        let add_video = |x: Option<&VideoMeter>, y: Option<&VideoMeter>| match (x, y) {
+            (None, None) => None,
+            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
+            (Some(l), Some(r)) => Some(VideoMeter {
+                tokens: sum_u64(l.tokens, r.tokens),
+                seconds: sum_f64(l.seconds, r.seconds),
+            }),
+        };
+        let add_image_flow =
+            |x: Option<&UsageFlow<ImageMeter>>, y: Option<&UsageFlow<ImageMeter>>| match (x, y) {
+                (None, None) => None,
+                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
+                (Some(l), Some(r)) => Some(UsageFlow {
+                    input: add_image(l.input.as_ref(), r.input.as_ref()),
+                    output: add_image(l.output.as_ref(), r.output.as_ref()),
+                }),
+            };
+        let add_audio_flow =
+            |x: Option<&UsageFlow<AudioMeter>>, y: Option<&UsageFlow<AudioMeter>>| match (x, y) {
+                (None, None) => None,
+                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
+                (Some(l), Some(r)) => Some(UsageFlow {
+                    input: add_audio(l.input.as_ref(), r.input.as_ref()),
+                    output: add_audio(l.output.as_ref(), r.output.as_ref()),
+                }),
+            };
+        let add_video_flow =
+            |x: Option<&UsageFlow<VideoMeter>>, y: Option<&UsageFlow<VideoMeter>>| match (x, y) {
+                (None, None) => None,
+                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
+                (Some(l), Some(r)) => Some(UsageFlow {
+                    input: add_video(l.input.as_ref(), r.input.as_ref()),
+                    output: add_video(l.output.as_ref(), r.output.as_ref()),
+                }),
+            };
+        let cost = match (&a.cost, &b.cost) {
+            (Some(l), Some(r)) => Some(UsageCost {
+                usd: l.usd + r.usd,
+                source: if l.source == UsageCostSource::Provider
+                    && r.source == UsageCostSource::Provider
+                {
+                    UsageCostSource::Provider
+                } else {
+                    UsageCostSource::Estimate
+                },
+            }),
+            (Some(c), None) | (None, Some(c)) => Some(c.clone()),
+            (None, None) => None,
+        };
+        Some(Self {
+            context_tokens: b.context_tokens.or(a.context_tokens),
+            input_tokens: sum_u64(a.input_tokens, b.input_tokens),
+            output_tokens: sum_u64(a.output_tokens, b.output_tokens),
+            non_cached_input_tokens: sum_u64(a.non_cached_input_tokens, b.non_cached_input_tokens),
+            cache_read_input_tokens: sum_u64(a.cache_read_input_tokens, b.cache_read_input_tokens),
+            cache_write_input_tokens: sum_u64(
+                a.cache_write_input_tokens,
+                b.cache_write_input_tokens,
+            ),
+            reasoning_tokens: sum_u64(a.reasoning_tokens, b.reasoning_tokens),
+            total_tokens: sum_u64(a.total_tokens, b.total_tokens),
+            web_searches: sum_u64(a.web_searches, b.web_searches),
+            image: add_image_flow(a.image.as_ref(), b.image.as_ref()),
+            audio: add_audio_flow(a.audio.as_ref(), b.audio.as_ref()),
+            video: add_video_flow(a.video.as_ref(), b.video.as_ref()),
+            cost,
+            native: None,
+        })
     }
 }
 

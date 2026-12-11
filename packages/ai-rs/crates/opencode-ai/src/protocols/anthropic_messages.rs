@@ -2986,6 +2986,7 @@ fn map_usage(value: &Value, metadata_key: &str, frame: Option<&Value>) -> Option
         web_searches,
         cost,
         native: Some(native),
+        ..Default::default()
     })
 }
 
@@ -3026,5 +3027,6 @@ fn merge_usage(left: Option<Usage>, right: Option<Usage>, metadata_key: &str) ->
         web_searches: r.web_searches.or(l.web_searches),
         cost: r.cost.or(l.cost),
         native: Some(native),
+        ..Default::default()
     })
 }

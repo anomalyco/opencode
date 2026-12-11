@@ -152,3 +152,164 @@ pub fn sum_tokens(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 pub fn subtract_tokens(total: Option<u64>, part: Option<u64>) -> Option<u64> {
     total.map(|t| t.saturating_sub(part.unwrap_or(0)))
 }
+
+/// Compute inclusive total tokens: prefer `reported`, else `input + output` when either is present.
+pub fn total_tokens(input: Option<u64>, output: Option<u64>, reported: Option<u64>) -> Option<u64> {
+    reported.or_else(|| sum_tokens(input, output))
+}
+
+/// Per-modality token count reported by Google/Gemini APIs.
+#[derive(Debug, Clone)]
+pub struct ModalityTokens {
+    pub modality: String,
+    pub tokens: Option<u64>,
+}
+
+/// Per-modality token flows (image, audio, video) derived from provider modality breakdowns.
+#[derive(Debug, Clone, Default)]
+pub struct ModalityUsage {
+    pub image: Option<crate::schema::events::UsageFlow<crate::schema::events::ImageMeter>>,
+    pub audio: Option<crate::schema::events::UsageFlow<crate::schema::events::AudioMeter>>,
+    pub video: Option<crate::schema::events::UsageFlow<crate::schema::events::VideoMeter>>,
+}
+
+/// Derive image, audio, and video input/output token meters from modality breakdowns.
+pub fn modality_usage(
+    input: Option<&[ModalityTokens]>,
+    output: Option<&[ModalityTokens]>,
+) -> ModalityUsage {
+    let count = |counts: Option<&[ModalityTokens]>, target: &str| -> u64 {
+        counts
+            .unwrap_or(&[])
+            .iter()
+            .filter(|item| item.modality.eq_ignore_ascii_case(target))
+            .map(|item| item.tokens.unwrap_or(0))
+            .sum()
+    };
+    let image_in = count(input, "image");
+    let image_out = count(output, "image");
+    let audio_in = count(input, "audio");
+    let audio_out = count(output, "audio");
+    let video_in = count(input, "video");
+    let video_out = count(output, "video");
+
+    ModalityUsage {
+        image: (image_in > 0 || image_out > 0).then(|| crate::schema::events::UsageFlow {
+            input: (image_in > 0).then_some(crate::schema::events::ImageMeter {
+                tokens: Some(image_in),
+                ..Default::default()
+            }),
+            output: (image_out > 0).then_some(crate::schema::events::ImageMeter {
+                tokens: Some(image_out),
+                ..Default::default()
+            }),
+        }),
+        audio: (audio_in > 0 || audio_out > 0).then(|| crate::schema::events::UsageFlow {
+            input: (audio_in > 0).then_some(crate::schema::events::AudioMeter {
+                tokens: Some(audio_in),
+                ..Default::default()
+            }),
+            output: (audio_out > 0).then_some(crate::schema::events::AudioMeter {
+                tokens: Some(audio_out),
+                ..Default::default()
+            }),
+        }),
+        video: (video_in > 0 || video_out > 0).then(|| crate::schema::events::UsageFlow {
+            input: (video_in > 0).then_some(crate::schema::events::VideoMeter {
+                tokens: Some(video_in),
+                ..Default::default()
+            }),
+            output: (video_out > 0).then_some(crate::schema::events::VideoMeter {
+                tokens: Some(video_out),
+                ..Default::default()
+            }),
+        }),
+    }
+}
+
+/// Inline base64 + data URL extracted from a `MediaAsset`.
+#[derive(Debug, Clone)]
+pub struct InlineMedia {
+    pub media_type: String,
+    pub base64: String,
+    pub data_url: String,
+}
+
+/// Require an inline (`Bytes` or `Base64`) media asset; fail with `InvalidRequest` for URL/Ref sources.
+pub fn require_inline_media(
+    route: &str,
+    asset: &crate::schema::media::MediaAsset,
+) -> Result<InlineMedia> {
+    if let Some(base64) = asset.inline_base64() {
+        let data_url = format!("data:{};base64,{base64}", asset.media_type);
+        return Ok(InlineMedia {
+            media_type: asset.media_type.clone(),
+            base64,
+            data_url,
+        });
+    }
+    let kind = match &asset.source {
+        crate::schema::media::MediaSource::Url { .. } => "url",
+        crate::schema::media::MediaSource::Ref { .. } => "ref",
+        crate::schema::media::MediaSource::Bytes { .. }
+        | crate::schema::media::MediaSource::Base64 { .. } => unreachable!(),
+    };
+    Err(AiError::invalid_request(format!(
+        "{route} requires inline media (bytes or base64); {kind} sources must be materialized first"
+    )))
+}
+
+/// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
+pub fn media_reference(
+    asset: &crate::schema::media::MediaAsset,
+    provider: Option<&str>,
+    label: &str,
+) -> Result<String> {
+    if let Some(data_url) = asset.inline_data_url() {
+        return Ok(data_url);
+    }
+    match &asset.source {
+        crate::schema::media::MediaSource::Url { url } => Ok(url.clone()),
+        crate::schema::media::MediaSource::Ref {
+            provider: ref_provider,
+            id,
+        } => {
+            if provider.is_some_and(|expected| expected == ref_provider) {
+                return Ok(id.clone());
+            }
+            let accepted = match provider {
+                Some(p) => format!(", and {p} references"),
+                None => String::new(),
+            };
+            Err(AiError::invalid_request(format!(
+                "{label} accepts inline bytes, data URLs, http(s) URLs{accepted}; got {ref_provider}:{id}"
+            )))
+        }
+        crate::schema::media::MediaSource::Bytes { .. }
+        | crate::schema::media::MediaSource::Base64 { .. } => unreachable!(),
+    }
+}
+
+/// Merge two JSON objects with `overlay` winning on conflicts (mirrors TS `mergeJsonRecords`).
+pub fn merge_json_records(
+    base: &Map<String, Value>,
+    overlay: Option<&Map<String, Value>>,
+) -> Map<String, Value> {
+    let mut out = base.clone();
+    if let Some(extra) = overlay {
+        deep_merge_json(&mut out, extra.clone());
+    }
+    out
+}
+
+/// Validate that a JSON number is a valid probability in `[0.0, 1.0]`.
+pub fn validate_probability(value: f64, route: &str, body: &str) -> Result<f64> {
+    if value.is_finite() && (0.0..=1.0).contains(&value) {
+        return Ok(value);
+    }
+    Err(AiError::invalid_output(
+        route,
+        format!("Expected probability in [0, 1], got {value}"),
+        Some(body.to_owned()),
+    ))
+}

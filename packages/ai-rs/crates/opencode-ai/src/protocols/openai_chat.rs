@@ -1234,5 +1234,6 @@ fn map_usage(value: &Value, metadata_key: &str) -> Option<Usage> {
         web_searches: None,
         cost: None,
         native: Some(native),
+        ..Default::default()
     })
 }

@@ -88,6 +88,13 @@ impl Client {
                     "Custom language APIs do not expose a compiled HTTP request",
                 ));
             }
+            #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
+            _ => {
+                return Err(AiError::unsupported(
+                    "compile_request",
+                    "Non-language APIs do not expose a language CompiledRequest",
+                ));
+            }
         };
         compile_language_request(request, protocol)
     }
@@ -110,6 +117,16 @@ impl Client {
                     .execute_stream(&request, compiled, &self.executor, timeouts, &options)
                     .await
             }
+            #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
+            _ => Err(AiError::unsupported(
+                "stream",
+                format!(
+                    "Model `{}` uses `{:?}` API `{}`, not a language API",
+                    request.model.id(),
+                    request.model.kind(),
+                    request.model.api().name()
+                ),
+            )),
         }
     }
 
@@ -158,6 +175,49 @@ impl Client {
     /// Fold an existing [`EventStream`] into a [`TextResponse`].
     pub async fn collect(&self, stream: EventStream) -> Result<TextResponse> {
         stream.collect_response().await
+    }
+
+    /// Embed one or more values with an embedding model, splitting automatically when needed.
+    #[cfg(feature = "embedding")]
+    pub async fn embed(
+        &self,
+        request: crate::media::embedding::EmbeddingRequest,
+    ) -> Result<crate::media::embedding::EmbeddingResponse> {
+        self.embed_with(request, RunOptions::default()).await
+    }
+
+    /// Run [`Client::embed`] with per-call [`RunOptions`].
+    #[cfg(feature = "embedding")]
+    pub async fn embed_with(
+        &self,
+        request: crate::media::embedding::EmbeddingRequest,
+        options: RunOptions,
+    ) -> Result<crate::media::embedding::EmbeddingResponse> {
+        crate::media::embedding::execute_embedding(&self.executor, request, options).await
+    }
+
+    /// Answer typed predicate, choice, and score questions with a decision model.
+    #[cfg(feature = "decision")]
+    pub async fn decide(
+        &self,
+        request: crate::media::decision::DecisionRequest,
+    ) -> Result<crate::media::decision::DecisionResponse> {
+        self.decide_with(request, RunOptions::default()).await
+    }
+
+    /// Run [`Client::decide`] with per-call [`RunOptions`].
+    #[cfg(feature = "decision")]
+    pub async fn decide_with(
+        &self,
+        request: crate::media::decision::DecisionRequest,
+        options: RunOptions,
+    ) -> Result<crate::media::decision::DecisionResponse> {
+        crate::media::decision::execute_decision(&self.executor, request, options).await
+    }
+
+    #[cfg(feature = "experimental")]
+    pub(crate) fn executor(&self) -> &RequestExecutor {
+        &self.executor
     }
 }
 
