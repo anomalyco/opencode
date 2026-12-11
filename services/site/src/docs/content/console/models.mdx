@@ -123,6 +123,7 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Nano Banana 3               | gemini-nano-banana-3        | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent`   | `@ai-sdk/google`            |
 | Nano Banana 2.1             | gemini-nano-banana-2.1      | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-2.1:generateContent` | `@ai-sdk/google`            |
 | Grok Imagine Image 2.0      | grok-imagine-image-2.0      | `https://opencode.ai/inference/xai/v1/images/generations`                                   | `@ai-sdk/xai`               |
+| Seedream 5.5                | seedream-5.5                | `https://opencode.ai/inference/openrouter/api/v1/images`                                    | `@openrouter/ai-sdk-provider` |
 | Grok Imagine Video 1.5      | grok-imagine-video-1.5      | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
 | Grok Imagine Video 1.5 Lite | grok-imagine-video-1.5-lite | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
 | text-embedding-3-small      | text-embedding-3-small      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
@@ -249,9 +250,10 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ### Image models
 
-`gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1`, `gemini-nano-banana-3`, and `grok-imagine-image-2.0` generate and edit images. They aren't chat models, so they never appear in `/models` or the models endpoint,
-and `opencode/<model-id>` doesn't select them. Call them on their native API with a Console key, or let OpenCode's
-[`generate_image`](/tools#image-generate) tool use an image model by setting
+`gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1`, `gemini-nano-banana-3`, `grok-imagine-image-2.0`, and `seedream-5.5`
+generate and edit images. They aren't chat models, so they never appear in `/models`, and `opencode/<model-id>` doesn't
+select them. The models endpoint lists them with a `type` of `image`. Call them on their native API with a Console key,
+or let OpenCode's [`generate_image`](/tools#image-generate) tool use an image model by setting
 `experimental.image_generate.model`, for example `opencode/gpt-image-2.5-sunburst`.
 
 ```bash
@@ -267,6 +269,13 @@ curl https://opencode.ai/inference/openai/v1/images/generations \
 
 Google takes its native `contents` and `generationConfig`, and xAI its native options such as `resolution` and
 `quality`. OpenAI Images and xAI Images also accept edits at `/images/edits`.
+
+The `seedream-5.5` endpoint is `https://opencode.ai/inference/openrouter/api/v1/images`; a compatibility endpoint is
+also available at `https://opencode.ai/inference/openrouter/api/v1/images/generations`. It accepts up to 10
+`input_references` for edits, returns PNG or JPEG, and supports RGBA transparency. Layer decomposition sets
+`provider.options.seed.layer_decomposition` to `true` and `layer_decomposition_options.max_images` to 2–16; a
+decomposition takes one reference and an opaque background, and `n` must be `1`. Watermarks are disabled and cannot be
+enabled.
 
 ### Video models
 
@@ -445,12 +454,18 @@ models to generate session titles.
 | Nano Banana 3          | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Nano Banana 2.1        | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Grok Imagine Image 2.0 | $0.04 / image                        | $0.01 per input image; quality and resolution can raise the output price to $0.05–$0.08.     |
+| Seedream 5.5           | $0.020–$0.035 / image                | $0.008 per input image. Output billed by returned pixels; each layer bills as an image.      |
 
 **Nano Banana 3:** Takes text and images and returns text and images, with a 131,072-token context and up to 65,536
 output tokens. Batch requests are billed at half price. Requests are retained for up to 55 days for abuse monitoring, as
 [Privacy](#privacy) notes, and aren't used to train models. It isn't available in Afghanistan, Belarus, Bouvet Island,
 China (including Hong Kong and Macau), Cuba, French Polynesia, the French Southern Territories, Guadeloupe, Iran,
 Martinique, Mayotte, Myanmar, North Korea, Russia, Saint Martin, Sint Maarten, or Svalbard and Jan Mayen.
+
+**Seedream 5.5:** The returned image decides the output price, not the requested resolution. A 1K 1024×1024 image
+is $0.020; the default 2048×2048 image is $0.035; a 2K 16:9 image at 2048×1152 is $0.020. Output is $0.020 up to
+2.60 MP and $0.035 up to 4.62 MP. A reference image costs $0.008, and a layer decomposition bills each returned layer as
+an output image.
 
 ### Video pricing
 
@@ -555,6 +570,7 @@ All our models are hosted in the US and EU. Our providers follow a zero-retentio
 - Mistral APIs: Prompts and other inputs are not used for training. Data is retained in accordance with [Mistral's Data Retention Policy](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
 - Google APIs: Requests are retained for up to 55 days for abuse monitoring in accordance with [Google's Gemini API Terms](https://ai.google.dev/gemini-api/terms).
 - xAI APIs: Requests are retained for 30 days in accordance with [xAI's Privacy Policy](https://x.ai/legal/privacy-policy).
+- Seedream 5.5: Not eligible for zero data retention.
 - Batches: The provider running a batch keeps its requests and results for up to about 30 days, even for models whose regular requests have zero retention. See [Batch API data retention](/console/api/batches#data-retention).
 
 For subscription models, see [Go privacy](/console/go#privacy).
