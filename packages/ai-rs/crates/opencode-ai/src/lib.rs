@@ -1,0 +1,113 @@
+//! `opencode-ai` — Schema-first multi-provider AI SDK for Rust (Rust port of `@opencode/ai`).
+//!
+//! # Core guarantees
+//! - **Plain data:** `Message`, content parts, `StreamEvent`, `Usage`, `FinishDetails`, and `Model`
+//!   are plain serializable values.
+//! - **Models come only from providers:** build models via `provider.model(id)` or
+//!   `provider.model_with(id, definition)`.
+//! - **One error type:** every failure is an [`AiError`] with a typed [`AiErrorReason`],
+//!   [`AiError::is_retryable`], [`AiError::retry_after_ms`], and optional [`AiError::partial`].
+//! - **Open by default:** unknown `native` keys pass through unchanged on every API.
+
+pub mod api;
+pub mod classify;
+pub mod client;
+pub mod error;
+pub mod protocols;
+pub mod provider;
+pub mod providers;
+pub mod response;
+pub mod schema;
+pub mod secret;
+pub mod transport;
+
+/// Public API constructors (`apis::chat_completions()`, ...).
+pub mod apis {
+    pub use crate::protocols::openai_chat::api as chat_completions;
+}
+
+/// Top-level convenience verbs backed by a lazy default HTTP [`Client`].
+#[cfg(feature = "reqwest-transport")]
+pub mod ai {
+    use std::sync::LazyLock;
+
+    use crate::client::{Client, RunOptions};
+    use crate::error::Result;
+    use crate::schema::events::{EventStream, TextResponse};
+    use crate::schema::request::Request;
+
+    static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
+
+    /// Return the shared default HTTP client.
+    pub fn client() -> &'static Client {
+        &DEFAULT_CLIENT
+    }
+
+    /// Run one model call and return its answer text; fails with `Incomplete` unless finish is `stop`.
+    pub async fn text(request: Request) -> Result<String> {
+        DEFAULT_CLIENT.text(request).await
+    }
+
+    /// Run [`text`] with per-call [`RunOptions`].
+    pub async fn text_with(request: Request, options: RunOptions) -> Result<String> {
+        DEFAULT_CLIENT.text_with(request, options).await
+    }
+
+    /// Run one model call and fold its events into a [`TextResponse`].
+    pub async fn generate(request: Request) -> Result<TextResponse> {
+        DEFAULT_CLIENT.generate(request).await
+    }
+
+    /// Run [`generate`] with per-call [`RunOptions`].
+    pub async fn generate_with(request: Request, options: RunOptions) -> Result<TextResponse> {
+        DEFAULT_CLIENT.generate_with(request, options).await
+    }
+
+    /// Stream provider-neutral [`StreamEvent`]s for one model call.
+    pub async fn stream(request: Request) -> Result<EventStream> {
+        DEFAULT_CLIENT.stream(request).await
+    }
+
+    /// Run [`stream`] with per-call [`RunOptions`].
+    pub async fn stream_with(request: Request, options: RunOptions) -> Result<EventStream> {
+        DEFAULT_CLIENT.stream_with(request, options).await
+    }
+
+    /// Fold an [`EventStream`] into a [`TextResponse`].
+    pub async fn collect(stream: EventStream) -> Result<TextResponse> {
+        DEFAULT_CLIENT.collect(stream).await
+    }
+}
+
+pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest, LanguageProtocol};
+pub use client::{Client, ClientBuilder, RunOptions};
+pub use error::{
+    AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
+    NetworkPhase, NetworkRecovery, ProviderProblem, Result, StructuredOutputProblem, TimeoutScope,
+    TransportOperation, TransportType,
+};
+pub use provider::{AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
+pub use schema::events::{
+    EventStream, FinishEvent, StreamEvent, TextResponse, Usage, UsageCost, UsageCostSource,
+};
+pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
+pub use schema::media::{MediaAsset, MediaSource};
+pub use schema::messages::{
+    AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
+    ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
+    UserContentPart, UserMessage,
+};
+pub use schema::options::{
+    CacheHint, CachePolicy, Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT,
+    DEFAULT_HEADERS_TIMEOUT, HttpOptions, MaxTokensField, NativeMetadata, NativeOptions,
+    ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig,
+};
+pub use schema::request::Request;
+pub use schema::tools::{
+    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultValue,
+};
+pub use secret::Secret;
+pub use transport::{
+    HttpMiddleware, HttpRequest, HttpResponse, Next, Transport, TransportError, WebSocketChannel,
+    WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions, middleware_fn,
+};

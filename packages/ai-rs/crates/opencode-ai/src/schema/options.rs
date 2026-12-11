@@ -1,0 +1,321 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+/// Applied to `timeout.headers` when a request leaves it unset (5 minutes).
+pub const DEFAULT_HEADERS_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Applied to `timeout.chunk` when a request leaves it unset (15 minutes).
+pub const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Open map of provider-native request options. Unknown keys pass through unchanged.
+pub type NativeOptions = Map<String, Value>;
+
+/// Provider-keyed native metadata attached to parts, events, and usage (e.g. `{"openai": {...}}`).
+pub type NativeMetadata = BTreeMap<String, Map<String, Value>>;
+
+/// Deep-merge two JSON objects, with `overlay` winning on conflicts (recursively for nested objects).
+pub fn deep_merge_json(base: &mut Map<String, Value>, overlay: Map<String, Value>) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key), value) {
+            (Some(Value::Object(dst)), Value::Object(src)) => deep_merge_json(dst, src),
+            (_, val) => {
+                base.insert(key, val);
+            }
+        }
+    }
+}
+
+/// Forward-compatible reasoning effort value (`Known | (string & {})` in TS).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+    Other(String),
+}
+
+impl ReasoningEffort {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl From<&str> for ReasoningEffort {
+    fn from(s: &str) -> Self {
+        match s {
+            "none" => Self::None,
+            "minimal" => Self::Minimal,
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            "xhigh" => Self::XHigh,
+            "max" => Self::Max,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+impl From<String> for ReasoningEffort {
+    fn from(s: String) -> Self {
+        Self::from(s.as_str())
+    }
+}
+
+impl Serialize for ReasoningEffort {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ReasoningEffort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
+/// Cache hint attached to a system part, content part, or tool definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheHint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<String>,
+}
+
+/// Request-level prompt cache policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CachePolicy {
+    Auto,
+    None,
+    Explicit {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ttl: Option<String>,
+    },
+}
+
+/// Request-body compression encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestEncoding {
+    Zstd,
+    Gzip,
+    None,
+}
+
+/// A single timeout phase setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timeout {
+    Duration(Duration),
+    Disabled,
+}
+
+impl From<Duration> for Timeout {
+    fn from(value: Duration) -> Self {
+        Self::Duration(value)
+    }
+}
+
+/// Per-phase HTTP timeouts (`headers`, `chunk`, `total`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimeoutConfig {
+    /// Whole request from send until the response stream completes. Unbounded when `None`.
+    pub total: Option<Timeout>,
+    /// Until response headers arrive. Defaults to [`DEFAULT_HEADERS_TIMEOUT`] (300s).
+    pub headers: Option<Timeout>,
+    /// Between streamed chunks once headers arrive. Defaults to [`DEFAULT_CHUNK_TIMEOUT`] (900s).
+    pub chunk: Option<Timeout>,
+}
+
+impl TimeoutConfig {
+    /// Set a single total timeout across the entire request.
+    pub fn total(duration: Duration) -> Self {
+        Self {
+            total: Some(Timeout::Duration(duration)),
+            headers: None,
+            chunk: None,
+        }
+    }
+
+    /// Disable all phase timeouts.
+    pub fn disabled() -> Self {
+        Self {
+            total: Some(Timeout::Disabled),
+            headers: Some(Timeout::Disabled),
+            chunk: Some(Timeout::Disabled),
+        }
+    }
+
+    /// Resolve the effective headers deadline (`None` means unbounded).
+    pub fn effective_headers(&self) -> Option<Duration> {
+        match self.headers {
+            Some(Timeout::Duration(d)) => Some(d),
+            Some(Timeout::Disabled) => None,
+            None => Some(DEFAULT_HEADERS_TIMEOUT),
+        }
+    }
+
+    /// Resolve the effective per-chunk deadline (`None` means unbounded).
+    pub fn effective_chunk(&self) -> Option<Duration> {
+        match self.chunk {
+            Some(Timeout::Duration(d)) => Some(d),
+            Some(Timeout::Disabled) => None,
+            None => Some(DEFAULT_CHUNK_TIMEOUT),
+        }
+    }
+
+    /// Resolve the effective total deadline (`None` means unbounded).
+    pub fn effective_total(&self) -> Option<Duration> {
+        match self.total {
+            Some(Timeout::Duration(d)) => Some(d),
+            Some(Timeout::Disabled) | None => None,
+        }
+    }
+
+    /// Merge `overlay` onto `self`, with explicitly set phases in `overlay` taking precedence.
+    pub fn merge(&self, overlay: &Self) -> Self {
+        Self {
+            total: overlay.total.or(self.total),
+            headers: overlay.headers.or(self.headers),
+            chunk: overlay.chunk.or(self.chunk),
+        }
+    }
+}
+
+/// Client TLS identity (PEM certificate and private key) for mutual TLS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientTls {
+    pub cert_pem: String,
+    pub key_pem: String,
+    pub passphrase: Option<String>,
+}
+
+/// HTTP transport overrides shared across providers, models, and requests.
+#[derive(Debug, Clone, Default)]
+pub struct HttpOptions {
+    pub headers: BTreeMap<String, String>,
+    pub query: BTreeMap<String, String>,
+    pub timeout: Option<TimeoutConfig>,
+    /// Final raw JSON overlay deep-merged over the encoded provider body.
+    pub body: Option<Map<String, Value>>,
+    pub encoding: Option<RequestEncoding>,
+    pub tls: Option<ClientTls>,
+}
+
+impl HttpOptions {
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+
+    pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.query.insert(name.into(), value.into());
+        self
+    }
+
+    pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn body(mut self, body: Map<String, Value>) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    pub fn encoding(mut self, encoding: RequestEncoding) -> Self {
+        self.encoding = Some(encoding);
+        self
+    }
+
+    pub fn merge(&self, overlay: &Self) -> Self {
+        let mut headers = self.headers.clone();
+        headers.extend(overlay.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let mut query = self.query.clone();
+        query.extend(overlay.query.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let timeout = match (&self.timeout, &overlay.timeout) {
+            (Some(a), Some(b)) => Some(a.merge(b)),
+            (a, b) => (*b).or(*a),
+        };
+        let body = match (&self.body, &overlay.body) {
+            (Some(a), Some(b)) => {
+                let mut merged = a.clone();
+                deep_merge_json(&mut merged, b.clone());
+                Some(merged)
+            }
+            (Some(a), None) => Some(a.clone()),
+            (None, Some(b)) => Some(b.clone()),
+            (None, None) => None,
+        };
+        Self {
+            headers,
+            query,
+            timeout,
+            body,
+            encoding: overlay.encoding.or(self.encoding),
+            tls: overlay.tls.clone().or_else(|| self.tls.clone()),
+        }
+    }
+}
+
+/// Which max-tokens wire key OpenAI Chat Completions uses for a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaxTokensField {
+    #[serde(rename = "max_tokens")]
+    MaxTokens,
+    #[serde(rename = "max_completion_tokens")]
+    MaxCompletionTokens,
+}
+
+/// Model/host capability flags read by protocols when lowering requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub store: Option<bool>,
+    #[serde(rename = "streamUsage", skip_serializing_if = "Option::is_none")]
+    pub stream_usage: Option<bool>,
+    #[serde(rename = "structuredOutput", skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<bool>,
+    #[serde(rename = "strictTools", skip_serializing_if = "Option::is_none")]
+    pub strict_tools: Option<bool>,
+    #[serde(rename = "affinity", skip_serializing_if = "Option::is_none")]
+    pub affinity: Option<bool>,
+}
+
+/// Host/model compatibility overrides read by protocols.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compatibility {
+    #[serde(rename = "maxTokensField", skip_serializing_if = "Option::is_none")]
+    pub max_tokens_field: Option<MaxTokensField>,
+    #[serde(rename = "reasoningField", skip_serializing_if = "Option::is_none")]
+    pub reasoning_field: Option<String>,
+    #[serde(rename = "requireReasoning", skip_serializing_if = "Option::is_none")]
+    pub require_reasoning: Option<bool>,
+    #[serde(
+        rename = "requireFinishReason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub require_finish_reason: Option<bool>,
+    #[serde(
+        rename = "requireAssistantContent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub require_assistant_content: Option<bool>,
+    #[serde(rename = "zaiToolStream", skip_serializing_if = "Option::is_none")]
+    pub zai_tool_stream: Option<bool>,
+}
