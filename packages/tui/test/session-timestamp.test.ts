@@ -17,10 +17,10 @@ test("includes dates for executions from previous days and years", () => {
   const yesterday = new Date(2026, 11, 8, 21, 41, 7).getTime()
   const lastYear = new Date(2025, 11, 9, 21, 41, 7).getTime()
   expect(executionTimestamp({ created: yesterday, completed: yesterday + 1_000 }, now)).toBe(
-    "12-08 21:41:07 → 12-08 21:41:08",
+    `${Locale.clock(yesterday, now)} → ${Locale.clock(yesterday + 1_000, now)}`,
   )
   expect(executionTimestamp({ created: lastYear, completed: lastYear + 1_000 }, now)).toBe(
-    "2025-12-09 21:41:07 → 2025-12-09 21:41:08",
+    `${Locale.clock(lastYear, now)} → ${Locale.clock(lastYear + 1_000, now)}`,
   )
 })
 
