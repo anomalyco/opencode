@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   INITIAL_SIDEBAR_SELECTION_STATE,
+  selectSidebarDeleteRoots,
   selectSidebarSelected,
   selectSidebarSelectionActive,
   selectSidebarSelectionCount,
@@ -176,5 +177,30 @@ describe("sidebar selection machine", () => {
         activeKey: "a",
       }),
     ).toBe(selected)
+  })
+})
+
+describe("sidebar bulk delete", () => {
+  test("skips sessions whose ancestor on the same server is also selected", () => {
+    const parents = new Map([
+      ["child", "parent"],
+      ["grandchild", "child"],
+      ["subagent", "parent"],
+    ])
+
+    const target = (server: string, id: string) => ({ server, session: { id, parentID: parents.get(id) } })
+
+    const roots = selectSidebarDeleteRoots(
+      [
+        target("a", "parent"),
+        target("a", "grandchild"),
+        target("a", "subagent"),
+        target("b", "subagent"),
+        target("a", "other"),
+      ],
+      (server, sessionID) => (server === "a" ? parents.get(sessionID) : undefined),
+    )
+
+    expect(roots.map((entry) => `${entry.server}:${entry.session.id}`)).toEqual(["a:parent", "b:subagent", "a:other"])
   })
 })

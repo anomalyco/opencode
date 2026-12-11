@@ -998,11 +998,13 @@ export function InboxSessionCard(props: {
   const sidebarSelection = useSidebarSelection()
   const id = createUniqueId()
 
-  createEffect(() => {
-    if (!sidebarSelection) return
-    const key = props.selection?.key
+  // Callers build `selection` from reactive row data; register again only when the key changes.
+  const selectionKey = createMemo(() => props.selection?.key)
 
-    if (!key) return
+  createEffect(() => {
+    const key = selectionKey()
+
+    if (!sidebarSelection || !key) return
 
     onCleanup(
       sidebarSelection.register({
@@ -1051,7 +1053,7 @@ export function InboxSessionCard(props: {
         tabIndex={navigation ? (navigation() === id ? 0 : -1) : 0}
         aria-current={props.selected ? "page" : undefined}
         data-slot="sidebar-inbox-item"
-        data-sidebar-select-key={sidebarSelection ? props.selection?.key : undefined}
+        data-sidebar-select-key={sidebarSelection?.enabled() ? props.selection?.key : undefined}
         data-selected={multiSelected() ? "true" : undefined}
         data-focus-key={props.focusKey}
         data-roving
@@ -1061,7 +1063,7 @@ export function InboxSessionCard(props: {
         class="group flex h-[54px] w-full shrink-0 flex-col gap-1.5 rounded-[6px] p-2 text-start hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 data-[state=active]:bg-v2-overlay-simple-overlay-pressed"
         classList={{
           // Shift-click would otherwise extend a text selection across the rows it selects.
-          "select-none": !!sidebarSelection,
+          "select-none": !!sidebarSelection?.enabled(),
           "transition-opacity hover:opacity-100 focus-visible:opacity-100": !props.selected,
           "opacity-50": props.archived && !props.selected && !inboxWaiting(props),
         }}
@@ -1069,7 +1071,7 @@ export function InboxSessionCard(props: {
           if (props.selection) sidebarSelection?.prepareContextMenu(props.selection.key)
         }}
         onMouseDown={(event: MouseEvent) => {
-          if (event.button === 0 && props.selection && sidebarSelection && isSidebarSelectionModifier(event))
+          if (event.button === 0 && props.selection && sidebarSelection?.enabled() && isSidebarSelectionModifier(event))
             event.preventDefault()
         }}
         onClick={(event: MouseEvent) => {
