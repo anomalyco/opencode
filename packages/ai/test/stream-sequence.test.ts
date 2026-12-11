@@ -271,6 +271,10 @@ describe("stream event sequence equivalence", () => {
       const responsesFast = compileSchemaFast(OpenResponses.protocol.stream.event as Schema.Codec<unknown, unknown>)
       expect(responsesFast).toBeDefined()
       expect(responsesFast!('{"type":"response.output_text.delta","item_id":null}')).toBeUndefined()
+
+      // Unmodeled Schema options (such as oneOf unions or checked schemas) fall back to canonical Schema.
+      expect(compileSchemaFast(Schema.Union([Schema.String, Schema.Literal("a")], { mode: "oneOf" }))).toBeUndefined()
+      expect(compileSchemaFast(Schema.Finite)).toBeUndefined()
     }),
   )
 })

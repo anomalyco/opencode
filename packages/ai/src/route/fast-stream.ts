@@ -61,13 +61,15 @@ interface AstNode {
   readonly _tag: string
   readonly literal?: unknown
   readonly checks?: ReadonlyArray<unknown>
+  readonly encodingChecks?: ReadonlyArray<unknown>
   readonly encoding?: ReadonlyArray<{ readonly to?: AstNode; readonly transformation?: unknown }>
+  readonly options?: { readonly mode?: string; readonly onExcessProperty?: string }
   readonly elements?: ReadonlyArray<AstNode>
   readonly rest?: ReadonlyArray<AstNode>
   readonly types?: ReadonlyArray<AstNode>
   readonly propertySignatures?: ReadonlyArray<{ readonly name: PropertyKey; readonly type: AstNode }>
   readonly indexSignatures?: ReadonlyArray<{ readonly parameter: AstNode; readonly type: AstNode }>
-  readonly context?: { readonly isOptional?: boolean }
+  readonly context?: { readonly isOptional?: boolean; readonly defaultValue?: unknown }
 }
 
 const findDiscriminatorKey = (members: ReadonlyArray<AstNode>): string | undefined => {
@@ -111,7 +113,8 @@ const compileAst = (ast: AstNode | undefined, cache: Map<object, Compiled | null
 }
 
 const compileAstUncached = (ast: AstNode, cache: Map<object, Compiled | null>): Compiled | null => {
-  if ((ast.checks?.length ?? 0) > 0) return null
+  if ((ast.checks?.length ?? 0) > 0 || (ast.encodingChecks?.length ?? 0) > 0) return null
+  if (ast.context?.defaultValue !== undefined) return null
 
   if ((ast.encoding?.length ?? 0) > 0) {
     const link = ast.encoding![0]
@@ -186,6 +189,7 @@ const compileAstUncached = (ast: AstNode, cache: Map<object, Compiled | null>): 
       }
     }
     case "Objects": {
+      if (ast.options?.onExcessProperty !== undefined && ast.options.onExcessProperty !== "ignore") return null
       const indices = ast.indexSignatures ?? []
       const hasOpenUnknownRest =
         indices.length === 1 &&
@@ -245,6 +249,7 @@ const compileAstUncached = (ast: AstNode, cache: Map<object, Compiled | null>): 
       }
     }
     case "Union": {
+      if (ast.options?.mode !== undefined && ast.options.mode !== "anyOf") return null
       const members = ast.types ?? []
       if (members.length === 0) return null
       const compiled: Array<Compiled> = []
