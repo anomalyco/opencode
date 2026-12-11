@@ -138,8 +138,10 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
         return false;
     }
     let q = doc.find_input.text.clone();
+    let mermaid_gen = rune_kit::mermaid::web_ready_generation();
     let v = ws.md.entry(path.to_owned()).or_default();
-    if v.applied == q {
+    if v.applied == q && (q.is_empty() || v.applied_mermaid_gen == mermaid_gen) {
+        v.applied_mermaid_gen = mermaid_gen;
         return false;
     }
     let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
@@ -147,6 +149,7 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
     // The rendered body's offsets, which the highlights in [`rendered`] are given in.
     v.matches = rune_kit::markdown::find(&split.body, &q, Case::Folded(fold));
     v.applied = q;
+    v.applied_mermaid_gen = mermaid_gen;
     v.active = 0;
     // A new query lands its first match at once, however far down it is
     // (`gui-plugins/src/file/find.tsx`: `search(query, 0)`, `scrollIntoView({ block: "center" })`).

@@ -235,7 +235,7 @@ pub fn memo_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, body: &str
         s.code_links_version(session).hash(&mut h);
     }
     if has_fence && crate::timeline::group_hash::has_mermaid_fence(body) {
-        (crate::diagram::shown_id(), s.diagrams().open_id(), s.diagrams().hidden_in(body)).hash(&mut h);
+        (crate::diagram::shown_id(), s.diagrams().open_id(), s.diagrams().hidden_in(body), rune_kit::mermaid::web_ready_generation()).hash(&mut h);
     }
     if has_media {
         let m = s.media_store();

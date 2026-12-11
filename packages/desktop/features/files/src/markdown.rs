@@ -113,6 +113,7 @@ pub struct MdView {
     /// Kit's pick, rendered (`Preview`) or source (`Source`); `Auto` is rendered up to [`RENDER_LIMIT`].
     pub mode: PreviewMode,
     applied: String,
+    applied_mermaid_gen: u64,
     /// Matches in the rendered body (`frontmatter::split`'s `body`), not the file's text.
     pub matches: Vec<Vec<Range<usize>>>,
     pub active: usize,
@@ -126,6 +127,7 @@ impl MdView {
     /// `mode` and `properties`.
     pub(crate) fn clear_find(&mut self) {
         self.applied.clear();
+        self.applied_mermaid_gen = 0;
         self.matches.clear();
         self.active = 0;
         if let Some(id) = self.virtual_slot.take() {
@@ -411,7 +413,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     opencode_ui::readability::stamp(),
                     opencode_i18n::locale().id(),
                     crate::link_tip::version(),
-                    rune_kit::syntax::web_ready_generation(),
+                    (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
                     find_ver,
                     paths.map(|c| c.rev),
                     shown,

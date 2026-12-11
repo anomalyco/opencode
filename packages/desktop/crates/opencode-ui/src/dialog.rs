@@ -238,11 +238,13 @@ pub fn compact_modal_layer(scrim_key: &'static str, p: &Pal, size: DialogSize, w
     .transition(Transition::none());
     let kb = crate::style::keyboard_inset();
     let kb_above_safe = (kb - bottom).max(0.0);
-    let eff_h = if kb_above_safe > 0.0 {
-        match rune::memo::layout_size("zoom") {
-            Some([_, zoom_h]) => win_h.min((zoom_h - top - bottom.max(kb)).max(0.0)),
-            None => (win_h - kb_above_safe).max(0.0),
-        }
+    // Callers using `dialog_window()` already subtract `bottom.max(kb)`, whereas raw
+    // `"window"`/`"zoomed"` callers do not; clamp against measured `"zoom"` so neither
+    // over-runs the keyboard and unmeasured frames never double-subtract `kb - bottom`.
+    let eff_h = if kb_above_safe > 0.0
+        && let Some([_, zoom_h]) = rune::memo::layout_size("zoom")
+    {
+        win_h.min((zoom_h - top - bottom.max(kb)).max(0.0))
     } else {
         win_h
     };

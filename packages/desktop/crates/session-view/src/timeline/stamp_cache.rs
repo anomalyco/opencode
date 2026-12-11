@@ -140,7 +140,7 @@ impl TimelineRowCtx {
             p.theme, p.generation, p.dark, p.forced, p.readable,
             opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
             [crate::style::hover_none(), settled_software, software_decorative_reduced], s.transcript_source_id(),
-            rune_kit::syntax::web_ready_generation(),
+            [rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()],
         );
         let geom = [crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits()];
         let detail = s.timeline_detail();
@@ -214,7 +214,7 @@ fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
         0usize.hash(&mut h);
     }
     crate::copied::stamp(s).hash(&mut h);
-    (crate::diagram::shown_id(), s.diagrams().open_id()).hash(&mut h);
+    (crate::diagram::shown_id(), s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation()).hash(&mut h);
     let m = s.media_store();
     (
         m.markdown.version(),
@@ -661,7 +661,7 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
                 super::row_build::hold_math_if(s, has_math);
                 let async_v = (
                     has_math.then(super::row_height::math_version_tracked),
-                    has_mermaid.then(|| s.diagrams().open_id()),
+                    has_mermaid.then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation())),
                 );
                 (Some(h.finish()), Some(async_v))
             } else {

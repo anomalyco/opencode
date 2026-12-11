@@ -604,6 +604,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
                 crate::genui::diagram_width(s).to_bits(),
                 crate::diagram::shown_id(),
                 s.diagrams().hidden_in(settled),
+                (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
             )
                 .hash(&mut h);
         }

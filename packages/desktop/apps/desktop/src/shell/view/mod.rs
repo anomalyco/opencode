@@ -167,8 +167,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // plus any overlay soft keyboard inset (both raw logical points before `zoom`).
     let safe = cx.safe_area().map(|inset| inset / zoom);
     session_view::style::set_safe_area(safe);
-    let kb = cx.keyboard_inset() / zoom;
-    opencode_ui::style::set_keyboard_inset(kb);
+    opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
+    opencode_ui::style::set_keyboard_resizes_viewport(cx.keyboard_resizes_viewport());
     set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.

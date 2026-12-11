@@ -103,6 +103,7 @@ struct Layout {
     rev: u64,
     width: u32,
     theme: (usize, u64, bool, bool),
+    mermaid_gen: u64,
     diagram: Option<Rc<Diagram>>,
 }
 
@@ -147,11 +148,12 @@ impl Stage {
         })
         .map_or(720.0, f32::from_bits);
         let theme = (p.theme, p.generation, p.dark, p.forced);
+        let mermaid_gen = rune_kit::mermaid::web_ready_generation();
         if self
             .0
             .borrow()
             .as_ref()
-            .is_some_and(|s| s.rev == doc.keys_rev && s.width == width.to_bits() && s.theme == theme)
+            .is_some_and(|s| s.rev == doc.keys_rev && s.width == width.to_bits() && s.theme == theme && s.mermaid_gen == mermaid_gen)
         {
             return;
         }
@@ -161,6 +163,7 @@ impl Stage {
             rev: doc.keys_rev,
             width: width.to_bits(),
             theme,
+            mermaid_gen,
             diagram,
         }));
     }

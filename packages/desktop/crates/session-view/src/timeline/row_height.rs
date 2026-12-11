@@ -150,7 +150,7 @@ pub(super) fn heights_version<S: TimelineHost>(
     (
         (s.transcript_source_id(), session, specs.heights_generation),
         (layout, marks.resting_stamp(), [crate::style::narrow(), s.fold_user_messages(), s.assistive()]),
-        (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id()),
+        (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation()),
         (media.markdown.version(), media.videos.version(), math_version()),
         // A clip's tile shows once its file is known to be there, which makes its row taller.
         s.transcript_media().then(|| s.reply_media_version(session)),
@@ -232,7 +232,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
             };
             let md_shape = (user_md && crate::user_markdown::has_markdown(&text_cow)).then(|| {
                 let math_v = if text.may_have_math() { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
-                (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), s.diagrams().hidden_in(&text_cow), s.media_store().markdown.version(), math_v)
+                (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), s.diagrams().hidden_in(&text_cow), text.may_have_mermaid().then(rune_kit::mermaid::web_ready_generation), s.media_store().markdown.version(), math_v)
             });
             (viewport, md_shape)
         } else {
@@ -260,8 +260,9 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     let scan = text_scan_prose(a.part_gen(*part), t.text_append_proof(*message, *part), body, false);
     let mut h = DefaultHasher::new();
     let hidden_diagram = scan.has(FLAG_FENCE).then(|| body.with_str(|b| s.diagrams().hidden_in(b))).flatten();
+    let mermaid_gen = scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation);
     (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
-        hidden_diagram, s.expanded().stamp(&r.key)).hash(&mut h);
+        hidden_diagram, mermaid_gen, s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key).hash(&mut h);
     // Async media/math can resize text without a transcript edit.

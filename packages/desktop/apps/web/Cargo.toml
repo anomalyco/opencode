@@ -26,7 +26,7 @@ opencode-storage = { path = "../../crates/opencode-storage" }
 opencode-ui = { path = "../../crates/opencode-ui" }
 # `jspi` enables JS Promise Integration task fibers (`rune::task::start_runners`, `wait`, `sleep`).
 rune = { workspace = true, features = ["avif", "jspi"] }
-rune-kit.workspace = true
+rune-kit = { workspace = true, features = ["mermaid"] }
 rune-theme-opencode = { workspace = true, features = ["slim-web-icons"] }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Document", "History", "Location", "Navigator", "PopStateEvent", "UrlSearchParams", "Window", "console"] }

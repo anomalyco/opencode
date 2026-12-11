@@ -84,6 +84,7 @@ for (const asset of [
   "manifest.webmanifest",
   "check.js",
   "highlights.wasm",
+  "mermaid.wasm",
   "math/ratex-math.wasm.deflate",
   "math/katex-fonts.pack.deflate",
   "icons/provider-icons.json",

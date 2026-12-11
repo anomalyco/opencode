@@ -113,7 +113,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     let body_inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
-        (opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation()),
+        (opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
         (open, resizing_w, resizing_h, body_w.to_bits(), body_h.to_bits(), scale.to_bits()),
         compact,
         (host.panel_tabs_stamp(), host.pose_chrome_stamp()),

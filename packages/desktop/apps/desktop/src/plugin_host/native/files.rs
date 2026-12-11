@@ -435,6 +435,7 @@ fn hash_doc_state(
         d.match_count(),
         d.active_match_index(),
         d.text().len(),
+        (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
     )
         .hash(h);
     (&d.find_input.text, d.find_input.focused).hash(h);

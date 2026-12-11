@@ -174,6 +174,7 @@ thread_local! {
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static KEYBOARD_RESIZES_VIEWPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PERMANENT_CPU_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENDER_TIER: std::cell::Cell<Option<rune::RenderTier>> = const { std::cell::Cell::new(None) };
     static STICKY_TOP: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
@@ -231,6 +232,12 @@ pub fn set_keyboard_inset(v: f32) {
 /// The on-screen virtual keyboard's bottom occlusion in zoomed points (`0.0` when hidden or on
 /// desktop).
 pub fn keyboard_inset() -> f32 { KEYBOARD_INSET.get() }
+/// Sets whether the host currently shrank the layout viewport for an on-screen software keyboard
+/// (`Cx::keyboard_resizes_viewport`, e.g. `interactive-widget=resizes-content`).
+pub fn set_keyboard_resizes_viewport(resizes: bool) { KEYBOARD_RESIZES_VIEWPORT.set(resizes); }
+/// Whether the host currently shrank the layout viewport for an open on-screen software keyboard
+/// (in which case [`keyboard_inset`] stays `0.0` to avoid double-padding).
+pub fn keyboard_resizes_viewport() -> bool { KEYBOARD_RESIZES_VIEWPORT.get() }
 pub fn set_permanent_cpu_canvas(on: bool) { PERMANENT_CPU_CANVAS.set(on); }
 /// Pushes this frame's native accessibility activity (`Cx::a11y_active`) for lower UI crates.
 pub fn set_a11y_active(active: bool) { A11Y_ACTIVE.set(active); }

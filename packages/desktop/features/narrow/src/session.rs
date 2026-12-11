@@ -88,7 +88,9 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
     // and hides it while an on-screen soft keyboard is open to maximize room above the keyboard.
     let chrome = s.chrome();
     let all = views(s);
-    let (above, below) = if chrome.bottom && opencode_ui::style::keyboard_inset() > 0.0 {
+    let (above, below) = if chrome.bottom
+        && (opencode_ui::style::keyboard_inset() > 0.0 || opencode_ui::style::keyboard_resizes_viewport())
+    {
         (None, None)
     } else {
         let switcher = tabs(s, p, id, shown, chrome, &all);

@@ -104,7 +104,7 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
             m.hold();
         }
         let math_ver = has_math.then(crate::timeline::math_version_tracked);
-        let hidden = crate::timeline::group_hash::has_mermaid_fence(body).then(|| s.diagrams().open_id());
+        let hidden = crate::timeline::group_hash::has_mermaid_fence(body).then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation()));
         let (w, _) = crate::timeline::group_hash::markdown_width(s, body);
         (Some((math_ver, hidden)), w.to_bits())
     } else {

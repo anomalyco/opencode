@@ -136,7 +136,7 @@ pub fn start(password: Option<String>) {
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
     let args = page_args();
-    rune::tooling::Args::parse_from(args.clone());
+    rune::tooling::set_extra_args(args.clone());
     #[cfg(feature = "playground")]
     {
         let _ = password;
@@ -161,6 +161,10 @@ pub fn start(password: Option<String>) {
         let syntax_handle = handle.clone();
         rune_kit::syntax::set_web_waker(move || {
             syntax_handle.update(|_, tx| tx.wake_after(std::time::Duration::ZERO));
+        });
+        let mermaid_handle = handle.clone();
+        rune_kit::mermaid::set_web_waker(move || {
+            mermaid_handle.update(|_, tx| tx.wake_after(std::time::Duration::ZERO));
         });
         browser_history::listen(handle.clone());
         sync_device_scale(handle.clone());
@@ -216,6 +220,10 @@ pub fn start(password: Option<String>) {
         let syntax_handle = handle.clone();
         rune_kit::syntax::set_web_waker(move || {
             syntax_handle.update(|_, tx| tx.wake_after(std::time::Duration::ZERO));
+        });
+        let mermaid_handle = handle.clone();
+        rune_kit::mermaid::set_web_waker(move || {
+            mermaid_handle.update(|_, tx| tx.wake_after(std::time::Duration::ZERO));
         });
         browser_history::listen(handle.clone());
         sync_device_scale(handle.clone());

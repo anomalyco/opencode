@@ -213,7 +213,7 @@ pub fn group<S: TimelineHost>(
             _ => false,
         });
         let media_ver = has_md_media.then(|| (s.media_store().markdown.version(), s.media_store().viewing.as_ref().map(|v| v.id.as_str())));
-        let diagram_ver = has_diagram.then(|| s.diagrams().open_id());
+        let diagram_ver = has_diagram.then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation()));
         let script_file_ver = crate::tools::script::has_open_fallback(s, session, steps).then(|| s.script_file_version(session));
         let version = (key, &*keys, flat, flatten, media_ver, diagram_ver, script_file_ver);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
