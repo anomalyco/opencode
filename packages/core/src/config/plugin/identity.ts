@@ -9,9 +9,9 @@ import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
-// A provider that uses an OpenID Connect identity offers "Sign in with <identity>" first among its own sign-in
-// methods, under its own name. The credential is the identity's, so one sign-in connects every provider and MCP server
-// that uses it. Command identities need no sign-in. The identity has no entry of its own.
+// A provider that uses an OpenID Connect identity offers only "Sign in with <identity>", under its own name (see
+// Integration's offered methods). The credential is the identity's, so one sign-in connects every provider and MCP
+// server that uses it. Command identities need no sign-in. The identity has no entry of its own.
 export const Plugin = define({
   id: "opencode.config.identity",
   effect: Effect.fn(function* (ctx) {

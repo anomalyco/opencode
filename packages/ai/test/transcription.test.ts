@@ -85,17 +85,17 @@ describe("Transcription", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.diarize"],
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.prompt"],
-          ["UnsupportedOperation", "media.prompt"],
-          ["UnsupportedOperation", "media.speakers"],
-          ["UnsupportedOperation", "transcription.start"],
+          ["Unsupported", "media.diarize"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.prompt"],
+          ["Unsupported", "media.prompt"],
+          ["Unsupported", "media.speakers"],
+          ["Unsupported", "transcription.start"],
           ["InvalidRequest", false],
           ["InvalidRequest", false],
           ["InvalidRequest", false],
           ["InvalidRequest", false],
-          ["UnsupportedOperation", "transcription.model"],
+          ["Unsupported", "transcription.model"],
         ],
       )
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network")))),
@@ -131,7 +131,7 @@ describe("Transcription", () => {
       )
 
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal", body: failure })
+      expect(error.reason).toMatchObject({ _tag: "Provider", body: failure })
       expect(error.message).toContain("The server had an error")
     }),
   )
@@ -278,7 +278,7 @@ describe("Transcription", () => {
       )
 
       expect(events).toEqual([{ type: "text-delta", text: "Hel" }])
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.reason.http?.status).toBe(200)
     }),
   )
@@ -481,7 +481,7 @@ describe("Transcription", () => {
         language: "en_us",
         usage: { audio: { input: { seconds: 2 } } },
       })
-      expect(failure.reason).toMatchObject({ _tag: "ProviderInternal", body: failed })
+      expect(failure.reason).toMatchObject({ _tag: "Provider", body: failed })
     }),
   )
 
@@ -526,10 +526,10 @@ describe("Transcription", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.prompt"],
-          ["UnsupportedOperation", "transcription.webhook"],
-          ["UnsupportedOperation", "transcription.multichannel"],
-          ["UnsupportedOperation", "media.timestamps"],
+          ["Unsupported", "media.prompt"],
+          ["Unsupported", "transcription.webhook"],
+          ["Unsupported", "transcription.multichannel"],
+          ["Unsupported", "media.timestamps"],
           ["InvalidRequest", false],
         ],
       )
@@ -614,10 +614,21 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("rejects non-positive speaker counts before sending", () =>
+    Effect.gen(function* () {
+      for (const speakers of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const started = yield* Transcription.start({ model: assemblyai, audio, speakers }).pipe(Effect.flip)
+        const generated = yield* Transcription.generate({ model: assemblyai, audio, speakers }).pipe(Effect.flip)
+        expect(started.reason._tag).toBe("InvalidRequest")
+        expect(generated.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid transcription request reached the network")))),
+  )
+
   it.effect("fails cancel as unsupported without sending a request, since AssemblyAI has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.cancel(assemblyai, "tr_1").pipe(Effect.flip)
-      expect(error.reason).toMatchObject({ _tag: "UnsupportedOperation", operation: "transcription.cancel" })
+      expect(error.reason).toMatchObject({ _tag: "Unsupported", operation: "transcription.cancel" })
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )
 

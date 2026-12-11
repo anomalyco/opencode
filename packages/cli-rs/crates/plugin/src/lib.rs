@@ -38,9 +38,10 @@ pub mod source;
 
 /// Generated TypeScript declarations for `opencode:plugin` (`script/gen/plugin-types-ts.ts`).
 pub const SCRIPT_TYPES: &str = include_str!("script/opencode-plugin.d.ts");
-/// Psychoscript's ambient global library, used with `noLib: true`.
+/// Psychoscript's ambient global library, used with `noLib: true`: the opencode-carrier-0.2 build's `GLOBALS_DTS`,
+/// vendored, which a test holds to `psychoscript::global_names()`.
 #[cfg(script)]
-pub const SCRIPT_GLOBALS: &str = psychoscript::GLOBALS_DTS;
+pub const SCRIPT_GLOBALS: &str = include_str!("script/psychoscript.d.ts");
 pub mod storage;
 pub mod surface;
 #[cfg(all(test, script))]
@@ -87,6 +88,11 @@ pub trait Host: 'static {
     }
     /// The keymap plugin layers register on.
     fn keymap(&self) -> &DialogKeymap;
+
+    /// The frames `plugin`'s spinners turn through; `None` keeps the TUI's own.
+    fn spinner_frames(&self, _plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        None
+    }
 
     /// The JSON text of storage key `key` (already `plugin.<id>.<key>`), if stored.
     fn storage_read(&self, _key: &str) -> Option<String> {

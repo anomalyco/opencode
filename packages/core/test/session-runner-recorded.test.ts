@@ -1,4 +1,4 @@
-import { AI, LanguageModel, Provider, Secret } from "@opencode/ai/effect"
+import { AI, Provider, Secret } from "@opencode/ai/effect"
 import { HttpRecorder } from "@opencode/http-recorder"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Model } from "@opencode/core/model"
@@ -46,6 +46,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { languageModel } from "../../ai/test/lib/model"
 
 const cassetteName = "session-runner/openai-chat-streams-text"
 const cassetteDirectory = path.resolve(import.meta.dir, "fixtures/recordings")
@@ -56,7 +57,7 @@ if (process.env.RECORD === "true") {
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
 const client = AI.layer.pipe(Layer.provide(cassette))
 const permission = permissionLayer()
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: ChatCompletions.with({

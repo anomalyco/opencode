@@ -101,6 +101,8 @@ export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
 
+export type CredentialID = string
+
 export type SessionMessageNative = { [x: string]: JsonValue }
 
 export type SessionMessageToolStateStreaming = { status: "streaming"; input: string }
@@ -237,6 +239,10 @@ export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
+export type ModelSpeed = { base: string; id: string; faster: boolean }
+
+export type ModelPromotion = { factor: number; until: string }
+
 export type MoneyUSDPerMillionTokens = number
 
 export type GenerateTextResponse = { data: { text: string } }
@@ -280,8 +286,6 @@ export type IntegrationID = string
 export type IntegrationMethodID = string
 
 export type IntegrationEnvMethod = { type: "env"; names: Array<string> }
-
-export type CredentialID = string
 
 export type ConnectionStatus = { status: "needs_auth"; message: string; url?: string }
 
@@ -380,6 +384,10 @@ export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number 
 
 export type FormValue1 = string | number | boolean | Array<string>
 
+export type EnvSecretName = string
+
+export type EnvSecretScope = "global" | "project"
+
 export type SessionStatus =
   | { type: "idle" }
   | {
@@ -436,6 +444,8 @@ export type ArtifactVisibility = "local" | "private" | "public"
 export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
+
+export type EnvSecretID = string
 
 export type MachineTransport =
   | { type: "websocket" }
@@ -1012,6 +1022,7 @@ export type IntegrationAttempt = {
   instructions: string
   mode: "auto" | "code"
   paste?: true
+  notice?: string
   time: { created: number; expires: number }
 }
 
@@ -1242,6 +1253,15 @@ export type ArtifactInfo = {
   time: ArtifactTime
 }
 
+export type EnvSecretSummary = {
+  id: EnvSecretID
+  name: EnvSecretName
+  scope: EnvSecretScope
+  projectID?: ProjectID
+  timeCreated: number
+  timeUpdated: number
+}
+
 export type MachineStatus =
   | { type: "unpaired" }
   | { type: "offline" }
@@ -1333,6 +1353,7 @@ export type SessionMessageCompactionCompleted = {
   status: "completed"
   reason: "auto" | "manual"
   model?: ModelRef
+  credentialID?: CredentialID
   native?: SessionMessageNative
   summary: string
   cost?: MoneyUSD
@@ -1414,6 +1435,7 @@ export type GenerateImageResult = {
   cost?: MoneyUSD
   tokens?: GenerateUsage
   native?: GenerateNative
+  warnings?: Array<string>
 }
 
 export type SessionInboxUserPayload = {
@@ -1740,6 +1762,7 @@ export type SessionStepStarted = {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     snapshot?: SnapshotID
     started: number
   }
@@ -1942,6 +1965,7 @@ export type SessionCompactionEnded = {
     sessionID: SessionID
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative1
     text: string
     cost?: MoneyUSD
@@ -2338,6 +2362,15 @@ export type ArtifactUpdated = {
   type: "artifact.updated"
   location?: LocationRef
   data: {}
+}
+
+export type EnvSecretUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "env_secret.updated"
+  location?: LocationRef
+  data: { name: EnvSecretName; scope: EnvSecretScope; projectID?: ProjectID }
 }
 
 export type SessionStatusUpdated = {
@@ -2759,6 +2792,7 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
+  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -3031,21 +3065,28 @@ export type ConfigEntry =
           media_blob?: boolean
           artifacts?: boolean
           console_watches?: boolean
+          model_promotions?: boolean
+          model_speeds?: boolean
           full_codemode?: boolean
           codemode_repl?: boolean
+          codemode_shell_timeout?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
-          mcp_skills?: boolean
           compaction_jobs?: boolean
+          session_tools?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
+          portkey?: boolean
+          kong?: boolean
           browser_stream_tunnel?: boolean
           identities?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          sidebar_multi_select?: boolean
+          env_secrets?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -3223,6 +3264,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  timeout?: AutomationDuration
   running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
@@ -3237,6 +3279,7 @@ export type SessionMessageAssistant = {
   type: "assistant"
   agent: AgentID
   model: ModelRef
+  credentialID?: CredentialID
   content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
   snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
@@ -3497,6 +3540,7 @@ export type V2Event =
   | WebsearchUpdated
   | ExperimentalPushUpdated
   | ArtifactUpdated
+  | EnvSecretUpdated
   | SessionStatusUpdated
   | SessionIdle
   | TuiPromptAppend
@@ -5105,6 +5149,7 @@ export type EventSubscribeInput = {
         | "websearch.updated"
         | "experimental.push.updated"
         | "artifact.updated"
+        | "env_secret.updated"
         | "session.status"
         | "session.idle"
         | "tui.prompt.append"
@@ -5290,6 +5335,8 @@ export type ExperimentalAutomationCreateInput = {
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
   readonly expires?: string | undefined
+  readonly timeout?: string | undefined
+  readonly state?: JsonValue | undefined
 }
 
 export type ExperimentalAutomationCreateOutput = { data: AutomationInfo }["data"]
@@ -5304,6 +5351,42 @@ export type ExperimentalAutomationListOutput = { data: Array<AutomationInfo> }["
 export type ExperimentalAutomationGetInput = { readonly automationID: string }
 
 export type ExperimentalAutomationGetOutput = { data: AutomationInfo }["data"]
+
+export type ExperimentalAutomationUpdateInput = {
+  readonly automationID: string
+  readonly name?: string | undefined
+  readonly trigger?:
+    | (
+        | { readonly type: "at"; readonly at: string; readonly tz?: string }
+        | { readonly type: "every"; readonly every: string; readonly tz?: string }
+        | { readonly type: "cron"; readonly cron: string; readonly tz?: string }
+        | {
+            readonly type: "event"
+            readonly server: string
+            readonly event: string
+            readonly args?: { readonly [x: string]: JsonValue }
+          }
+      )
+    | undefined
+  readonly action?:
+    | (
+        | {
+            readonly type: "prompt"
+            readonly prompt: string
+            readonly to?:
+              | { readonly session: string; readonly subagent?: never; readonly model?: never }
+              | { readonly subagent: string; readonly session?: never; readonly model?: string }
+          }
+        | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
+        | { readonly type: "shell"; readonly command: string }
+      )
+    | undefined
+  readonly expires?: string | false | undefined
+  readonly timeout?: string | false | undefined
+  readonly state?: JsonValue | undefined
+}
+
+export type ExperimentalAutomationUpdateOutput = { data: AutomationInfo }["data"]
 
 export type ExperimentalAutomationPauseInput = { readonly automationID: string }
 
@@ -5379,6 +5462,30 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
+
+export type ExperimentalSecretListInput = {
+  readonly projectID?: string | undefined
+  readonly scope?: ("global" | "project") | undefined
+}
+
+export type ExperimentalSecretListOutput = { data: Array<EnvSecretSummary> }["data"]
+
+export type ExperimentalSecretSetInput = {
+  readonly name: string
+  readonly value: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string | undefined
+}
+
+export type ExperimentalSecretSetOutput = { data: EnvSecretSummary }["data"]
+
+export type ExperimentalSecretRemoveInput = {
+  readonly name: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string | undefined
+}
+
+export type ExperimentalSecretRemoveOutput = void
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined
@@ -5664,8 +5771,8 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly agents?: { readonly title?: { readonly model?: string | null } } | undefined
-  readonly experimental?: { readonly mcp_apps?: boolean | null } | undefined
+  readonly agents?: { readonly [x: string]: { readonly model?: string | null } } | undefined
+  readonly experimental?: { readonly mcp_apps?: boolean | null; readonly env_secrets?: boolean | null } | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void

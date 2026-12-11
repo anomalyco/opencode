@@ -440,7 +440,6 @@ export const layer = (options?: Options) =>
           ? undefined
           : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
       const environment = yield* Environment.Service
-      const skills = yield* Flag.enabled("mcp_skills")
       const apps = yield* Flag.enabled("mcp_apps")
       const bus = yield* Bus.Service
       const forms = yield* Form.Service
@@ -737,7 +736,7 @@ export const layer = (options?: Options) =>
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (!saved) continue
           // Saved skills are checked with the SDK's skill schema, so the SDK loads only when there are some to use.
-          if (!skills || saved.skills.length === 0)
+          if (saved.skills.length === 0)
             return { tools: saved.tools, instructions: saved.instructions, skills: [] }
           const { McpClient } = yield* Effect.promise(() => import("./client.js"))
           return { tools: saved.tools, instructions: saved.instructions, skills: McpClient.decodeSkills(saved.skills) }
@@ -1045,7 +1044,7 @@ export const layer = (options?: Options) =>
                 target: target.success,
                 directory: location.directory,
                 clientInfo: options?.clientInfo,
-                skills,
+                skills: true,
                 apps,
               }),
         }
@@ -1534,7 +1533,6 @@ export const layer = (options?: Options) =>
           })
         }),
         skills: Effect.fn("MCP.skills")(function* () {
-          if (!skills) return []
           return Array.from(entries).flatMap(([server, entry]) =>
             (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map(
               (skill): Skill => ({ server, entry: skill }),

@@ -1679,7 +1679,7 @@ pub fn experimental_blob_update(input: &ExperimentalBlobUpdateInput) -> Call<Exp
 
 /// `DELETE /api/experimental/blob/:blobID` (`blob.remove`)
 pub fn experimental_blob_remove(input: &ExperimentalBlobRemoveInput) -> Call<()> {
-    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404, 409]);
     call.path = format!("/api/experimental/blob/{}", call.param(&input.blob_id));
     call
 }
@@ -1708,6 +1708,12 @@ pub fn experimental_automation_create(
     if let Some(value) = &input.expires {
         call.field("expires", value);
     }
+    if let Some(value) = &input.timeout {
+        call.field("timeout", value);
+    }
+    if let Some(value) = &input.state {
+        call.field("state", value);
+    }
     call
 }
 
@@ -1727,6 +1733,34 @@ pub fn experimental_automation_list(input: &ExperimentalAutomationListInput) -> 
 pub fn experimental_automation_get(input: &ExperimentalAutomationGetInput) -> Call<ExperimentalAutomationGetOutput> {
     let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/automation/{}", call.param(&input.automation_id));
+    call
+}
+
+/// `PATCH /api/experimental/automation/:automationID` (`automation.update`)
+pub fn experimental_automation_update(
+    input: &ExperimentalAutomationUpdateInput,
+) -> Call<ExperimentalAutomationUpdateOutput> {
+    let mut call = Call::new("PATCH", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/automation/{}", call.param(&input.automation_id));
+    call.object();
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.trigger {
+        call.field("trigger", value);
+    }
+    if let Some(value) = &input.action {
+        call.field("action", value);
+    }
+    if let Some(value) = &input.expires {
+        call.field("expires", value);
+    }
+    if let Some(value) = &input.timeout {
+        call.field("timeout", value);
+    }
+    if let Some(value) = &input.state {
+        call.field("state", value);
+    }
     call
 }
 
@@ -1872,6 +1906,42 @@ pub fn experimental_artifacts_view(input: &ExperimentalArtifactsViewInput) -> Ca
         format!("/api/experimental/artifacts/{}/view/{}", call.param(&input.artifact_id), path_wildcard(&input.path));
     if let Some(value) = &input.location {
         call.query("location", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/secret` (`secret.list`)
+pub fn experimental_secret_list(input: &ExperimentalSecretListInput) -> Call<ExperimentalSecretListOutput> {
+    let mut call = Call::new("GET", "/api/experimental/secret".to_owned(), Reply::Data, 200, &[400, 401, 403]);
+    if let Some(value) = &input.project_id {
+        call.query("projectID", value);
+    }
+    if let Some(value) = &input.scope {
+        call.query("scope", value);
+    }
+    call
+}
+
+/// `PUT /api/experimental/secret` (`secret.set`)
+pub fn experimental_secret_set(input: &ExperimentalSecretSetInput) -> Call<ExperimentalSecretSetOutput> {
+    let mut call = Call::new("PUT", "/api/experimental/secret".to_owned(), Reply::Data, 200, &[400, 401, 403]);
+    call.object();
+    call.field("name", &input.name);
+    call.field("value", &input.value);
+    call.field("scope", &input.scope);
+    if let Some(value) = &input.project_id {
+        call.field("projectID", value);
+    }
+    call
+}
+
+/// `DELETE /api/experimental/secret` (`secret.remove`)
+pub fn experimental_secret_remove(input: &ExperimentalSecretRemoveInput) -> Call<()> {
+    let mut call = Call::new("DELETE", "/api/experimental/secret".to_owned(), Reply::Empty, 204, &[400, 401, 403]);
+    call.query("name", &input.name);
+    call.query("scope", &input.scope);
+    if let Some(value) = &input.project_id {
+        call.query("projectID", value);
     }
     call
 }
@@ -3295,6 +3365,8 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 trigger: field(input, "trigger")?,
                 action: field(input, "action")?,
                 expires: field(input, "expires")?,
+                timeout: field(input, "timeout")?,
+                state: field(input, "state")?,
             })
             .cast())
         })()),
@@ -3308,6 +3380,18 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.automation.get" => Some((|| {
             Ok(experimental_automation_get(&ExperimentalAutomationGetInput {
                 automation_id: field(input, "automationID")?,
+            })
+            .cast())
+        })()),
+        "experimental.automation.update" => Some((|| {
+            Ok(experimental_automation_update(&ExperimentalAutomationUpdateInput {
+                automation_id: field(input, "automationID")?,
+                name: field(input, "name")?,
+                trigger: field(input, "trigger")?,
+                action: field(input, "action")?,
+                expires: field(input, "expires")?,
+                timeout: field(input, "timeout")?,
+                state: field(input, "state")?,
             })
             .cast())
         })()),
@@ -3391,6 +3475,30 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 artifact_id: field(input, "artifactID")?,
                 location: field(input, "location")?,
                 path: field(input, "path")?,
+            })
+            .cast())
+        })()),
+        "experimental.secret.list" => Some((|| {
+            Ok(experimental_secret_list(&ExperimentalSecretListInput {
+                project_id: field(input, "projectID")?,
+                scope: field(input, "scope")?,
+            })
+            .cast())
+        })()),
+        "experimental.secret.set" => Some((|| {
+            Ok(experimental_secret_set(&ExperimentalSecretSetInput {
+                name: field(input, "name")?,
+                value: field(input, "value")?,
+                scope: field(input, "scope")?,
+                project_id: field(input, "projectID")?,
+            })
+            .cast())
+        })()),
+        "experimental.secret.remove" => Some((|| {
+            Ok(experimental_secret_remove(&ExperimentalSecretRemoveInput {
+                name: field(input, "name")?,
+                scope: field(input, "scope")?,
+                project_id: field(input, "projectID")?,
             })
             .cast())
         })()),

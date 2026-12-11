@@ -68,6 +68,21 @@ impl Footer {
         }
         let spaced = message.retry.is_some() || (message.error.is_some() && !interrupted);
         self.line_box.margin_edge(Edge::Top, if spaced { 1 } else { 0 });
+        // The turn is not over while background subagents it launched still work and will report
+        // back, so the last reply's footer waits for them.
+        // The last reply is the last visible message but the idle markers after it.
+        let last = cx
+            .lookup
+            .visible
+            .iter()
+            .rev()
+            .find(|visible| !matches!(visible, SessionMessageInfo::Idle(_)))
+            .is_some_and(|visible| visible.id() == message.id.as_str());
+        let waiting = last && {
+            let family = crate::subagents::Family::read(cx.state, cx.session);
+            family.active_children(cx.state, cx.session.as_str()) > 0
+        };
+        self.line_box.visible(!waiting);
     }
 }
 

@@ -21,6 +21,7 @@ import { RestrictToElement } from "@dnd-kit/dom/modifiers"
 import { arrayMove } from "@/runtime/array-move"
 import { tabHref, type SessionTab, type Tab } from "@/shell/tabs/tabs"
 import { DraftTabItem, TabNavItem, type TabCloseActions } from "@/shell/titlebar/tab-nav"
+import { isSidebarSelectionModifier, useSidebarSelection, type SidebarSelectableHandlers } from "./sidebar-selection"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useCommand } from "@/shell/commands/command"
@@ -85,6 +86,7 @@ function SessionTabSlot(
     combineColor?: string
     combineOrder?: "before" | "after"
     contextMenuExtra?: () => JSX.Element
+    selection?: SidebarSelectableHandlers
     onDelete: () => void
     onNavigate: (element: HTMLDivElement) => void
   },
@@ -160,6 +162,7 @@ function SessionTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        selection={props.selection}
       />
       {props.footer}
     </div>
@@ -279,6 +282,7 @@ function SessionTabEntry(
         combineColor={props.combineColor}
         combineOrder={props.combineOrder}
         contextMenuExtra={props.contextMenuExtra}
+        selection={{ key: `tab:${props.id}`, tab: () => props.tab }}
         onDelete={() => dialog.show(() => <DeleteDialog />)}
         onNavigate={props.onNavigate}
         onClose={props.onClose}
@@ -606,6 +610,7 @@ function DraftTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        selection={{ key: `tab:${props.id}`, tab: () => props.tab }}
       />
       {props.footer}
     </div>
@@ -696,6 +701,7 @@ export function TitlebarTabStrip(props: {
     persistedInfo: (key) => appTabs.info[key],
   })
 
+  const sidebarSelection = useSidebarSelection()
   let listRef!: HTMLDivElement
   let scrollRef!: HTMLDivElement
   // Each vertical edge feathers by as much as there is left to scroll past it, so it appears and leaves without a jump.
@@ -907,6 +913,7 @@ export function TitlebarTabStrip(props: {
       classList={{ "flex-row items-center": !vertical(), "flex-col items-stretch": vertical() }}
       ref={listRef}
       onPointerDown={(event) => {
+        if (sidebarSelection && isSidebarSelectionModifier(event)) return
         customDrag()?.onPointerDown(event, listRef, scrollRef)
       }}
     >
@@ -1025,10 +1032,11 @@ export function TitlebarTabStrip(props: {
                     ? [new PointerActivationConstraints.Distance({ value: 8 })]
                     : [new PointerActivationConstraints.Distance({ value: 4 })],
                 preventActivation: (event) =>
-                  event.target instanceof Element &&
-                  !!event.target.closest(
-                    '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',
-                  ),
+                  (vertical() && !!sidebarSelection && isSidebarSelectionModifier(event)) ||
+                  (event.target instanceof Element &&
+                    !!event.target.closest(
+                      '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',
+                    )),
               }),
             ]}
             modifiers={[

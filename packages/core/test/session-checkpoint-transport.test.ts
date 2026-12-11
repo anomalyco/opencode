@@ -94,12 +94,15 @@ it.live("trigger reuses the append baseline and clears it before the next genera
   Effect.gen(function* () {
     const server = yield* fixture("success")
     const transport = yield* SessionModelTransport.Service
-    const webSocket = transport.bind(sessionID)
-    const first = yield* ai.generate(server.request, { webSocket })
-    const compacted = yield* ai.compact(
-      { ...server.request, messages: [...server.request.messages, first.message] },
-      { mechanism: "trigger", webSocket },
-    )
+    const webSocket = { session: sessionID }
+    const pooled = transport.context(undefined)
+    const first = yield* ai.generate(server.request, { webSocket }).pipe(Effect.provideContext(pooled))
+    const compacted = yield* ai
+      .compact(
+        { ...server.request, messages: [...server.request.messages, first.message] },
+        { mechanism: "trigger", webSocket },
+      )
+      .pipe(Effect.provideContext(pooled))
     expect(server.requests[1]).toMatchObject({
       previous_response_id: "resp_1",
       input: [{ type: "compaction_trigger" }],
@@ -108,7 +111,7 @@ it.live("trigger reuses the append baseline and clears it before the next genera
     expect(compacted.usage).toMatchObject({ inputTokens: 100, outputTokens: 10 })
     expect(compacted.checkpoint.encrypted).toBe("opaque")
     const messages = [Message.assistant(compacted.checkpoint), Message.user("Continue")]
-    yield* ai.generate({ ...server.request, messages }, { webSocket })
+    yield* ai.generate({ ...server.request, messages }, { webSocket }).pipe(Effect.provideContext(pooled))
     expect(server.requests[2]?.previous_response_id).toBeUndefined()
     expect(server.requests[2]?.input).toMatchObject([
       { type: "compaction", encrypted_content: "opaque" },
@@ -130,14 +133,17 @@ it.live("invalid trigger output does not retry or commit a continuation checkpoi
   Effect.gen(function* () {
     const server = yield* fixture("invalid")
     const transport = yield* SessionModelTransport.Service
-    const webSocket = transport.bind(sessionID)
-    const first = yield* ai.generate(server.request, { webSocket })
+    const webSocket = { session: sessionID }
+    const pooled = transport.context(undefined)
+    const first = yield* ai.generate(server.request, { webSocket }).pipe(Effect.provideContext(pooled))
     const input = { ...server.request, messages: [...server.request.messages, first.message] }
-    const error = yield* ai.compact(input, { mechanism: "trigger", webSocket }).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    const error = yield* ai
+      .compact(input, { mechanism: "trigger", webSocket })
+      .pipe(Effect.provideContext(pooled), Effect.flip)
+    expect(error.reason._tag).toBe("InvalidOutput")
     expect(server.requests).toHaveLength(2)
     expect(server.http).toHaveLength(0)
-    yield* ai.generate(input, { webSocket })
+    yield* ai.generate(input, { webSocket }).pipe(Effect.provideContext(pooled))
     expect(server.requests[2]?.previous_response_id).toBeUndefined()
     expect(server.requests[2]?.input).toHaveLength(2)
   }),
@@ -147,15 +153,18 @@ it.live("trigger recovers over SSE with complete input after the old socket clos
   Effect.gen(function* () {
     const server = yield* fixture("fallback")
     const transport = yield* SessionModelTransport.Service
-    const webSocket = transport.bind(sessionID)
-    const first = yield* ai.generate(server.request, { webSocket })
+    const webSocket = { session: sessionID }
+    const pooled = transport.context(undefined)
+    const first = yield* ai.generate(server.request, { webSocket }).pipe(Effect.provideContext(pooled))
     server.disconnect()
     // Let the real close event reach the connector before the next send.
     yield* Effect.sleep("20 millis")
-    const result = yield* ai.compact(
-      { ...server.request, messages: [...server.request.messages, first.message] },
-      { mechanism: "trigger", webSocket },
-    )
+    const result = yield* ai
+      .compact(
+        { ...server.request, messages: [...server.request.messages, first.message] },
+        { mechanism: "trigger", webSocket },
+      )
+      .pipe(Effect.provideContext(pooled))
     expect(result.responseID).toBe("resp_http")
     expect(result.usage).toMatchObject({ inputTokens: 70, outputTokens: 7 })
     expect(server.http).toHaveLength(1)

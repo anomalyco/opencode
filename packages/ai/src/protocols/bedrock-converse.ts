@@ -893,6 +893,8 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys: Object.keys(Options.fields),
+  nativeField: "additionalModelRequestFields",
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
@@ -917,6 +919,13 @@ const path = ({ body }: EndpointInput<BedrockConverseBody>) =>
   `/model/${encodeURIComponent(body.modelId)}/converse-stream`
 
 /** The Bedrock Converse API, which any host binds with its own regional base URL and auth. */
-export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing, cachePolicy: "auto" })
+export const api = Api.http({
+  name: "converse",
+  kind: "language",
+  protocol,
+  path,
+  framing,
+  capabilities: { cache: { explicit: true } },
+})
 
 export * as BedrockConverse from "./bedrock-converse.js"

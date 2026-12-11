@@ -10,6 +10,7 @@ import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeRepl } from "../../codemode/repl.js"
 import { CodeModeJob } from "../../codemode/job.js"
+import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
@@ -93,6 +94,10 @@ export const Plugin = {
           input: { type: "object" },
           execute: (input: unknown, context) =>
             Effect.gen(function* () {
+              if (context.codemode === true || (yield* CodeModeTool.Parent) !== undefined)
+                return yield* new ToolFailure({
+                  message: `${OUTPUT_TOOL} must be called directly, not inside execute.`,
+                })
               const expected = yield* expectedOutput(context.sessionID)
               if (expected === undefined)
                 return yield* new ToolFailure({

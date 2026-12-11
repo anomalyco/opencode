@@ -1,14 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
-import {
-  AIError,
-  InvalidRequestError,
-  StreamEvent,
-  LanguageModel,
-  Message,
-  ToolDefinition,
-  type LLMRequest,
-} from "@opencode/ai/effect"
+import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
@@ -54,12 +46,13 @@ import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream, Tracer } from
 import { TestClock } from "effect/testing"
 import { asc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
-const model = LanguageModel.make({
+const model = languageModel({
   id: "summary-model",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -80,7 +73,7 @@ const client = TestAI.layer({
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({ message: "prompt too long", classification: "context-overflow" }),
+          reason: new AIError.ContextOverflow({ message: "prompt too long" }),
         }),
       )
     }
@@ -289,7 +282,7 @@ it.effect("history from the latest completed compaction matches the full transcr
         0,
         all.findLastIndex((message) => message.type === "compaction" && message.status === "completed"),
       )
-      const history = yield* SessionHistory.load(db, id, resolved.ref)
+      const history = yield* SessionHistory.load(db, id, resolved)
       expect(toLLMMessages(history, resolved.ref)).toEqual(toLLMMessages(all.slice(start), resolved.ref))
     }
   }),
@@ -323,7 +316,7 @@ it.effect("history never decodes rows before the latest compaction or its kept t
     const store = yield* SessionStore.Service
     expect(yield* store.messages({ sessionID: id }).pipe(Effect.flip)).toBeInstanceOf(MessageDecodeError)
 
-    const history = yield* SessionHistory.load(db, id, resolved.ref)
+    const history = yield* SessionHistory.load(db, id, resolved)
     expect(toLLMMessages(history, resolved.ref)).toEqual(
       toLLMMessages(
         [{ ...compaction, metadata: { keepID: kept.id, recent: "[User]: Kept question" } }, tail],
@@ -1067,7 +1060,7 @@ testEffect(
             resolve: () =>
               Effect.succeed(
                 SessionRunnerModel.resolved(
-                  LanguageModel.make({
+                  languageModel({
                     id: "compaction-model",
                     provider: "test",
                     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -1112,7 +1105,7 @@ testEffect(
     expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
 
     expect(requests).toEqual([])
-    const history = yield* SessionHistory.load(db, sessionID, resolved.ref)
+    const history = yield* SessionHistory.load(db, sessionID, resolved)
     const sent = JSON.stringify(toLLMMessages(history, resolved.ref))
     expect(sent).toContain("hooked window")
     expect(sent).not.toContain("old conversation")

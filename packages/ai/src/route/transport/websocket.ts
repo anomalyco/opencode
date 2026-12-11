@@ -1,46 +1,43 @@
 import { Cause, Effect, Queue, Stream } from "effect"
-import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import {
-  AIError,
-  AIErrorReason,
-  TransportError,
-  type HttpContext,
-  type TransportOperation,
-} from "../../schema/index.js"
+import { AIError, type HttpContext, type TransportOperation, withContext } from "../../schema/index.js"
 import type { ChannelObservation, WebSocketChannelExecutor } from "./websocket-channel.js"
 
-export interface WebSocketRequest {
+/** Where a socket connects: the URL and handshake headers. */
+export interface Handshake {
   readonly url: string
-  readonly headers: Headers.Headers
+  readonly headers: Readonly<Record<string, string>>
 }
 
-export interface WebSocketConnection {
+/** One open socket. `receive` fails when the socket errors or closes. */
+export interface Channel {
+  readonly send: (frame: string) => Effect.Effect<void, AIError>
+  readonly receive: Stream.Stream<string | Uint8Array, AIError>
+  readonly close: Effect.Effect<void>
   readonly http?: HttpContext
-  readonly sendText: (message: string) => Effect.Effect<void, AIError>
-  readonly messages: Stream.Stream<string | Uint8Array, AIError>
-  readonly close: Effect.Effect<void, never>
 }
 
-export interface WebSocketConnector {
-  readonly open: (input: WebSocketRequest) => Effect.Effect<WebSocketConnection, AIError>
+/** Opens channels. A pool calls it when a session needs a new socket. */
+export interface Connector {
+  readonly connect: (session: string, handshake: Handshake) => Effect.Effect<Channel, AIError>
 }
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
+const OVERSIZED_BODY_PREFIX = 2000
 const transportError = (
   message: string,
   input: {
     readonly operation: TransportOperation
     readonly url?: string
     readonly code?: string
-    readonly phase?: TransportError["phase"]
-    readonly delivery?: TransportError["delivery"]
+    readonly phase?: AIError.Network["phase"]
+    readonly delivery?: AIError.Network["delivery"]
     readonly body?: string
     readonly cause?: unknown
   },
 ) =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message,
       body: input.body,
       cause: input.cause,
@@ -55,11 +52,11 @@ const transportError = (
 
 const annotateTransportError = (
   error: AIError,
-  input: { readonly phase: TransportError["phase"]; readonly delivery: TransportError["delivery"] },
+  input: { readonly phase: AIError.Network["phase"]; readonly delivery: AIError.Network["delivery"] },
 ) =>
-  error.reason._tag === "Transport"
+  error.reason._tag === "Network"
     ? new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           ...error.reason,
           message: error.reason.message,
           cause: error.reason.cause,
@@ -86,7 +83,7 @@ const binaryMessage = (data: unknown) => {
   return undefined
 }
 
-const waitOpen = (ws: Socket.WebSocketLike, input: WebSocketRequest) => {
+const waitOpen = (ws: Socket.WebSocketLike, input: Handshake) => {
   if (ws.readyState === globalThis.WebSocket.OPEN) return Effect.void
   if (ws.readyState === globalThis.WebSocket.CLOSING || ws.readyState === globalThis.WebSocket.CLOSED) {
     return Effect.fail(
@@ -183,7 +180,7 @@ export const toWebSocketUrl = (value: string) =>
       }),
   })
 
-export const open = (input: WebSocketRequest) =>
+export const open = (input: Handshake) =>
   Effect.gen(function* () {
     const constructor = yield* Socket.WebSocketConstructor
     const ws = yield* Effect.try({
@@ -200,25 +197,30 @@ export const open = (input: WebSocketRequest) =>
     return yield* fromWebSocket(ws, input)
   })
 
-export const fromWebSocket = (
-  ws: Socket.WebSocketLike,
-  input: WebSocketRequest,
-): Effect.Effect<WebSocketConnection, AIError> =>
+export const fromWebSocket = (ws: Socket.WebSocketLike, input: Handshake): Effect.Effect<Channel, AIError> =>
   Effect.gen(function* () {
     yield* waitOpen(ws, input)
     // The socket pushes frames synchronously and cannot be paused, so the hand-off to the consumer
     // fiber must absorb whole read buffers. Bun delivers over a thousand small frames in one tick.
     const messages = yield* Queue.unbounded<string | Uint8Array, AIError | Cause.Done<void>>()
 
+    // UTF-8 takes at most 3 bytes per UTF-16 code unit, so only long frames need measuring.
     const oversized = (message: string | Uint8Array) =>
-      typeof message === "string" ? new Blob([message]).size > MAX_FRAME_BYTES : message.byteLength > MAX_FRAME_BYTES
+      typeof message === "string"
+        ? message.length * 3 > MAX_FRAME_BYTES && new Blob([message]).size > MAX_FRAME_BYTES
+        : message.byteLength > MAX_FRAME_BYTES
     const rejectOversized = (message: string | Uint8Array) => {
       if (!oversized(message)) return false
       Queue.failCauseUnsafe(
         messages,
         Cause.fail(
           transportError("WebSocket message exceeds the 16 MiB limit", {
-            body: typeof message === "string" ? message : new TextDecoder().decode(message),
+            // A prefix copied through bytes: a sliced string keeps the whole frame alive.
+            body: new TextDecoder().decode(
+              typeof message === "string"
+                ? new TextEncoder().encode(message.slice(0, OVERSIZED_BODY_PREFIX))
+                : message.subarray(0, OVERSIZED_BODY_PREFIX),
+            ),
             url: input.url,
             operation: "read",
             code: "message-too-large",
@@ -291,7 +293,7 @@ export const fromWebSocket = (
     ws.addEventListener("close", onClose)
 
     return {
-      sendText: (message) =>
+      send: (message) =>
         Effect.suspend(() => {
           if (ws.readyState !== globalThis.WebSocket.OPEN)
             return Effect.fail(
@@ -314,7 +316,7 @@ export const fromWebSocket = (
               }),
           })
         }),
-      messages: Stream.fromQueue(messages),
+      receive: Stream.fromQueue(messages),
       close: cleanup.pipe(
         Effect.andThen(
           Effect.sync(() => {
@@ -337,26 +339,23 @@ const observationFrame = (observation: ChannelObservation) => {
 
 const observationTerminal = (observation: ChannelObservation) => observation.type !== "frame"
 
-export const makeDirect = (connector: WebSocketConnector): WebSocketChannelExecutor => ({
+export const makeDirect = (
+  connect: (handshake: Handshake) => Effect.Effect<Channel, AIError>,
+): WebSocketChannelExecutor => ({
   execute: (exchange) =>
     Effect.gen(function* () {
       const connection = yield* Effect.acquireRelease(
-        connector
-          .open(exchange.connect)
-          .pipe(Effect.mapError((error) => annotateTransportError(error, { phase: "connect", delivery: "not-sent" }))),
+        connect({ url: exchange.connect.url, headers: { ...exchange.connect.headers } }).pipe(
+          Effect.mapError((error) => annotateTransportError(error, { phase: "connect", delivery: "not-sent" })),
+        ),
         (connection) => connection.close,
       )
       const create = yield* exchange.driver.create(undefined)
-      yield* connection.sendText(create.message).pipe(
+      yield* connection.send(create.message).pipe(
         Effect.mapError(
           (error) =>
             new AIError({
-              reason: AIErrorReason.make({
-                ...error.reason,
-                message: error.reason.message,
-                cause: error.reason.cause,
-                http: error.reason.http ?? connection.http,
-              }),
+              reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
             }),
         ),
       )
@@ -364,14 +363,14 @@ export const makeDirect = (connector: WebSocketConnector): WebSocketChannelExecu
       let observed = false
       return {
         http: connection.http,
-        frames: connection.messages.pipe(
+        frames: connection.receive.pipe(
           Stream.map((message) => {
             observed = true
             return messageText(message, decoder)
           }),
           Stream.mapError((error) =>
             annotateTransportError(error, {
-              phase: error.reason._tag === "Transport" && error.reason.phase === "close" ? "close" : "receive",
+              phase: error.reason._tag === "Network" && error.reason.phase === "close" ? "close" : "receive",
               delivery: observed ? "accepted" : "ambiguous",
             }),
           ),
@@ -380,12 +379,7 @@ export const makeDirect = (connector: WebSocketConnector): WebSocketChannelExecu
               Effect.mapError(
                 (error) =>
                   new AIError({
-                    reason: AIErrorReason.make({
-                      ...error.reason,
-                      message: error.reason.message,
-                      cause: error.reason.cause,
-                      body: frame,
-                    }),
+                    reason: withContext(error.reason, { body: frame }),
                   }),
               ),
               Effect.map((observation) =>
@@ -393,12 +387,7 @@ export const makeDirect = (connector: WebSocketConnector): WebSocketChannelExecu
                   ? {
                       ...observation,
                       error: new AIError({
-                        reason: AIErrorReason.make({
-                          ...observation.error.reason,
-                          message: observation.error.reason.message,
-                          cause: observation.error.reason.cause,
-                          body: frame,
-                        }),
+                        reason: withContext(observation.error.reason, { body: frame }),
                       }),
                     }
                   : observation,
@@ -410,12 +399,7 @@ export const makeDirect = (connector: WebSocketConnector): WebSocketChannelExecu
           Stream.mapError(
             (error) =>
               new AIError({
-                reason: AIErrorReason.make({
-                  ...error.reason,
-                  message: error.reason.message,
-                  cause: error.reason.cause,
-                  http: error.reason.http ?? connection.http,
-                }),
+                reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
               }),
           ),
         ),
@@ -424,17 +408,7 @@ export const makeDirect = (connector: WebSocketConnector): WebSocketChannelExecu
     }),
 })
 
-export const direct: Effect.Effect<WebSocketChannelExecutor, never, Socket.WebSocketConstructor> = Effect.gen(
-  function* () {
-    const constructor = yield* Socket.WebSocketConstructor
-    return makeDirect({
-      open: (input) => open(input).pipe(Effect.provideService(Socket.WebSocketConstructor, constructor)),
-    })
-  },
-)
-
 export const WebSocketTransport = {
-  direct,
   makeDirect,
   open,
   fromWebSocket,

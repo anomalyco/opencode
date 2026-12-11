@@ -33,7 +33,6 @@ type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | Asyn
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
   text: (ai, middleware) => ai.text(chat, { middleware }),
-  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>
@@ -147,7 +146,7 @@ describe("fetch middleware", () => {
       await ai.dispose()
       expect(unhooked).toEqual([])
       // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
-      if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
+      if (error instanceof AIError && error.reason._tag === "Unsupported") return
       expect(hooked.length).toBeGreaterThan(0)
     })
 

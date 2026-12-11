@@ -85,7 +85,7 @@ describe("ai.image.start / status / result / cancel", () => {
       const error = yield* ai.image
         .cancel(queued(false), "job_1")
         .pipe(Effect.flip, Effect.provide(layer(() => Effect.die("cancel reached the network"))))
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect("operation" in error.reason && error.reason.operation).toBe("image.cancel")
     }),
   )
@@ -129,10 +129,10 @@ describe("ai.image.start / status / result / cancel", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "image.start"],
-          ["UnsupportedOperation", "image.status"],
-          ["UnsupportedOperation", "image.result"],
-          ["UnsupportedOperation", "image.cancel"],
+          ["Unsupported", "image.start"],
+          ["Unsupported", "image.status"],
+          ["Unsupported", "image.result"],
+          ["Unsupported", "image.cancel"],
         ],
       )
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported job call reached the network")))),

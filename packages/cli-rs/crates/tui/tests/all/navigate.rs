@@ -88,7 +88,7 @@ deref_harness!(Nav);
 
 fn open(messages: Vec<Value>, info: Info) -> Nav {
     let last = format!("Answer {} three.", messages.len() / 2);
-    open_until(messages, info, &last, 25)
+    open_until(messages, info, &last, 24)
 }
 
 /// [`open`], `height` rows tall, waiting for `shown` instead of the last answer.
@@ -493,6 +493,36 @@ fn a_tab_reopens_where_the_reader_left_it() {
     assert!(found, "{first:#?}\n=====\n{}", h.app.text());
 }
 
+/// A tab returns with the slack of the message navigation it was left at, and adds none for a view that grew while
+/// it was away: that view returns to the bottom instead of showing blank rows below the last one.
+#[test]
+fn a_tab_restores_navigation_slack_and_adds_no_blank_rows() {
+    let h = open(turns(30), Info::default());
+    // Below the tab strip, which the second tab grows.
+    let transcript = |screen: &str| screen.lines().skip(TOP).map(str::to_owned).collect::<Vec<_>>();
+    let shows = |id: &str, screen: &str| {
+        h.tui.navigate(support::session_route(id));
+        h.app.advance(Duration::from_millis(1));
+        let found = h.app.wait_until(WAIT, || transcript(&h.app.text()) == transcript(screen));
+        assert!(found, "{id}:\n{screen}\n=====\n{}", h.app.text());
+    };
+    let bottom = h.app.text();
+    let aligned = settle(&h, h.press("alt+end"));
+    assert_eq!(Nav::row(&aligned, "Question 30"), Some(TOP + 1), "{aligned}");
+    shows("ses_m", &bottom);
+    shows("ses_n", &aligned);
+    // The wheel ends the navigation and drops its slack, as the keys do.
+    h.app.scroll(10, 8, true);
+    h.app.advance(Duration::from_millis(1));
+    assert_eq!(transcript(&h.idle()), transcript(&bottom));
+
+    h.press("pageup");
+    shows("ses_m", &bottom);
+    h.app.resize(80, 40);
+    let bottom = h.idle();
+    shows("ses_n", &bottom);
+}
+
 #[test]
 fn navigation_frees_the_view_it_replaces() {
     let h = open(turns(3), Info::default());
@@ -553,7 +583,9 @@ fn home_and_end_navigate_a_subagent_transcript() {
     };
     let h = Nav { harness: support::mount(100, 30, deps), older: Arc::default(), failing: Arc::default() };
     let screen = h.wait_for("Message 19");
-    assert!(screen.contains("Subagents"), "{screen}");
+    // A child has no prompt: its strip stands in the prompt's place, its bottom cap on the screen's last row.
+    let rows: Vec<&str> = screen.lines().collect();
+    assert!(rows.len() == 30 && rows[28].contains("✓ done") && rows[29].starts_with("  ╹▀"), "{screen}");
     assert!(!screen.contains("Message 0\n") && !screen.contains("Message 0 "), "{screen}");
     h.press("home");
     let screen = h.wait_for("Message 0");
@@ -957,7 +989,7 @@ fn a_resize_in_the_frame_of_a_key_never_skips_rows() {
     let mut jumps = Vec::new();
     for step in 0..150 {
         h.app.press("pagedown");
-        h.app.resize(80, if step % 2 == 0 { 26 } else { 25 });
+        h.app.resize(80, if step % 2 == 0 { 25 } else { 24 });
         h.app.advance(Duration::from_millis(1));
         let after = h.idle();
         if shift(&before, &after).is_none_or(|moved| !(-15..0).contains(&moved)) {

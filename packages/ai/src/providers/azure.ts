@@ -8,7 +8,7 @@ import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
-import { mergeRequestOptions, ProviderConfigurationError, ProviderID } from "../schema/index.js"
+import { mergeRequestOptions, ProviderID, AIError } from "../schema/index.js"
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -65,9 +65,11 @@ export const azure = ({
     readonly useDeploymentBasedUrls?: boolean
   }) => {
   const invalid = Effect.fail(
-    new ProviderConfigurationError({
-      provider: ProviderID.make("azure"),
-      message: "Azure requires resourceName or baseURL",
+    new AIError({
+      reason: new AIError.ProviderConfiguration({
+        provider: ProviderID.make("azure"),
+        message: "Azure requires resourceName or baseURL",
+      }),
     }),
   )
   const root =
@@ -114,7 +116,8 @@ export const azure = ({
                 : invalid,
           query: queryParams,
           auth: key("x-api-key"),
-          cachePolicy: "none",
+          // Azure's Anthropic endpoint takes no cache markers.
+          capabilities: { cache: false },
         }),
       ],
       image: OpenAIImages.api.with(openai),

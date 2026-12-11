@@ -12,8 +12,7 @@ import {
   Message,
   ToolDefinition,
 } from "../src/effect.js"
-import { LLMResponse } from "../src/schema/index.js"
-import { generateResponse } from "./lib/response.js"
+import { generateResponse, responseOf, type TestResponse } from "./lib/response.js"
 import { tool } from "../src/tool.js"
 
 export const weatherToolName = "get_weather"
@@ -120,14 +119,14 @@ export const expectWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) => {
     result: { type: "json", value: { temperature: 22, condition: "sunny" } },
   })
 
-  const output = LLMResponse.text({ events })
+  const output = responseOf(events)?.text
   expect(output).toContain("Paris")
   expect(output.trim().length).toBeGreaterThan(0)
 }
 
 export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) => {
   expectWeatherToolLoop(events)
-  expect(LLMResponse.text({ events }).trim()).toMatch(/^Paris is sunny\.?$/)
+  expect(responseOf(events)?.text.trim()).toMatch(/^Paris is sunny\.?$/)
 }
 
 export interface GoldenScenarioContext {
@@ -170,7 +169,7 @@ type AssistantStep = {
   readonly tools?: LLMRequestInput["tools"]
   readonly toolChoice?: LLMRequestInput["toolChoice"]
   readonly native?: LLMRequest["native"]
-  readonly assert?: (response: LLMResponse) => void
+  readonly assert?: (response: TestResponse) => void
 }
 type ConversationStep = UserStep | AssistantStep
 
@@ -206,7 +205,7 @@ const assertAssistantText = (actual: string, expected: AssistantTextExpectation)
   expect(actual.trim()).toMatch(expected)
 }
 
-const assertAssistantToolCall = (response: LLMResponse, expected: NonNullable<AssistantStep["toolCall"]>) => {
+const assertAssistantToolCall = (response: TestResponse, expected: NonNullable<AssistantStep["toolCall"]>) => {
   // Bun's toMatchObject writes asymmetric matchers such as expect.any(String) into the received object,
   // which would corrupt the tool call before it is replayed, so check the id separately.
   expect(response.toolCalls).toHaveLength(1)
@@ -217,7 +216,7 @@ const assertAssistantToolCall = (response: LLMResponse, expected: NonNullable<As
 // The generated golden scenarios only model one assistant shape at a time:
 // encrypted reasoning + text, text, or tool call. Keep mixed interleavings in
 // focused protocol tests where event order can be asserted directly.
-const assistantMessageFromResponse = (response: LLMResponse, step: AssistantStep) => {
+const assistantMessageFromResponse = (response: TestResponse, step: AssistantStep) => {
   const content: Array<AssistantMessage["content"][number]> = []
   if (step.reasoning === "openai-encrypted") {
     const reasoning = response.events.find(
@@ -405,7 +404,7 @@ export const goldenScenarioTags = (id: GoldenScenarioID) => [...goldenScenarios[
 export const runGoldenScenario = (id: GoldenScenarioID, context: GoldenScenarioContext) =>
   goldenScenarios[id].run(context)
 
-const usageSummary = (usage: LLMResponse["usage"] | undefined) => {
+const usageSummary = (usage: TestResponse["usage"] | undefined) => {
   if (!usage) return undefined
   return Object.fromEntries(
     [

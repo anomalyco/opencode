@@ -9,10 +9,22 @@ import { Field } from "@opencode/ui/field"
 import { DialogBody, DialogHeader, DialogTitle, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { RedirectPasteForm } from "@opencode/ui/redirect-paste"
 import { TextInput } from "@opencode/ui/text-input"
-import { type Component, createMemo, createUniqueId, For, type JSX, Match, onMount, Show, Switch } from "solid-js"
+import {
+  type Component,
+  createMemo,
+  createUniqueId,
+  For,
+  Index,
+  type JSX,
+  Match,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
+import { ExternalLink } from "@/runtime/platform/external-link"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -482,6 +494,34 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
         />
       </div>
     </div>
+  )
+}
+
+/** A provider's sign-in notice as one muted paragraph, with each URL in it opening through the platform. */
+function SignInNotice(props: { text: string }) {
+  const language = useLanguage()
+
+  // The capture groups split it into text, the whitespace before a URL, then the URL, repeating. That whitespace stays
+  // its own text node: merged into the text before it, Chrome places the link a fraction of a pixel differently.
+  const parts = createMemo(() => props.text.split(/(\s*)(https?:\/\/\S+)/))
+
+  return (
+    <p>
+      <Index each={parts()}>
+        {(part, index) =>
+          index % 3 === 2 ? (
+            <ExternalLink
+              href={part()}
+              class="rounded-sm text-[13px] leading-5 text-v2-text-text-muted underline-offset-2 hover:text-v2-text-text-base focus-visible:outline focus-visible:outline-2"
+            >
+              {language.t("common.learnMore")}
+            </ExternalLink>
+          ) : (
+            part()
+          )
+        }
+      </Index>
+    </p>
   )
 }
 
@@ -1089,6 +1129,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <form onSubmit={(event) => submitEntry(event, "code")} class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.code.description", { provider: name() })}</p>
+        <Show when={connect().authorization?.notice}>{(notice) => <SignInNotice text={notice()} />}</Show>
         <EntryField
           name="code"
           label={language.t("provider.connect.oauth.code.label", { method: connect().method?.label ?? "" })}
@@ -1115,6 +1156,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <div class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.auto.description", { provider: name() })}</p>
+        <Show when={connect().authorization?.notice}>{(notice) => <SignInNotice text={notice()} />}</Show>
         <Show when={code()}>
           {(value) => (
             <label class="flex w-full flex-col gap-2 font-[530] leading-4 text-v2-text-text-base">

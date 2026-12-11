@@ -11,6 +11,7 @@ import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open
 
 const protocol = Protocol.make({
   id: "digitalocean-chat",
+  nativeKeys: OpenAIChat.nativeKeys,
   body: {
     from: (request) => OpenAIChat.fromRequest(request, { cacheControl: cacheControl() }),
   },
@@ -24,8 +25,7 @@ export const digitalocean = Provider.make({
   apis: {
     language: [
       { ...OpenAIChat.api, protocol }.with<OpenAINativeOptionsInput>({
-        capabilities: { cache: { affinity: true } },
-        cachePolicy: "auto",
+        capabilities: { cache: { affinity: true, explicit: true } },
       }),
       OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],

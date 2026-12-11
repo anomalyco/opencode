@@ -114,6 +114,8 @@ interface WarmEntry {
   epoch: number
   dirty: boolean
   persisted: boolean
+  /** Started in place of state that could not be kept, so the session must still be told its REPL is empty. */
+  replaced: boolean
   pendingCleanup: boolean
   maxVisibleSeq: number
   committing: number
@@ -175,7 +177,7 @@ export interface Interface {
   readonly resume: <R>(input: ResumeInput<R>) => CodeMode.Program<R, CodeMode.SnapshotError>
   /** Cancels and releases an unclaimed sibling program from a resumed multi-cell snapshot. */
   readonly dropResumed: (sessionID: SessionSchema.ID, runID: string, snapshotBytes?: Uint8Array) => Effect.Effect<void>
-  /** Pure read-only check for whether `sessionID` has no live or restorable REPL state for `expectedModeKey`. */
+  /** Pure read-only check for whether `sessionID` has no live interpreter or restorable REPL state for `expectedModeKey`. */
   readonly isEmpty: (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) => Effect.Effect<boolean>
   /** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
   readonly forget: (sessionID: SessionSchema.ID) => void
@@ -548,6 +550,7 @@ export const make = Effect.gen(function* () {
     readonly epoch: number
     readonly dirty?: boolean
     readonly persisted?: boolean
+    readonly replaced?: boolean
     readonly maxVisibleSeq?: number
   }): WarmEntry => ({
     session: init.session,
@@ -565,6 +568,7 @@ export const make = Effect.gen(function* () {
     epoch: init.epoch,
     dirty: init.dirty ?? false,
     persisted: init.persisted ?? false,
+    replaced: init.replaced ?? false,
     pendingCleanup: false,
     maxVisibleSeq: init.maxVisibleSeq ?? 0,
     committing: 0,
@@ -979,8 +983,10 @@ export const make = Effect.gen(function* () {
     if (lock !== undefined && (lock.acquiring > 0 || lock.liveEntries.size > 0)) return false
     const cached = warm.get(sessionID)
     if (entryBusy(cached)) return false
+    // A live interpreter ran every cell since it started, so a cell that declared nothing lost nothing, unless the
+    // interpreter itself replaced state it could not restore.
     if (cached?.modeKey === expectedModeKey) {
-      return cached.cellCounter === 0 && !cached.persisted && hasNoUserBindings(cached.session)
+      return cached.replaced && cached.cellCounter === 0 && !cached.persisted && hasNoUserBindings(cached.session)
     }
     const row = yield* db
       .select({ metadata: CodeModeReplSessionTable.metadata })
@@ -1273,6 +1279,7 @@ export const make = Effect.gen(function* () {
           let epoch = initialEpoch
           const loc = input.location === undefined ? undefined : locationKey(input.location)
           const acquire = Effect.gen(function* () {
+            let replaced = false
             const cached = warm.get(input.sessionID)
             if (cached !== undefined && cached.epoch === epoch && cached.suspendState._tag === "Live") {
               if (loc !== undefined) cached.location = loc
@@ -1323,6 +1330,7 @@ export const make = Effect.gen(function* () {
               warm.delete(input.sessionID)
               cached.resumed = undefined
               detachEntryIfIdle(lock, cached)
+              replaced = cached.modeKey === input.modeKey
               epoch = ++lock.epoch
               // Skip deleting persisted blobs while an older-epoch cell can still lazy-fault them; next save overwrites.
               yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
@@ -1339,10 +1347,9 @@ export const make = Effect.gen(function* () {
               if (row !== undefined) {
                 const tracked = makeStore(input.db, undefined)
                 const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
+                const current = row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
                 const restored =
-                  raw._tag === "Some" &&
-                  row.metadata?.mode === input.modeKey &&
-                  row.metadata?.build === currentBuildId()
+                  raw._tag === "Some" && current
                     ? yield* input.runtime.experimental
                         .restore(raw.value, { extensions: input.extensions, store: tracked.store })
                         .pipe(Effect.result)
@@ -1374,6 +1381,7 @@ export const make = Effect.gen(function* () {
                   })
                   return yield* Effect.fail(restored.failure)
                 }
+                replaced ||= current
                 clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
               }
             }
@@ -1397,6 +1405,7 @@ export const make = Effect.gen(function* () {
               bytes: WARM_SESSION_OVERHEAD_BYTES,
               cellCounter: 0,
               epoch,
+              replaced,
             })
             touchWarm(input.sessionID, fresh)
             return fresh

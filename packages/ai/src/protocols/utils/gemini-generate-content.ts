@@ -3,16 +3,10 @@ import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import {
-  AIError,
-  AnswerCutOffError,
-  ContentPolicyError,
-  ProviderID,
-  Usage,
-  type NativeMetadata,
-} from "../../schema/index.js"
+import { AIError, ProviderID, Usage, type NativeMetadata } from "../../schema/index.js"
 import { knownString, lenient, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
+import { reportedCode } from "../../utils/provider-codes.js"
 
 const PROVIDER = ProviderID.make("google")
 
@@ -97,11 +91,12 @@ export const blocked = (name: string, chunk: Chunk, frame: string) => {
   const feedback = chunk.promptFeedback
   if (feedback?.blockReason === undefined) return undefined
   return new AIError({
-    reason: new ContentPolicyError({
+    reason: new AIError.ContentFilter({
       message: `${name} blocked the request (${feedback.blockReason})${
         feedback.blockReasonMessage === undefined ? "" : `: ${feedback.blockReasonMessage}`
       }`,
       body: frame,
+      code: reportedCode(frame, undefined),
     }),
   })
 }
@@ -125,24 +120,27 @@ export const contentFiltered = (finishReason: string | undefined) =>
 
 /**
  * A media answer that stopped before finishing, at a safety or policy filter or at the output token limit, even when
- * part of it already arrived: a cut-off transcript or clip is not a complete result. `partial` is the text that
- * arrived, empty for audio.
+ * part of it already arrived: a cut-off transcript or clip is not a complete result. A transcript's text so far is
+ * the error's `partial`; audio has none.
  */
 export const stopped = (name: string, chunk: Chunk, frame: string, partial: string) => {
   const finishReason = chunk.candidates?.[0]?.finishReason
   if (contentFiltered(finishReason))
     return new AIError({
-      reason: new ContentPolicyError({ message: `${name} withheld its output (${finishReason})`, body: frame }),
+      reason: new AIError.ContentFilter({
+        message: `${name} withheld its output (${finishReason})`,
+        body: frame,
+        code: reportedCode(frame, undefined),
+      }),
     })
   if (finishReason === "MAX_TOKENS")
     return new AIError({
-      reason: new AnswerCutOffError({
+      reason: new AIError.Incomplete({
         message: `${name} stopped at its output token limit (${finishReason})`,
         body: frame,
-        stop: "output-limit",
-        partial,
-        raw: finishReason,
+        finish: { reason: "length", raw: finishReason },
       }),
+      partial: { text: partial },
     })
   return undefined
 }
@@ -204,7 +202,7 @@ export const mediaPart = (
       : MediaInput.refID(asset, PROVIDER)
   if (fileUri !== undefined) return Effect.succeed({ fileData: { mimeType: asset.mediaType, fileUri } })
   return ProviderShared.requireInlineMedia(route, asset).pipe(
-    Effect.map((media) => ({ inlineData: { mimeType: media.mime, data: media.base64 } })),
+    Effect.map((media) => ({ inlineData: { mimeType: media.mediaType, data: media.base64 } })),
   )
 }
 

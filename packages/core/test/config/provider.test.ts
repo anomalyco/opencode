@@ -194,7 +194,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
       expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect((yield* ModelResolver.fromCatalogModel(model)).capabilities?.cache).toMatchObject({
+        explicit: { targets: ["tools", "system", "messages"] },
+      })
     }),
   )
 

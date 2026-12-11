@@ -741,10 +741,12 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
         if (tab.type === "session") updateClosed((stack) => pushClosedTab(stack, tab, index, info[tabKey(tab)]))
         removeTab(index)
       },
-      closeTabs(keys: string[], keep: Tab) {
+      closeTabs(keys: string[], keep?: Tab) {
         const removed = new Set(keys)
 
         const entries = store.flatMap((tab, index) => (removed.has(tabKey(tab)) ? [{ tab, index }] : []))
+
+        if (entries.length === 0) return
 
         // Recording right-to-left lets successive reopens restore the original positions.
         updateClosed((stack) =>
@@ -753,20 +755,32 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
             .reduce((stack, entry) => pushClosedTab(stack, entry.tab, entry.index, info[tabKey(entry.tab)]), stack),
         )
 
+        const remaining = store.filter((tab) => !removed.has(tabKey(tab)))
+
+        const next =
+          keep && !removed.has(tabKey(keep)) ? keep : remaining[Math.min(entries[0].index, remaining.length - 1)]
+
         const route = currentRoute()
         const shown = !previewRoute() && entries.some((entry) => tabMatchesRoute(entry.tab, route))
         const remembered = recentKey()
 
         void startTransition(() => {
-          setStore((tabs) => tabs.filter((tab) => !removed.has(tabKey(tab))))
+          setStore(() => remaining)
 
           if (shown) {
-            navigateTab(keep)
+            if (next) {
+              navigateTab(next)
+
+              return
+            }
+
+            setRecentKey(undefined)
+            navigate("/")
 
             return
           }
 
-          if (remembered && removed.has(remembered)) setRecentKey(tabKey(keep))
+          if (remembered && removed.has(remembered)) setRecentKey(next ? tabKey(next) : undefined)
         })
         entries.forEach((entry) => disposeTab(entry.tab))
       },

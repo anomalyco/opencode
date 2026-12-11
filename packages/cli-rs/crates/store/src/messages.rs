@@ -817,6 +817,7 @@ impl State {
         if let Some(SessionMessageInfo::Assistant(existing)) = transcript.get_mut(&data.assistant_message_id.0) {
             existing.agent = data.agent.clone();
             existing.model = data.model.clone();
+            existing.credential_id = data.credential_id.clone();
             existing.retry = None;
             existing.error = None;
             existing.finish = None;
@@ -838,6 +839,7 @@ impl State {
             r#type: tag::Assistant,
             agent: data.agent.clone(),
             model: data.model.clone(),
+            credential_id: data.credential_id.clone(),
             metadata: event.metadata.clone(),
             time: SessionMessageAssistantTime { created: started, ..Default::default() },
             ..Default::default()
@@ -1134,7 +1136,20 @@ impl State {
         let Some(key) = self.sessions.key(session) else { return };
         let record = &mut self.sessions[key];
         let Some(transcript) = record.transcript.as_mut() else { return };
-        let Some(position) = transcript.items().iter().position(|item| item.id() >= to.as_str()) else { return };
+        // Message IDs do not sort in time order (queued prompts keep their admission ID, automation prompts are
+        // `msg_aut_*`), so find the boundary itself.
+        let Some(position) = transcript.items().iter().position(|item| item.id() == to.as_str()) else {
+            if transcript.items().is_empty() {
+                return;
+            }
+            // The boundary isn't loaded, so where the revert cut is unknown: unanchored, the next head read replaces
+            // what is loaded.
+            (record.anchored, record.cursor, record.cursor_asc) = (Anchor::None, None, false);
+            self.invalidate(crate::reads::Read::Session(session.as_str(), crate::reads::SessionRead::Messages));
+            effects.push(Effect::Messages(session.clone()));
+            self.touch_key(key, Touched::SHAPE);
+            return;
+        };
         transcript.truncate(position);
         if let Anchor::Prefix(n) = &mut record.anchored {
             *n = (*n).min(position);
@@ -1210,6 +1225,7 @@ impl State {
                 status: tag::Completed,
                 reason: data.reason.clone(),
                 model: data.model.clone(),
+                credential_id: data.credential_id.clone(),
                 native: provider_window(data.native.as_ref()),
                 summary: data.text.clone(),
                 cost: data.cost,
