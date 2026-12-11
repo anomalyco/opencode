@@ -3,8 +3,27 @@ import path from "node:path"
 import { Effect } from "effect"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
+import { ProviderPackages } from "@opencode/core/provider-packages"
+import { check } from "../script/provider-packages.js"
 
 describe("Provider", () => {
+  test("generated provider package registry matches @opencode/ai", async () => {
+    expect(await check()).toEqual([])
+  })
+
+  test("derives kind, auth, URL ownership, and legacy aliases from ProviderPackages", () => {
+    expect(ProviderPackages.serves("@opencode/ai/providers/google/interactions-images", "image")).toBe(true)
+    expect(ProviderPackages.serves("@opencode/ai/providers/google/interactions-images", "chat")).toBe(false)
+    expect(ProviderPackages.get("@opencode/ai/providers/google-vertex/transcriptions")?.auth).toBe("access-token")
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/anthropic")).toBe(true)
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/amazon-bedrock")).toBe(false)
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google-vertex/gemini")).toBe(false)
+    expect(ProviderPackages.buildsOwnURL("@opencode/ai/providers/google-vertex/gemini")).toBe(true)
+    expect(ProviderPackages.buildsOwnURL("@opencode/ai/providers/amazon-bedrock/mantle/responses")).toBe(false)
+    expect(ProviderPackages.get("@opencode/ai/providers/openai-compatible-responses")?.api).toBe("responses")
+    expect(ProviderPackages.get("@opencode-ai/ai/providers/openai")?.provider).toBe("openai")
+  })
+
   test("bundles every native provider entrypoint that exports model()", async () => {
     const manifest = await Bun.file(path.join(import.meta.dir, "../../ai/package.json")).json()
     const entrypoints = await Promise.all(

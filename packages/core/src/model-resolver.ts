@@ -22,6 +22,7 @@ import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
   "SessionRunnerModel.VariantUnavailableError",
@@ -527,7 +528,7 @@ const nativeCredentialSettings = (model: RuntimeInfo, specifier: string, credent
   if (credential.type === "key") return { apiKey: credential.key }
   if (credential.type === "oauth") return tokenSettings(specifier, credential.access)
   // The Bedrock plugin projects the saved profile into settings; SigV4 keeps an ambient bearer token from taking over.
-  if (specifier.startsWith("@opencode/ai/providers/amazon-bedrock")) return { auth: "sigv4" }
+  if (ProviderPackages.get(specifier)?.auth === "sigv4") return { auth: "sigv4" }
   // The Azure plugin's request hooks replace this with an Entra ID token from the Azure CLI; it only gets the
   // request past the package's own credential check.
   if (model.providerID === Provider.ID.azure) return tokenSettings(specifier, "azure-cli")
@@ -535,13 +536,9 @@ const nativeCredentialSettings = (model: RuntimeInfo, specifier: string, credent
 }
 
 const tokenSettings = (specifier: string, token: string) => {
-  if (specifier === "@opencode/ai/providers/anthropic" || specifier === "@opencode/ai/providers/anthropic-compatible")
-    return { authToken: token }
-  if (
-    specifier === "@opencode/ai/providers/google-vertex" ||
-    specifier.startsWith("@opencode/ai/providers/google-vertex/")
-  )
-    return { accessToken: token }
+  const auth = ProviderPackages.get(specifier)?.auth
+  if (auth === "auth-token") return { authToken: token }
+  if (auth === "access-token") return { accessToken: token }
   return { apiKey: token }
 }
 
@@ -728,51 +725,11 @@ function hasConfiguredAuth(model: RuntimeInfo) {
   ].some((value) => typeof value === "string" && value !== "")
 }
 
-const API_KEY_AUTH_PACKAGES: ReadonlySet<string> = new Set([
-  "@ai-sdk/openai",
-  "@ai-sdk/anthropic",
-  "@ai-sdk/cerebras",
-  "@ai-sdk/deepinfra",
-  "@ai-sdk/openai-compatible",
-  "@ai-sdk/google",
-  "@ai-sdk/groq",
-  "@ai-sdk/mistral",
-  "@ai-sdk/togetherai",
-  "@ai-sdk/xai",
-  "@openrouter/ai-sdk-provider",
-  "@ai-sdk/azure",
-  "@opencode/ai/providers/openai",
-  "@opencode/ai/providers/anthropic",
-  "@opencode/ai/providers/anthropic-compatible",
-  "@opencode/ai/providers/baseten",
-  "@opencode/ai/providers/cerebras",
-  "@opencode/ai/providers/cloudflare-ai-gateway",
-  "@opencode/ai/providers/cloudflare-workers-ai",
-  "@opencode/ai/providers/deepinfra",
-  "@opencode/ai/providers/deepseek",
-  "@opencode/ai/providers/fireworks",
-  "@opencode/ai/providers/openai-compatible",
-  "@opencode/ai/providers/openai-compatible/decisions",
-  "@opencode/ai/providers/openai-compatible/transcriptions",
-  "@opencode/ai/providers/google",
-  "@opencode/ai/providers/google/interactions",
-  "@opencode/ai/providers/groq",
-  "@opencode/ai/providers/mistral",
-  "@opencode/ai/providers/togetherai",
-  "@opencode/ai/providers/vercel-ai-gateway",
-  "@opencode/ai/providers/xai",
-  "@opencode/ai/providers/openrouter",
-  "@opencode/ai/providers/azure",
-])
-
 function usesAPIKeyAuth(packageName: string | undefined) {
-  const name = Provider.packageName(packageName)
-  if (name === undefined) return false
-  return (
-    API_KEY_AUTH_PACKAGES.has(name) ||
-    name.startsWith("@opencode/ai/providers/openai/") ||
-    name.startsWith("@opencode/ai/providers/azure/")
-  )
+  return ProviderPackages.usesAPIKeyAuth(packageName)
+}
+function usesAPIKeyAuth(packageName: string | undefined) {
+  return ProviderPackages.usesAPIKeyAuth(packageName)
 }
 
 export const node = makeLocationNode({
