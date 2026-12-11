@@ -361,6 +361,16 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
   })
+
+  test("carries audio on OpenCode Zen's GPT models but not its Muse models", () => {
+    const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
+    const accepts = capabilities(["text", "audio"])
+
+    expect(unsupportedParts([audio], accepts, "opencode", "responses", "gpt-6.3-astra")[0]).toBe(audio)
+    expect(unsupportedParts([audio], accepts, "opencode", "responses", "muse-wonder-1.0")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
+    ])
+  })
 })
 
 describe("SessionModelRequest.boundMedia", () => {

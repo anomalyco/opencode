@@ -154,15 +154,23 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Only Gemini's protocols carry audio and video, and OpenAI's own Responses API carries audio; other protocols reject
-// them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route). Other
-// providers on a `responses` API send audio as a file, which fails.
+// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
+// (e.g. a Gemini model behind an OpenAI Chat-compatible route). OpenAI's GPT models also take audio on Responses,
+// directly or through OpenCode Zen. Other Responses routes send audio as a file, and Zen's Muse models reject it in tool
+// results.
 const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
 
-const carriesMedia = (modality: string, provider: string | undefined, api: string | undefined) =>
+const carriesMedia = (
+  modality: string,
+  provider: string | undefined,
+  api: string | undefined,
+  modelID: string | undefined,
+) =>
   api === undefined ||
   AUDIO_VIDEO_APIS.has(api) ||
-  (modality === "audio" && api === "responses" && provider === "openai")
+  (modality === "audio" &&
+    api === "responses" &&
+    (provider === "openai" || (provider === "opencode" && modelID?.startsWith("gpt-") === true)))
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -179,6 +187,7 @@ const unsupportedMedia = (
   capabilities: Model.Capabilities,
   provider: string | undefined,
   api: string | undefined,
+  modelID: string | undefined,
 ): MediaUpdate => {
   // Stored media can carry any case or parameters (MCP servers report them as-is), so classify the bare type.
   const declared = Mime.essence(media.mime)
@@ -200,7 +209,7 @@ const unsupportedMedia = (
   }
   const unsupported =
     !capabilities.input.some((item) => item.startsWith(modality)) ||
-    ((modality === "audio" || modality === "video") && !carriesMedia(modality, provider, api))
+    ((modality === "audio" || modality === "video") && !carriesMedia(modality, provider, api, modelID))
       ? modality
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime
@@ -325,7 +334,8 @@ export const unsupportedParts = (
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media, capabilities, provider, api))
+  modelID?: string,
+) => replaceMedia(messages, (media) => unsupportedMedia(media, capabilities, provider, api, modelID))
 
 const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
 
@@ -548,6 +558,7 @@ export const layer = Layer.effect(
             model.capabilities,
             model.model.provider,
             model.model.api.name,
+            model.model.id,
           ),
           mediaLimits?.bounds(session.id, model),
         ),
