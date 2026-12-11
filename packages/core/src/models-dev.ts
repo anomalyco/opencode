@@ -205,6 +205,11 @@ type Route = {
 
 // These packages build their URL from provider settings (region, resource, account, project…), which
 // only happens when no baseURL is set. The catalog's URL for them is a template or SDK default.
+const INTERACTIONS_IMAGE_PACKAGES = new Set([
+  "@opencode/ai/providers/google/interactions-images",
+  "@opencode/ai/providers/google-vertex/interactions-images",
+])
+
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
   "@opencode/ai/providers/azure/chat",
@@ -218,6 +223,7 @@ const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/cloudflare-workers-ai/images",
   "@opencode/ai/providers/google-vertex/gemini",
   "@opencode/ai/providers/google-vertex/images",
+  "@opencode/ai/providers/google-vertex/interactions-images",
   "@opencode/ai/providers/google-vertex/messages",
   ...AISDKNative.SAP_AI_CORE_PACKAGES.map(Provider.aisdk),
   "aisdk:watsonx-ai-provider",
@@ -412,7 +418,10 @@ function route(
     }
   }
   const eligible = ([, entry, opencodeai]: (typeof apis)[number]) =>
-    model.type === "chat" ? opencodeai || entry.sdk?.aisdk : opencodeai?.endsWith(`/${model.type}s`)
+    model.type === "chat"
+      ? opencodeai || entry.sdk?.aisdk
+      : opencodeai?.endsWith(`/${model.type}s`) ||
+        (model.type === "image" && opencodeai !== undefined && INTERACTIONS_IMAGE_PACKAGES.has(opencodeai))
   const preferred = recommended ? apis.find((api) => api[0] === model.recommended_api && eligible(api)) : undefined
   const [protocol, api, opencodeai] = preferred ?? apis.find(eligible) ?? []
   if (!protocol || !api) return undefined
