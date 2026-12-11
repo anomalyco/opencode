@@ -1,6 +1,5 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
 import { ProviderShared } from "./shared.js"
@@ -45,7 +44,7 @@ export const api = Api.http({
   kind: "language",
   protocol,
   path: AnthropicMessages.PATH,
-  framing: Framing.sse,
+  framing: AnthropicMessages.framing,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
   capabilities: { cache: { explicit: true } },
 })
