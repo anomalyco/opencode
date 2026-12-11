@@ -14,7 +14,8 @@
     "pack": "bun run script/pack.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "exports": {
     ".": "./src/index.ts",
