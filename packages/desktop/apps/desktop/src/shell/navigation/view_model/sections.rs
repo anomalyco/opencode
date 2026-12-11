@@ -4,7 +4,7 @@ use opencode_feature_settings::new_navigation::{NavigationSettings, ShowWindow};
 use rustc_hash::FxHashMap;
 
 use super::{
-    FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SectionKind, SessionEntry,
+    FamilyRequest, HiddenMark, NavSession, Row, Section, SectionKind, SessionEntry,
     Spec, SpecEntries, Status, SubagentMore, ViewInput,
 };
 
@@ -144,7 +144,7 @@ pub(super) fn finish(
             }
             let in_window = if !collapsed {
                 kept_count > 0
-            } else if matches!(item.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
+            } else if matches!(item.kind, SectionKind::Group | SectionKind::Main)
                 && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
             {
                 entries.iter().any(|e| {

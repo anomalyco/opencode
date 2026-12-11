@@ -404,13 +404,20 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
         finished.push(finish(item, input, settings, &requests, &status_of, &make_session_row));
     }
-    // A project or server with nothing inside Show's window drops out, and projects get no Show
-    // more, unless none of them would keep a row; then they all stay with Show more so older
-    // sessions stay reachable (`view.ts`, `opencode#69404`). Check window membership independently
-    // of collapse state so collapsing active groups never restores inactive projects.
-    let headed = |sec: &Section| matches!(sec.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }));
-    let has_headed_rows = finished.iter().any(|(sec, in_window)| headed(sec) && *in_window);
-    let sections: Vec<Section> = if has_headed_rows {
+    // Under a time-window filter, any project, server, or manual group with nothing inside Show's
+    // window drops out (and projects get no Show more), unless no group or main section would keep
+    // a row; then they stay with Show more so older sessions stay reachable (`view.ts`,
+    // `opencode#69404`). Check window membership independently of collapse state so collapsing
+    // active sections or moving recent sessions into a manual group never restores inactive ones.
+    let windowed = show_window_days(settings).is_some();
+    let headed = |sec: &Section| {
+        matches!(sec.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
+            || (windowed && matches!(sec.heading, Some(SectionHeading::Group(_))))
+    };
+    let has_window_rows = finished
+        .iter()
+        .any(|(sec, in_window)| matches!(sec.kind, SectionKind::Group | SectionKind::Main) && *in_window);
+    let sections: Vec<Section> = if has_window_rows {
         finished
             .into_iter()
             .filter_map(|(mut sec, in_window)| {

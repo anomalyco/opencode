@@ -104,7 +104,10 @@ pub fn assign(s: &mut App, uid: &str, id: Option<&str>) {
     update(s, |d| {
         d.mode = Mode::None;
         match id {
-            Some(id) => _ = d.manual_assignments.insert(key, id.to_owned()),
+            Some(id) => {
+                d.manual_assignments.insert(key, id.to_owned());
+                d.collapsed.insert(format!("manual:{id}"), false);
+            }
             None => _ = d.manual_assignments.remove(&key),
         }
         history::prune_manual_meta(d);
@@ -261,16 +264,32 @@ pub fn tab_menu(s: &App, uid: &str) -> Vec<crate::session_menu::Line> {
     vec![Line::Sub { id: "tab-group:add".into(), title: opencode_i18n::t!("tabs.groups.addToGroup").into(), menu }]
 }
 
-pub fn run_tab_menu(s: &mut App, uid: &str, id: &str) -> bool {
+fn reveal_tab(s: &App, uid: &str, tx: &mut Tx) {
+    if s.nav_surface() == crate::tabs::actions::NavSurface::TabGroups
+        && let Some(t) = s.tab(uid)
+    {
+        tx.scroll_into_view_in("tab-groups-scroll", format!("tg-tab-{}", t.uid()));
+    }
+}
+
+pub fn run_tab_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
     let Some(rest) = id.strip_prefix("tab-group:") else { return false };
     match rest {
-        "new" => create(s, Some(uid)),
+        "new" => {
+            create(s, Some(uid));
+            if s.tab(uid).is_some_and(|t| state(s).doc.manual_assignments.contains_key(&tab_key(t))) {
+                reveal_tab(s, uid, tx);
+            }
+        }
         "out" => assign(s, uid, None),
         _ => match rest.strip_prefix("in:") {
             Some(g) => {
                 let current = s.tab(uid).and_then(|t| state(s).doc.manual_assignments.get(&tab_key(t)).cloned());
                 let next = (current.as_deref() != Some(g)).then_some(g);
                 assign(s, uid, next);
+                if next.is_some() {
+                    reveal_tab(s, uid, tx);
+                }
             }
             None => return false,
         },

@@ -761,7 +761,7 @@ fn open_menu(
         s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
         tx.instant();
         let Some(picked) = picked else { return };
-        if consolidated && crate::tabs::pins::run_menu(s, &srv, &sid, picked) {
+        if consolidated && crate::tabs::pins::run_menu(s, &srv, &sid, picked, tx) {
             return;
         }
         let visible = || pinned_keys(s);

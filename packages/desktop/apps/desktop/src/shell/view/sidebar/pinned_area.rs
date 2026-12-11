@@ -511,7 +511,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
             Some(menu_id) => {
-                pins::run_menu(s, &server, &id, menu_id);
+                pins::run_menu(s, &server, &id, menu_id, tx);
             }
             None => {}
         }

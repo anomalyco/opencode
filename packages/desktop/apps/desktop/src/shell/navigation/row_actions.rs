@@ -228,7 +228,7 @@ pub(super) fn open_session_menu(
         s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
         tx.instant();
         let Some(picked) = picked else { return };
-        if groups::run_group_menu(s, &key, picked) {
+        if groups::run_group_menu(s, &key, picked, tx) {
             return;
         }
         match picked {
