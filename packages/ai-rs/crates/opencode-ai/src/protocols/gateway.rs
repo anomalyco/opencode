@@ -32,7 +32,6 @@ pub type GatewayPrepareFn = Arc<dyn Fn(&Request) -> Result<PreparedGatewayReques
 pub struct GatewayProtocol {
     id: &'static str,
     inner: Arc<dyn LanguageProtocol>,
-    native_keys: &'static [&'static str],
     prepare: GatewayPrepareFn,
 }
 
@@ -40,13 +39,11 @@ impl GatewayProtocol {
     pub fn new(
         id: &'static str,
         inner: Arc<dyn LanguageProtocol>,
-        native_keys: &'static [&'static str],
         prepare: impl Fn(&Request) -> Result<PreparedGatewayRequest> + Send + Sync + 'static,
     ) -> Self {
         Self {
             id,
             inner,
-            native_keys,
             prepare: Arc::new(prepare),
         }
     }
@@ -67,14 +64,6 @@ impl LanguageProtocol for GatewayProtocol {
 
     fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
         self.inner.request_path(request, body)
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        self.native_keys
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        self.inner.native_field()
     }
 
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
@@ -225,7 +214,6 @@ mod tests {
         let gw_resp = GatewayProtocol::new(
             "gw-responses",
             Arc::new(open_responses::OpenResponsesProtocol),
-            open_responses::NATIVE_KEYS,
             |req| {
                 Ok(PreparedGatewayRequest {
                     request: req.clone(),
@@ -239,7 +227,6 @@ mod tests {
         let gw_anth = GatewayProtocol::new(
             "gw-messages",
             Arc::new(anthropic_messages::AnthropicMessagesProtocol),
-            anthropic_messages::NATIVE_KEYS,
             |req| {
                 Ok(PreparedGatewayRequest {
                     request: req.clone(),
@@ -257,7 +244,6 @@ mod tests {
         let gw_openai = GatewayProtocol::new(
             "gw-openai-responses",
             Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
-            crate::protocols::openai_responses::OPENAI_RESPONSES_NATIVE_KEYS,
             |req| {
                 Ok(PreparedGatewayRequest {
                     request: req.clone(),

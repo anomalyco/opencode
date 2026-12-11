@@ -43,14 +43,6 @@ impl LanguageProtocol for MantleMessagesProtocol {
         Cow::Borrowed(anthropic_messages::PATH)
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        AnthropicMessagesProtocol.native_keys()
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        AnthropicMessagesProtocol.native_field()
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         AnthropicMessagesProtocol.fixed_headers()
     }

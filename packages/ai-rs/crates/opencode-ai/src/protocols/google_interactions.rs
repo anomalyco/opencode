@@ -52,15 +52,6 @@ const CONTINUATION: &str = "requires_continuation";
 // Matches Google's GenAI SDKs (Python, JS, and Go).
 const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "previousInteractionId",
-    "store",
-    "thinkingLevel",
-    "thinkingSummaries",
-    "serviceTier",
-    "safetySettings",
-];
-
 const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -163,10 +154,6 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {

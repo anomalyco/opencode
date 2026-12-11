@@ -16,31 +16,6 @@ use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "zai-chat";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    // Inherited OpenAI Chat keys
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "safetyIdentifier",
-    "include",
-    "previousResponseId",
-    "promptCacheRetention",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Z.AI Chat dialect keys
-    "thinking",
-    "toolStream",
-    "doSample",
-    "responseFormat",
-    "requestID",
-    "userID",
-];
-
 /// Tool streaming was introduced in GLM-4.6; later versions inherit support.
 fn supports_tool_streaming(model_id: &str) -> bool {
     let Some((major, minor)) = parse_glm_version(model_id) else {
@@ -169,10 +144,6 @@ impl LanguageProtocol for ZaiChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

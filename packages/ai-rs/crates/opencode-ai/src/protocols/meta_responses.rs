@@ -403,10 +403,6 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        open_responses::NATIVE_KEYS
-    }
-
     fn supports_effort_updates(&self, request: &Request) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }

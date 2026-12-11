@@ -69,23 +69,6 @@ const SSE_EVENTS: &[&str] = &[
     "error",
 ];
 
-pub(crate) const NATIVE_KEYS: &[&str] = &[
-    "contextManagement",
-    "thinking",
-    "effort",
-    "service_tier",
-    "serviceTier",
-    "speed",
-    "metadata",
-    "container",
-    "inference_geo",
-    "inferenceGeo",
-    "cache_control",
-    "cacheControl",
-    "output_config",
-    "outputConfig",
-];
-
 const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
     ToolUpdateKind::Add,
     ToolUpdateKind::Remove,
@@ -609,10 +592,6 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         match self.version_header {
             VersionHeader::Send => &[("anthropic-version", ANTHROPIC_VERSION)],
@@ -664,10 +643,6 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         } else {
             Cow::Borrowed(PATH)
         }
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {

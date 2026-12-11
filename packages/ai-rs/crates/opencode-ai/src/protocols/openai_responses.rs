@@ -64,26 +64,6 @@ const DEFAULT_EFFORT: &str = "medium";
 const WS_CHECKPOINT_PROTOCOL: &str = "open-responses.websocket.v1";
 const WS_CHECKPOINT_VERSION: u64 = 1;
 
-pub const OPENAI_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "reasoningMode",
-    "reasoningContext",
-    "contextManagement",
-];
-
 const OPENAI_TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
     ToolUpdateKind::Add,
     ToolUpdateKind::Remove,
@@ -526,10 +506,6 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        OPENAI_RESPONSES_NATIVE_KEYS
     }
 
     fn supports_effort_updates(&self, request: &Request) -> bool {
