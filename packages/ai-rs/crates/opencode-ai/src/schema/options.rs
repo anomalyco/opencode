@@ -398,6 +398,19 @@ pub enum ToolSchemaSanitizer {
     Gemini,
 }
 
+/// Tool-specific capabilities on a model or provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCapabilities {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freeform: Option<Vec<FreeformFormat>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updates: Option<Vec<ToolUpdateKind>>,
+    #[serde(rename = "async", skip_serializing_if = "Option::is_none")]
+    pub async_tools: Option<bool>,
+}
+
 /// Model/host capability flags read by protocols when lowering requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
@@ -434,6 +447,8 @@ pub struct Capabilities {
     pub top_k: Option<bool>,
     #[serde(rename = "freeformTools", skip_serializing_if = "Option::is_none")]
     pub freeform_tools: Option<Vec<FreeformFormat>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ToolCapabilities>,
 }
 
 /// Where a System One decision host reads media inputs.

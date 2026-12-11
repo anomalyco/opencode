@@ -102,6 +102,11 @@ pub trait LanguageProtocol: Send + Sync + 'static {
         false
     }
 
+    /// Whether this protocol lowers async tools (`async: true` and `running: true` results).
+    fn supports_async_tools(&self) -> bool {
+        false
+    }
+
     /// Mid-conversation tool update kinds this protocol can emit in place.
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         &[]

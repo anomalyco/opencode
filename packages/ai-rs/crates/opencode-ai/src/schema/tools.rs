@@ -13,6 +13,22 @@ pub enum Freeform {
 }
 
 impl Freeform {
+    pub fn text() -> Self {
+        Self::Text
+    }
+
+    pub fn regex(pattern: impl Into<String>) -> Self {
+        Self::Regex {
+            pattern: pattern.into(),
+        }
+    }
+
+    pub fn lark(grammar: impl Into<String>) -> Self {
+        Self::Lark {
+            grammar: grammar.into(),
+        }
+    }
+
     pub fn format(&self) -> FreeformFormat {
         match self {
             Self::Text => FreeformFormat::Text,
@@ -66,6 +82,20 @@ impl ToolResultValue {
             value: Value::String(value.into()),
         }
     }
+
+    pub fn content(parts: Vec<ToolResultContentPart>) -> Self {
+        Self::Content { value: parts }
+    }
+
+    /// Default wire representation for a raw tool result value: a string is text, anything else is JSON.
+    pub fn default_for(value: Value) -> Self {
+        match value {
+            Value::String(s) => Self::Text {
+                value: Value::String(s),
+            },
+            other => Self::Json { value: other },
+        }
+    }
 }
 
 /// Wire definition of a single callable tool.
@@ -110,8 +140,23 @@ impl ToolDefinition {
         self
     }
 
+    pub fn with_output_schema(mut self, output_schema: Map<String, Value>) -> Self {
+        self.output_schema = Some(output_schema);
+        self
+    }
+
     pub fn with_freeform(mut self, freeform: Freeform) -> Self {
         self.freeform = Some(freeform);
+        self
+    }
+
+    pub fn with_async(mut self, is_async: bool) -> Self {
+        self.is_async = Some(is_async);
+        self
+    }
+
+    pub fn native(mut self, native: Map<String, Value>) -> Self {
+        self.native = Some(native);
         self
     }
 
@@ -150,6 +195,30 @@ pub struct ToolChanges {
     pub remove: Vec<String>,
 }
 
+impl ToolChanges {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_add<I, T>(mut self, tools: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<ToolEntry>,
+    {
+        self.add.extend(tools.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn with_remove<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.remove.extend(names.into_iter().map(Into::into));
+        self
+    }
+}
+
 /// Grouped namespace of tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolNamespace {
@@ -159,12 +228,65 @@ pub struct ToolNamespace {
     pub tools: Vec<ToolEntry>,
 }
 
+impl ToolNamespace {
+    pub fn new(
+        name: impl Into<String>,
+        tools: impl IntoIterator<Item = impl Into<ToolEntry>>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: None,
+            tools: tools.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+}
+
 /// Entry in a request's `tools` list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToolEntry {
     Tool(Box<ToolDefinition>),
     Namespace(ToolNamespace),
+}
+
+impl ToolEntry {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Tool(def) => &def.name,
+            Self::Namespace(ns) => &ns.name,
+        }
+    }
+
+    pub fn kind_tag(&self) -> &'static str {
+        match self {
+            Self::Tool(_) => "tool",
+            Self::Namespace(_) => "namespace",
+        }
+    }
+}
+
+/// Return the first duplicate tool or namespace name at the same sibling level (recursively
+/// qualified as `namespace.name`), or `None` when every sibling `(type, name)` pair is unique.
+///
+/// A top-level tool and a namespace may share a name.
+pub(crate) fn duplicate_tool_name(entries: &[ToolEntry]) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        if !seen.insert((entry.kind_tag(), entry.name())) {
+            return Some(entry.name().to_owned());
+        }
+        if let ToolEntry::Namespace(ns) = entry
+            && let Some(nested) = duplicate_tool_name(&ns.tools)
+        {
+            return Some(format!("{}.{nested}", ns.name));
+        }
+    }
+    None
 }
 
 impl From<ToolDefinition> for ToolEntry {
@@ -230,6 +352,23 @@ impl ToolChoice {
             name: name.into(),
             disable_parallel_tool_use: None,
         }
+    }
+
+    pub fn with_disable_parallel_tool_use(mut self, disable: bool) -> Self {
+        match &mut self {
+            Self::Auto {
+                disable_parallel_tool_use,
+            }
+            | Self::Required {
+                disable_parallel_tool_use,
+            }
+            | Self::Tool {
+                disable_parallel_tool_use,
+                ..
+            } => *disable_parallel_tool_use = Some(disable),
+            Self::None => {}
+        }
+        self
     }
 
     pub fn disable_parallel_tool_use(&self) -> Option<bool> {

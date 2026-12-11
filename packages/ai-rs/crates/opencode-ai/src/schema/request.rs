@@ -5,6 +5,7 @@ use crate::schema::messages::{Message, SystemPart, UserContentPart};
 use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions};
 use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::secret::Secret;
+use crate::tool::{IntoRequestTool, Tool};
 
 /// A language-model request built via [`Request::prompt`] or [`Request::messages`].
 ///
@@ -15,6 +16,8 @@ pub struct Request {
     pub model: Model,
     pub system: Vec<SystemPart>,
     pub messages: Vec<Message>,
+    /// Wire tool declarations sent to the model. Prefer [`Request::tools`] / [`Request::tool`]
+    /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::loop_stream`].
     pub tools: Vec<ToolEntry>,
     pub tool_choice: Option<ToolChoice>,
     pub max_tokens: Option<u64>,
@@ -31,6 +34,7 @@ pub struct Request {
     pub http: HttpOptions,
     pub api_key: Option<Secret>,
     pub include_raw: bool,
+    pub(crate) tool_handlers: Vec<Tool>,
 }
 
 impl Request {
@@ -66,6 +70,7 @@ impl Request {
             http: HttpOptions::default(),
             api_key: None,
             include_raw: false,
+            tool_handlers: Vec::new(),
         }
     }
 
@@ -79,13 +84,38 @@ impl Request {
         self
     }
 
+    /// Replace this request's tools with `tools` (accepts [`Tool`], [`crate::ToolDefinition`],
+    /// [`crate::ToolNamespace`], or [`ToolEntry`]).
     pub fn tools<I, T>(mut self, tools: I) -> Self
     where
         I: IntoIterator<Item = T>,
-        T: Into<ToolEntry>,
+        T: IntoRequestTool,
     {
-        self.tools = tools.into_iter().map(Into::into).collect();
+        self.tools.clear();
+        self.tool_handlers.clear();
+        for item in tools {
+            let (entry, handler) = item.into_request_tool();
+            self.tools.push(entry);
+            if let Some(tool) = handler {
+                self.tool_handlers.push(tool);
+            }
+        }
         self
+    }
+
+    /// Append a single tool (wire entry or executable [`Tool`]) to this request, preserving order.
+    pub fn tool(mut self, tool: impl IntoRequestTool) -> Self {
+        let (entry, handler) = tool.into_request_tool();
+        self.tools.push(entry);
+        if let Some(tool) = handler {
+            self.tool_handlers.push(tool);
+        }
+        self
+    }
+
+    /// Borrow executable [`Tool`] handlers attached to this request.
+    pub(crate) fn tool_handlers(&self) -> &[Tool] {
+        &self.tool_handlers
     }
 
     pub fn tool_choice(mut self, choice: ToolChoice) -> Self {
@@ -168,5 +198,16 @@ impl Request {
     pub fn include_raw(mut self, include_raw: bool) -> Self {
         self.include_raw = include_raw;
         self
+    }
+
+    /// Validate this request eagerly (e.g. rejecting duplicate sibling tool names with
+    /// [`crate::AiErrorReason::InvalidRequest`], matching TS `ai.request`).
+    pub fn validate(&self) -> crate::error::Result<()> {
+        if let Some(dup) = crate::schema::tools::duplicate_tool_name(&self.tools) {
+            return Err(crate::error::AiError::invalid_request(format!(
+                "Duplicate tool name: {dup}"
+            )));
+        }
+        Ok(())
     }
 }

@@ -457,6 +457,11 @@ impl EventStream {
             .with_partial(partial)
         })
     }
+
+    /// Consume a `stream` or `loop_stream` and fold all steps and tool results into [`crate::Collected`].
+    pub async fn collect_loop(self) -> Result<crate::loop_runner::Collected> {
+        crate::loop_runner::collect_stream(self).await
+    }
 }
 
 impl Stream for EventStream {

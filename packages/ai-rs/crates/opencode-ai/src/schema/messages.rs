@@ -177,6 +177,11 @@ impl ToolCallPart {
         self.native = Some(native);
         self
     }
+
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +191,8 @@ pub struct ToolResultPart {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     pub result: ToolResultValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +208,7 @@ impl ToolResultPart {
             name: name.into(),
             namespace: None,
             result,
+            running: None,
             provider_executed: None,
             cache: None,
             native: None,
@@ -219,6 +227,16 @@ impl ToolResultPart {
 
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
+        self
+    }
+
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    pub fn running(mut self, running: bool) -> Self {
+        self.running = if running { Some(true) } else { None };
         self
     }
 }
