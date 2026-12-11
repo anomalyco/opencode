@@ -129,7 +129,7 @@ fn tabs<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, shown: &str, chrome: 
             enter(s, &id, &view, tx)
         }));
     }
-    if all.iter().any(|v| v.kind != Kind::Tab) {
+    if all.iter().any(|v| v.kind != Kind::Tab) || s.has_more_views() {
         bar = bar.child(
             tab::<H>(p, "narrow-view-more", t!("session.tab.more"), picked == "more", chrome.hairline, |s: &mut H, tx: &mut Tx| {
                 crate::more_drawer(s, MoreEvent::Open, tx)

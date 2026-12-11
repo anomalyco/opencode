@@ -136,7 +136,16 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn open_tab_menu(&mut self, uid: &str, press: PointerPress, tx: &mut Tx) {
         let _ = (uid, press, tx);
     }
-    /// Called when the viewport enters narrow mode or the More drawer opens so the host can
-    /// synchronously wake any dormant or deferred mobile-panel plugins.
+    /// Whether any mobile More-drawer (`menu` / `drawer`) views exist even while their plugins
+    /// stay dormant or deferred, so the narrow top bar keeps the More button visible with zero
+    /// eager VM boots.
+    fn has_more_views(&self) -> bool {
+        false
+    }
+    /// Called when the viewport crosses into narrow mode so the host can wake only visible
+    /// top-bar narrow tab plugins (never eagerly booting More-drawer or non-mobile panels).
+    fn on_narrow_entered(&mut self) {}
+    /// Called when the user explicitly opens the More drawer (`MoreEvent::Open`) so the host can
+    /// synchronously wake dormant or deferred mobile-panel plugins.
     fn on_narrow_more_open(&mut self) {}
 }

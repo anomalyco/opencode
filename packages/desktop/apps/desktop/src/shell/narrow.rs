@@ -154,6 +154,9 @@ impl NarrowHost for App {
             self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
             tx.blur();
         }
+        if let Some((plugin, _)) = crate::panels::split_panel_key(view) {
+            let _ = crate::plugin_host::ensure_plugin_running(self, plugin);
+        }
         if view == "terminal:main" && self.active_session_id() == Some(session_id) {
             self.first_terminal(tx);
         }
@@ -193,6 +196,16 @@ impl NarrowHost for App {
             return;
         };
         crate::session_menu::open(self, target, press, tx);
+    }
+
+    fn has_more_views(&self) -> bool {
+        crate::plugin_host::panels::has_more_mobile_views(self)
+    }
+
+    fn on_narrow_entered(&mut self) {
+        if self.active_session_id().is_some() && !self.settings_open() {
+            crate::plugin_host::panels::wake_narrow_tab_panels(self);
+        }
     }
 
     fn on_narrow_more_open(&mut self) {

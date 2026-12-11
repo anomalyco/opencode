@@ -530,6 +530,27 @@ fn usage_should_wake_on_execution(app: &App) -> bool {
         || plugins.go_usage.contains_key("usage")
 }
 
+/// Buffers server event `(server_id, ty, data)` in `dormant.catch_up[id]` for a deferred plugin
+/// still queued in `boot.later()` (bounded to `MAX_DEFERRED_EVENTS`), so a live event that wakes
+/// the plugin (such as `rpc.opencode.goal.changed`) is delivered once it starts.
+pub(crate) fn buffer_deferred_event(
+    app: &mut App,
+    id: &str,
+    server_id: &str,
+    ty: &str,
+    data: &serde_json::Value,
+) {
+    const MAX_DEFERRED_EVENTS: usize = 256;
+    if rune::Tracked::untracked(&app.plugins).is_disabled(id) {
+        return;
+    }
+    let entry = app.plugins.dormant.catch_up.entry(id.to_owned()).or_default();
+    if entry.len() >= MAX_DEFERRED_EVENTS {
+        entry.remove(0);
+    }
+    entry.push((server_id.to_owned(), ty.to_owned(), data.clone()));
+}
+
 /// Handles dormant wake and invalidation triggers for `rpc.opencode.goal.changed`,
 /// `session.execution.succeeded`, and credential/integration changes.
 pub(crate) fn on_server_event(app: &mut App, srv: &str, ty: &str, data: &serde_json::Value) {
@@ -539,7 +560,7 @@ pub(crate) fn on_server_event(app: &mut App, srv: &str, ty: &str, data: &serde_j
             let sid = payload.get("sessionID").and_then(serde_json::Value::as_str);
             let is_null_goal = matches!(payload.get("goal"), Some(serde_json::Value::Null));
             let plugins = rune::Tracked::untracked(&app.plugins);
-            let goal_asleep = plugins.dormant.asleep.contains_key("goal");
+            let goal_waiting = plugins.dormant.asleep.contains_key("goal") || plugins.is_deferred("goal");
             bump_goal_epoch_host(plugins);
             let event = match (sid, is_null_goal) {
                 (Some(s), true) if connected(app) => {
@@ -549,7 +570,7 @@ pub(crate) fn on_server_event(app: &mut App, srv: &str, ty: &str, data: &serde_j
                 (None, _) => GoalEvent::InvalidateServer { server_id: srv },
             };
             goal_step(plugins, event);
-            if goal_asleep
+            if goal_waiting
                 && !is_null_goal
                 && srv == desired_server_id(app)
                 && sid.is_none_or(|s| app.active_session_id() == Some(s))

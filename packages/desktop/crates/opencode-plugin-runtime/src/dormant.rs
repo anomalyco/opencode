@@ -106,6 +106,8 @@ pub enum Records {
 pub enum RecordsEvent {
     Loaded(Option<BTreeMap<String, Record>>),
     Note { id: String, record: Record },
+    /// Merges plugin records persisted by another tab/window without overwriting locally noted ids.
+    MergeMissing(BTreeMap<String, Record>),
     Save,
 }
 
@@ -256,6 +258,20 @@ impl Records {
                     records.insert(id, record);
                 }
                 *self = Self::Dirty { records, old_file };
+                None
+            }
+            (Self::Dirty { mut records, old_file }, RecordsEvent::MergeMissing(other)) => {
+                for (id, record) in other {
+                    records.entry(id).or_insert(record);
+                }
+                *self = Self::Dirty { records, old_file };
+                None
+            }
+            (Self::Clean { mut records, old_file }, RecordsEvent::MergeMissing(other)) => {
+                for (id, record) in other {
+                    records.entry(id).or_insert(record);
+                }
+                *self = Self::Clean { records, old_file };
                 None
             }
             (Self::Dirty { records, old_file }, RecordsEvent::Save) => {

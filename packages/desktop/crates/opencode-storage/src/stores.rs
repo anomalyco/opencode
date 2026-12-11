@@ -50,6 +50,17 @@ impl StateStore<'_> {
         }
     }
 
+    /// Reads the latest committed backing-storage value directly (bypassing the in-memory cache so
+    /// concurrent browser tabs observe each other's `localStorage` writes), falling back to
+    /// [`Self::text`] when backing storage is unavailable.
+    pub fn text_fresh(&self, name: &str, key: &str) -> Option<Arc<str>> {
+        match self.storage.read_state_cold(name, key) {
+            ColdRead::Present(v) => Some(v),
+            ColdRead::Absent => None,
+            ColdRead::Unavailable => self.text(name, key),
+        }
+    }
+
     /// Reads one row's text: from memory when present, or synchronously from backing storage when
     /// a cold row is [`crate::cache::StateVal::Stored`] (or unloaded). Distinguishes confirmed
     /// absence from writer timeout/offline. Intended for background worker threads.

@@ -530,7 +530,7 @@ pub fn poll(
         false
     };
     changed |= dormant_woke | poll_restarts(app, tx);
-    if app.plugins.boot.later().is_empty() { dormant::save(app); }
+    if cfg!(target_arch = "wasm32") || app.plugins.boot.later().is_empty() { dormant::save(app); }
     changed |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, Some("plugin:app_half"), || app_half::poll(app, now, tx));
     #[cfg(feature = "alloc-sites")]
     super::memory::publish_vms(app);

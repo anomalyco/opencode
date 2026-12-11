@@ -165,6 +165,9 @@ pub struct PluginHost {
     /// Where booting this window's plugins stands (unstarted, or started with folder scan,
     /// deferred built-ins, and after-frame doze latch).
     boot: runtime::boot::Boot,
+    /// Single-flight `wasm32` pacing state for deferred post-first-frame plugin startup.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) page_later: runtime::boot::PageLater,
     /// The built-ins waiting for their first use, and their records.
     pub dormant: dormant::Dormant,
     /// Plugins whose start ran out of time, waiting for their one restart.
@@ -460,12 +463,16 @@ pub fn listens_to(app: &App, ty: &str) -> bool { dormant::listens(app, ty) || ha
 pub fn server_event(app: &mut App, ty: &str, data: &serde_json::Value) {
     let dormant_hit = dormant::listens(app, ty);
     let has_prefix_listener = has_running_listener(app, ty);
-    if !dormant_hit && !has_prefix_listener {
+    let deferred_goal =
+        ty == "rpc.opencode.goal.changed" && rune::Tracked::untracked(&app.plugins).is_deferred("goal");
+    if !dormant_hit && !has_prefix_listener && !deferred_goal {
         return;
     }
     let srv = services::session::server_id(crate::servers::runtime::active(app));
     if dormant_hit {
         dormant::buffer_event(app, &srv, ty, data);
+    } else if deferred_goal {
+        dormant::buffer_deferred_event(app, "goal", &srv, ty, data);
     }
     if ty == "session.execution.succeeded" {
         dormant::prune_mismatched_badges(app);

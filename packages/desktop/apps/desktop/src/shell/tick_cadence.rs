@@ -201,6 +201,9 @@ pub(crate) struct PollCadenceDecision {
     /// True on `Quiet` / `Drag` / `SameFrame` ticks, periodic `80 ms` `Full` flushes mid-scroll-inertia,
     /// or active timeline animations so `jobs.poll` holds its tight interactive slice budget.
     pub(crate) interactive_frame: bool,
+    /// True strictly on `Quiet` / `Drag` / `SameFrame` ticks or periodic `80 ms` `Full` flushes
+    /// mid-scroll-inertia (excludes `TimelineQuiet`'s unbounded running/pending/request flags).
+    pub(crate) scroll_or_drag: bool,
 }
 
 /// Pre-tick snapshot reused by `finish_poll_cadence` on unchanged `Quiet` / `SameFrame` ticks.
@@ -471,7 +474,7 @@ pub(crate) fn step_poll_cadence(
                 PollCadence::Dragging { wake: armed, .. } => want_wake(armed, want),
                 PollCadence::Initial => want,
             };
-            PollCadenceDecision { mode, skip_mask: 0, wake, interactive_frame: false }
+            PollCadenceDecision { mode, skip_mask: 0, wake, interactive_frame: false, scroll_or_drag: false }
         }
         PollCadenceEvent::Begin(i) => step_poll_begin(state, i),
     }
@@ -544,6 +547,7 @@ fn step_poll_begin(state: &mut PollCadence, i: PollCadenceInput) -> PollCadenceD
             skip_mask: skip_mask_for(PollMode::Full, idle_mask),
             wake,
             interactive_frame: false,
+            scroll_or_drag: false,
         };
     }
     let from_active_quiet_run = matches!(
@@ -587,11 +591,13 @@ fn step_poll_begin(state: &mut PollCadence, i: PollCadenceInput) -> PollCadenceD
     let wake = want_wake(&mut armed, want);
     let idle_mask = gates.step(i.activity, true, mode == PollMode::Drag);
     *state = next_state.with_gates(gates, armed);
+    let scroll_or_drag = mode != PollMode::Full || from_active_quiet_run;
     PollCadenceDecision {
         mode,
         skip_mask: skip_mask_for(mode, idle_mask),
         wake,
-        interactive_frame: mode != PollMode::Full || from_active_quiet_run,
+        interactive_frame: scroll_or_drag,
+        scroll_or_drag,
     }
 }
 

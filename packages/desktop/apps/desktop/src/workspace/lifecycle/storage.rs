@@ -333,6 +333,13 @@ pub fn text(name: &str, key: &str) -> Option<Arc<str>> {
     with(|s| s.state().text(name, key), |boot, queued| queued.current_state(boot, name, key))
 }
 
+/// Reads the latest committed backing-storage text directly on `wasm32` (`localStorage`), so
+/// concurrent browser tabs merge rather than clobber incremental writes.
+#[cfg(target_arch = "wasm32")]
+pub fn text_fresh(name: &str, key: &str) -> Option<Arc<str>> {
+    with(|s| s.state().text_fresh(name, key), |boot, queued| queued.current_state(boot, name, key))
+}
+
 pub fn json(name: &str, key: &str) -> Option<Value> { serde_json::from_str(&text(name, key)?).ok() }
 
 /// Outcome of reading one JSON state row with cold backing-storage fallback.

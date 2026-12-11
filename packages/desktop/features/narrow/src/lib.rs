@@ -184,7 +184,7 @@ pub fn settle(host: &mut dyn NarrowHost, tx: &mut Tx) -> bool {
     for ModeEffect::Crossed { narrow } in &crossed {
         tabs_drawer(host, TabsEvent::ViewportChanged { narrow: *narrow }, tx);
         if *narrow {
-            host.on_narrow_more_open();
+            host.on_narrow_entered();
         } else {
             more_drawer(host, MoreEvent::Close, tx);
         }

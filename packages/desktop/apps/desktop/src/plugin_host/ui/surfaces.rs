@@ -668,6 +668,18 @@ fn code_block_of(app: &App, language: &str) -> Option<(usize, opencode_plugin_sp
         .collect();
     want_asleep(app, &found, true);
     let plugins = rune::Tracked::untracked(&app.plugins);
+    if found.is_empty() && !plugins.boot.later().is_empty() {
+        for f in plugins.boot.later() {
+            let id = f.manifest.id.as_str();
+            let matches = f.tier != crate::plugin_host::Tier::Bundled
+                || (crate::plugin_host::sources::contributions(id).contains(&"CodeBlock")
+                    && crate::plugin_host::sources::code_languages(id)
+                        .is_none_or(|langs| langs.iter().any(|l| l.eq_ignore_ascii_case(language))));
+            if matches {
+                dormant::want_now(app, id);
+            }
+        }
+    }
     found.into_iter().find(|(i, _)| plugins.list[*i].running()).map(|(i, (spec, f))| (i, spec, f))
 }
 
@@ -706,12 +718,48 @@ pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, str
     Some(built)
 }
 
+fn record_matches_ext(rec: &dormant::Record, ext: &str) -> bool {
+    let Some(viewers) = rec.window.get("file_viewers").filter(|es| !es.is_empty()) else {
+        return false;
+    };
+    viewers.iter().any(|entry| {
+        let Some(exts) = entry
+            .spec
+            .get("extensions")
+            .and_then(serde_json::Value::as_array)
+            .filter(|a| !a.is_empty())
+        else {
+            return true;
+        };
+        exts.iter().any(|v| {
+            v.as_str()
+                .map(|s| s.trim_start_matches('.'))
+                .filter(|s| !s.is_empty())
+                .is_none_or(|wanted| wanted.eq_ignore_ascii_case(ext))
+        })
+    })
+}
+
 /// A plugin's view of file `path`, when a file viewer takes its extension.
 pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &str) -> Option<El> {
     let ext = std::path::Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
     let found: Vec<_> = each::<(), _>(app, |c| take(&c.file_viewers, "render")).into_iter().filter(|(_, (_, s, _))| s.extensions.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(&ext))).collect();
     want_asleep(app, &found, true);
-    let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| rune::Tracked::untracked(&app.plugins).list[*i].running())?;
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if found.is_empty() && !plugins.boot.later().is_empty() {
+        for f in plugins.boot.later() {
+            let id = f.manifest.id.as_str();
+            let matches = f.tier != crate::plugin_host::Tier::Bundled
+                || (crate::plugin_host::sources::contributions(id).contains(&"FileViewer")
+                    && crate::plugin_host::sources::files_hash(id, &f.origin, f.tier)
+                        .and_then(|h| plugins.dormant.kept(id, &h))
+                        .is_none_or(|rec| record_matches_ext(rec, &ext)));
+            if matches {
+                dormant::want_now(app, id);
+            }
+        }
+    }
+    let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| plugins.list[*i].running())?;
     let abs = if opencode_kit::path::is_absolute(path) { path.to_owned() } else { format!("{}/{path}", directory.trim_end_matches(['/', '\\'])) };
     let props = map([("path", Data::String(abs.clone())), ("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
     let body = render(app, p, i, &format!("file:{}:{session}:{abs}", spec.id), &f?, props);
