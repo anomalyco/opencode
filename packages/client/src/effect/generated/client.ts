@@ -345,6 +345,8 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalPluginReadinessInput,
+  ExperimentalPluginReadinessOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2258,6 +2260,18 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   },
 })
 
+const EndpointExperimentalPluginReadiness =
+  (raw: RawClient["server.experimental.plugin"]) => (input?: ExperimentalPluginReadinessInput) =>
+    preserveEffect<ExperimentalPluginReadinessOutput>()(
+      raw["experimental.plugin.readiness"]({ query: { location: input?.["location"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const adaptGroupExperimentalPlugin = (raw: RawClient["server.experimental.plugin"]) => ({
+  readiness: EndpointExperimentalPluginReadiness(raw),
+})
+
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>
   preserveEffect<ShellListOutput>()(
     raw["shell.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2496,6 +2510,7 @@ const adaptClient = (raw: RawClient) => {
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
+      plugin: adaptGroupExperimentalPlugin(raw["server.experimental.plugin"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),

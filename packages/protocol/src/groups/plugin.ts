@@ -5,6 +5,22 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/ht
 import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
+export const PluginReadinessGroup = HttpApiGroup.make("server.experimental.plugin").add(
+  HttpApiEndpoint.get("experimental.plugin.readiness", "/api/experimental/plugin/readiness", {
+    query: LocationQuery,
+    success: Location.response(Schema.Struct({ plugins: Schema.Boolean, models: Schema.Boolean })),
+  })
+    .annotateMerge(locationQueryOpenApi)
+    .annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.plugin.readiness",
+        summary: "Read plugin and model readiness",
+        description:
+          "Experimental: may change without compatibility guarantees. Returns immediately with whether plugin activation (plugins) and initial provider model discovery (models) have settled for this location. Settlement does not imply success. An operation's x-opencode-readiness extension identifies which status a client can wait for before making a one-shot request.",
+      }),
+    ),
+)
+
 export const PluginGroup = HttpApiGroup.make("server.plugin")
   .add(
     HttpApiEndpoint.get("plugin.list", "/api/plugin", {

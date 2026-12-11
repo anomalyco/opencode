@@ -3,7 +3,7 @@ import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { ProviderNotFoundError, ServiceUnavailableError } from "../errors.js"
-import { LocationQuery, locationQueryOpenApi } from "./location.js"
+import { LocationQuery, locationQueryOpenApi, needsReadiness } from "./location.js"
 
 export const ProviderGroup = HttpApiGroup.make("server.provider")
   .add(
@@ -13,6 +13,7 @@ export const ProviderGroup = HttpApiGroup.make("server.provider")
       error: ServiceUnavailableError,
     })
       .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(needsReadiness("plugins"))
       .annotateMerge(
         OpenApi.annotations({
           identifier: "provider.list",

@@ -3,7 +3,7 @@ import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { FileNotFoundError, SkillLoadError, SkillNotFoundError } from "../errors.js"
-import { LocationQuery, locationQueryOpenApi } from "./location.js"
+import { LocationQuery, locationQueryOpenApi, needsReadiness } from "./location.js"
 
 export const SkillGroup = HttpApiGroup.make("server.skill")
   .add(
@@ -12,6 +12,7 @@ export const SkillGroup = HttpApiGroup.make("server.skill")
       success: Location.response(Schema.Array(Skill.Info)),
     })
       .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(needsReadiness("plugins"))
       .annotateMerge(
         OpenApi.annotations({
           identifier: "skill.list",

@@ -1,6 +1,6 @@
 export * as Provider from "./provider.js"
 
-import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
+import { Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -369,6 +369,8 @@ export interface Snapshot {
 }
 
 export interface Interface extends State.Transformable<Editor> {
+  readonly beginDiscovery: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>
+  readonly discoverySettled: Effect.Effect<boolean>
   readonly get: (providerID: ID) => Effect.Effect<Info | undefined>
   readonly all: () => Effect.Effect<readonly Info[]>
   readonly available: () => Effect.Effect<readonly Info[]>
@@ -400,6 +402,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const integrations = yield* Integration.Service
     const location = yield* Location.Service
+    const discovering = new Set<symbol>()
     const state = State.create<
       Map<
         ID,
@@ -551,6 +554,15 @@ const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
     return Service.of({
+      beginDiscovery: Effect.acquireRelease(
+        Effect.sync(() => {
+          const discovery = Symbol()
+          discovering.add(discovery)
+          return Effect.sync(() => discovering.delete(discovery)).pipe(Effect.asVoid)
+        }),
+        (finish) => finish,
+      ),
+      discoverySettled: Effect.sync(() => discovering.size === 0),
       transform: state.transform,
       reload: state.reload,
       get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().get(id)?.provider, true))),

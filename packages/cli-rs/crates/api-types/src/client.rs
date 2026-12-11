@@ -2199,6 +2199,18 @@ pub fn experimental_space_reset() -> Call<()> {
     Call::new("POST", "/api/experimental/space/reset".to_owned(), Reply::Empty, 204, &[400, 401])
 }
 
+/// `GET /api/experimental/plugin/readiness` (`readiness`)
+pub fn experimental_plugin_readiness(
+    input: &ExperimentalPluginReadinessInput,
+) -> Call<ExperimentalPluginReadinessOutput> {
+    let mut call =
+        Call::new("GET", "/api/experimental/plugin/readiness".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call
+}
+
 /// `GET /api/shell` (`list`)
 pub fn shell_list(input: &ShellListInput) -> Call<ShellListOutput> {
     let mut call = Call::new("GET", "/api/shell".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -3633,6 +3645,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             .cast())
         })()),
         "experimental.space.reset" => Some((|| Ok(experimental_space_reset().cast()))()),
+        "experimental.plugin.readiness" => Some((|| {
+            Ok(experimental_plugin_readiness(&ExperimentalPluginReadinessInput { location: field(input, "location")? })
+                .cast())
+        })()),
         "shell.list" => Some((|| Ok(shell_list(&ShellListInput { location: field(input, "location")? }).cast()))()),
         "shell.create" => Some((|| {
             Ok(shell_create(&ShellCreateInput {

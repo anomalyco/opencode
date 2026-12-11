@@ -14,6 +14,11 @@ export const LocationQuery = Schema.Struct({
   }),
 }).annotate({ identifier: "LocationQuery" })
 
+export const readinessKey = "x-opencode-readiness"
+export type Readiness = "plugins" | "models"
+export const needsReadiness = (requirement: Readiness) =>
+  OpenApi.annotations({ override: { [readinessKey]: requirement } })
+
 export const locationQueryOpenApi = OpenApi.annotations({
   transform: (operation) => {
     const parameters = operation.parameters

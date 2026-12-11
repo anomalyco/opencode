@@ -89,6 +89,14 @@ plugin directories from other locations, add them to `plugins` in `opencode.json
   `.tsx`, or `.js` extension, and `gui-experimental.cjs` (or `.js`).
 - See [Configure plugins](/plugins) for more loading and configuration options.
 
+## Publish a catalog in the background
+
+If a plugin discovers its first set of models after setup, call
+`ctx.experimental.modelDiscovery.begin()` during setup, before starting that work.
+Dispose the returned registration after the catalog is published, or when discovery
+fails or is skipped. This lets one-shot clients know that the first catalog is still
+pending. Later refreshes do not need a registration.
+
 ## Publish
 
 A published plugin is an npm package with the `package.json` above. Its parts use the same default exports as a local

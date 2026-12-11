@@ -5240,6 +5240,17 @@ declare module "opencode:plugin" {
           title?: string | null
         }) => Promise<PersistentPtyInfo>
       }
+      plugin: {
+        readiness: (input?: {
+          location?: { directory?: string }
+        }) => Promise<{
+          location: LocationPublicRef
+          data: {
+            plugins: boolean
+            models: boolean
+          }
+        }>
+      }
       push: {
         device: {
           register: (input: {

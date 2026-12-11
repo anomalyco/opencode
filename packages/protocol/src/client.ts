@@ -1,9 +1,11 @@
 import { LocationNotFoundError, InvalidRequestError, SessionNotFoundError } from "./errors.js"
 import { makeDefaultApi } from "./api.js"
 import type { Api } from "./api.js"
-import type { Context } from "effect"
-import { HttpApiMiddleware } from "effect/http-api"
+import { Context } from "effect"
+import { FindMyWay } from "effect/http"
+import { HttpApi, HttpApiMiddleware, OpenApi } from "effect/http-api"
 import type { EventGroup } from "./groups/event.js"
+import { readinessKey, type Readiness } from "./groups/location.js"
 
 class LocationMiddleware extends HttpApiMiddleware.Service<LocationMiddleware>()(
   "@opencode/client/LocationMiddleware",
@@ -33,6 +35,23 @@ export const ClientApi: ClientApiShape = makeDefaultApi({
   sessionLocationMiddleware: SessionLocationMiddleware,
 })
 
+const readinessRoutes = FindMyWay.make<Readiness | undefined>()
+HttpApi.reflect(ClientApi, {
+  onGroup() {},
+  onEndpoint({ endpoint }) {
+    if (endpoint.method !== "GET") return
+    const requirement = Context.getOrUndefined(endpoint.annotations, OpenApi.Override)?.[readinessKey]
+    readinessRoutes.on(
+      "GET",
+      // SAFETY: HttpApiEndpoint paths start with a slash; reflect erases that type.
+      endpoint.path as `/${string}`,
+      requirement === "plugins" || requirement === "models" ? requirement : undefined,
+    )
+  },
+})
+
+export const readinessFor = (pathname: string) => readinessRoutes.find("GET", pathname)?.handler
+
 export const groupNames = {
   "server.server": "server",
   "server.debug": "debug",
@@ -40,6 +59,7 @@ export const groupNames = {
   "server.location": "location",
   "server.agent": "agent",
   "server.plugin": "plugin",
+  "server.experimental.plugin": "plugin",
   "server.session": "session",
   "server.message": "message",
   "server.model": "model",

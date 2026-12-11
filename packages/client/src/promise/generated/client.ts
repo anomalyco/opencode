@@ -349,6 +349,8 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalPluginReadinessInput,
+  ExperimentalPluginReadinessOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2327,6 +2329,20 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      plugin: {
+        readiness: (input?: ExperimentalPluginReadinessInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalPluginReadinessOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/plugin/readiness`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),

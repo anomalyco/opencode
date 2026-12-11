@@ -13011,6 +13011,24 @@ pub struct ExperimentalSpaceUnsubscribeInput {
     pub spaces: Vec<SpaceName>,
 }
 
+/// Input of `Client::experimental_plugin_readiness`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPluginReadinessInput {
+    pub location: Option<LocationQueryInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalPluginReadinessOutputData {
+    pub plugins: bool,
+    pub models: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalPluginReadinessOutput {
+    pub location: LocationPublicRef,
+    pub data: ExperimentalPluginReadinessOutputData,
+}
+
 /// Input of `Client::shell_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShellListInput {

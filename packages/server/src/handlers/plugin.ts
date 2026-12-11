@@ -1,10 +1,25 @@
 import { Plugin } from "@opencode/core/plugin"
 import { PluginUpdate } from "@opencode/core/plugin/update"
+import { Provider } from "@opencode/core/provider"
 import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Cause, Effect, Exit } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
+
+export const PluginReadinessHandler = HttpApiBuilder.group(Api, "server.experimental.plugin", (handlers) =>
+  handlers.handle("experimental.plugin.readiness", () =>
+    response(
+      Effect.gen(function* () {
+        const plugin = yield* Plugin.Service
+        const provider = yield* Provider.Service
+        const plugins = yield* plugin.activationSettled
+        const models = plugins && (yield* provider.discoverySettled)
+        return { plugins, models }
+      }),
+    ),
+  ),
+)
 
 export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handlers) =>
   handlers

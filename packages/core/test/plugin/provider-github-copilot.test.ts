@@ -3,7 +3,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Deferred, Effect } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Model } from "@opencode/core/model"
@@ -698,6 +698,7 @@ describe("GithubCopilotPlugin", () => {
 
   it.effect("routes Auto through Copilot's router and keeps the pick until compaction", () =>
     Effect.gen(function* () {
+      const catalog = yield* Deferred.make<void>()
       const picks: unknown[] = []
       const state = { pick: "routed", available: true, listed: false, auth: "" }
       const remote = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -720,6 +721,7 @@ describe("GithubCopilotPlugin", () => {
           if (request.url.endsWith("/meta")) return HttpClientResponse.fromWeb(request, Response.json({}))
           if (request.url.endsWith("/models")) {
             state.listed = true
+            yield* Deferred.await(catalog)
             return HttpClientResponse.fromWeb(
               request,
               Response.json({
@@ -749,8 +751,12 @@ describe("GithubCopilotPlugin", () => {
       yield* connect({ apiEndpoint: "https://copilot.test" })
       yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
       const models = yield* Model.Service
+      const providers = yield* Provider.Service
       yield* advance(() => state.listed)
+      expect(yield* providers.discoverySettled).toBe(false)
+      yield* Deferred.succeed(catalog, undefined)
       yield* drain
+      expect(yield* providers.discoverySettled).toBe(true)
       // Free plans hide every model from the picker; Auto is the one they can select.
       expect(
         (yield* models.available()).filter((model) => model.providerID === Provider.ID.githubCopilot).map((m) => m.id),

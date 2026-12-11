@@ -1,9 +1,10 @@
 export * as ProviderRefresh from "./refresh.js"
 
-import { Duration, Effect, Equal, Fiber, FiberHandle, Scope, Semaphore, Stream } from "effect"
+import { Cause, Duration, Effect, Equal, Exit, Fiber, FiberHandle, Scope, Semaphore, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { IntegrationConnection } from "../../integration/connection.js"
+import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 
 type Connection = Parameters<typeof IntegrationConnection.key>[0]
@@ -54,7 +55,13 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     options: Options,
   ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
   readonly reload: Effect.Effect<void>
-}): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
+}): Effect.fn.Return<
+  { readonly current: A; readonly refresh: Effect.Effect<void> },
+  never,
+  Bus.Service | Provider.Service | Scope.Scope
+> {
+  const providers = yield* Provider.Service
+  const finishDiscovery = yield* providers.beginDiscovery
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
@@ -81,14 +88,22 @@ export const start = Effect.fnUntraced(function* <A>(input: {
                 { onlyIfMissing: true },
               )
             : FiberHandle.clear(polling)
-          if (Equal.equals(next.value, state.current)) return
-          state.current = next.value
-          yield* input.reload
+          if (!Equal.equals(next.value, state.current)) {
+            state.current = next.value
+            yield* input.reload
+          }
+          yield* finishDiscovery
         }),
       )
       .pipe(Effect.uninterruptible)
-  const refresh = load({}).pipe(Effect.flatMap(apply))
-  yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
+  // An interrupted load may have been replaced by an account switch or explicit refresh.
+  const finishOnFailure = (exit: Exit.Exit<void>) =>
+    Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause) ? finishDiscovery : Effect.void
+  const refresh = load({}).pipe(Effect.flatMap(apply), Effect.onExit(finishOnFailure))
+  yield* onSwitch(
+    input.integrationID,
+    FiberHandle.run(loading, switched(load, apply).pipe(Effect.onExit(finishOnFailure))),
+  )
   yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
   return {
     get current() {
