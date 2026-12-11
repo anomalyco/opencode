@@ -223,7 +223,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                     store.videos.pause_prefix(active.as_deref(), &gk);
                     store.audio.pause_prefix(active.as_deref(), &gk);
                 }
-                tx.instant();
+                if s.smooth_timeline() && !s.reduced_motion() { tx.animated(); } else { tx.instant(); }
             });
         out = out.child(toggle_btn);
     }
@@ -358,7 +358,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                 )
                 .on_press(move |s: &mut S, tx: &mut Tx| {
                     s.media_store_mut().media_ui.expand(&fk);
-                    tx.instant();
+                    if s.smooth_timeline() && !s.reduced_motion() { tx.animated(); } else { tx.instant(); }
                 });
             block = block.child(badge);
         }

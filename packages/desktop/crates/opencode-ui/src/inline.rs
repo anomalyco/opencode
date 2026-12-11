@@ -116,6 +116,7 @@ impl InlineSwap {
                 .key("base")
                 .h(line)
                 .center_y()
+                .transition(Transition::none())
                 .child(text(self.text.clone()).key("a").font(self.font).color(self.color));
             return row()
                 .key(self.key)
@@ -226,21 +227,33 @@ impl InlineSwap {
             .key("slot")
             .w_full()
             .h(line)
+            .transition(Transition::none())
             .child(base_layer)
             .child(out_layer)
             .child(in_layer);
 
-        row()
-            .key(self.key)
-            .role("text")
-            .label(self.text)
+        // Keep `pr(EDGE_X).mr(-EDGE_X)` and the trailing linear fade on an inner overlay wrapper
+        // so the keyed outer box stays `content_w` across animating, reduced, and settled states.
+        let clip = row()
+            .key("clip")
             .w(box_w)
             .h(line)
             .pr(EDGE_X)
             .mr(-EDGE_X)
             .motion(SLIDE)
             .animated_changes()
+            .transition(Transition::none())
             .clip_fade_x_linear(0.0, EDGE_X)
-            .child(inner)
+            .child(inner);
+
+        row()
+            .key(self.key)
+            .role("text")
+            .label(self.text)
+            .w(content_w)
+            .h(line)
+            .motion(SLIDE)
+            .animated_changes()
+            .child(clip)
     }
 }

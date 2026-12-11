@@ -522,7 +522,8 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // Touch the tracked host store only when a clip changes, a full-res lightbox fetch/decode
     // transitions state, or a zoom glide is running.
     let active = s.active_session_id();
-    let clips = s.media_store().videos.poll(active, tx) | s.media_store().audio.poll(active, tx);
+    let animate_hide = s.smooth_timeline() && !s.reduced_motion();
+    let clips = s.media_store().videos.poll(active, animate_hide, tx) | s.media_store().audio.poll(active, tx);
     if clips { let _ = s.media_store_mut(); }
     let event = {
         let store = s.media_store();

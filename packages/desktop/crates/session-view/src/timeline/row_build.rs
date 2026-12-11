@@ -164,7 +164,7 @@ impl RowSpec {
         } else { Vec::new() };
         let (md_el, max_w, pl) = super::markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
-        let row = self.wrap_at(s, max_w, pl, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
+        let row = self.wrap_text(s, max_w, pl, streaming, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
@@ -347,17 +347,20 @@ impl RowSpec {
                                 let tile_ver = (!group.is_empty() && disclosure.contains(":events:"))
                                     .then(|| group_hash::events_tile_stamp(s, group, &t.messages[*start..range.end], script_diffs))
                                     .flatten();
+                                let closed_hash = (!open && !shutting).then_some(slice_hash);
+                                if live && let Some(sh) = closed_hash { turns::note_live_slice(&self.key, sh); }
+                                let label_settling = !live && turns::group_settling(s, &self.key, closed_hash);
                                 let ver = (
                                     turn_cx,
                                     slice_hash,
                                     (open || shutting).then_some((*start, range.end)),
                                     (group.is_empty().then_some(block), group.as_ref()),
-                                    ([live, open, shutting, after], s.expanded().opening_tail_skip(&disclosure)),
+                                    ([live, label_settling, open, shutting, after], s.expanded().opening_tail_skip(&disclosure)),
                                     [pt.to_bits(), fade.to_bits()],
                                     (open_aux, tile_ver),
                                 );
                                 let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_GROUP, ver);
-                                if let Some(w) = cache && !live && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
+                                if let Some(w) = cache && !live && !label_settling && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
                                     let ids = cached_steps.as_deref().map_or_else(|| Box::new([]) as Box<[Box<str>]>, stamp_cache::collect_action_ids);
                                     let shell_ver = (open || shutting).then(|| s.shell_output_version());
                                     stamp_cache::store_with_files(s, t, self, proj, ctx, w, ver_hash, range.end, group_has_math, false, shell_ver, group_file_ver, ids);

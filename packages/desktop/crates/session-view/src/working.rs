@@ -424,7 +424,8 @@ pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     let due = steady_due
         || w.settle_deadline().is_some_and(|deadline| clock >= deadline)
         || (!active_live && (!s.line_hold().is_empty() || matches!(w.handoff, Handoff::Active { .. })))
-        || w.fades.due(clock) || pass_end(s, w).is_some_and(|end| clock >= end);
+        || w.fades.due(clock) || pass_end(s, w).is_some_and(|end| clock >= end)
+        || crate::turns::has_due_settle(clock);
     if due { return false; }
     arm(s, clock, tx);
     true
@@ -450,6 +451,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     let clock = s.clock();
     s.working_state().poll_clock.set(clock);
     let steady_changed = step_steady(s, clock);
+    let labels_settled = crate::turns::settle_due(clock);
     let sr: &S = s;
     let active_sid = sr.active_session_id();
     let active_live = active_sid.is_some_and(|id| sr.is_session_live(id));
@@ -460,8 +462,12 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         None => eval_sync(sr, clock, active_sid, active_live, None, steady_changed, check_tracked),
     };
     let Some(update) = update else {
+        if labels_settled {
+            let w = s.working_state_mut();
+            w.transitions = w.transitions.wrapping_add(1);
+        }
         arm(s, clock, tx);
-        return false;
+        return labels_settled;
     };
     let active_sid = update.active_sid;
     let mut working = std::mem::take(s.working_state_mut());
@@ -473,7 +479,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     if let Some(shown) = update.shown { working.shown = shown; }
     if let Some(next_activity) = update.next_activity { working.last_activity = next_activity; }
     let mut may_start_fade = words_changed || steady_changed || handoff_changed || activity_changed;
-    let mut active_changed = may_start_fade || fades_settled;
+    let mut active_changed = may_start_fade || fades_settled || labels_settled;
     let mut changed = active_changed;
     // Advance fades in background when a turn settles while scrolled offscreen so scrolling back
     // never replays a stale Working -> Copy transition.
@@ -589,7 +595,7 @@ fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) { arm_with(s, cloc
 fn arm_with<S: TimelineHost>(s: &S, clock: f64, fade_due: Option<f64>, tx: &mut rune::Tx) {
     let w = s.working_state();
     let steady = w.steady.borrow().due(Timing::of(s.knobs()));
-    let due = [w.fades.leaving_until(), pass_end(s, w), steady, w.settle_deadline()]
+    let due = [w.fades.leaving_until(), pass_end(s, w), steady, w.settle_deadline(), crate::turns::next_settle_due()]
         .into_iter().flatten().filter(|d| !d.is_nan() && *d < f64::INFINITY).reduce(f64::min);
     apply_wake(&w.wake, WakeEvent::Sync { now: clock, due, fade_due }, tx);
 }

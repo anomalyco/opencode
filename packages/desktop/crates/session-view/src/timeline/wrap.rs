@@ -159,11 +159,11 @@ impl RowSpec {
     }
 
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
-        self.wrap_row(s, None, el, None, None, crate::style::content_w(), 0.0)
+        self.wrap_row(s, None, el, None, None, crate::style::content_w(), 0.0, self.streaming)
     }
 
-    pub(super) fn wrap_at<S: TimelineHost>(&self, s: &S, max_w: f32, pl: f32, el: El) -> El {
-        self.wrap_row(s, None, el, None, None, max_w, pl)
+    pub(super) fn wrap_text<S: TimelineHost>(&self, s: &S, max_w: f32, pl: f32, streaming: bool, el: El) -> El {
+        self.wrap_row(s, None, el, None, None, max_w, pl, streaming)
     }
 
     pub(super) fn wrap_question<S: TimelineHost>(
@@ -175,7 +175,7 @@ impl RowSpec {
         el: El,
     ) -> El {
         let open = crate::question_row::is_open(s, id, status, payload);
-        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0)
+        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0, self.streaming)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -200,7 +200,7 @@ impl RowSpec {
                 }
             }),
         };
-        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0)
+        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0, self.streaming)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -231,7 +231,7 @@ impl RowSpec {
     }
 
     pub(super) fn wrap_tail<S: TimelineHost>(&self, s: &S, el: El, fold: super::tail::TailFold) -> El {
-        self.wrap_row(s, None, el, Some(fold), None, crate::style::content_w(), 0.0)
+        self.wrap_row(s, None, el, Some(fold), None, crate::style::content_w(), 0.0, self.streaming)
     }
 
     /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
@@ -250,7 +250,7 @@ impl RowSpec {
             .role("heading")
             .level(2)
             .label(turn_words(turn, more, text));
-        self.wrap_row(s, Some(heading), bubble, None, None, crate::style::content_w(), 0.0)
+        self.wrap_row(s, Some(heading), bubble, None, None, crate::style::content_w(), 0.0, self.streaming)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,6 +263,7 @@ impl RowSpec {
         body_open: Option<bool>,
         max_w: f32,
         pl: f32,
+        streaming: bool,
     ) -> El {
         // Inter-turn and pre-divider spacing lives in standalone `RowContent::Gap` rows so
         // collapsible rows clip cleanly at their own bottom edge without overhanging padding.
@@ -274,7 +275,7 @@ impl RowSpec {
             row.joined_row_face("bubble")
         } else { row };
         let k = s.knobs();
-        if self.streaming {
+        if streaming {
             row.streaming(true).on_growth_settled_tx(crate::working::on_growth_settled::<S>)
         } else if matches!(self.content, RowContent::TurnTail { .. }) {
             // The running turn's tail glides on `growth(k)` (`0.32 s`) in smooth mode (matching

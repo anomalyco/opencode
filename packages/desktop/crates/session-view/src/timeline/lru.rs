@@ -53,6 +53,10 @@ impl<K: Eq + Hash, V, const N: usize> SessionLru<K, V, N> {
         self.map.iter().map(|(k, s)| (k, &s.value))
     }
 
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.map.values_mut().map(|s| &mut s.value)
+    }
+
     /// Approximate backing table bytes for the underlying `HashMap` (excluding heap data inside `K`/`V`).
     pub(crate) fn table_bytes(&self) -> usize {
         self.map.capacity().saturating_mul(std::mem::size_of::<K>() + std::mem::size_of::<Slot<V>>() + 1)

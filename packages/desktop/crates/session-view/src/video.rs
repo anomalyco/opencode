@@ -69,7 +69,7 @@ impl Clip {
         self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
     }
 
-    fn presentation_changed(&self, tx: &mut Tx) -> bool {
+    fn presentation_changed(&self, animate_hide: bool, tx: &mut Tx) -> bool {
         let next = Presentation {
             face: ClipFace::of(&self.player), size: self.player.natural_size(), length: self.player.duration(),
             inspecting: self.track.dragging(), shown: self.shown(), compact: self.track.compact(&self.player),
@@ -77,12 +77,12 @@ impl Clip {
         };
         let last = self.reported.replace(Some(next));
         if last == Some(next) { return false; }
-        if last.is_some_and(|p| p.shown && !next.shown) { tx.animated(); } else { tx.instant(); }
+        if last.is_some_and(|p| p.shown && !next.shown) && animate_hide { tx.animated(); } else { tx.instant(); }
         true
     }
 
     fn refresh<S: TimelineHost>(&self, s: &mut S, tx: &mut Tx) {
-        if self.presentation_changed(tx) { s.media_store_mut().videos.slots.invalidate(); }
+        if self.presentation_changed(s.smooth_timeline() && !s.reduced_motion(), tx) { s.media_store_mut().videos.slots.invalidate(); }
         else { tx.live_only(); }
     }
 }
@@ -171,7 +171,7 @@ impl Clips {
             })
     }
 
-    pub(crate) fn poll(&self, active: Option<&str>, tx: &mut Tx) -> bool {
+    pub(crate) fn poll(&self, active: Option<&str>, animate_hide: bool, tx: &mut Tx) -> bool {
         self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
             if is_active {
                 let now = tx.clock();
@@ -188,7 +188,7 @@ impl Clips {
                 // When tucked away the movie's own frame clock suffices.
                 if !paused && c.shown() { tx.wake_at(now + 1.0 / 60.0); }
             }
-            c.presentation_changed(tx)
+            c.presentation_changed(animate_hide, tx)
         })
     }
 
@@ -224,7 +224,7 @@ impl Clips {
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(verified) = s.load_reply_video(&key.0, &click_href, tx) {
                 s.media_store_mut().videos.slots.activate(key.clone(), click_href.clone(), verified);
-                tx.instant();
+                if s.smooth_timeline() && !s.reduced_motion() { tx.animated(); } else { tx.instant(); }
             }
         })
     }

@@ -118,7 +118,7 @@ pub fn group<S: TimelineHost>(
                 super::heights::press_group(s, tx, &press_session, &press_key);
             }
         });
-    if live && s.smooth_timeline() {
+    if (live || super::label_settle::is_settling(s, key)) && s.smooth_timeline() && !s.reduced_motion() {
         trigger = trigger.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
     }
     // A card of files or an expanded thought in the group holds headers that stick under this one
