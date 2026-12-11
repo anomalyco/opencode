@@ -123,7 +123,9 @@ interface State {
 export const executor = (source: Source, options: Options): WebSocketChannelExecutor =>
   executorKey in source
     ? source[executorKey](options)
-    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake))
+    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake), {
+        idleTimeout: options.idleTimeout,
+      })
 
 /** A pool of one socket per session, closed when the scope closes. */
 export const make = Effect.fn("WebSocketPool.make")(function* (settings: Settings = {}) {
