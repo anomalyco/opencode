@@ -6,7 +6,7 @@ import { resolve } from "./route/credential.js"
 import { Endpoint, type EndpointPart } from "./route/endpoint.js"
 import { MediaProtocol } from "./route/media-protocol.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, HttpTimeout, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
+import { AIError, isRequestTimeout, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
 import { Secret } from "./secret.js"
 
 /**
@@ -70,13 +70,14 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
   })
 
 const Strings = Schema.optional(Schema.Record(Schema.String, Schema.String))
-const Timeout = Schema.optional(HttpTimeout)
 const Tls = Schema.Struct({ cert: Schema.String, key: Schema.String, passphrase: Schema.optional(Schema.String) })
 
 const RequestHttp: Schema.Codec<RequestHttpOptions> = Schema.Struct({
   headers: Strings,
   timeout: Schema.optional(
-    Schema.Union([HttpTimeout, Schema.Struct({ total: Timeout, headers: Timeout, chunk: Timeout })]),
+    Schema.declare(isRequestTimeout, {
+      expected: "a non-negative duration, false, or { total, headers, chunk } of those",
+    }),
   ),
   query: Strings,
   body: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),

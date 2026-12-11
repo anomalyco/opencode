@@ -29,6 +29,7 @@ import {
   Usage,
   type NativeOptionsOf,
   type GenerationOptionsFields,
+  isRequestTimeout,
   type LLMRequest,
   type ToolEntry,
   type ToolEntryInput,
@@ -382,6 +383,12 @@ export const request = <
     throw new AIError({
       reason: new AIError.InvalidRequest({
         message: "Pass exactly one of `prompt` or `messages`, not both or neither",
+      }),
+    })
+  if (input.http?.timeout !== undefined && !isRequestTimeout(input.http.timeout))
+    throw new AIError({
+      reason: new AIError.InvalidRequest({
+        message: "`http.timeout` must be a non-negative duration, `false`, or `{ total, headers, chunk }` of those",
       }),
     })
   const tools = input.tools?.map(toEntry) ?? []

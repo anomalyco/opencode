@@ -1,4 +1,4 @@
-import { Duration, Schema, Struct } from "effect"
+import { Duration, Option, Schema, Struct } from "effect"
 import type { MaxTokensField } from "@opencode/schema/model-compatibility"
 import type { Api } from "../api.js"
 import type { ApiKeyInput } from "../secret.js"
@@ -186,16 +186,40 @@ export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallb
   return Duration.fromInputUnsafe(timeout)
 }
 
+/**
+ * Whether `timeout` is a `RequestTimeout` of the Effect API: a non-negative `Duration.Input`, `false`, or per-phase
+ * limits of those. Requests check their `http.timeout` with it before anything decodes it.
+ */
+export const isRequestTimeout = (timeout: unknown): timeout is RequestTimeout =>
+  isTimeoutConfig(timeout)
+    ? Object.values(timeout).every((phase) => phase === undefined || isTime(phase))
+    : isTime(timeout)
+
+const isTime = (time: unknown) =>
+  time === false ||
+  (isDurationInput(time) && Option.exists(Duration.fromInput(time), (duration) => !Duration.isNegative(duration)))
+
+const PHASES = ["total", "headers", "chunk"]
 const DURATION_FIELDS = ["weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
 
+// `Duration.fromInput` reads any other object as a `Duration.DurationObject` and coerces its fields to numbers.
+const isDurationInput = (time: unknown): time is Duration.Input => {
+  if (typeof time === "string" || typeof time === "bigint" || Duration.isDuration(time)) return true
+  if (Array.isArray(time)) return time.length === 2 && time.every(isNumber)
+  if (isRecord(time))
+    return Object.entries(time).every(
+      ([key, field]) => DURATION_FIELDS.includes(key) && (field === undefined || isNumber(field)),
+    )
+  return isNumber(time)
+}
+
+const isNumber = (value: unknown) => typeof value === "number" && !Number.isNaN(value)
+
 // A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
-const isTimeoutConfig = <Time extends Duration.Input>(
-  timeout: RequestTimeout<Time> | undefined,
+const isTimeoutConfig = <Time>(
+  timeout: Time | false | TimeoutConfig<Time> | undefined,
 ): timeout is TimeoutConfig<Time> =>
-  typeof timeout === "object" &&
-  !Array.isArray(timeout) &&
-  !Duration.isDuration(timeout) &&
-  !DURATION_FIELDS.some((field) => field in timeout)
+  isRecord(timeout) && !Duration.isDuration(timeout) && Object.keys(timeout).every((key) => PHASES.includes(key))
 
 const last = <A>(values: ReadonlyArray<A | undefined>) => values.findLast((value) => value !== undefined)
 

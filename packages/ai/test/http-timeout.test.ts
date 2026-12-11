@@ -4,7 +4,7 @@ import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { Auth } from "../src/route/auth.js"
-import { mergeTransport } from "../src/schema/index.js"
+import { mergeTransport, type RequestTimeout } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
 import { AssemblyAITranscription } from "../src/protocols/assemblyai-transcription.js"
 import { OpenAIDecisions } from "../src/protocols/openai-decisions.js"
@@ -143,6 +143,46 @@ describe("HTTP transport timeouts", () => {
 
       expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "headers" })
     }),
+  )
+
+  it.effect("applies each timeout form to media calls", () =>
+    Effect.gen(function* () {
+      const image = openai.image("gpt-image-2")
+      // Each form, the seconds until it fires, and the phase that fires; a zero total leaves the default header limit.
+      const forms: ReadonlyArray<[RequestTimeout, number, "total" | "headers"]> = [
+        [Duration.seconds(30), 30, "total"],
+        [{ seconds: 30 }, 30, "total"],
+        ["30 seconds", 30, "total"],
+        [[30, 0], 30, "total"],
+        [{ headers: Duration.seconds(30) }, 30, "headers"],
+        [0, 300, "headers"],
+      ]
+      for (const [timeout, seconds, scope] of forms) {
+        const fiber = yield* ai.image
+          .generate({ model: image, prompt: "A kite", http: { timeout } })
+          .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust(Duration.seconds(seconds - 1))
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 second")
+        const error = yield* Fiber.join(fiber)
+
+        expect(error.reason).toMatchObject({ _tag: "Timeout", scope })
+      }
+    }),
+  )
+
+  it.effect("rejects a timeout that is not a non-negative duration", () =>
+    Effect.gen(function* () {
+      for (const timeout of [null, -1, { seconds: -1 }, "soon", { total: { seconds: -1 } }]) {
+        const http = { timeout: timeout as RequestTimeout }
+        const media = yield* ai.image
+          .generate({ model: openai.image("gpt-image-2"), prompt: "A kite", http })
+          .pipe(Effect.flip)
+        const language = yield* ai.generate({ model, prompt: "Hello", http }).pipe(Effect.flip)
+
+        expect([media.reason._tag, language.reason._tag]).toEqual(["InvalidRequest", "InvalidRequest"])
+      }
+    }).pipe(Effect.provide(silentServer)),
   )
 
   it.effect("disables the header timeout with false", () =>
