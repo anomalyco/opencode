@@ -101,6 +101,7 @@ test("omits hidden models from Favorites and Recent when they are absent from vi
   expect(partial.map((section) => [section.key, section.items.map((item) => item.id)])).toEqual([
     ["favorite", ["sonnet"]],
     ["recent", ["kimi"]],
+    ["opencode-go", ["kimi"]],
   ])
 
   const allHidden = sections({
@@ -110,6 +111,19 @@ test("omits hidden models from Favorites and Recent when they are absent from vi
   })
 
   expect(allHidden.map((section) => section.key)).toEqual(["opencode-go", "anthropic"])
+})
+
+test("a recent model stays in its provider group", () => {
+  expect(
+    sections({ recent: [opus] }).map((section) => [section.key, section.items.map((item) => item.id)]),
+  ).toEqual([
+    ["recent", ["claude-opus"]],
+    ["opencode-go", ["kimi"]],
+    ["opencode", ["claude-opus"]],
+    ["anthropic", ["sonnet"]],
+    ["console-google", ["gemini"]],
+    ["free", ["big-pickle"]],
+  ])
 })
 
 test("the account header goes on OpenCode's or Go's first section, whichever is still listed", () => {
