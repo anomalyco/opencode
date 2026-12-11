@@ -526,18 +526,21 @@ fn encode_request_inner(
         body.insert("tools".into(), Value::Array(lowered));
     }
 
-    if let Some((mode, names)) = options.allowed_tools {
-        let tools_arr: Vec<Value> = names.iter().map(|name| named_tool(name, &custom)).collect();
-        body.insert(
-            "tool_choice".into(),
-            json!({
-                "type": "allowed_tools",
-                "mode": mode,
-                "tools": tools_arr,
-            }),
-        );
-    } else if let Some(choice) = &request.tool_choice {
-        body.insert("tool_choice".into(), lower_tool_choice(choice, &custom));
+    if !definitions.is_empty() {
+        if let Some((mode, names)) = options.allowed_tools {
+            let tools_arr: Vec<Value> =
+                names.iter().map(|name| named_tool(name, &custom)).collect();
+            body.insert(
+                "tool_choice".into(),
+                json!({
+                    "type": "allowed_tools",
+                    "mode": mode,
+                    "tools": tools_arr,
+                }),
+            );
+        } else if let Some(choice) = &request.tool_choice {
+            body.insert("tool_choice".into(), lower_tool_choice(choice, &custom));
+        }
     }
 
     Ok(body)
@@ -2662,4 +2665,36 @@ fn decode_stream_inner(
     });
 
     EventStream::new(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{AuthSource, Provider};
+    use crate::schema::tools::ToolChoice;
+
+    #[test]
+    fn omits_tool_choice_and_allowed_tools_without_tools() {
+        let provider = Provider::builder("fixture")
+            .base_url("https://responses.test/v1")
+            .auth(AuthSource::bearer("test"))
+            .api(api())
+            .build()
+            .expect("provider");
+        let model = provider.try_model("model").expect("model");
+
+        let req_required = Request::prompt(model.clone(), "Hi").tool_choice(ToolChoice::required());
+        let body_required =
+            encode_request_inner(&req_required, &BaseAdapter, &|_| None).expect("body");
+        assert!(body_required.get("tool_choice").is_none());
+
+        let mut req_allowed = Request::prompt(model, "Hi");
+        req_allowed.native.insert(
+            "allowedTools".into(),
+            json!({ "mode": "required", "toolNames": ["lookup"] }),
+        );
+        let body_allowed =
+            encode_request_inner(&req_allowed, &BaseAdapter, &|_| None).expect("body");
+        assert!(body_allowed.get("tool_choice").is_none());
+    }
 }
