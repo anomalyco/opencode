@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
+import type { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
@@ -216,12 +217,19 @@ const layer = Layer.effect(
               }
               const ready = yield* restore(
                 Effect.gen(function* () {
-                  const selected = yield* prepareContext(sessionID)
+                  // A running turn keeps the agent its last step ran as, whatever is selected meanwhile.
+                  const turnAgent =
+                    at._tag === "Continue" ? (yield* store.lastAssistantAfter({ sessionID }))?.agent : undefined
+                  const selected = yield* prepareContext(sessionID, turnAgent)
+                  // Steers wait for the next turn when the selection moved on, so the new agent answers them.
+                  const held =
+                    turnAgent !== undefined &&
+                    selected.session.agent !== undefined &&
+                    selected.session.agent !== turnAgent
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
-                  const promoted = yield* inbox.promote(
-                    sessionID,
-                    entering && at._tag !== "Continue" ? promotable : "steer",
-                  )
+                  const promoted = held
+                    ? 0
+                    : yield* inbox.promote(sessionID, entering && at._tag !== "Continue" ? promotable : "steer")
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
@@ -248,10 +256,13 @@ const layer = Layer.effect(
       }
     })
 
-    const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
+    const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (
+      sessionID: SessionSchema.ID,
+      turnAgent?: Agent.ID,
+    ) {
       // Plugins can reload mid-turn; each step and retry must read the settled agents, models and skills.
       yield* plugins.awaitActivation
-      const selected = yield* context.select(sessionID)
+      const selected = yield* context.select(sessionID, turnAgent)
       // A blocked initial instruction baseline must leave admitted input pending.
       yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
       return selected
@@ -293,7 +304,7 @@ const layer = Layer.effect(
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded =
           initial ??
-          (yield* prepareContext(sessionID).pipe(
+          (yield* prepareContext(sessionID, first.agent.id).pipe(
             Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
           ))
         initial = undefined
