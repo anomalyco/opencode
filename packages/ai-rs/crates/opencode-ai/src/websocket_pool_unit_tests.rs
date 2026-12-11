@@ -1929,11 +1929,12 @@ async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socke
 
     // Session entry must have been kept, so pool.close("a") reaches and closes socket 1.
     pool.close("a").await;
-    let opened = inner.opened.lock().unwrap();
-    assert_eq!(opened.len(), 2);
-    assert_eq!(opened[0].closed.load(Ordering::SeqCst), 1);
-    assert_eq!(opened[1].closed.load(Ordering::SeqCst), 1);
-    drop(opened);
+    {
+        let opened = inner.opened.lock().unwrap();
+        assert_eq!(opened.len(), 2);
+        assert_eq!(opened[0].closed.load(Ordering::SeqCst), 1);
+        assert_eq!(opened[1].closed.load(Ordering::SeqCst), 1);
+    }
     let err = second.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Some("close"));
 }
