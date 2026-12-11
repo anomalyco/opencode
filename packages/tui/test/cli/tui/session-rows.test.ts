@@ -438,6 +438,55 @@ test("hides synthetic messages without descriptions", () => {
   expect(reduceSessionRows(messages, new Set(["synthetic-1"]))).toEqual(rows)
 })
 
+test("only groups shell completion notices with commands in the current low-verbosity activity", () => {
+  const shell = (id: string) =>
+    assistant(`assistant-${id}`, [
+      {
+        type: "tool",
+        name: "shell",
+        id,
+        state: {
+          status: "completed",
+          input: { command: "echo done", background: true },
+          content: [{ type: "text", text: "Running" }],
+          metadata: { shellID: id, status: "running" },
+        },
+        time: { created: 1, completed: 2 },
+      },
+    ])
+  const notice = (id: string, shellID: string): SessionMessageInfo => ({
+    type: "synthetic",
+    id,
+    text: "Done",
+    description: "echo done",
+    metadata: { source: "shell", shellID, state: "completed" },
+    time: { created: 3 },
+  })
+  const first = shell("first")
+  const second = shell("second")
+  const same = notice("same", "second")
+  const late = notice("late", "first")
+  const divider = assistant("commentary", [{ type: "text", text: "Starting the next check" }])
+  const idle: SessionMessageInfo = { type: "idle", id: "idle", outcome: "succeeded", time: { created: 4 } }
+  const afterIdle = notice("after-idle", "second")
+  const messages = [first, divider, second, same, late]
+  const rows = reduceRows(messages)
+
+  expect(rows[2]).toMatchObject({
+    type: "group",
+    kind: "activity",
+    size: 2,
+    children: [
+      partChild("assistant-second", "second"),
+      { type: "entry", entry: { type: "message", messageID: "same" } },
+    ],
+  })
+  expect(rows[3]).toEqual({ type: "message", messageID: "late" })
+  expect(reduceRows([second, same], new Set(["same"]))[0]).toMatchObject({ kind: "activity", size: 2 })
+  expect(reduceRows([second, idle, afterIdle]).at(-1)).toEqual({ type: "message", messageID: "after-idle" })
+  expect(reduceSessionRows([second, same]).at(-1)).toEqual({ type: "message", messageID: "same" })
+})
+
 test("renders synthetic messages with descriptions", () => {
   const messages: SessionMessageInfo[] = [
     assistant("assistant-1", [{ type: "tool", id: "read-1", name: "read", state: pending(), time: { created: 1 } }]),

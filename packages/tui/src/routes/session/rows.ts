@@ -192,18 +192,22 @@ export function createSessionRows(
 
   createEffect(on([turnTokens, verbosity], rebuild, { defer: true }))
 
-  const appendMessage = (messageID: string) =>
+  const appendMessage = (messageID: string) => {
+    const message = data.session.message.get(sessionID(), messageID)
+    // The message-list effect already rebuilds on admission and delivery. Use that
+    // projection for shell notices so live updates and history pick the same group.
+    if (verbosity() === "low" && shellNoticeID(message)) return
     setRows(
       produce((draft) => {
         if (draft.some((row) => row.type === "message" && row.messageID === messageID)) return
         const pending = isPending(messageID)
-        const message = data.session.message.get(sessionID(), messageID)
         const index =
           message?.type === "compaction" && pending ? queuedStart(draft) : pending ? draft.length : queuedStart(draft)
         if (!pending) completePrevious(draft, index)
         draft.splice(index, 0, { type: "message", messageID })
       }),
     )
+  }
 
   const appendPart = (ref: PartRef, part: AppendPart) =>
     setRows(
@@ -379,6 +383,11 @@ export function reduceSessionRows(
   }
   // An execution failure that repeats the error of the turn's last step or compaction is already on screen.
   let shownError: SessionMessageAssistant["error"]
+  const activityShells = new Set<string>()
+  const push = (rows: ProjectionEntry[], item: ProjectionEntry) => {
+    if (item.path?.[0] !== "activity") activityShells.clear()
+    rows.push(item)
+  }
   const entries = [
     ...messages.filter((message) => !pending.has(message.id)),
     ...pendingCompactions,
@@ -386,6 +395,7 @@ export function reduceSessionRows(
   ].reduce<ProjectionEntry[]>((rows, message) => {
     if (message.type !== "assistant") {
       if (message.type === "idle") {
+        activityShells.clear()
         if (message.error && (message.error.type !== shownError?.type || message.error.message !== shownError.message))
           rows.push({ entry: { type: "message", messageID: message.id }, path: [], closesPrevious: true })
         shownError = undefined
@@ -396,9 +406,10 @@ export function reduceSessionRows(
       if (message.type === "compaction" && message.status !== "running")
         shownError = message.status === "failed" ? message.error : undefined
       if (message.type === "compaction" && message.status === "completed" && usage) usage.previousTurnCache = undefined
-      rows.push({
+      const shellID = shellNoticeID(message)
+      push(rows, {
         entry: { type: "message", messageID: message.id },
-        path: messagePath(message, verbosity),
+        path: shellID && activityShells.has(shellID) ? ["activity"] : messagePath(message, verbosity),
         closesPrevious: !pending.has(message.id),
       })
       return rows
@@ -409,20 +420,31 @@ export function reduceSessionRows(
     message.content.forEach((part) => {
       const partID = part.type === "tool" ? part.id : `${part.type}:${ordinals[part.type]++}`
       if ((part.type === "text" || part.type === "reasoning") && !part.text.trim()) return
-      rows.push({
+      const path = partPath(part, verbosity)
+      if (path[0] === "activity" && part.type === "tool" && part.name.toLowerCase() === "shell") {
+        const shellID = part.state.status === "streaming" ? undefined : part.state.metadata?.shellID
+        if (typeof shellID === "string") activityShells.add(shellID)
+      }
+      push(rows, {
         entry: { type: "part", ref: { messageID: message.id, partID } },
         part,
-        path: partPath(part, verbosity),
+        path,
       })
     })
     const terminal = (message.finish && !["tool-calls", "unknown"].includes(message.finish)) || message.error
     if (terminal || message.retry) {
-      rows.push({ entry: { type: "assistant-footer", messageID: message.id } })
+      push(rows, { entry: { type: "assistant-footer", messageID: message.id } })
     }
     if (terminal && legacy) flushTurn(rows)
     return rows
   }, [])
   return projectEntries(entries)
+}
+
+function shellNoticeID(message: SessionMessageInfo | undefined) {
+  if (message?.type !== "synthetic" || message.metadata?.source !== "shell") return
+  const shellID = message.metadata.shellID
+  if (typeof shellID === "string" && shellID) return shellID
 }
 
 export function cacheReuseDrop(previous: CacheUsage | undefined, current: CacheUsage) {
