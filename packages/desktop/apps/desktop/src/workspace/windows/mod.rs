@@ -375,6 +375,19 @@ pub fn handle(id: &str) -> Option<WindowHandle> {
     OPEN.with(|o| o.borrow().iter().find(|w| w.id == id && w.life != life::Life::Kept).map(|w| w.handle.clone()))
 }
 
+/// The most recently focused open main window (`Life::Open`): its id, native handle, and app
+/// handle.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn focused_main() -> Option<(String, WindowHandle, AppHandle<App>)> {
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.life.saved())
+            .max_by_key(|w| w.focused)
+            .map(|w| (w.id.clone(), w.handle.clone(), w.app.clone()))
+    })
+}
+
 /// Window `s`'s view scale (`device_scale`) before or outside `view`: its live OS window's
 /// `scale_factor` (including a second monitor or after a monitor move), else the display it opened
 /// on (Wayland, or before `on_created`), else `--scale` (headless).

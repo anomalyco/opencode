@@ -371,6 +371,12 @@ fn target(s: &App) -> Start<'_> {
     if s.live() && !view.is_some_and(|v| v.loaded) { Start::Loading } else { Start::Add }
 }
 
+/// Whether `start` can open a session/picker now instead of no-oping on `Start::Loading`.
+#[cfg(windows)]
+pub(crate) fn can_start(s: &App) -> bool {
+    !matches!(target(s), Start::Loading)
+}
+
 pub(crate) fn start(s: &mut App, tx: &mut Tx) {
     match target(s) {
         Start::Loading => {}

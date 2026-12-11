@@ -45,8 +45,33 @@ pub(crate) fn resolve(env: Option<OsString>, chosen: Option<&Path>, exe: &Path) 
 }
 
 pub(crate) fn for_spawn(chosen: Option<&Path>) -> Option<PathBuf> {
+    resolve(std::env::var_os(PROFILE_ENV), chosen, &profile_exe())
+}
+
+/// The path an app's profile and socket are tagged by: its executable, or on Linux its AppImage
+/// file, since inside one the executable sits under a mount (`/tmp/.mount_<random>`) that is new
+/// on every launch and would give each launch an empty profile and a new engine socket.
+///
+/// Checks `$APPDIR` against `current_exe()` so a non-AppImage binary launched from a shell inside
+/// some other AppImage never inherits that AppImage's `$APPIMAGE` path.
+pub(crate) fn profile_exe() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
-    resolve(std::env::var_os(PROFILE_ENV), chosen, &exe)
+    #[cfg(target_os = "linux")]
+    if let Some(image) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty())
+        && let Some(appdir) = std::env::var_os("APPDIR").filter(|v| !v.is_empty())
+    {
+        let image = PathBuf::from(image);
+        let appdir = PathBuf::from(appdir);
+        let inside_appdir = appdir.is_absolute()
+            && (exe.starts_with(&appdir) || appdir.canonicalize().is_ok_and(|dir| exe.starts_with(dir)));
+        if image.is_absolute()
+            && !image.as_os_str().as_encoded_bytes().contains(&0)
+            && inside_appdir
+        {
+            return image;
+        }
+    }
+    exe
 }
 
 /// Waits up to `timeout` for no engine to hold `dir`'s lock; true once it's free.

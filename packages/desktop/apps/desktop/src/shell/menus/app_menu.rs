@@ -19,6 +19,24 @@ const KEY: &str = "app-menu";
 /// The menu's width (`.desktop-app-menu`).
 const W: f32 = 160.0;
 
+/// Help › Share feedback and Report a bug. Unlike Desktop (`packages/app/src/shell/commands/desktop-menu.ts`),
+/// a dev build sends them to this repo; stable's go to `anomalyco/opencode`, where Desktop's do (its
+/// `template=` names use `_`, but the repo's templates are `feature-request.yml` and `bug-report.yml`).
+const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(channel) => matches!(channel.as_bytes(), b"stable"),
+    None => false,
+};
+pub(crate) const FEEDBACK_URL: &str = if STABLE {
+    "https://github.com/anomalyco/opencode/issues/new?template=feature-request.yml"
+} else {
+    "https://github.com/anomalyco/opencode-rune/issues/new?labels=enhancement"
+};
+pub(crate) const BUG_URL: &str = if STABLE {
+    "https://github.com/anomalyco/opencode/issues/new?template=bug-report.yml"
+} else {
+    "https://github.com/anomalyco/opencode-rune/issues/new?labels=bug"
+};
+
 /// What an item does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
@@ -133,9 +151,8 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
         it(opencode_i18n::key!("desktop.menu.exportLogs"), Act::ExportLogs, Keys::None),
         it(opencode_i18n::key!("plugin.updater.menu.check"), Act::CheckForUpdates, Keys::None),
         None,
-        // Unlike Desktop (`packages/app/src/shell/commands/desktop-menu.ts`), feedback and bugs go to this repo.
-        it(opencode_i18n::key!("desktop.menu.shareFeedback"), Act::Open("https://github.com/anomalyco/opencode-rune/issues/new?labels=enhancement"), Keys::None),
-        it(opencode_i18n::key!("desktop.menu.reportBug"), Act::Open("https://github.com/anomalyco/opencode-rune/issues/new?labels=bug"), Keys::None),
+        it(opencode_i18n::key!("desktop.menu.shareFeedback"), Act::Open(FEEDBACK_URL), Keys::None),
+        it(opencode_i18n::key!("desktop.menu.reportBug"), Act::Open(BUG_URL), Keys::None),
     ]),
 ];
 

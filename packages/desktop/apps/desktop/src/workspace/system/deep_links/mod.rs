@@ -15,7 +15,10 @@
 //!   opens the session from the app's own server, or the first other listed server that has it,
 //!   without asking for folder confirmation.
 //! - `new-window`, `new-session` and `session?id=<id>` are the jump list's (`jump_list`): a new
-//!   window, a new session in the window in front, a session on the app's own server.
+//!   window, a new session in the window in front, a session on the app's own server. On
+//!   Windows a jump list made by OpenCode Desktop (Electron) starts the app with
+//!   `--opencode-task=new-window` or `--opencode-task=new-session` instead (`task`): the same two
+//!   entries, at launch and in a launch handed to the running app, until Rune's own list replaces it.
 
 use rune::Tx;
 use rune::machine::Effects;
@@ -24,10 +27,14 @@ mod dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod parse;
 mod session;
+#[cfg(windows)]
+mod task;
 
 pub(crate) use dialog::{asking, decline_current, dialog, key};
 pub(crate) use session::LOOKUPS;
 use session::{open_session, poll_session_lookups};
+#[cfg(windows)]
+pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
 use parse::{Jump, console_return, jump, project, session_link};
 
@@ -214,22 +221,9 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         }
         return;
     }
-    match jump(url, crate::launch::product().scheme()) {
-        Some(Jump::NewWindow) => {
-            crate::windows::new_window(s);
-            return;
-        }
-        Some(Jump::NewSession) => {
-            rune_notify::bring_to_front();
-            s.close_settings();
-            s.new_session(tx);
-            return;
-        }
-        Some(Jump::Session(id)) => {
-            crate::notifications::clicked(s, &rune_notify::Click { id: String::new(), info: vec![("session".into(), id), ("server".into(), String::new())] });
-            return;
-        }
-        None => {}
+    if let Some(jump) = jump(url, crate::launch::product().scheme()) {
+        run_jump(s, jump, tx);
+        return;
     }
     let product = crate::launch::product();
     let scheme = product.scheme();
@@ -255,6 +249,41 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
     }
 }
 
+/// Opens a new session in window `s` and brings it to the front.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn run_new_session_here(s: &mut App, tx: &mut Tx) {
+    rune_notify::bring_to_front();
+    if let Some(handle) = crate::windows::handle(&s.window.id) {
+        handle.focus();
+    }
+    s.close_settings();
+    s.new_session(tx);
+}
+
+/// What a jump list entry does: a new window, a new session in the window in front, or a session.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_jump(s: &mut App, jump: Jump, tx: &mut Tx) {
+    match jump {
+        Jump::NewWindow => {
+            crate::windows::new_window(s);
+        }
+        Jump::NewSession => {
+            if let Some((id, _, app)) = crate::windows::focused_main()
+                && id != s.window.id
+            {
+                app.update(|win, tx| {
+                    run_new_session_here(win, tx);
+                });
+                return;
+            }
+            run_new_session_here(s, tx);
+        }
+        Jump::Session(id) => {
+            crate::notifications::clicked(s, &rune_notify::Click { id: String::new(), info: vec![("session".into(), id), ("server".into(), String::new())] });
+        }
+    }
+}
+
 /// `App::on_open_url`: browsers deliver query parameters via `apps/web`, never OS URL schemes.
 #[cfg(target_arch = "wasm32")]
 pub fn open(_: &mut App, _: &str, _: &mut Tx) {}
@@ -263,6 +292,10 @@ pub fn open(_: &mut App, _: &str, _: &mut Tx) {}
 /// in-flight cross-server session deep-link probes.
 pub fn drain(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = type_prompt(s) | poll_session_lookups(s, tx);
+    #[cfg(windows)]
+    {
+        changed |= task::run_startup(s, tx);
+    }
     if !s.services.deep_links.is_waiting() {
         return changed;
     }

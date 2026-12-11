@@ -613,7 +613,7 @@ fn socket_name() -> String {
     let uid = user_id();
     #[cfg(windows)]
     let uid = 0;
-    socket_name_for(&std::env::current_exe().unwrap_or_default(), uid)
+    socket_name_for(&crate::profile::profile_exe(), uid)
 }
 
 #[cfg(feature = "engine")]

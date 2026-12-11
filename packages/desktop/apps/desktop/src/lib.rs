@@ -457,6 +457,9 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         .lazy_pua_fonts(lazy_pua_fonts())
         .on_open_files(diag_viewer::on_open_files)
         .on_active_trim(App::active_trim);
+    // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
+    #[cfg(windows)]
+    let app = app.on_open_args(deep_links::open_args);
     app
 }
 
@@ -589,6 +592,9 @@ pub fn run_native() {
     }
     launch::last_exit::init_hooks();
     notifications::take_activation(rune::extra_args());
+    // A jump list from before the swap from OpenCode Desktop's Electron app starts the app with a task flag.
+    #[cfg(windows)]
+    deep_links::take_startup(rune::extra_args());
     glyph_masks::start();
     // The first view's theme tokens (OpenCode's kit and the default theme's palette, both
     // appearances from one parse), built while the window is made rather than in its first frame.
