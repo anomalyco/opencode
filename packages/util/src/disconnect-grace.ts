@@ -11,8 +11,6 @@ export const RECONNECT_WAIT_MS = 5_000
 export interface Grace<K> {
   /** Starts (or replaces) the disconnect grace window for `key`, running `onExpire` if it does not reconnect in time. */
   readonly start: (key: K, onExpire: Effect.Effect<void>) => Effect.Effect<void>
-  /** Stops the expiry timer for `key` while keeping in-gap callers waiting until `resolve` or `cancel`. */
-  readonly hold: (key: K) => Effect.Effect<void>
   /** Ends the grace window for `key` after a reconnect, waking waiting callers with `true`. */
   readonly resolve: (key: K) => Effect.Effect<void>
   /** Ends the grace window for `key` without a reconnect, waking waiting callers with `false`. */
@@ -79,21 +77,13 @@ export const make = <K>(scope: Scope.Scope): Effect.Effect<Grace<K>> =>
             Effect.catchCause((cause) => Effect.logWarning("Disconnect grace expiry failed", cause)),
           )
           return (previous ? stop(previous, false) : Effect.void).pipe(
-            Effect.andThen(Effect.forkIn(expiry, scope)),
+            Effect.andThen(Effect.forkIn(expiry, scope, { startImmediately: true })),
             Effect.flatMap((fiber) => {
               if (closed || pending.get(key) !== slot) return Fiber.interrupt(fiber)
               slot.timer = fiber
               return Effect.void
             }),
           )
-        }),
-      hold: (key) =>
-        Effect.suspend(() => {
-          const slot = pending.get(key)
-          if (!slot?.timer) return Effect.void
-          const timer = slot.timer
-          slot.timer = undefined
-          return Fiber.interrupt(timer)
         }),
       resolve: (key) => finish(key, true),
       cancel: (key) => finish(key, false),

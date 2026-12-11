@@ -120,11 +120,20 @@ describe("attachment replace", () => {
       error: { message: expect.stringContaining("reconnecting") },
     })
 
-    const resumed = run(closed.state, attach(closed.state, "conn_2"))
-    expect(resumed.effects).toContainEqual({ type: "hold-grace", sessionID })
-    const resumedGrant = lastSync(resumed.effects)
-    expect(resumedGrant).toMatchObject({ allow: true })
-    const reattached = run(resumed.state, synced(resumedGrant.attempt))
+    // A replacement that drops mid-handshake returns to reconnecting under the original grace deadline.
+    const flapped = run(closed.state, attach(closed.state, "conn_flap"))
+    const flapGrant = lastSync(flapped.effects)
+    const flapClosed = run(flapped.state, { type: "attach.closed", sessionID, attempt: 3 })
+    expect(entry(flapClosed.state)).toMatchObject({
+      status: "reconnecting",
+      attempt: 1,
+      sync: { attempt: flapGrant.attempt, allow: true },
+    })
+    expect(flapClosed.effects).toEqual([{ type: "close-attachment", attempt: 3, outcome: "closed" }])
+
+    const resumed = run(flapClosed.state, attach(flapClosed.state, "conn_2"))
+    expect(resumed.effects).toEqual([])
+    const reattached = run(resumed.state, synced(flapGrant.attempt))
     expect(reattached.effects).toContainEqual({ type: "end-grace", sessionID, reconnected: true })
     expect(controls(reattached.effects)).toEqual([{ type: "attached", connectionID: "conn_2", version: 4 }])
     expect(BrowserMachine.selectTarget(reattached.state, sessionID, { type: "back", tabID })).toMatchObject({
@@ -134,8 +143,8 @@ describe("attachment replace", () => {
     })
 
     // Once grace expires without a reconnect, the revoke starts and a later attach waits for it.
-    const dropped = run(reattached.state, { type: "attach.closed", sessionID, attempt: 3 })
-    const expired = run(dropped.state, { type: "grace.expired", sessionID, attempt: 3 })
+    const dropped = run(reattached.state, { type: "attach.closed", sessionID, attempt: 5 })
+    const expired = run(dropped.state, { type: "grace.expired", sessionID, attempt: 5 })
     const revoke = lastSync(expired.effects)
     expect(revoke).toMatchObject({ allow: false })
 

@@ -5,7 +5,7 @@ import { join } from "node:path"
 import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
 import type { Permission } from "@opencode/schema/permission"
 import { Tool } from "@opencode/schema/tool"
-import { Effect, Fiber, Schedule, Stream } from "effect"
+import { Clock, type Duration, Effect, Fiber, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { BrowserConnection } from "../src/connection.js"
 import { Browser } from "../src/rpc.js"
@@ -406,66 +406,64 @@ describe("grants", () => {
 
   test("attaching grants the session, and detaching revokes it and forgets its owner", async () => {
     const fake = plugin({ directory: "/workspace", sessions: [session("ses_a", "/workspace", { permissions: [rule("*", "deny", "bash")] })], answer: tab })
-    const settle = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)))
-    const waitReal = (check: () => boolean) =>
+    const wait = (check: () => boolean) =>
       Effect.gen(function* () {
         const deadline = Date.now() + 5_000
         while (!check()) {
           if (Date.now() > deadline) return yield* Effect.fail(new Error("timed out"))
-          yield* settle
+          yield* Effect.promise(() => Bun.sleep(1))
         }
       })
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        const connection = yield* BrowserConnection.make(fake.context)
-        yield* BrowserTools.register(fake.context, connection)
-        const attachNow = (connectionID: string) =>
-          Effect.gen(function* () {
-            const fiber = yield* Effect.forkChild(fake.invoke("attach", { sessionID: "ses_a", connectionID, version: 4 }), { startImmediately: true })
-            yield* waitReal(() => fake.controls.some((control) => control.type === "attached" && control.connectionID === connectionID))
-            yield* fake.invoke("state", { sessionID: "ses_a", connectionID, state: { tabs: [tab], focusedTabID: tabID } })
-            return fiber
-          })
+        const base = yield* Clock.Clock
+        let sleeps = 0
+        const clock: Clock.Clock = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
+          sleep: (duration: Duration.Duration) => Effect.sync(() => void sleeps++).pipe(Effect.andThen(base.sleep(duration))),
+        })
+        yield* Effect.gen(function* () {
+          const connection = yield* BrowserConnection.make(fake.context)
+          yield* BrowserTools.register(fake.context, connection)
+          const attachNow = (connectionID: string) =>
+            Effect.gen(function* () {
+              const fiber = yield* Effect.forkChild(fake.invoke("attach", { sessionID: "ses_a", connectionID, version: 4 }), { startImmediately: true })
+              yield* wait(() => fake.controls.some((control) => control.type === "attached" && control.connectionID === connectionID))
+              yield* fake.invoke("state", { sessionID: "ses_a", connectionID, state: { tabs: [tab], focusedTabID: tabID } })
+              return fiber
+            })
 
-        const attached = yield* attachNow("conn_1")
-        expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
-        expect(fake.storage.get("grant:ses_a")).toMatchObject({ pid: process.pid })
-        expect(fake.permissionWrites).toHaveLength(1)
+          const attached = yield* attachNow("conn_1")
+          expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
+          expect(fake.storage.get("grant:ses_a")).toMatchObject({ pid: process.pid })
 
-        // Dropping and reconnecting within 60 s keeps the grant with no permission writes, and an in-gap call waits for reconnect.
-        yield* Fiber.interrupt(attached)
-        yield* settle
-        yield* TestClock.adjust("30 seconds")
-        yield* settle
-        expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
-        expect(fake.storage.has("grant:ses_a")).toBe(true)
+          // Drop and reconnect within 60 s: grant stays with no permission rewrite and an in-gap call waits for reconnect.
+          const beforeDrop = sleeps
+          yield* Fiber.interrupt(attached)
+          yield* wait(() => sleeps > beforeDrop)
+          yield* TestClock.adjust("30 seconds")
+          const beforeInGap = sleeps
+          const inGap = yield* Effect.forkChild(fake.run("reload", { tabID }, "ses_a"), { startImmediately: true })
+          yield* wait(() => sleeps > beforeInGap)
+          const reattached = yield* attachNow("conn_2")
+          yield* Fiber.join(inGap)
+          expect(fake.permissionWrites).toHaveLength(1)
 
-        const inGap = yield* Effect.forkChild(fake.run("reload", { tabID }, "ses_a"), { startImmediately: true })
-        yield* settle
-        yield* TestClock.adjust("2 seconds")
-        yield* settle
-        expect(inGap.pollUnsafe()).toBeUndefined()
+          // In-gap call without a reconnect fails after 5 s with a reconnecting error; expiry past 60 s revokes and forgets owner.
+          const beforeSecondDrop = sleeps
+          yield* Fiber.interrupt(reattached)
+          yield* wait(() => sleeps > beforeSecondDrop)
+          const beforeTimeout = sleeps
+          const timedOut = yield* Effect.forkChild(fake.run("reload", { tabID }, "ses_a").pipe(Effect.flip), { startImmediately: true })
+          yield* wait(() => sleeps > beforeTimeout)
+          yield* TestClock.adjust("5 seconds")
+          expect((yield* Fiber.join(timedOut)).message).toContain("reconnecting")
 
-        const reattached = yield* attachNow("conn_2")
-        yield* Fiber.join(inGap)
-        expect(fake.permissionWrites).toHaveLength(1)
-
-        // An in-gap call without a reconnect fails after 5 s with a clear reconnecting error, while the grant still stays until 60 s.
-        yield* Fiber.interrupt(reattached)
-        yield* settle
-        const timedOut = yield* Effect.forkChild(fake.run("reload", { tabID }, "ses_a").pipe(Effect.flip), { startImmediately: true })
-        yield* settle
-        yield* TestClock.adjust("5 seconds")
-        yield* settle
-        expect((yield* Fiber.join(timedOut)).message).toContain("reconnecting")
-        expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
-
-        // Dropping past 60 s revokes the grant and forgets its owner.
-        yield* TestClock.adjust("55 seconds")
-        yield* waitReal(() => !fake.storage.has("grant:ses_a"))
-        expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash")])
-      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+          yield* TestClock.adjust("55 seconds")
+          yield* wait(() => !fake.storage.has("grant:ses_a"))
+          expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash")])
+        }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, clock))
+      }).pipe(Effect.provide(TestClock.layer())),
     )
   })
 

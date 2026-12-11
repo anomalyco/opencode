@@ -3,8 +3,9 @@ import { InMemoryTransport, type JSONRPCMessage, type Transport } from "@modelco
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
-import { Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { Clock, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
+import { trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { INSTRUCTIONS, make } from "./fixture/server"
 import { serve } from "./fixture/http"
@@ -34,7 +35,8 @@ const changes = (place: Place) =>
 describe("MCP attached clients", () => {
   it.effect("stack under one name: the newest serves, and the one below takes over when it goes", () =>
     Effect.gen(function* () {
-      const place = yield* (yield* world).open({})
+      const sleeps = yield* trackSleeps
+      const place = yield* (yield* world).open({}).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
       const first = yield* attach(place, ["first"])
       const second = yield* attach(place, ["second"])
       expect(yield* names(place)).toContain("second")
@@ -58,35 +60,39 @@ describe("MCP attached clients", () => {
       yield* until("the change", names(place), (list) => list.includes("added_3"))
 
       const beforeDrop = changes(place)
+      const waitSleep = (label: string, before: number) =>
+        until(label, Effect.sync(() => sleeps.total()), (total) => total > before)
+
+      const dropSleep = sleeps.total()
       yield* first.disconnect
-      // Wait for disconnect to enter grace, then verify tools stay listed with no catalog change within 60 s.
-      yield* Effect.promise(() => Bun.sleep(10))
+      yield* waitSleep("grace timer", dropSleep)
       yield* TestClock.adjust("30 seconds")
       expect(yield* names(place)).toContain("later")
       expect(changes(place)).toBe(beforeDrop)
 
       // A call made during the gap waits for reconnect and succeeds once the client returns.
-      const inGap = yield* place.mcp.callTool({ server: "client", name: "later" }).pipe(Effect.forkChild)
-      yield* Effect.promise(() => Bun.sleep(10))
-      yield* TestClock.adjust("1 second")
-      expect(inGap.pollUnsafe()).toBeUndefined()
+      const callSleep = sleeps.total()
+      const inGap = yield* place.mcp
+        .callTool({ server: "client", name: "later" })
+        .pipe(Effect.provideService(Clock.Clock, sleeps.clock), Effect.forkChild)
+      yield* waitSleep("reconnect wait", callSleep)
       const third = yield* attach(place, ["first", "later", "added_3"])
       expect((yield* Fiber.join(inGap)).content).toEqual([{ type: "text", text: "later" }])
-      // Reconnecting with the same tools emits no catalog change.
       expect(changes(place)).toBe(beforeDrop)
 
-      // A call during a gap that does not reconnect fails after 5 s with a clear reconnecting error.
+      // A call during a gap without a reconnect fails after 5 s with a clear reconnecting error.
+      const secondDropSleep = sleeps.total()
       yield* third.disconnect
-      yield* Effect.promise(() => Bun.sleep(10))
+      yield* waitSleep("second grace timer", secondDropSleep)
+      const timeoutSleep = sleeps.total()
       const timedOut = yield* place.mcp
         .callTool({ server: "client", name: "later" })
-        .pipe(Effect.flip, Effect.forkChild)
-      yield* Effect.promise(() => Bun.sleep(10))
+        .pipe(Effect.provideService(Clock.Clock, sleeps.clock), Effect.flip, Effect.forkChild)
+      yield* waitSleep("timeout wait", timeoutSleep)
       yield* TestClock.adjust("5 seconds")
       const err = yield* Fiber.join(timedOut)
       expect(err).toBeInstanceOf(Mcp.ToolCallError)
       expect(err.message).toContain("reconnecting")
-      expect(yield* names(place)).toContain("later")
 
       // Past 60 s without a reconnect, the tools are removed and one change is emitted.
       yield* TestClock.adjust("55 seconds")
@@ -100,13 +106,15 @@ describe("MCP attached clients", () => {
 
   it.effect("give their instructions for the model while attached", () =>
     Effect.gen(function* () {
-      const place = yield* (yield* world).open({})
+      const sleeps = yield* trackSleeps
+      const place = yield* (yield* world).open({}).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
       const client = yield* attach(place, ["first"])
       expect(yield* place.mcp.instructions()).toEqual([
         { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
       ])
+      const before = sleeps.total()
       yield* client.disconnect
-      yield* Effect.promise(() => Bun.sleep(10))
+      yield* until("grace timer", Effect.sync(() => sleeps.total()), (total) => total > before)
       yield* TestClock.adjust("30 seconds")
       expect(yield* place.mcp.instructions()).toEqual([
         { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },

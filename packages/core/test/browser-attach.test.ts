@@ -133,7 +133,6 @@ it.effect("a replaced attachment's revoke never removes its replacement's grant"
     writes.race = undefined
     writes.revoked = Deferred.makeUnsafe()
     yield* Fiber.interrupt(second)
-    yield* Effect.promise(() => Bun.sleep(10))
     yield* TestClock.adjust("30 seconds")
     expect(yield* browser.permissions).toEqual([user, ...allows])
     yield* TestClock.adjust("30 seconds")

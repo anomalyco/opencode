@@ -38,7 +38,7 @@ export type SessionState =
       readonly attempt: number
       readonly connectionID: string
       readonly sync: PermissionSync
-      readonly grace?: { readonly browserState: Browser.State }
+      readonly grace?: { readonly attempt: number; readonly browserState: Browser.State }
     }
   | {
       readonly status: "attached"
@@ -51,6 +51,7 @@ export type SessionState =
       readonly status: "reconnecting"
       readonly attempt: number
       readonly browserState: Browser.State
+      readonly sync?: PermissionSync
     }
   | { readonly status: "revoking"; readonly sync: PermissionSync; readonly deleted: boolean }
 
@@ -157,8 +158,6 @@ export type ConnectionEffect =
   | { readonly type: "close-attachment"; readonly attempt: number; readonly outcome: AttachmentOutcome }
   /** Starts the disconnect grace timer for `sessionID`; expiry emits `grace.expired` for `attempt`. */
   | { readonly type: "start-grace"; readonly sessionID: Session.ID; readonly attempt: number }
-  /** Stops the grace expiry timer while a replacement attachment completes its handshake. */
-  | { readonly type: "hold-grace"; readonly sessionID: Session.ID }
   /** Ends the grace window and wakes waiting tool calls with whether the attachment returned. */
   | { readonly type: "end-grace"; readonly sessionID: Session.ID; readonly reconnected: boolean }
   | { readonly type: "emit-control"; readonly control: Browser.Control }
@@ -277,14 +276,13 @@ function attach(
 
   if (entry?.status === "revoking") return { entry: attaching(entry.sync), nextAttempt: nextAttempt + 1, effects: [] }
   if (entry?.status === "reconnecting") {
+    const grace = { attempt: entry.attempt, browserState: entry.browserState }
+    if (entry.sync) return { entry: attaching(entry.sync, grace), nextAttempt: nextAttempt + 1, effects: [] }
     const sync = { attempt: nextAttempt + 1, allow: true }
     return {
-      entry: attaching(sync, { browserState: entry.browserState }),
+      entry: attaching(sync, grace),
       nextAttempt: nextAttempt + 2,
-      effects: [
-        { type: "hold-grace", sessionID: event.sessionID },
-        { type: "sync-permissions", sessionID: event.sessionID, ...sync },
-      ],
+      effects: [{ type: "sync-permissions", sessionID: event.sessionID, ...sync }],
     }
   }
   const sync = { attempt: nextAttempt + 1, allow: true }
@@ -353,6 +351,22 @@ function transitionAttaching(
       ],
     }
   }
+
+  if (event.type === "grace.expired" && entry.grace && event.attempt === entry.grace.attempt)
+    return { entry: { status: "attaching", attempt: entry.attempt, connectionID: entry.connectionID, sync: entry.sync }, nextAttempt, effects: [] }
+
+  // A reconnect that drops mid-handshake returns to `reconnecting` under the original grace deadline.
+  if (event.type === "attach.closed" && event.attempt === entry.attempt && entry.grace)
+    return {
+      entry: {
+        status: "reconnecting",
+        attempt: entry.grace.attempt,
+        browserState: entry.grace.browserState,
+        sync: entry.sync,
+      },
+      nextAttempt,
+      effects: [{ type: "close-attachment", attempt: entry.attempt, outcome: "closed" }],
+    }
 
   if (
     (event.type === "attach.closed" && event.attempt === entry.attempt) ||
@@ -438,35 +452,49 @@ function transitionReconnecting(
   event: SessionEvent,
   nextAttempt: number,
 ): Step<SessionState> | undefined {
-  if (event.type === "grace.expired" && event.attempt === entry.attempt) {
-    const sync = { attempt: nextAttempt, allow: false }
+  if (
+    (event.type === "permissions.synced" ||
+      event.type === "permissions.failed" ||
+      event.type === "permissions.timed-out") &&
+    entry.sync &&
+    event.attempt === entry.sync.attempt
+  )
     return {
-      entry: { status: "revoking", sync, deleted: false },
-      nextAttempt: nextAttempt + 1,
-      effects: [{ type: "sync-permissions", sessionID: event.sessionID, ...sync }],
+      entry: { status: "reconnecting", attempt: entry.attempt, browserState: entry.browserState },
+      nextAttempt,
+      effects: syncWarning(event, entry.sync),
     }
-  }
 
-  if (event.type === "session.moved") {
-    const sync = { attempt: nextAttempt, allow: false }
-    return {
-      entry: { status: "revoking", sync, deleted: false },
-      nextAttempt: nextAttempt + 1,
-      effects: [
-        { type: "end-grace", sessionID: event.sessionID, reconnected: false },
-        { type: "sync-permissions", sessionID: event.sessionID, ...sync },
-      ],
-    }
-  }
+  if (event.type === "grace.expired" && event.attempt === entry.attempt)
+    return revokeReconnecting(entry, event.sessionID, nextAttempt, false)
+
+  if (event.type === "session.moved") return revokeReconnecting(entry, event.sessionID, nextAttempt, true)
 
   if (event.type === "session.deleted")
     return {
-      entry: undefined,
+      entry: entry.sync ? { status: "revoking", sync: entry.sync, deleted: true } : undefined,
       nextAttempt,
       effects: [{ type: "end-grace", sessionID: event.sessionID, reconnected: false }],
     }
 
   return undefined
+}
+
+function revokeReconnecting(
+  entry: ReconnectingSession,
+  sessionID: Session.ID,
+  nextAttempt: number,
+  endGrace: boolean,
+): Step<RevokingSession> {
+  const end: ConnectionEffect[] = endGrace ? [{ type: "end-grace", sessionID, reconnected: false }] : []
+  if (entry.sync)
+    return { entry: { status: "revoking", sync: entry.sync, deleted: false }, nextAttempt, effects: end }
+  const sync = { attempt: nextAttempt, allow: false }
+  return {
+    entry: { status: "revoking", sync, deleted: false },
+    nextAttempt: nextAttempt + 1,
+    effects: [...end, { type: "sync-permissions", sessionID, ...sync }],
+  }
 }
 
 function transitionRevoking(
@@ -521,14 +549,11 @@ function dispose(state: ConnectionState): ConnectionTransition {
     }
 
     if (entry.status === "reconnecting") {
-      const sync = { attempt, allow: false }
-      sessions.set(sessionID, { status: "revoking", sync, deleted: false })
-      effects.push(
-        { type: "end-grace", sessionID, reconnected: false },
-        { type: "sync-permissions", sessionID, ...sync },
-      )
+      const step = revokeReconnecting(entry, sessionID, attempt, true)
+      if (step.entry) sessions.set(sessionID, step.entry)
+      effects.push(...step.effects)
 
-      return attempt + 1
+      return step.nextAttempt
     }
     const step = revokeAttached(entry, sessionID, attempt)
 

@@ -161,7 +161,6 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
         effect.sessionID,
         dispatch({ type: "grace.expired", sessionID: effect.sessionID, attempt: effect.attempt }),
       )
-    if (effect.type === "hold-grace") return grace.hold(effect.sessionID)
     if (effect.type === "end-grace")
       return effect.reconnected ? grace.resolve(effect.sessionID) : grace.cancel(effect.sessionID)
     if (effect.type === "close-attachment")
