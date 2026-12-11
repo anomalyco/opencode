@@ -7,7 +7,7 @@ import {
   ToolResultValue,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
-import { compiled, executeOf, project, type AnyTool, type ToolExecute, type ToolExecuteContext } from "./tool.js"
+import { compiled, project, registeredExecute, type AnyTool, type ToolExecute, type ToolExecuteContext } from "./tool.js"
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
@@ -31,8 +31,9 @@ export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Eff
         value: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
       }),
     )
-  const execute = executeOf(tool)
-  if (!execute) return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
+  if (!tool.execute)
+    return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
+  const execute = registeredExecute(tool.execute) ?? withSignal(tool.execute as ToolExecute<any, any>)
 
   return decodeAndExecute(tool, execute, call).pipe(
     Effect.map((value) => result(call, value)),
@@ -81,6 +82,17 @@ const invoke = (
       return Effect.succeed(output)
     }),
   )
+
+// An `execute` no tool was built with may be a Promise tool's, so it gets a `signal` that aborts on interrupt.
+const withSignal =
+  (execute: ToolExecute<any, any>): ToolExecute<any, any> =>
+  (input, context) =>
+    Effect.suspend(() => {
+      const controller = new AbortController()
+      return invoke(execute, input, { ...context, signal: controller.signal } as ToolExecuteContext).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+      )
+    })
 
 const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: ToolCallPart) => {
   const codecs = compiled(tool)

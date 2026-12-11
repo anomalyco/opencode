@@ -265,14 +265,13 @@ export function build(
     freeform: config.freeform,
     async: config.async,
   }
-  if (config.execute !== undefined && execute !== undefined && execute !== config.execute)
-    executors.set(config.execute, execute)
+  if (config.execute !== undefined && execute !== undefined) executors.set(config.execute, execute)
   // Compiling now rejects an invalid `freeform` or a schema without JSON Schema when the tool is built.
   compiled(result)
   return result
 }
 
-// Keyed by the tool's own `execute`, so a spread copy of a Promise tool still runs.
+// Keyed by the tool's own `execute`, so a spread copy of a Promise tool still runs. An Effect tool maps to itself.
 const executors = new WeakMap<(...args: never) => unknown, ToolExecute<any, any>>()
 
 /** @internal Binds an Effect wrapper for a Promise tool's `execute` when not already registered. */
@@ -280,9 +279,12 @@ export const registerExecute = (raw: (...args: never) => unknown, wrapped: ToolE
   if (!executors.has(raw)) executors.set(raw, wrapped)
 }
 
-/** @internal The Effect `execute` the runtime calls for a tool: its own, or the one `build` made from it. */
-export const executeOf = (tool: AnyTool): ToolExecute<any, any> | undefined =>
-  tool.execute && (executors.get(tool.execute) ?? (tool.execute as ToolExecute<any, any>))
+/**
+ * @internal The Effect `execute` `build` or `registerExecute` bound to a tool's own `execute`; `undefined` for one
+ * neither saw, such as a plain tool object's or a spread copy's replacement.
+ */
+export const registeredExecute = (execute: (...args: never) => unknown): ToolExecute<any, any> | undefined =>
+  executors.get(execute)
 
 /** @internal What a tool's fields compile to. */
 export interface CompiledTool {

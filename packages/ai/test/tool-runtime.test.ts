@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Fiber, Schema, Stream } from "effect"
 import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { Auth } from "../src/route/auth.js"
@@ -102,6 +102,35 @@ test("runs replaced async, sync, and throwing execute functions without crashing
     ),
   )
   expect(asyncReject.result).toEqual({ type: "error", value: "async boom" })
+})
+
+test("gives plain and spread-copied Promise tools a signal that aborts on interrupt", async () => {
+  const base = tool({ name: "wait", description: "Wait.", input: Schema.Struct({}), execute: () => Effect.succeed("a") })
+  const call = ToolCallPart.make({ id: "call_1", name: "wait", input: {} })
+  const run = async (execute: (input: unknown, context: ToolExecuteContext & { signal?: AbortSignal }) => unknown) => {
+    const started = Promise.withResolvers<AbortSignal | undefined>()
+    const fiber = Effect.runFork(
+      ToolRuntime.dispatch(
+        [
+          {
+            ...base,
+            execute: ((input: unknown, context: ToolExecuteContext & { signal?: AbortSignal }) => {
+              started.resolve(context.signal)
+              return execute(input, context)
+            }) as unknown as typeof base.execute,
+          },
+        ],
+        call,
+      ),
+    )
+    const signal = await started.promise
+    expect(signal?.aborted).toBe(false)
+    await Effect.runPromise(Fiber.interrupt(fiber))
+    expect(signal?.aborted).toBe(true)
+  }
+
+  await run((_, context) => new Promise((resolve) => context.signal?.addEventListener("abort", resolve)))
+  await run(() => new Promise(() => {}))
 })
 
 const get_weather = tool({
