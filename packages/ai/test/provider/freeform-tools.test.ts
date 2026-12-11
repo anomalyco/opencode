@@ -267,15 +267,15 @@ describe("freeform tools", () => {
 
       expect(yield* input(lark, custom)).toEqual([
         { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
-        { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(plain, custom)).toEqual([
         { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
-        { type: "function_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(lark, { itemId: "fc_1" })).toEqual([
         { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
-        { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(plain, { itemId: "fc_1" })).toEqual([
         {
@@ -286,7 +286,7 @@ describe("freeform tools", () => {
           arguments: '{"code":"ZZ123"}',
           status: "completed",
         },
-        { type: "function_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
 
       const messages = (model: LanguageModel, declared = lark) =>
@@ -295,14 +295,14 @@ describe("freeform tools", () => {
         )
       expect(yield* messages(chat)).toMatchObject([
         { role: "assistant", tool_calls: [{ id: "call_1", type: "custom", custom: { name: "run", input: "ZZ123" } }] },
-        { role: "tool", tool_call_id: "call_1", content: '"ok"' },
+        { role: "tool", tool_call_id: "call_1", content: "ok" },
       ])
       expect(yield* messages(chat, plain)).toMatchObject([
         {
           role: "assistant",
           tool_calls: [{ id: "call_1", type: "function", function: { name: "run", arguments: '{"code":"ZZ123"}' } }],
         },
-        { role: "tool", tool_call_id: "call_1", content: '"ok"' },
+        { role: "tool", tool_call_id: "call_1", content: "ok" },
       ])
       expect(yield* messages(Anthropic.model("claude-sonnet-4-5", { apiKey: "test" }))).toMatchObject([
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "run", input: { code: "ZZ123" } }] },

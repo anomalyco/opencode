@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { AIError, Api, ai, Message, Provider, Secret, StreamEvent, type LLMRequest } from "@opencode/ai"
+import {
+  AIError,
+  Api,
+  ai,
+  Message,
+  Provider,
+  Secret,
+  StreamEvent,
+  ToolResultPart,
+  ToolResultValue,
+  type LLMRequest,
+} from "@opencode/ai"
 import { sseEvents } from "./lib/sse.js"
 
 const custom = (stream: Api.StreamFunction) =>
@@ -132,7 +143,46 @@ describe("custom providers from the Promise entry", () => {
       { type: "text", text: "<system-update>\nBe &lt;brief&gt;\n</system-update>" },
     ])
     expect(request.messages[2]!.content[0]).toMatchObject({ type: "tool-call", name: "crm_lookup" })
-    expect(request.messages[3]!.content[0]).toMatchObject({ type: "tool-result", name: "crm_lookup" })
+    expect(request.messages[3]!.content[0]).toMatchObject({
+      type: "tool-result",
+      name: "crm_lookup",
+      result: { type: "text", value: "ok" },
+    })
+  })
+
+  test("builds tool results with string text defaults, explicit json, and grouped arrays", () => {
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 22 })).toEqual({ type: "json", value: { temperature: 22 } })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
+
+    const text = Message.tool({ id: "c1", name: "weather", result: "22°C and clear" })
+    const json = Message.tool({ id: "c2", name: "weather", result: { temperature: 22 } })
+    const explicitJson = Message.tool({
+      id: "c3",
+      name: "weather",
+      result: "22°C and clear",
+      resultType: "json",
+    })
+    const part = ToolResultPart.make({ id: "c4", name: "weather", result: "18°C and breezy" })
+
+    expect(text.content).toEqual([
+      { type: "tool-result", id: "c1", name: "weather", result: { type: "text", value: "22°C and clear" } },
+    ])
+    expect(json.content).toEqual([
+      { type: "tool-result", id: "c2", name: "weather", result: { type: "json", value: { temperature: 22 } } },
+    ])
+    expect(explicitJson.content).toEqual([
+      { type: "tool-result", id: "c3", name: "weather", result: { type: "json", value: "22°C and clear" } },
+    ])
+
+    const grouped = Message.tool([
+      { id: "c1", name: "weather", result: "22°C and clear" },
+      { id: "c2", name: "weather", result: { temperature: 22 } },
+      { id: "c3", name: "weather", result: "22°C and clear", resultType: "json" },
+      part,
+    ])
+    expect(grouped.role).toBe("tool")
+    expect(grouped.content).toEqual([text.content[0], json.content[0], explicitJson.content[0], part])
   })
 
   test("hand an Api.make generator every response from its fetch, a failed status included", async () => {

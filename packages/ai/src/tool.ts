@@ -12,6 +12,7 @@ import {
   type ToolEntryInput,
 } from "./schema/tools.js"
 import { isRecord } from "./utils/record.js"
+import { defaultToolResultValue } from "./utils/tool-result.js"
 
 /**
  * Schema constraint for tool input / output values: no decoding or
@@ -299,9 +300,8 @@ export const toDefinitions = (tools: ReadonlyArray<AnyTool>): ReadonlyArray<Tool
 
 /** @internal The result for a tool's encoded output: `toModelOutput`'s content, a string result as text, or JSON. */
 export const project = (tool: AnyTool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolResultValue => {
-  const content: ReadonlyArray<Content> =
-    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : [])
-  if (content.length === 0) return { type: "json", value: output }
+  const content = tool.toModelOutput?.({ id, input, output })
+  if (content === undefined) return defaultToolResultValue(output)
   if (content.length === 1 && content[0]?.type === "text") return { type: "text", value: content[0].text }
   return { type: "content", value: content }
 }

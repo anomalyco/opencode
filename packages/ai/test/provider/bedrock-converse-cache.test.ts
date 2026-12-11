@@ -64,7 +64,7 @@ describe("Bedrock Converse cache policy", () => {
                 role: "assistant",
                 content: [{ text: "Answer" }, { toolUse: { name: "lookup" } }],
               },
-              { role: "user", content: [{ toolResult: { content: [{ json: "Result" }] } }] },
+              { role: "user", content: [{ toolResult: { content: [{ text: "Result" }] } }] },
             ],
           })
         }),
