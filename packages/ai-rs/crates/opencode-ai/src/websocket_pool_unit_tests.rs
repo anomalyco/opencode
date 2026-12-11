@@ -1773,3 +1773,168 @@ async fn duration_max_idle_settings_do_not_panic() {
     }
     assert!(!received.is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn audit_idle_close_forgets_the_session() {
+    let conn = DuplexMockConnector::auto_reply();
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .close_idle_after(Duration::from_secs(10)),
+    )
+    .unwrap();
+    for i in 0..100 {
+        run_pool(
+            &pool,
+            &format!("s{i}"),
+            make_exchange("x", None, None, None),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(11)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(pool.session_count(), 0, "idle sessions leak");
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socket() {
+    struct GatedCloseSink {
+        inner: Box<dyn WebSocketSink>,
+        close_entered: Option<Arc<tokio::sync::Notify>>,
+        close_release: Option<Arc<tokio::sync::Notify>>,
+        sent: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl WebSocketSink for GatedCloseSink {
+        fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
+            let sent = self.sent.take();
+            Box::pin(async move {
+                self.inner.send(frame).await?;
+                if let Some(n) = sent {
+                    n.notify_one();
+                }
+                Ok(())
+            })
+        }
+
+        fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
+            let entered = self.close_entered.take();
+            let release = self.close_release.take();
+            Box::pin(async move {
+                if let Some(n) = entered {
+                    n.notify_one();
+                }
+                if let Some(n) = release {
+                    n.notified().await;
+                }
+                self.inner.close().await
+            })
+        }
+    }
+
+    struct GatedCloseConnector {
+        inner: Arc<DuplexMockConnector>,
+        close_entered: Arc<tokio::sync::Notify>,
+        close_release: Arc<tokio::sync::Notify>,
+        second_sent: Arc<tokio::sync::Notify>,
+        opened_count: AtomicUsize,
+    }
+
+    impl WebSocketConnector for GatedCloseConnector {
+        fn connect(
+            &self,
+            session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
+            let inner = self.inner.clone();
+            let idx = self.opened_count.fetch_add(1, Ordering::SeqCst);
+            let close_entered = (idx == 0).then(|| self.close_entered.clone());
+            let close_release = (idx == 0).then(|| self.close_release.clone());
+            let sent = (idx == 1).then(|| self.second_sent.clone());
+            let session = session.to_owned();
+            Box::pin(async move {
+                let mut ch = inner.connect(&session, handshake).await?;
+                let mut split = ch.take_split().expect("duplex split");
+                split.sink = Box::new(GatedCloseSink {
+                    inner: split.sink,
+                    close_entered,
+                    close_release,
+                    sent,
+                });
+                Ok(Box::new(DuplexChannel {
+                    split: Some(split),
+                    http: None,
+                }) as Box<dyn WebSocketChannel>)
+            })
+        }
+    }
+
+    let inner = DuplexMockConnector::manual();
+    let close_entered = Arc::new(tokio::sync::Notify::new());
+    let close_release = Arc::new(tokio::sync::Notify::new());
+    let second_sent = Arc::new(tokio::sync::Notify::new());
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(Arc::new(GatedCloseConnector {
+                inner: inner.clone(),
+                close_entered: close_entered.clone(),
+                close_release: close_release.clone(),
+                second_sent: second_sent.clone(),
+                opened_count: AtomicUsize::new(0),
+            }))
+            .close_idle_after(Duration::from_secs(60)),
+    )
+    .unwrap();
+
+    // Complete first call so socket 0 becomes idle and arms the idle-close timer.
+    let mut first = pool
+        .execute(
+            &WebSocketOptions::session("a"),
+            make_exchange("first", None, None, None),
+        )
+        .await
+        .unwrap();
+    inner.opened.lock().unwrap()[0].push_text("completed:done");
+    assert!(first.frames.next().await.unwrap().is_ok());
+    assert!(first.frames.next().await.is_none());
+    drop(first);
+
+    // Advance past idle close and wait until idle close holds the session lock inside sink.close().
+    tokio::time::advance(Duration::from_secs(60)).await;
+    close_entered.notified().await;
+
+    // Queue a second call while idle close holds the lock, then let idle close finish.
+    let second_entered = Arc::new(tokio::sync::Notify::new());
+    let second_entered_cb = second_entered.clone();
+    let pool_second = pool.clone();
+    let second = tokio::spawn(async move {
+        second_entered_cb.notify_one();
+        run_pool(
+            &pool_second,
+            "a",
+            make_exchange("second", None, None, None),
+            None,
+        )
+        .await
+    });
+    second_entered.notified().await;
+    tokio::task::yield_now().await;
+
+    close_release.notify_one();
+    second_sent.notified().await;
+
+    // Session entry must have been kept, so pool.close("a") reaches and closes socket 1.
+    pool.close("a").await;
+    {
+        let opened = inner.opened.lock().unwrap();
+        assert_eq!(opened.len(), 2);
+        assert_eq!(opened[0].closed.load(Ordering::SeqCst), 1);
+        assert_eq!(opened[1].closed.load(Ordering::SeqCst), 1);
+    }
+    let err = second.await.unwrap().unwrap_err();
+    assert_eq!(err.code(), Some("close"));
+}
