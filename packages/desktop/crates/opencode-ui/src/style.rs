@@ -620,7 +620,7 @@ pub fn activity_ring_static(p: &Pal, size: f32) -> El {
         .label(rune::labels::label(rune::Label::Loading))
         .size(size, size)
         .pixel_snap(false)
-        .dot_cycle(rune::DotCycle { view: 16.0, color: busy_ink(&k), fps: 1.0, dots: STATIC_RADAR_DOTS })
+        .dot_cycle(rune::DotCycle { view: 16.0, color: busy_ink(&k), fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false })
         .key("ring")
 }
 
