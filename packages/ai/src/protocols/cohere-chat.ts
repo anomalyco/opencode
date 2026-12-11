@@ -157,7 +157,7 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         continue
       }
       if (message.role === "assistant" && part.type === "tool-call") {
-        const args = ProviderShared.encodeJson(part.input)
+        const args = ProviderShared.encodeJson(part.input === undefined ? {} : part.input)
         calls.push({ id: part.id, type: "function", function: { name: part.name, arguments: args } })
         continue
       }
