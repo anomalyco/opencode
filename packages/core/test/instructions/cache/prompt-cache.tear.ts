@@ -31,6 +31,7 @@ type Act =
   | { op: "mcpInstructions"; server: Server }
   | { op: "mcpFlap"; server: Server }
   | { op: "agentsMd"; content: string | null }
+  | { op: "entry"; session: number; value: string | null }
   | { op: "switchAgent"; session: number; agent: AgentName }
   | { op: "nextDay" }
   | { op: "hoursPass" }
@@ -193,6 +194,12 @@ class Model {
         world.agentsMd = action.content ?? undefined
         this.touch(["core/instructions"])
         break
+      case "entry": {
+        const session = this.sessions[action.session]!
+        await this.app.entry(session.id, "ticket", action.value ?? undefined)
+        session.dirty.add("api/ticket")
+        break
+      }
       case "switchAgent": {
         const session = this.sessions[action.session]!
         await this.app.switchAgent(session.id, action.agent)
@@ -366,6 +373,8 @@ export default test<Act, undefined, { app: typeof app }>({
       out.push(choice<Act>({ op: "noteStep", session: index }, 3))
       if (session.last) out.push(choice<Act>({ op: "compact", session: index }))
       for (const agent of agents) out.push(choice<Act>({ op: "switchAgent", session: index, agent }))
+      out.push(choice<Act>({ op: "entry", session: index, value: `Ticket ${model.edits % 3}.` }))
+      out.push(choice<Act>({ op: "entry", session: index, value: null }))
       if (session.prompts.length > 1 && sessions.length < 3) {
         const at = session.prompts.length - 1
         out.push(choice<Act>({ op: "fork", session: index, at }))

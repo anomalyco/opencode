@@ -157,6 +157,7 @@ type Services =
   | PluginHooks.Service
   | Database.Service
   | Model.Service
+  | InstructionEntry.Service
   | TestLLM.Test
 
 export class App {
@@ -293,6 +294,17 @@ export class App {
       Effect.gen(function* () {
         const session = yield* Session.Service
         yield* session.switchAgent({ sessionID, agent: Agent.ID.make(agent) })
+      }),
+    )
+  }
+
+  /** Sets or removes a session's context entry, as the API does. */
+  async entry(sessionID: Session.ID, key: string, value: string | undefined) {
+    await this.run(
+      Effect.gen(function* () {
+        const entries = yield* InstructionEntry.Service
+        if (value === undefined) return yield* entries.remove({ sessionID, key: InstructionEntry.Key.make(key) })
+        yield* entries.put({ sessionID, key: InstructionEntry.Key.make(key), value })
       }),
     )
   }
