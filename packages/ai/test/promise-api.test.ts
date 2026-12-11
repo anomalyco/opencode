@@ -250,6 +250,22 @@ describe("custom providers from the Promise entry", () => {
       }
     })
 
+    test("fails with Authentication on an empty or redacted explicit key", async () => {
+      const emptyModel = { ...bare().model("m"), auth: { type: "key" as const, key: Secret.make("") } }
+      await expect(ai.text({ model: emptyModel, prompt: "hi" })).rejects.toMatchObject({
+        reason: { _tag: "Authentication" },
+      })
+      await expect(ai.text({ model: keyed({ apiKey: "<redacted>" }).model("m"), prompt: "hi" })).rejects.toMatchObject({
+        reason: { _tag: "Authentication" },
+      })
+      await expect(
+        ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "" }),
+      ).rejects.toMatchObject({ reason: { _tag: "Authentication" } })
+      await expect(
+        ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "<redacted>" }),
+      ).rejects.toMatchObject({ reason: { _tag: "Authentication" } })
+    })
+
     test("leaves keyless and non-key auth undefined", async () => {
       expect(await ai.text({ model: bare().model("m"), prompt: "hi" })).toBe("")
       expect(await ai.text({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" })).toBe("")

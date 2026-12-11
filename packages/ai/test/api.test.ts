@@ -336,6 +336,29 @@ describe("Api.make", () => {
       }),
     )
 
+    it.effect("fails with Authentication on an empty or redacted explicit key", () =>
+      Effect.gen(function* () {
+        const emptyModel = { ...bare().model("m"), auth: { type: "key" as const, key: Secret.make("") } }
+        const emptyExplicit = yield* readKey(ai.request({ model: emptyModel, prompt: "hi" })).pipe(Effect.flip)
+        expect(emptyExplicit.reason._tag).toBe("Authentication")
+
+        const redactedExplicit = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "<redacted>" }).model("m"), prompt: "hi" }),
+        ).pipe(Effect.flip)
+        expect(redactedExplicit.reason._tag).toBe("Authentication")
+
+        const emptyRequest = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "" }),
+        ).pipe(Effect.flip)
+        expect(emptyRequest.reason._tag).toBe("Authentication")
+
+        const redactedRequest = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "<redacted>" }),
+        ).pipe(Effect.flip)
+        expect(redactedRequest.reason._tag).toBe("Authentication")
+      }),
+    )
+
     it.effect("leaves keyless and non-key auth undefined", () =>
       Effect.gen(function* () {
         const sigv4 = Provider.make({
