@@ -2154,6 +2154,9 @@ fn a_disabled_plugin_is_not_set_up_until_enabled() {
     pipe.settle();
     assert_eq!(pipe.status(PROBE), Some(Status::Inactive));
     assert_eq!(setups(&log), 0, "a disabled plugin's setup ran");
+    // A JS host no plugin runs on ends, and enabling one starts another.
+    pipe.harness.app.advance(Duration::from_secs(10));
+    assert_eq!(pipe.scripts().pid(), None, "the JS host ran on with no plugin");
     let host = opencode_tui::plugins::host::host(&pipe.harness.tui);
     assert!(pipe.harness.tui.plugins.set_active(&host, PROBE, true));
     pipe.active(PROBE);
