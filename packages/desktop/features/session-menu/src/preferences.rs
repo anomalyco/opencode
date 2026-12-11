@@ -202,6 +202,16 @@ fn read_prefs(host: &dyn SessionMenuHost) -> Prefs {
 /// Hydrates per-session preferences from the boot packet immediately and reconciles once full
 /// storage is ready; `true` when this window has a change to draw.
 pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
+    if let Some(generation) = PREFS.with_borrow(|state| match state {
+        State::Ready { generation, .. } => Some(*generation),
+        _ => None,
+    }) {
+        if host.menus().preferences_generation == generation {
+            return false;
+        }
+        host.menus_mut().preferences_generation = generation;
+        return true;
+    }
     let storage_ready = host.storage_ready();
     let boot_readable = storage_ready || host.storage_boot_readable();
     let next = PREFS.with_borrow_mut(|state| {

@@ -13,6 +13,7 @@
 use opencode_kit::client::Request;
 use opencode_kit::model::{Pending, SessionInfo};
 use rune::Tx;
+use rustc_hash::FxHashMap;
 
 use crate::layout_state::TabLayout;
 use crate::{App, Route, Source};
@@ -20,7 +21,7 @@ use crate::{App, Route, Source};
 mod reads;
 
 pub use reads::RequestReads;
-use reads::{ReadEffect, ReadEvent, ReadKey, StatusPollStamp, read_key};
+use reads::{ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key};
 
 /// A session's marks wherever it's listed (`useSessionTabAvatarState` for a root).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -270,10 +271,10 @@ pub(crate) fn parked_readiness(
         flags,
         s.settings_open(),
     );
-    if rr.poll_stamp.get() != Some(stamp) {
+    let Some(cached) = rr.poll_stamp.get().filter(|c| c.stamp == stamp) else {
         return ParkedReadiness::ReadyNow;
-    }
-    if settled && let Some(due) = rr.next_timer_due() {
+    };
+    if settled && let Some(due) = cached.next_due {
         return ParkedReadiness::from_clock_due(due, now, now_inst);
     }
     ParkedReadiness::Idle
@@ -332,7 +333,10 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         )
     };
     let rr = rune::Tracked::untracked(&s.request_reads);
-    if !(settled && rr.has_timers()) && rr.poll_stamp.get() == Some(stamp_of(s, settled)) {
+    if let Some(cached) = rr.poll_stamp.get()
+        && cached.stamp == stamp_of(s, settled)
+        && (!settled || cached.next_due.is_none_or(|at| now + 1e-9 < at))
+    {
         return false;
     }
     let active_srv = crate::servers::runtime::active(s).clone();
@@ -356,8 +360,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // then stagger strictly in priority order: visible split -> MRU -> rest.
     let after_settled = !deferring && active_tab_settled(s, active_open.as_deref());
     if after_settled {
-        let shown = active_open.as_deref().map(|id| s.root_of(id).to_owned());
-        let ordered = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv);
         let mut keys: Vec<ReadKey> = Vec::new();
         let mut push = |key: ReadKey| {
             if !keys.contains(&key) {
@@ -365,43 +367,65 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             }
         };
         if layout != TabLayout::Inbox {
-            for tab_id in ordered.iter().filter(|id| shown.as_deref() != Some(id.as_str())) {
-                for sid in s.family_request_ids(tab_id, false) {
-                    if !s.request_reads.is_read_or_active(&sid) {
-                        push((sid, None));
+            let rr = rune::Tracked::untracked(&s.request_reads);
+            // Bucket each unread candidate under every ancestor within `descends`'s 32-hop depth
+            // bound so both root tabs and non-root child tabs match `family_request_ids` exactly.
+            let mut by_ancestor: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
+            for sid in s.request_candidates() {
+                if !rr.is_read_or_active(sid) {
+                    for anc in s.ancestors(sid).take(32) {
+                        by_ancestor.entry(anc).or_default().push(sid);
+                    }
+                }
+            }
+            if !by_ancestor.is_empty() {
+                let shown = active_open.as_deref().map(|id| s.root_of(id));
+                let ordered = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv);
+                for tab_id in ordered.iter().filter(|id| shown != Some(id.as_str())) {
+                    if let Some(cands) = by_ancestor.remove(tab_id.as_str()) {
+                        for sid in owned_unique(cands) {
+                            push((sid, None));
+                        }
                     }
                 }
             }
         }
         if layout == TabLayout::Inbox || s.settings_open() {
+            let rr = rune::Tracked::untracked(&s.request_reads);
             for sid in s.inbox_request_ids() {
-                if !s.request_reads.is_read_or_active(&sid) {
+                if !rr.is_read_or_active(&sid) {
                     push((sid, None));
                 }
             }
         }
+        let rr = rune::Tracked::untracked(&s.request_reads);
         for key in s
             .pending
             .iter()
             .map(|p| read_key(p.session(), p.directory()))
             .chain(s.requests.iter().filter(|(sid, _)| sid != "global").map(|(sid, _)| (sid.clone(), None)))
         {
-            if !s.request_reads.is_key_read_or_active(&key) {
+            if !rr.is_key_read_or_active(&key) {
                 push(key);
             }
         }
-        if !keys.is_empty() || s.request_reads.has_timers() {
+        if !keys.is_empty() || rune::Tracked::untracked(&s.request_reads).has_due_timer(now) {
             let effects = s.request_reads.step(ReadEvent::SyncTabs { keys, now });
             apply_effects(s, effects, Some(tx));
         } else {
-            rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
+            let rr = rune::Tracked::untracked(&s.request_reads);
+            rr.sync_wake(now, rr.next_wake_due(now), tx);
         }
     } else {
         rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
     }
     let rr = rune::Tracked::untracked(&s.request_reads);
-    let final_settled = active_tab_settled(s, active_open.as_deref());
-    rr.poll_stamp.set((!(final_settled && rr.has_timers())).then(|| stamp_of(s, final_settled)));
+    let final_settled = !deferring && active_tab_settled(s, active_open.as_deref());
+    let cache = (!(final_settled && rr.has_due_timer(now))).then(|| StatusPollCache {
+        stamp: stamp_of(s, final_settled),
+        next_due: final_settled.then(|| rr.next_wake_due(now)).flatten(),
+    });
+    rr.poll_stamp.set(cache);
     false
 }
 

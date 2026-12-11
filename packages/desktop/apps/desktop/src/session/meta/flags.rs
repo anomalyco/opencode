@@ -61,6 +61,25 @@ struct Key {
     directory: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FlagsPollStamp {
+    source: (u64, u64),
+    checkout: (u64, u64),
+    route: (u64, u64),
+    tabs: (u64, u64),
+    sessions_lineage: (u64, u64),
+    default_dir: (u64, u64),
+    flags_slot: (u64, u64),
+    shows_sidebar: bool,
+    settings_open: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FlagsPollCache {
+    stamp: FlagsPollStamp,
+    retry_due: Option<f64>,
+}
+
 #[derive(Default)]
 pub(crate) struct LocationFlags {
     entries: HashMap<Key, FlagEntry>,
@@ -75,6 +94,8 @@ pub(crate) struct LocationFlags {
     shown: HashMap<ServerKey, Key>,
     /// The id the next fetch carries.
     next_req: u64,
+    /// Untracked O(1) short-circuit cache for [`poll`].
+    poll_stamp: std::cell::Cell<Option<FlagsPollCache>>,
 }
 
 impl LocationFlags {
@@ -108,6 +129,14 @@ impl LocationFlags {
 
     fn any(&self, server: &ServerKey, pick: impl Fn(&FlagEntry) -> bool) -> bool {
         self.entries.iter().any(|(k, v)| k.server == *server && pick(v))
+    }
+
+    fn retry_due(&self, server: &ServerKey, raw_dir: Option<&str>) -> Option<f64> {
+        let key = self.resolve_key(server, raw_dir);
+        match self.entries.get(&key) {
+            Some(FlagEntry::Retry { due, .. }) => Some(*due),
+            _ => None,
+        }
     }
 
     /// What `Event::Ensure` would do, without changing anything.
@@ -402,31 +431,74 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
 
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
-    if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
+    if !matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }) {
         return false;
     }
+    let shows_sidebar = s.shows_sidebar();
+    let settings_open = s.settings_open();
+    let stamp = FlagsPollStamp {
+        source: (rune::Tracked::id(&s.source), rune::Tracked::version(&s.source)),
+        checkout: (rune::Tracked::id(s.checkout.tracked()), rune::Tracked::version(s.checkout.tracked())),
+        route: (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
+        tabs: (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
+        sessions_lineage: crate::session_cost::sessions_lineage_version(s),
+        default_dir: (rune::Tracked::id(&s.default_dir), rune::Tracked::version(&s.default_dir)),
+        flags_slot: (s.kernel.slots.cell_id(&FLAGS), s.kernel.slots.version(&FLAGS)),
+        shows_sidebar,
+        settings_open,
+    };
+    let now = *s.clock;
+    if let Some(cached) = s.kernel.slots.untracked(&FLAGS).poll_stamp.get()
+        && cached.stamp == stamp
+        && cached.retry_due.is_none_or(|due| now < due)
+    {
+        return false;
+    }
+    let finish = |s: &App, mut stamp: FlagsPollStamp, check_shown: bool| {
+        let store = s.kernel.slots.untracked(&FLAGS);
+        let srv = crate::servers::runtime::active(s);
+        let default_due = (stamp.shows_sidebar || stamp.settings_open)
+            .then(|| store.retry_due(srv, None))
+            .flatten();
+        let shown_due = check_shown
+            .then(|| store.shown.get(srv))
+            .flatten()
+            .and_then(|k| match store.entries.get(k) {
+                Some(FlagEntry::Retry { due, .. }) => Some(*due),
+                _ => None,
+            });
+        let retry_due = match (default_due, shown_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        stamp.flags_slot = (s.kernel.slots.cell_id(&FLAGS), s.kernel.slots.version(&FLAGS));
+        store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
+    };
     let server = crate::servers::runtime::active(s).clone();
-    if s.shows_sidebar() {
+    if shows_sidebar {
         // Sidebar multi-select reads default-location flags (`createSidebarMultiSelectEnabled`).
         apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     }
-    if s.settings_open() {
+    if settings_open {
         // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
         apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
+        finish(s, stamp, false);
         return false;
     }
     let raw_dir = match &*s.route {
         Route::Session { id, server: routed } => {
             if *routed != server {
+                finish(s, stamp, false);
                 return false;
             }
-            match s.session(id) {
+            match s.session_untracked(id) {
                 Some(info) => Some((!info.directory.is_empty()).then(|| info.directory.clone())),
                 None => s.tab(id).map(|t| t.directory.clone()).filter(|d| !d.is_empty()).map(Some),
             }
         }
         Route::Draft(id) => {
             if s.tab(id).is_some_and(|t| t.server != server) {
+                finish(s, stamp, false);
                 return false;
             }
             let d = s.draft_dir();
@@ -439,6 +511,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         None => Event::Hidden(server),
     };
     apply(s, event, Some(tx));
+    finish(s, stamp, true);
     false
 }
 

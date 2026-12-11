@@ -381,7 +381,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tabs: rune::Tracked::version(&s.tabs),
         home_return: rune::Tracked::version(&s.gestures.home_return_tab),
         projects: (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
-        sessions: (rune::Tracked::id(&s.sessions), rune::Tracked::version(&s.sessions)),
+        sessions: if open {
+            crate::session_cost::sessions_structural_version(s)
+        } else {
+            crate::session_cost::sessions_lineage_version(s)
+        },
         checkout: s.checkout.version(),
         default_dir: rune::Tracked::version(&s.default_dir),
         locale: opencode_i18n::I18N.locale(),
@@ -428,7 +432,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let is_due = |srv: &ServerState| matches!(srv.phase, FetchPhase::Idle) || refresh_window(srv).is_some_and(|(last_at, interval)| now - last_at >= interval);
 
     let active_dir = match &*s.route {
-        Route::Session { id, .. } => s.session(id).map(|i| i.directory.clone()),
+        Route::Session { id, .. } => s.session_untracked(id).map(|i| i.directory.clone()),
         Route::Draft(_) => Some(s.draft_dir().to_owned()),
         Route::Home | Route::Automations => None,
     };

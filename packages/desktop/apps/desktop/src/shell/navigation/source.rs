@@ -2,7 +2,7 @@
 //! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use opencode_kit::model::{Pending, Project, SessionInfo};
 use opencode_kit::path;
@@ -23,12 +23,20 @@ struct CachedSession {
     nav: Rc<NavSession>,
 }
 
+struct BranchSyncMark {
+    view: Weak<super::view_model::ListView>,
+    server: ServerKey,
+    branches_id: (u64, u64),
+    live: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct SessionCache {
     server: Option<ServerKey>,
     projects_stamp: ProjectStamp,
     projects: Option<Rc<[NavProject]>>,
     by_id: FxHashMap<Box<str>, CachedSession>,
+    last_branch_sync: Option<BranchSyncMark>,
 }
 
 impl SessionCache {
@@ -168,6 +176,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         cache.server = Some(here.clone());
         cache.projects = None;
         cache.by_id.clear();
+        cache.last_branch_sync = None;
     }
     let projects_fresh = cache.projects_stamp == projects_stamp;
     let projects: Rc<[NavProject]> = match &cache.projects {
@@ -433,10 +442,20 @@ pub fn collect_input(s: &App) -> ViewInput {
 /// Directories of rendered New navigation session rows that need git branches loaded when the
 /// active row layout displays `RowItem::Branch` (`packages/app/src/shell/navigation/sidebar.tsx`,
 /// `opencode#69105`).
-pub fn branch_dirs(s: &App) -> Vec<String> {
+///
+/// Stateful per-window memoization for `inbox_model::poll`: remembers the last synced
+/// `Weak<ListView>` + server/branches identity in `SessionCache`. On repeated polls of the same
+/// snapshot, returns `Vec::new()` when `branches` is quiet, or a single empty-string sentinel
+/// (`vec![String::new()]`, skipped by `Branches::needs_observe`) when `!branches.is_quiet(...)`
+/// so `inbox_model::poll` still calls `sync_branches` to drain landed results and retries without
+/// re-cloning every row directory.
+pub(crate) fn branch_dirs(s: &App) -> Vec<String> {
     use opencode_feature_settings::new_navigation::NavMode;
     use opencode_feature_settings::row_layout::RowItem;
-    if !s.settings.new_navigation_enabled() || s.settings.new_navigation.mode != NavMode::Sessions {
+    if !s.settings.new_navigation_enabled()
+        || s.settings.new_navigation.mode != NavMode::Sessions
+        || s.tab_layout() == crate::layout_state::TabLayout::Inbox
+    {
         return Vec::new();
     }
     let shows_branch = s
@@ -448,6 +467,36 @@ pub fn branch_dirs(s: &App) -> Vec<String> {
         return Vec::new();
     }
     let (_, view) = super::cached_view(s);
+    let server = crate::servers::runtime::active(s);
+    let branches = rune::Tracked::untracked(&s.sidebar_inbox.branches);
+    let branches_id = (rune::Tracked::id(&s.sidebar_inbox.branches), branches.version().0);
+    let source = rune::Tracked::untracked(&s.source);
+    let live = matches!(source, crate::Source::Live { .. });
+    let nav_state = s.kernel.slots.untracked(&super::NEW_NAV);
+    let mut cache = nav_state.session_cache.borrow_mut();
+    let already_synced = cache.last_branch_sync.as_ref().is_some_and(|prev| {
+        prev.view.strong_count() > 0
+            && std::ptr::eq(prev.view.as_ptr(), Rc::as_ptr(&view))
+            && prev.server == *server
+            && prev.branches_id == branches_id
+            && prev.live == live
+    });
+    if already_synced {
+        // Keep `inbox_model::poll` pumping `sync_branches` while background branch loads,
+        // retries, or landed results are pending, without cloning every row directory.
+        return if branches.is_quiet(server, source, *s.clock) {
+            Vec::new()
+        } else {
+            vec![String::new()]
+        };
+    }
+    cache.last_branch_sync = Some(BranchSyncMark {
+        view: Rc::downgrade(&view),
+        server: server.clone(),
+        branches_id,
+        live,
+    });
+    drop(cache);
     view.sections
         .iter()
         .flat_map(|sec| sec.rows.iter())

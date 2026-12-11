@@ -98,8 +98,10 @@ impl ReadWakeState {
                 *self = Self::Idle;
                 ReadWakeEffect::Cancel(key)
             }
+            // Strictly one-sided hysteresis: keep an existing wake only if it fires at or up to
+            // 1 ms after `due_clock`, never an earlier wake that could fire before `has_due_timer`.
             (Self::Armed { due_clock: armed, .. }, Some(due_clock))
-                if now_clock < armed && (armed - due_clock).abs() <= 1e-3 =>
+                if now_clock < armed && armed >= due_clock - 1e-9 && armed - due_clock <= 1e-3 =>
             {
                 ReadWakeEffect::None
             }
@@ -125,6 +127,14 @@ pub(super) enum ReadEffect {
 /// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
 pub(super) type StatusPollStamp = ([u64; 10], [u64; 9], u8, bool);
 
+/// Cached poll stamp paired with the earliest future timer deadline (`None` when quiet or
+/// waiting on an in-flight background read) so settled idle ticks skip scanning `sessions`.
+#[derive(Clone, Copy)]
+pub(super) struct StatusPollCache {
+    pub(super) stamp: StatusPollStamp,
+    pub(super) next_due: Option<f64>,
+}
+
 #[derive(Default)]
 pub struct RequestReads {
     sessions: FxHashMap<ReadKey, SessionRead>,
@@ -138,7 +148,7 @@ pub struct RequestReads {
     /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
     sse_seen: FxHashMap<String, u64>,
     /// Per-window short-circuit stamp for [`super::poll`] so multi-window `App` instances never alias.
-    pub(super) poll_stamp: std::cell::Cell<Option<StatusPollStamp>>,
+    pub(super) poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
     /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
     wake: std::cell::Cell<ReadWakeState>,
 }
@@ -154,7 +164,7 @@ impl RequestReads {
     }
 
     pub(super) fn is_read_or_active(&self, id: &str) -> bool {
-        self.is_key_read_or_active(&(id.to_owned(), None))
+        !self.sessions.is_empty() && self.is_key_read_or_active(&(id.to_owned(), None))
     }
 
     pub(super) fn is_settled(&self, id: &str) -> bool {
@@ -165,33 +175,58 @@ impl RequestReads {
         self.is_key_read_or_active(&read_key("global", directory))
     }
 
-    pub(super) fn has_timers(&self) -> bool {
-        self.sessions.values().any(|s| matches!(s, SessionRead::Retry { .. }))
-            || (matches!(self.pacer, BgPacer::Pause { .. })
-                && self.sessions.values().any(|s| matches!(s, SessionRead::Queued { .. })))
+    fn pacer_open(&self, now: f64) -> bool {
+        match &self.pacer {
+            BgPacer::Idle => true,
+            BgPacer::InFlight(key) => !matches!(self.sessions.get(key), Some(SessionRead::InFlight { .. })),
+            BgPacer::Pause { until } => *until <= now + 1e-9,
+        }
     }
 
-    fn earliest_timer(&self, due_cutoff: Option<f64>) -> Option<f64> {
+    /// True iff the background pacer can dispatch now AND either a retry backoff deadline is due
+    /// or a queued background read was waiting out a pacer pause.
+    pub(super) fn has_due_timer(&self, now: f64) -> bool {
+        if !self.pacer_open(now) {
+            return false;
+        }
+        let pause_due = matches!(self.pacer, BgPacer::Pause { .. });
+        self.sessions.values().any(|s| match *s {
+            SessionRead::Retry { at, .. } => at <= now + 1e-9,
+            SessionRead::Queued { .. } => pause_due,
+            SessionRead::InFlight { .. } | SessionRead::Read => false,
+        })
+    }
+
+    /// Earliest future retry backoff or pacer pause deadline (`None` when no future timer can
+    /// dispatch yet, e.g. while the pacer is waiting on an active `InFlight` read).
+    pub(super) fn next_wake_due(&self, now: f64) -> Option<f64> {
+        if let BgPacer::InFlight(key) = &self.pacer
+            && matches!(self.sessions.get(key), Some(SessionRead::InFlight { .. }))
+        {
+            return None;
+        }
+        let pause_until = match self.pacer {
+            BgPacer::Pause { until } => Some(until),
+            BgPacer::Idle | BgPacer::InFlight(_) => None,
+        };
         let mut earliest: Option<f64> = None;
         let mut has_queued = false;
         for s in self.sessions.values() {
             match *s {
                 SessionRead::Queued { .. } => has_queued = true,
-                SessionRead::Retry { at, .. } if due_cutoff.is_some_and(|now| at <= now + 1e-9) => has_queued = true,
-                SessionRead::Retry { at, .. } => earliest = Some(earliest.map_or(at, |e| e.min(at))),
+                SessionRead::Retry { at, .. } if at <= now + 1e-9 => has_queued = true,
+                SessionRead::Retry { at, .. } => {
+                    let due = pause_until.map_or(at, |until| at.max(until));
+                    earliest = Some(earliest.map_or(due, |e| e.min(due)));
+                }
                 SessionRead::InFlight { .. } | SessionRead::Read => {}
             }
         }
-        if has_queued && let BgPacer::Pause { until } = self.pacer {
+        if has_queued && let Some(until) = pause_until {
             earliest = Some(earliest.map_or(until, |e| e.min(until)));
         }
         earliest
     }
-
-    /// Earliest pending retry backoff or pacer pause deadline (`None` when no timers are armed).
-    pub(crate) fn next_timer_due(&self) -> Option<f64> { self.earliest_timer(None) }
-
-    fn next_wake_due(&self, now: f64) -> Option<f64> { self.earliest_timer(Some(now)) }
 
     pub(super) fn sync_wake(&self, app_now: f64, want_at: Option<f64>, tx: &mut Tx) {
         let now_clock = tx.clock();
@@ -305,11 +340,7 @@ impl RequestReads {
                         }
                     }
                 }
-                let pacer_open = match &self.pacer {
-                    BgPacer::Idle => true,
-                    BgPacer::InFlight(key) => !matches!(self.sessions.get(key), Some(SessionRead::InFlight { .. })),
-                    BgPacer::Pause { until } => *until <= now + 1e-9,
-                };
+                let pacer_open = self.pacer_open(now);
                 let mut effects = Vec::new();
                 if pacer_open {
                     let due_retry = self
