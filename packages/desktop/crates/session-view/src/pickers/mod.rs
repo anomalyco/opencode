@@ -160,6 +160,10 @@ pub struct PickerCatalog {
     pub agents: SharedAgents,
     /// Each agent's configured model (`/api/agent`'s `model`), which it switches to when picked.
     pub agent_models: SharedAgentModels,
+    /// Whether an authoritative live `/api/model` response has installed into this catalog at
+    /// least once (remains `false` for the provisional 16-model startup snapshot so fast sends and
+    /// labels never falsely treat uncached models as unavailable before the server answers).
+    pub(crate) models_loaded: bool,
     /// Per-server bounded LRU of pre-parsed catalog slices keyed by `content_id`.
     pub(crate) cache: cache::ParsedCache,
 }
@@ -366,6 +370,7 @@ impl Pickers {
     /// Deprecated models are left out, as Desktop leaves them out of its catalog.
     pub fn load_live(&mut self, models: &Value, agents: &Value) {
         self.load_models(models);
+        self.catalog.models_loaded = true;
         self.load_agents(agents);
     }
 
@@ -451,11 +456,6 @@ impl Pickers {
         self.prefs.visibility(&m.key).unwrap_or(!m.hidden())
     }
 
-    /// Whether the server's model catalog has loaded (`!catalog.models.is_empty()`).
-    pub fn models_loaded(&self) -> bool {
-        !self.catalog.models.is_empty()
-    }
-
     /// Whether the model reads images and PDFs itself (`capabilities.input`), as Desktop's composer
     /// asks the selected model (`destination.ts:25`, `session/composer/controller.ts:79`); neither
     /// for a model the server doesn't list.
@@ -523,9 +523,39 @@ impl Pickers {
             .and_then(|saved| self.speed_of(saved)).map(str::to_owned)
     }
 
+    /// Whether an authoritative live `/api/model` response has installed into this catalog.
+    #[inline]
+    pub fn models_loaded(&self) -> bool {
+        self.catalog.models_loaded
+    }
+
+    /// Whether `m` is currently listed in the loaded catalog for a connected provider.
+    pub fn is_model_available(&self, m: &ModelRef) -> bool {
+        if m.id.is_empty() || m.provider.is_empty() {
+            return false;
+        }
+        let cat = &*self.catalog;
+        let connected = cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == m.provider.as_str());
+        connected && cat.models.find_ref(&m.provider, &m.id).is_some()
+    }
+
+    /// Display label for `m` (`packages/app/src/composer/composer.tsx:72-78`): `"Select model"`
+    /// when empty, its catalog name when available, `"<id> (unavailable)"` once the catalog has
+    /// loaded without it, or a formatted fallback before the catalog loads.
     pub fn model_name(&self, m: &ModelRef) -> String {
+        if m.id.is_empty() {
+            return opencode_i18n::t!("dialog.model.select.title").to_owned();
+        }
         let std_key = self.standard_key(&m.key());
-        self.catalog.models.find_key(&std_key).map_or_else(|| m.display(), |x| x.name.to_string())
+        let connected = self.catalog.provider_order.is_empty()
+            || self.catalog.provider_order.iter().any(|p| p == m.provider.as_str());
+        if connected && let Some(x) = self.catalog.models.find_key(&std_key) {
+            return x.name.to_string();
+        }
+        if self.catalog.models_loaded {
+            return opencode_i18n::t!("dialog.model.unavailable", model = m.id);
+        }
+        m.display()
     }
 
     /// The provider before the model's name in the composer (`composerProviderName`): its

@@ -164,7 +164,7 @@ pub struct Snapshot {
 pub enum Effect {
     Connect { session: u32, provider: String, effect: Box<ConnEffect> },
     AccountActivate { session: u32, attempt: u32, provider: String, account: String },
-    AccountRemove { session: u32, attempt: u32, provider: String, account: String },
+    AccountRemove { session: u32, attempt: u32, provider: String, account: String, last: bool },
     ClaudeReplace(Vec<String>),
     ClaudeTimer { session: u32, check: u32 },
     ClaudeConfirm { session: u32, check: u32 },

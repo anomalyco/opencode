@@ -280,6 +280,7 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
             Event::EntrySubmitted(value) if value.trim().is_empty() => (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]),
             Event::EntrySubmitted(value) => {
                 let attempt = s.attempt + 1;
+                let value = value.trim().to_owned();
                 let effect = Effect::Submit { attempt, signin: signin.clone(), value, answer: s.answer.clone() };
                 (State::Submitting(s.at(attempt), signin.clone()), vec![effect])
             }

@@ -28,6 +28,59 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
     crate::pickers::saved::save(s, &scope);
 }
 
+/// Resolves the start directory for a new session on the currently checked-out server before
+/// `close_settings()` returns to the window's underlying route (preserving remote-server context).
+fn connected_start_dir(s: &App) -> Option<String> {
+    let here = s
+        .home_selected()
+        .or_else(|| s.last_used_project())
+        .or_else(|| s.projects.first())
+        .map(|p| p.directory.clone());
+    crate::start_location::resolve(s, here)
+        .filter(|d| !d.is_empty())
+        .or_else(|| crate::start_location::server_directory(s).filter(|d| !d.is_empty()).map(str::to_owned))
+}
+
+fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: opencode_kit::model::ModelRef, tx: &mut Tx) {
+    let dir = dir.or_else(|| connected_start_dir(s)).filter(|d| !d.is_empty());
+    let server = crate::servers::runtime::active(s).clone();
+    let was_away = *s.route != crate::Route::Home || s.settings_open();
+    s.close_settings();
+    if let Some(dir) = dir {
+        s.sidebar_inbox.branches.enqueue(&server, [dir.clone()]);
+        *s.default_dir = dir;
+        s.close_picker(false);
+        s.close_project_switcher(false);
+        s.project_state.home_menu_open = false;
+        *s.opening = None;
+        s.open_draft_tab();
+        if s.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+            s.composer.focused = true;
+        }
+        tx.settle();
+        let scope = crate::pickers::PickerHost::picker_scope(s);
+        pick_model(s, scope, key, model.provider, model.id, model.variant);
+    } else if server.is_sidecar() {
+        s.new_session(tx);
+        let scope = crate::pickers::PickerHost::picker_scope(s);
+        pick_model(s, scope, key, model.provider, model.id, model.variant);
+    } else {
+        // Remote server has no projects and its default directory has not arrived yet: never open a
+        // broken empty-directory draft or clobber a local session's model; ask for the server
+        // directory, stay on Home, and remember the picked model for the next draft.
+        crate::start_location::ask(s);
+        s.composer_ext.pickers.prefs.picked(key);
+        if s.kernel.slots.get(&crate::projects::HOME_STATE).last_project.as_ref().is_some_and(|(k, _)| *k != server) {
+            s.kernel.slots.get_mut(&crate::projects::HOME_STATE).last_project = None;
+        }
+        if was_away && s.project_navigation() {
+            s.kernel.slots.get(&crate::connect::CONNECT).skip_next_home_restore();
+        }
+        crate::projects::home::focus(s, &server);
+        s.go_home(tx);
+    }
+}
+
 impl ConnectHost for App {
     crate::kernel::impl_app_slot_methods! {
         CONNECT => get: connect, mut: connect_mut -> Connect;
@@ -35,6 +88,17 @@ impl ConnectHost for App {
     }
     crate::kernel::impl_app_field_methods!(jobs.server.picker_reads => get: picker_reads, mut: picker_reads_mut -> crate::connect::PickerReads);
     crate::kernel::delegate_app_host_methods!(window_id, can_write, models);
+
+    fn console_desktop_return(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::launch::product().scheme().eq_ignore_ascii_case("opencode")
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
 
     fn server_key(&self) -> opencode_kit::servers::ServerKey { crate::servers::runtime::active(self).clone() }
 
@@ -152,12 +216,30 @@ impl ConnectHost for App {
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
         let Some(m) = self.composer_ext.pickers.catalog.models.iter().find(|m| m.key.as_ref() == key).cloned() else { return };
-        if scope.is_none() {
-            self.close_settings();
-            self.new_session(tx);
+        let model = opencode_kit::model::ModelRef {
+            id: m.id().to_owned(),
+            provider: m.provider().to_owned(),
+            variant: variant.unwrap_or_default().to_owned(),
+        };
+        if let Some(scope) = scope {
+            pick_model(self, scope.to_owned(), key, model.provider, model.id, model.variant);
+            return;
         }
-        let scope = scope.map(str::to_owned).unwrap_or_else(|| crate::pickers::PickerHost::picker_scope(self));
-        pick_model(self, scope, key, m.provider().to_owned(), m.id().to_owned(), variant.unwrap_or_default().to_owned());
+        let dir = connected_start_dir(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.window.is_settings() {
+            let server = crate::servers::runtime::active(self).clone();
+            let key = key.to_owned();
+            if let Some((_, handle, app)) = crate::windows::focused_main() {
+                handle.focus();
+                app.update(move |win, tx| {
+                    crate::servers::runtime::switch(win, &server);
+                    open_connected_draft(win, dir, &key, model, tx);
+                });
+            }
+            return;
+        }
+        open_connected_draft(self, dir, key, model, tx);
     }
 
     fn before_dialog_open(&mut self) {

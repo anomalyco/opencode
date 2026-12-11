@@ -171,7 +171,7 @@ fn build_copy_field_layout(
         .children(description.map(|d| text(d.to_owned()).font(BODY).color(p.muted).wrap()))
 }
 
-/// A labelled secret field, its error and Continue (`ApiAuthView`, `ConsoleKeyView`, `OAuthCodeView`).
+/// A labelled entry field, its error and Continue (`ApiAuthView`, `ConsoleKeyView`, `OAuthCodeView`).
 #[allow(clippy::too_many_arguments)]
 fn entry_form<H: ConnectHost + 'static>(
     s: &H,
@@ -180,13 +180,13 @@ fn entry_form<H: ConnectHost + 'static>(
     placeholder: &str,
     error: Option<String>,
     submitting: bool,
+    secure: bool,
     console: bool,
     leading_action: Option<El>,
 ) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let field = TextInput::new(&open.entry)
         .large()
-        .secure()
         .spellcheck(false)
         .disabled(submitting)
         .placeholder(placeholder)
@@ -195,6 +195,7 @@ fn entry_form<H: ConnectHost + 'static>(
         .invalid(error.is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
         .on_submit(|s: &mut H, tx: &mut Tx| submit_entry(s, tx));
+    let field = if secure { field.secure() } else { field };
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let field = field.build(&kit(p)).key("connect-entry");
     let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
@@ -236,6 +237,7 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             opencode_i18n::t!("provider.connect.apiKey.placeholder"),
             entry_error(c, false),
             conn::submitting(c),
+            true,
             false,
             None,
         ))
@@ -290,6 +292,7 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
             opencode_i18n::t!("provider.connect.apiKey.placeholder"),
             entry_error(c, false),
             submitting,
+            true,
             true,
             sign_in_btn,
         ))
@@ -377,6 +380,7 @@ pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             opencode_i18n::t!("provider.connect.oauth.code.placeholder"),
             entry_error(c, true),
             conn::submitting(c),
+            false,
             false,
             browser_btn,
         ))

@@ -460,6 +460,7 @@ impl Pickers {
             cat.cache.models.insert((prev_cid, prev_p_cid), shared);
         }
         cat.set_models_arc(next);
+        cat.models_loaded = true;
         cat.cache.active_models = content_id;
         cat.cache.active_models_providers = next_p_cid;
     }

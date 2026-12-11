@@ -41,6 +41,13 @@ fn add_custom(host: &mut dyn ConnectHost, tx: &mut Tx) {
     }
 }
 
+fn select_custom(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    form_input(host, form::Input::ChoiceSelected("custom".into()), tx);
+    if let Some(o) = host.connect_mut().dialog_mut() {
+        o.field.focused = true;
+    }
+}
+
 /// Sends the dialog's field text to the form as `input`.
 fn sync_field(host: &mut dyn ConnectHost, input: fn(String) -> form::Input, tx: &mut Tx) {
     let text = host.connect().dialog().map(|o| o.field.text.clone()).unwrap_or_default();
@@ -151,14 +158,24 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
     }
     if f.step.field.kind == FieldKind::String && f.step.field.custom {
         let custom = selected.as_deref() == Some("custom");
-        let own = RadioItem::new(t!("ui.messagePart.option.typeOwnAnswer"), custom).on_select_tx(|s: &mut H, tx: &mut Tx| form_input(s, form::Input::ChoiceSelected("custom".into()), tx));
+        let own = RadioItem::new(t!("ui.messagePart.option.typeOwnAnswer"), custom)
+            .on_select_tx(|s: &mut H, tx: &mut Tx| select_custom(s, tx));
         radios = radios.child(own.build(&kit(p)));
         if custom {
             let placeholder = f.step.field.placeholder.clone().unwrap_or_else(|| t!("rune.connect.form.placeholder").into());
-            let field = TextInput::new(&open.field).large().placeholder(placeholder).label(t!("ui.messagePart.option.typeOwnAnswer")).width(None).spellcheck(s.spellcheck())
+            let field = TextInput::new(&open.field)
+                .large()
+                .placeholder(placeholder)
+                .label(t!("ui.messagePart.option.typeOwnAnswer"))
+                .width(None)
+                .spellcheck(s.spellcheck())
                 .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
-                .on_change(|s: &mut H, tx: &mut Tx| sync_field(s, form::Input::CustomChanged, tx));
-            radios = radios.child(col().pl(24.0).child(field.build(&kit(p))));
+                .on_change(|s: &mut H, tx: &mut Tx| sync_field(s, form::Input::CustomChanged, tx))
+                .on_submit(|s: &mut H, tx: &mut Tx| submit_continue(s, tx))
+                .build(&kit(p))
+                .key("connect-choice-custom")
+                .autofocus();
+            radios = radios.child(col().pl(24.0).child(field));
         }
     }
     let skip = (!f.step.field.required).then(|| {

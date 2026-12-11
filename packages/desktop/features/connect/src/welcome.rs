@@ -69,12 +69,6 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .key("chatgpt-welcome-confirm")
         .w_full()
         .mt(32.0);
-    let card = build_card(p, confirm).modal_tx(true, |s: &mut H, tx| close(s, tx));
-    // `<Dialog fit>` (`providers/connect/chatgpt-welcome.tsx`).
-    ui::sized_modal("chatgpt-welcome", p, DialogSize::Normal, Fit::Content, win, card)
-}
-
-fn build_card(p: &Pal, confirm: El) -> El {
     let words = t!("provider.connect.chatgptWelcome.usage");
     let usage = text(words)
         .key("chatgpt-welcome-usage")
@@ -83,7 +77,16 @@ fn build_card(p: &Pal, confirm: El) -> El {
         .link(Link::new(0..words.len(), USAGE_URL).role("link").label(words).hover(LinkPaint::new().color(p.text)))
         // External usage links expose a pointer (deliberate difference from base.css).
         .cursor(rune::Cursor::Pointer)
+        .on_link(|s: &mut H, url: &str, tx: &mut Tx| {
+            let _ = s.open_external(url, tx);
+        })
         .mt(4.0);
+    let card = build_card(p, usage, confirm).modal_tx(true, |s: &mut H, tx| close(s, tx));
+    // `<Dialog fit>` (`providers/connect/chatgpt-welcome.tsx`).
+    ui::sized_modal("chatgpt-welcome", p, DialogSize::Normal, Fit::Content, win, card)
+}
+
+fn build_card(p: &Pal, usage: El, confirm: El) -> El {
     opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("chatgpt-welcome")
         .role("dialog")

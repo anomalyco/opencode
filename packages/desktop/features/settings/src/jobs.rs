@@ -72,20 +72,25 @@ pub enum SettingsRequest {
         name: String,
     },
     DisconnectProvider {
+        server: ServerKey,
         id: String,
         name: String,
     },
     ActivateAccount {
+        server: ServerKey,
         credential: String,
         provider: String,
         label: String,
     },
     RemoveAccount {
+        server: ServerKey,
         credential: String,
         provider: String,
         label: String,
+        last: bool,
     },
     RenameAccount {
+        server: ServerKey,
         credential: String,
         label: String,
     },
@@ -100,6 +105,7 @@ pub enum SettingsRequest {
     LoadGoUsage {
         key: ServerKey,
         active_dir: Option<String>,
+        generation: u64,
     },
     LoadAgentModels {
         key: ServerKey,
@@ -211,10 +217,12 @@ pub enum SettingsReply {
         result: Result<Option<Project>, WireError>,
     },
     ProviderDisconnected {
+        server: ServerKey,
         name: String,
         result: Result<(), String>,
     },
     AccountWriteSettled {
+        server: ServerKey,
         title: String,
         description: String,
         result: Result<(), String>,
@@ -231,6 +239,7 @@ pub enum SettingsReply {
     },
     GoUsageLoaded {
         key: ServerKey,
+        generation: u64,
         go: Option<opencode_ui::go_meter::GoUsage>,
     },
     AgentModelsLoaded {
@@ -281,8 +290,8 @@ fn ep_ok<T>(res: Result<PluginEndpoint<T>, WireError>) -> Result<Option<T>, ()> 
     res.map(PluginEndpoint::into_option).map_err(|_| ())
 }
 
-fn account_write(result: Result<(), String>, title: String, description: String) -> SettingsReply {
-    SettingsReply::AccountWriteSettled { title, description, result }
+fn account_write(server: ServerKey, result: Result<(), String>, title: String, description: String) -> SettingsReply {
+    SettingsReply::AccountWriteSettled { server, title, description, result }
 }
 
 fn load_plugins(srv: &Server, dir: Option<&str>) -> Result<Vec<PluginInfo>, ()> {
@@ -378,7 +387,7 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         SettingsRequest::RenameProject { id, name } => {
             SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
         }
-        SettingsRequest::DisconnectProvider { id, name } => {
+        SettingsRequest::DisconnectProvider { server, id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
                 let creds: Vec<String> = i.connections.iter().filter(|c| c.credential).map(|c| c.id.clone()).collect();
                 if creds.is_empty() {
@@ -386,20 +395,30 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 }
                 creds.iter().try_for_each(|c| srv.credential_remove(c))
             });
-            SettingsReply::ProviderDisconnected { name, result }
+            SettingsReply::ProviderDisconnected { server, name, result }
         }
-        SettingsRequest::ActivateAccount { credential, provider, label } => account_write(
+        SettingsRequest::ActivateAccount { server, credential, provider, label } => account_write(
+            server,
             srv.credential_activate(&credential),
             t!("settings.providers.account.switched.title", provider = provider),
             t!("settings.providers.account.switched.description", account = label),
         ),
-        SettingsRequest::RemoveAccount { credential, provider, label } => account_write(
-            srv.credential_remove(&credential),
-            t!("settings.providers.account.removed.title", account = label),
-            t!("settings.providers.account.removed.description", provider = provider),
-        ),
-        SettingsRequest::RenameAccount { credential, label } => {
-            account_write(srv.credential_rename(&credential, &label), String::new(), String::new())
+        SettingsRequest::RemoveAccount { server, credential, provider, label, last } => {
+            let (title, description) = if last {
+                (
+                    t!("provider.disconnect.toast.disconnected.title", provider = provider),
+                    t!("provider.disconnect.toast.disconnected.description", provider = provider),
+                )
+            } else {
+                (
+                    t!("settings.providers.account.removed.title", account = label),
+                    t!("settings.providers.account.removed.description", provider = provider),
+                )
+            };
+            account_write(server, srv.credential_remove(&credential), title, description)
+        }
+        SettingsRequest::RenameAccount { server, credential, label } => {
+            account_write(server, srv.credential_rename(&credential, &label), String::new(), String::new())
         }
         SettingsRequest::LoadServerShells { key } => {
             let shells = srv.get("/api/config/shell").ok();
@@ -423,10 +442,10 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).err();
             SettingsReply::ServerShellSaved { key, previous, failed }
         }
-        SettingsRequest::LoadGoUsage { key, active_dir } => {
+        SettingsRequest::LoadGoUsage { key, active_dir, generation } => {
             let path = format!("/api/experimental/usage/limits{}", location_query(active_dir.as_deref()));
             let go = srv.get(&path).ok().as_ref().and_then(opencode_ui::go_meter::parse_go_usage);
-            SettingsReply::GoUsageLoaded { key, go }
+            SettingsReply::GoUsageLoaded { key, generation, go }
         }
         SettingsRequest::LoadAgentModels { key } => {
             let config = srv.get("/api/config").ok();
@@ -587,7 +606,8 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 Err(e) => host.toast_failed_wire(t!("rune.settings.project.saveFailed").into(), &e),
             }
         }
-        SettingsReply::ProviderDisconnected { name, result } => {
+        SettingsReply::ProviderDisconnected { server, name, result } => {
+            let ok = result.is_ok();
             match result {
                 Ok(()) => host.toast_succeed(
                     t!("provider.disconnect.toast.disconnected.title", provider = name),
@@ -595,13 +615,20 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 ),
                 Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
             }
+            if ok {
+                crate::pages::go_usage::invalidate(host, &server);
+            }
             host.sync_catalogs(None);
         }
-        SettingsReply::AccountWriteSettled { title, description, result } => {
+        SettingsReply::AccountWriteSettled { server, title, description, result } => {
+            let ok = result.is_ok();
             match result {
                 Ok(()) if !title.is_empty() => host.toast_succeed(title, description),
                 Ok(()) => {}
                 Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
+            }
+            if ok {
+                crate::pages::go_usage::invalidate(host, &server);
             }
             host.sync_catalogs(None);
         }
@@ -624,16 +651,9 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 host.on_server_shell_changed(&key);
             }
         }
-        SettingsReply::GoUsageLoaded { key, go } => {
+        SettingsReply::GoUsageLoaded { key, generation, go } => {
             tx.instant();
-            match go {
-                Some(go) => {
-                    host.settings_pages_mut().go_usage.by_server.insert(key, go);
-                }
-                None => {
-                    host.settings_pages_mut().go_usage.by_server.remove(&key);
-                }
-            }
+            crate::pages::go_usage::apply_loaded(host, key, generation, go);
         }
         SettingsReply::AgentModelsLoaded { key, snapshot } => {
             if let Some(snapshot) = snapshot {

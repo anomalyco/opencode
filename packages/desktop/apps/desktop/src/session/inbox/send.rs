@@ -183,6 +183,21 @@ impl App {
             return;
         }
         let command = self.slash_command(&wire.text);
+        // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
+        // prompts when no available model is selected so the composer stays intact and no empty
+        // session starts.
+        if command.is_none() && matches!(*self.source, Source::Live { .. }) && self.fixture_run.stage.is_none() {
+            let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
+            let loaded = self.composer_ext.pickers.models_loaded();
+            if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
+                crate::status_toast::say(
+                    self,
+                    opencode_i18n::t!("prompt.toast.modelAgentRequired.title"),
+                    opencode_i18n::t!("prompt.toast.modelAgentRequired.description"),
+                );
+                return;
+            }
+        }
         // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         for r in &mut refs {

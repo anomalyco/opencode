@@ -124,7 +124,7 @@ pub fn step_accounts(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     for effect in effects {
         match effect {
             Effect::Remove(Removal::Provider { id, name, .. }) => disconnect_provider(s, &id, &name),
-            Effect::Remove(Removal::Account { credential, provider, .. }) => remove_account(s, &credential, &provider, tx),
+            Effect::Remove(Removal::Account { credential, provider, last, .. }) => remove_account(s, &credential, &provider, last, tx),
             Effect::Rename { credential, label } => rename_account(s, credential, label),
         }
     }
@@ -232,7 +232,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         connected[..=pos].rotate_right(1);
     }
     let displayed: Vec<&ProviderRow> = match &managed {
-        Some(cg) => connected.iter().copied().filter(|pi| pi.id == cg.root_id || !cg.ids.contains(&pi.id)).collect(),
+        Some(cg) => connected
+            .iter()
+            .copied()
+            .filter(|pi| pi.id == cg.root_id || pi.id == "opencode-go" || !cg.ids.contains(&pi.id))
+            .collect(),
         None => connected.clone(),
     };
     let rows: Vec<El> = displayed
@@ -366,7 +370,7 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
     let trailing = if !accounts.is_empty() {
-        account_menu(s, p, &pi.id, &id, display, integration)
+        account_trailing(s, p, &pi.id, &id, display, integration)
     } else {
         let id_owned = id.clone();
         button(t!("common.disconnect"), ButtonVariant::GhostMuted)
@@ -427,6 +431,31 @@ fn console_row<H: SettingsHost + PopupHost + 'static>(
     block
 }
 
+fn account_trailing<H: SettingsHost + PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    provider: &str,
+    id: &str,
+    name: &str,
+    integration: Option<&Integration>,
+) -> El {
+    let accounts = integration.map(Integration::accounts).unwrap_or_default();
+    let mut e = row().gap(0.0).center_y();
+    if let Some(status) = accounts.first().and_then(|a| a.status.as_ref()) {
+        let (again, warning) = (id.to_owned(), p.warning);
+        let mut btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
+            .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
+            .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
+            .build(&kit(p))
+            .key("settings-provider-sign-in");
+        if !status.message.is_empty() {
+            btn = btn.help(status.message.clone()).help_above();
+        }
+        e = e.child(btn);
+    }
+    e.child(account_menu(s, p, provider, id, name, integration))
+}
+
 fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &ProviderRow, integration: Option<&Integration>) -> El {
     let lead = row()
         .grow(1.0)
@@ -448,20 +477,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
     let can_disconnect = integration.is_some_and(|i| i.connections.iter().any(|c| c.credential));
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
     let trailing = if !accounts.is_empty() {
-        let mut e = row().gap(0.0).center_y();
-        if let Some(status) = accounts.first().and_then(|a| a.status.as_ref()) {
-            let (again, warning) = (id.clone(), p.warning);
-            let mut btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
-                .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
-                .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
-                .build(&kit(p))
-                .key("settings-provider-sign-in");
-            if !status.message.is_empty() {
-                btn = btn.help(status.message.clone()).help_above();
-            }
-            e = e.child(btn);
-        }
-        e.child(account_menu(s, p, &pi.id, &id, &pi.name, integration))
+        account_trailing(s, p, &pi.id, &id, &pi.name, integration)
     } else if can_disconnect {
         let (id, name) = (id.clone(), pi.name.clone());
         button(t!("common.disconnect"), ButtonVariant::GhostMuted)
@@ -543,7 +559,9 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
     let options_anchor = format!("settings-provider-options-{provider}");
     let accounts_open = s.popup().open_at(&accounts_anchor);
     let options_open = s.popup().open_at(&options_anchor);
-    let account_list: Vec<(String, String)> = accounts.iter().map(|a| (a.id.clone(), a.label.clone())).collect();
+    let active_id = active.as_ref().map(|a| a.0.clone());
+    let mut account_list: Vec<(String, String)> = accounts.iter().map(|a| (a.id.clone(), a.label.clone())).collect();
+    account_list.sort_unstable_by(|a, b| rune::text::compare_names(&a.1, &b.1).then_with(|| a.0.cmp(&b.0)));
     let add_id = id.to_owned();
     let provider_name = name.to_owned();
     let accounts_anchor_click = accounts_anchor.clone();
@@ -553,7 +571,9 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
         .build(&kit(p))
         .key(accounts_anchor.clone())
         .menu_button(accounts_anchor, move |s: &mut H, tx: &mut Tx| {
-            let items = account_list.iter().enumerate().map(|(at, (cid, clabel))| Item::new(format!("acct:{cid}"), clabel.clone()).checked(at == 0));
+            let items = account_list.iter().map(|(cid, clabel)| {
+                Item::new(format!("acct:{cid}"), clabel.clone()).checked(active_id.as_deref() == Some(cid.as_str()))
+            });
             let mut menu = PopupMenu::new(t!("settings.providers.account.group"))
                 .align(Align::End)
                 .gap(6.0)
@@ -566,11 +586,13 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
                     .separator()
                     .item(Item::new("add", t!("settings.providers.account.add")).slot_icon(&ic::PLUS));
             }
-            let (account_list, add_id, provider_name) = (account_list.clone(), add_id.clone(), provider_name.clone());
+            let (account_list, active_id, add_id, provider_name) =
+                (account_list.clone(), active_id.clone(), add_id.clone(), provider_name.clone());
             popup::open(s, menu, accounts_anchor_click.clone(), tx, move |s: &mut H, picked, tx| match picked {
                 Some("add") => add_account(s, &add_id, tx),
                 Some(raw) => {
                     if let Some(cid) = raw.strip_prefix("acct:")
+                        && active_id.as_deref() != Some(cid)
                         && let Some((_, clabel)) = account_list.iter().find(|(id, _)| id == cid)
                     {
                         activate_account(s, cid, &provider_name, clabel, tx);
@@ -634,7 +656,9 @@ fn disconnect_provider(s: &mut dyn SettingsHost, id: &str, name: &str) {
     if !require_writable(s) {
         return;
     }
+    let server = s.settings_pages().server.key.clone();
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::DisconnectProvider {
+        server,
         id: id.to_owned(),
         name: name.to_owned(),
     }));
@@ -646,14 +670,16 @@ fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, 
     if !require_writable(s) {
         return;
     }
+    let server = s.settings_pages().server.key.clone();
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ActivateAccount {
+        server,
         credential: credential.to_owned(),
         provider: provider.to_owned(),
         label: label.to_owned(),
     }));
 }
 
-fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, tx: &mut Tx) {
+fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, last: bool, tx: &mut Tx) {
     tx.instant();
     let _ = s.settings_pages_mut().accounts.step(Event::Close);
     if !require_writable(s) {
@@ -667,10 +693,13 @@ fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, tx
         .find(|c| c.id == credential)
         .map(|c| c.label.clone())
         .unwrap_or_default();
+    let server = s.settings_pages().server.key.clone();
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RemoveAccount {
+        server,
         credential: credential.to_owned(),
         provider: provider.to_owned(),
         label,
+        last,
     }));
 }
 
@@ -678,5 +707,6 @@ fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
     if !require_writable(s) {
         return;
     }
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RenameAccount { credential, label }));
+    let server = s.settings_pages().server.key.clone();
+    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RenameAccount { server, credential, label }));
 }

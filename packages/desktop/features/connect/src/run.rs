@@ -43,6 +43,7 @@ pub struct StartSignInRequest {
     pub kind: MethodKind,
     pub answer: Option<Value>,
     pub window_id: String,
+    pub desktop_return: bool,
 }
 
 /// Boxed payload for [`ConnectRequest::PollSignIn`].
@@ -120,6 +121,7 @@ pub enum ConnectRequest {
         provider_name: String,
         account_label: String,
         account: String,
+        last: bool,
     },
     AccountRename {
         dir: Option<String>,
@@ -147,6 +149,7 @@ pub struct AccountOpReply {
     pub attempt: u32,
     pub provider_name: String,
     pub account_label: String,
+    pub last: bool,
     pub result: Result<(), String>,
 }
 
@@ -228,20 +231,17 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             dialog_result(session, provider, Answer::Loaded { attempt, catalog, manual: false })
         }
         ConnectRequest::StartSignIn(req) => {
-            let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id } = *req;
+            let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return } = *req;
             let console = provider == CONSOLE;
             let result = match kind {
                 MethodKind::Command => srv.command_connect(&provider, dir.as_deref(), &method_id).map(|id| Answer::CommandStarted { attempt, id }),
                 MethodKind::External => srv.connect_external(&provider, dir.as_deref(), &method_id, answer.as_ref()).map(|()| Answer::ExternalSaved { attempt }),
                 _ => srv.oauth_connect(&provider, dir.as_deref(), &method_id, answer.as_ref()).map(|mut auth| {
-                    if console {
-                        // The Console names the desktop app, and its return link would focus the window
-                        // that started the sign-in. That link is on OpenCode Desktop's scheme
-                        // (`opencode://console/authorized?window=`), which Rune doesn't take, so it opens
-                        // OpenCode Desktop if installed; the sign-in itself completes either way.
-                        let ret = if window_id.is_empty() { String::new() } else { format!("&return_window={}", encode_query(&window_id)) };
-                        let join = if auth.url.contains('?') { '&' } else { '?' };
-                        auth.url = format!("{}{join}client_id=opencode-desktop{ret}", auth.url);
+                    // Only ask Console to redirect back via `opencode://console/authorized` on
+                    // native builds that actually register the `opencode` URL scheme (not
+                    // dev/beta/local/wasm32, where `opencode://` would hijack into another app).
+                    if console && desktop_return && !cfg!(target_arch = "wasm32") {
+                        append_console_desktop_params(&mut auth.url, &window_id);
                     }
                     Answer::OauthStarted { attempt, auth }
                 }),
@@ -277,11 +277,11 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
         }
         ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account } => {
             let result = srv.credential_activate(&account);
-            ConnectReply::AccountActivated(Box::new(AccountOpReply { session, attempt, provider_name, account_label, result }))
+            ConnectReply::AccountActivated(Box::new(AccountOpReply { session, attempt, provider_name, account_label, last: false, result }))
         }
-        ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account } => {
+        ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account, last } => {
             let result = srv.credential_remove(&account);
-            ConnectReply::AccountRemoved(Box::new(AccountOpReply { session, attempt, provider_name, account_label, result }))
+            ConnectReply::AccountRemoved(Box::new(AccountOpReply { session, attempt, provider_name, account_label, last, result }))
         }
         ConnectRequest::AccountRename { dir, credential, label } => {
             let result = srv.credential_rename(&credential, &label);
@@ -332,22 +332,28 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
             crate::connect_event(host, Event::Result { session, provider, event, catalog }, tx);
         }
         ConnectReply::AccountActivated(reply) => {
-            let AccountOpReply { session, attempt, provider_name, account_label, result } = *reply;
-            if result.is_ok() {
-                host.toast_succeed(
+            let AccountOpReply { session, attempt, provider_name, account_label, result, .. } = *reply;
+            match result {
+                Ok(()) => host.toast_succeed(
                     opencode_i18n::t!("settings.providers.account.switched.title", provider = provider_name),
                     opencode_i18n::t!("settings.providers.account.switched.description", account = account_label),
-                );
+                ),
+                Err(e) => host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), e),
             }
             settle_account(host, session, attempt);
         }
         ConnectReply::AccountRemoved(reply) => {
-            let AccountOpReply { session, attempt, provider_name, account_label, result } = *reply;
-            if result.is_ok() {
-                host.toast_succeed(
-                    format!("{account_label} removed"),
-                    format!("{provider_name} will no longer use this account."),
-                );
+            let AccountOpReply { session, attempt, provider_name, account_label, last, result } = *reply;
+            match result {
+                Ok(()) if last => host.toast_succeed(
+                    opencode_i18n::t!("provider.disconnect.toast.disconnected.title", provider = provider_name),
+                    opencode_i18n::t!("provider.disconnect.toast.disconnected.description", provider = provider_name),
+                ),
+                Ok(()) => host.toast_succeed(
+                    opencode_i18n::t!("settings.providers.account.removed.title", account = account_label),
+                    opencode_i18n::t!("settings.providers.account.removed.description", provider = provider_name),
+                ),
+                Err(e) => host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), e),
             }
             settle_account(host, session, attempt);
         }
@@ -371,10 +377,10 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
     match effect {
         Effect::Connect { session, provider, effect } => run_sign_in(host, session, provider, *effect, tx),
         Effect::AccountActivate { session, attempt, provider, account } => {
-            run_account_op(host, session, attempt, &provider, account, false);
+            run_account_op(host, session, attempt, &provider, account, None);
         }
-        Effect::AccountRemove { session, attempt, provider, account } => {
-            run_account_op(host, session, attempt, &provider, account, true);
+        Effect::AccountRemove { session, attempt, provider, account, last } => {
+            run_account_op(host, session, attempt, &provider, account, Some(last));
         }
         Effect::ClaudeReplace(ids) => {
             if !host.can_write() {
@@ -404,29 +410,31 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
             let description = if crate::connection_models(host, &provider).is_empty() {
                 String::new()
             } else {
-                format!("{name} models are now available to use.")
+                opencode_i18n::t!("provider.connect.toast.connected.description", provider = name)
             };
-            host.toast_succeed(format!("{name} connected"), description);
+            host.toast_succeed(
+                opencode_i18n::t!("provider.connect.toast.connected.title", provider = name),
+                description,
+            );
         }
         Effect::Apply { key, variant } => host.apply_connected_model(&key, variant.as_deref(), scope, tx),
         Effect::Close => crate::close(host, tx),
     }
 }
 
-fn run_account_op(host: &mut dyn ConnectHost, session: u32, attempt: u32, provider: &str, account: String, remove: bool) {
+fn run_account_op(host: &mut dyn ConnectHost, session: u32, attempt: u32, provider: &str, account: String, remove: Option<bool>) {
     let provider_name = crate::provider_name(host, provider);
     let account_label = account_label(host, provider, &account);
     if !host.can_write() {
         let result = Err(read_only());
-        let op = Box::new(AccountOpReply { session, attempt, provider_name, account_label, result });
-        let reply = if remove { ConnectReply::AccountRemoved(op) } else { ConnectReply::AccountActivated(op) };
+        let op = Box::new(AccountOpReply { session, attempt, provider_name, account_label, last: remove.unwrap_or(false), result });
+        let reply = if remove.is_some() { ConnectReply::AccountRemoved(op) } else { ConnectReply::AccountActivated(op) };
         host.spawn_job(ConnectJob::Defer { reply });
         return;
     }
-    let req = if remove {
-        ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account }
-    } else {
-        ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account }
+    let req = match remove {
+        Some(last) => ConnectRequest::AccountRemove { session, attempt, provider_name, account_label, account, last },
+        None => ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account },
     };
     spawn_server(host, req);
 }
@@ -476,7 +484,8 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 return;
             }
             let window_id = host.window_id().to_owned();
-            spawn_server(host, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id })));
+            let desktop_return = host.console_desktop_return();
+            spawn_server(host, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return })));
         }
         SignIn::OpenBrowser { attempt_id, url } => {
             let opened = !host.is_headless() && host.open_external(&url, tx);
@@ -633,6 +642,74 @@ fn key_method() -> Method {
         id: None,
         label: Some(opencode_i18n::t!("provider.connect.method.apiKey").into()),
         form: vec![],
+    }
+}
+
+/// Sets `client_id=opencode-desktop` (and `return_window` when set) on `url`, replacing any
+/// existing `client_id` / `return_window` parameter (such as the sidecar's `client_id=opencode-cli`)
+/// and inserting before any `#fragment`.
+fn append_console_desktop_params(url: &mut String, window_id: &str) {
+    let (base, frag) = match url.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (url.as_str(), None),
+    };
+    let (path, query) = match base.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (base, None),
+    };
+    let mut params: Vec<String> = query
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let key = decode_query_key(pair.split_once('=').map_or(*pair, |(k, _)| k));
+            key != "client_id" && key != "return_window"
+        })
+        .map(str::to_owned)
+        .collect();
+    params.push("client_id=opencode-desktop".to_owned());
+    if !window_id.is_empty() {
+        params.push(format!("return_window={}", encode_query(window_id)));
+    }
+    let joined = params.join("&");
+    *url = match frag {
+        Some(f) => format!("{path}?{joined}#{f}"),
+        None => format!("{path}?{joined}"),
+    };
+}
+
+/// Decodes an `application/x-www-form-urlencoded` query key for parameter matching.
+fn decode_query_key(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) =>
+            {
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

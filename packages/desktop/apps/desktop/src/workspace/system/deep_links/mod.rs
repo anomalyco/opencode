@@ -245,8 +245,15 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
                 .step(DeepLinkEvent::Received(DeepLink::Folder(Queued { server, dir, prompt })), |server| ready.iter().any(|r| r == server));
             run(s, effects, tx);
         }
-        _ => eprintln!("opencode-rune: ignored a link it doesn't open: {url}"),
+        _ => eprintln!("opencode-rune: ignored a link it doesn't open: {}", redact_for_log(url)),
     }
+}
+
+/// Strips any query string (`?…`) and fragment (`#…`) before logging an unhandled deep link so
+/// prompts, tokens, or callback parameters never leak into stderr or exported logs.
+#[cfg(not(target_arch = "wasm32"))]
+fn redact_for_log(url: &str) -> &str {
+    url.trim().split(['?', '#']).next().unwrap_or("")
 }
 
 /// Opens a new session in window `s` and brings it to the front.

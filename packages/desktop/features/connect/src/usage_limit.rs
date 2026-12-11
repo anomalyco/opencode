@@ -110,7 +110,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         .w_full()
         .mt(8.0);
     let card = build_card(p, workspace, copy, primary, close_btn)
-        .modal(true, |s: &mut H| close(s, &mut Tx::default()));
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| close(s, tx));
     // Uses `DialogSize::Normal` preset (enforced by `scripts/dialog-size.sh`, matching `welcome.rs`).
     ui::sized_modal("chatgpt-usage-limit", p, DialogSize::Normal, Fit::Content, win, card)
 }

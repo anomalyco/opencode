@@ -530,8 +530,9 @@ fn usage_should_wake_on_execution(app: &App) -> bool {
         || plugins.go_usage.contains_key("usage")
 }
 
-/// Handles dormant wake triggers for `rpc.opencode.goal.changed` and `session.execution.succeeded`.
-pub(crate) fn on_server_event(app: &App, srv: &str, ty: &str, data: &serde_json::Value) {
+/// Handles dormant wake and invalidation triggers for `rpc.opencode.goal.changed`,
+/// `session.execution.succeeded`, and credential/integration changes.
+pub(crate) fn on_server_event(app: &mut App, srv: &str, ty: &str, data: &serde_json::Value) {
     match ty {
         "rpc.opencode.goal.changed" => {
             let payload = event_payload(data);
@@ -565,6 +566,17 @@ pub(crate) fn on_server_event(app: &App, srv: &str, ty: &str, data: &serde_json:
                 && sid == app.active_session_id()
             {
                 super::dormant::want_now(app, "usage");
+            }
+        }
+        "credential.switched" | "credential.updated" | "integration.updated"
+            if srv == desired_server_id(app) =>
+        {
+            let plugins = rune::Tracked::untracked(&app.plugins);
+            let asleep_with_badges = plugins.dormant.asleep.contains_key("usage")
+                && (plugins.model_badges.contains_key("usage")
+                    || plugins.go_usage.contains_key("usage"));
+            if asleep_with_badges {
+                app.plugins.clear_model_badges("usage", None);
             }
         }
         _ => {}

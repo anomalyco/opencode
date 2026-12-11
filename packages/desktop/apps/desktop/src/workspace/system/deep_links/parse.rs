@@ -70,13 +70,18 @@ pub(super) fn project(url: &str, own: &str) -> Option<(String, Option<String>)> 
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
     }
+    let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
     let (host, query) = rest.split_once('?')?;
     let param = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name).and_then(|v| v.strip_prefix('='))).map(unpercent);
-    let (dir, prompt) = match host.trim_end_matches('/') {
-        "open" => (param("project")?, None),
-        "open-project" => (param("directory")?, None),
-        "new-session" => (param("directory")?, param("prompt").filter(|p| !p.is_empty())),
-        _ => return None,
+    let host = host.trim_end_matches('/');
+    let (dir, prompt) = if host.eq_ignore_ascii_case("open") {
+        (param("project")?, None)
+    } else if host.eq_ignore_ascii_case("open-project") {
+        (param("directory")?, None)
+    } else if host.eq_ignore_ascii_case("new-session") {
+        (param("directory")?, param("prompt").filter(|p| !p.is_empty()))
+    } else {
+        return None;
     };
     is_local_directory(&dir).then_some((dir, prompt))
 }
@@ -95,15 +100,18 @@ pub(super) fn jump(url: &str, own: &str) -> Option<Jump> {
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
     }
+    let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-    match path.trim_end_matches('/') {
-        "new-window" => Some(Jump::NewWindow),
-        "new-session" if !query.split('&').any(|pair| pair.starts_with("directory=")) => Some(Jump::NewSession),
-        "session" => {
-            let id = query.split('&').find_map(|pair| pair.strip_prefix("id=")).map(unpercent)?;
-            (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(Jump::Session(id))
-        }
-        _ => None,
+    let path = path.trim_end_matches('/');
+    if path.eq_ignore_ascii_case("new-window") {
+        Some(Jump::NewWindow)
+    } else if path.eq_ignore_ascii_case("new-session") && !query.split('&').any(|pair| pair.starts_with("directory=")) {
+        Some(Jump::NewSession)
+    } else if path.eq_ignore_ascii_case("session") {
+        let id = query.split('&').find_map(|pair| pair.strip_prefix("id=")).map(unpercent)?;
+        (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(Jump::Session(id))
+    } else {
+        None
     }
 }
 
@@ -113,8 +121,10 @@ pub(super) fn console_return(url: &str, own: &str) -> Option<String> {
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
     }
+    let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
     let (path, query) = rest.split_once('?')?;
-    if path != "console/authorized" {
+    let (host, tail) = path.split_once('/')?;
+    if !host.eq_ignore_ascii_case("console") || tail.trim_end_matches('/') != "authorized" {
         return None;
     }
     let id = query.split('&').find_map(|pair| pair.strip_prefix("window=")).map(unpercent)?;

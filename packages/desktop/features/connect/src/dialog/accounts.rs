@@ -15,7 +15,7 @@ pub(super) fn account(d: &Dialog, p: &Provider, action: &AccountAction, connect:
         let last = p.accounts.count == 1;
         let step = Step::Accounts { action: AccountAction::Removing { attempt, account: id.clone(), last }, connect: connect.clone() };
         let next = Dialog { attempt, ..with_step(d, p, step) };
-        (next, vec![Effect::AccountRemove { session: d.session, attempt, provider: p.id.clone(), account: id }])
+        (next, vec![Effect::AccountRemove { session: d.session, attempt, provider: p.id.clone(), account: id, last }])
     };
     match e {
         Event::AccountSettled { session, attempt } => {

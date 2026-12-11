@@ -41,9 +41,63 @@ module.exports = plugin.defineWindow((ctx) => {
     let tickHandle = null;
     let tickDueMs = null;
     let catalogEpoch = 0;
+    // Monotonic invalidation counter so in-flight responses from a prior account or workspace
+    // never repopulate the cache after an account switch or sign-out.
+    let invalidationGen = 0;
+    // Compact signature of Console/Go providers & workspace names (never retains `Models.List()`).
+    let workspaceSig = null;
     // Compact per-catalog set of Console-served provider IDs (never retains `Models.List()`).
     let servedProviders = null;
     let lastPublished = null;
+
+    function computeWorkspaceSig(models) {
+        const map = {};
+        for (const m of models) {
+            if (
+                m.providerId === "opencode" ||
+                m.providerId === "opencode-go" ||
+                m.integration === "opencode"
+            ) {
+                let cur = map[m.providerId];
+                if (cur == null) {
+                    cur = {
+                        name: m.providerName || "",
+                        integration: m.integration || "",
+                        free: false,
+                        paid: false,
+                    };
+                    map[m.providerId] = cur;
+                }
+                if (m.free) {
+                    cur.free = true;
+                } else {
+                    cur.paid = true;
+                }
+            }
+        }
+        const ids = Object.keys(map).sort();
+        let out = `${Servers.Current() || ""}`;
+        for (const id of ids) {
+            const c = map[id];
+            out += `\n${id}=${c.name}|${c.integration}|${c.free ? "f" : ""}${c.paid ? "p" : ""}`;
+        }
+        return out;
+    }
+
+    function clearCache(clearPublished) {
+        invalidationGen++;
+        for (const k of Object.keys(cache)) {
+            delete cache[k];
+        }
+        for (const k of Object.keys(syncedKeys)) {
+            delete syncedKeys[k];
+        }
+        lastPublished = null;
+        if (clearPublished) {
+            resolvedAny = true;
+            publishBadges();
+        }
+    }
 
     function cacheKey(directory) {
         return `${Servers.Current() || ""}\n${directory}`;
@@ -161,18 +215,21 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         const directory = Composer.Directory();
         const key = cacheKey(directory);
+        const gen = invalidationGen;
+        const sigAtFetch = workspaceSig ?? computeWorkspaceSig(Models.List());
         syncedKeys[key] = true;
         task.spawn(async () => {
             // Pass explicit timeout to bypass `get_text_ready`'s 503 retry loop and fail fast on
             // declared `503 ServiceUnavailableError` (`packages/app/src/usage/dialog.tsx:93-106`).
             const path = `/api/experimental/usage/limits?location%5Bdirectory%5D=${Server.EncodeUri(directory)}`;
             const res = await Server.RequestAsync("GET", path, null, { timeout: machine.TIMEOUT_S });
-            if (!res.ok) {
+            if (gen !== invalidationGen || !res.ok) {
                 return;
             }
             resolvedAny = true;
             const parsed = limits.parseInfo(res.json);
             if (parsed != null) {
+                workspaceSig = sigAtFetch;
                 cache[key] = parsed;
             } else {
                 delete cache[key];
@@ -238,8 +295,15 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
 
+        const key = cacheKey(directory);
+        const gen = invalidationGen;
+        const sigAtFetch = workspaceSig ?? computeWorkspaceSig(Models.List());
+
         timeoutHandle = task.delay(machine.TIMEOUT_S, () => {
             timeoutHandle = null;
+            if (gen !== invalidationGen) {
+                return;
+            }
             const cur = openState;
             if (cur == null) {
                 return;
@@ -251,15 +315,18 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         });
 
-        const key = cacheKey(directory);
         task.spawn(async () => {
             // Pass explicit timeout to bypass `get_text_ready`'s 503 retry loop and fail fast on
             // declared `503 ServiceUnavailableError` (`packages/app/src/usage/dialog.tsx:93-106`).
             const path = `/api/experimental/usage/limits?location%5Bdirectory%5D=${Server.EncodeUri(directory)}`;
             const res = await Server.RequestAsync("GET", path, null, { timeout: machine.TIMEOUT_S });
+            if (gen !== invalidationGen) {
+                return;
+            }
             const parsed = res.ok ? limits.parseInfo(res.json) : null;
             if (parsed != null) {
                 resolvedAny = true;
+                workspaceSig = sigAtFetch;
                 cache[key] = parsed;
                 publishBadges();
             } else if (res.ok && limits.isSignedOutResponse(res)) {
@@ -492,10 +559,44 @@ module.exports = plugin.defineWindow((ctx) => {
             ensureLimitsForActiveModel();
         }
     });
+    function reloadOpenDialog() {
+        const cur = openState;
+        if (cur == null || !Dialog.IsOpen("main")) {
+            return;
+        }
+        clearTimeout();
+        clearTicker();
+        const [state, effect] = machine.open(cur.directory, cur.model, cur.credits, null);
+        openState = state;
+        changed.Fire();
+        syncUsage(effect);
+    }
+
+    function onAccountChanged() {
+        catalogEpoch++;
+        servedProviders = null;
+        workspaceSig = null;
+        clearCache(true);
+        reloadOpenDialog();
+        if (modelPickerOpen) {
+            refreshForPicker();
+        } else {
+            ensureLimitsForActiveModel();
+        }
+    }
+
     Models.Changed.Connect(() => {
         catalogEpoch++;
         servedProviders = null;
-        publishBadges();
+        const nextSig = computeWorkspaceSig(Models.List());
+        const workspaceChanged = workspaceSig != null && nextSig !== workspaceSig;
+        workspaceSig = nextSig;
+        if (workspaceChanged) {
+            clearCache(true);
+            reloadOpenDialog();
+        } else {
+            publishBadges();
+        }
         if (modelPickerOpen) {
             refreshForPicker();
         } else {
@@ -509,13 +610,15 @@ module.exports = plugin.defineWindow((ctx) => {
     Server.Connected.Connect(() => {
         catalogEpoch++;
         servedProviders = null;
-        lastPublished = null;
-        for (const k of Object.keys(syncedKeys)) {
-            delete syncedKeys[k];
-        }
+        workspaceSig = null;
+        clearCache(false);
+        reloadOpenDialog();
         publishBadges();
         ensureLimitsForActiveModel();
     });
+    Server.OnEvent("credential.switched").Connect(onAccountChanged);
+    Server.OnEvent("credential.updated").Connect(onAccountChanged);
+    Server.OnEvent("integration.updated").Connect(onAccountChanged);
     Server.OnEvent("session.execution.succeeded").Connect((event) => {
         const routed = Sessions.Routed();
         if (routed == null) {

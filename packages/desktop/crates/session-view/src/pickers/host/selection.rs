@@ -62,7 +62,15 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
                 // first (`composer/selection.ts` `key`, `selection.tsx` `key`). The model
                 // on screen was the other agent's, so it does not stay. No effort is chosen.
                 None => {
-                    if let Some(m) = pk.catalog.agent_models.get(key).cloned().or(fallback) {
+                    let pk_ref: &crate::pickers::Pickers = pk;
+                    if let Some(m) = pk_ref
+                        .catalog
+                        .agent_models
+                        .get(key)
+                        .filter(|m| !pk_ref.models_loaded() || pk_ref.is_model_available(m))
+                        .cloned()
+                        .or(fallback)
+                    {
                         selected.model = m;
                         selected.effort = Effort::Inherited;
                     }

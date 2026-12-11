@@ -171,14 +171,21 @@ impl ModelRef {
 
     /// "claude-opus-5-5" → "Claude Opus 5.5".
     pub fn display(&self) -> String {
+        if self.id.is_empty() {
+            return "Default model".into();
+        }
         let mut out = Vec::new();
-        let parts: Vec<&str> = self.id.split('-').collect();
+        let parts: Vec<&str> = self.id.split('-').filter(|p| !p.is_empty()).collect();
         let mut i = 0;
         while i < parts.len() {
             let p = parts[i];
-            if p.chars().all(|c| c.is_ascii_digit()) {
+            if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
                 let mut num = p.to_owned();
-                while i + 1 < parts.len() && parts[i + 1].chars().all(|c| c.is_ascii_digit()) && parts[i + 1].len() <= 2 {
+                while i + 1 < parts.len()
+                    && !parts[i + 1].is_empty()
+                    && parts[i + 1].chars().all(|c| c.is_ascii_digit())
+                    && parts[i + 1].len() <= 2
+                {
                     num.push('.');
                     num.push_str(parts[i + 1]);
                     i += 1;
