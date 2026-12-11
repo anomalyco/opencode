@@ -64,10 +64,11 @@ pub(super) fn builtin_method(
 #[cold]
 #[inline(never)]
 fn not_running(status: &EngineStatus) -> String {
+    let app = crate::launch::window_title();
     match status {
-        EngineStatus::Unsupported => "The browser isn't available on this platform yet in OpenCode (Rune)".to_owned(),
+        EngineStatus::Unsupported => format!("The browser isn't available on this platform yet in {app}"),
         EngineStatus::NotInstalled | EngineStatus::Downloading { .. } | EngineStatus::Verifying | EngineStatus::Paused(_) => {
-            "Browser engine isn't installed yet in OpenCode (Rune)".to_owned()
+            format!("Browser engine isn't installed yet in {app}")
         }
         EngineStatus::Failed(err) => format!("Browser engine failed to start: {err}"),
         _ => "Browser engine is still starting; try again in a moment".to_owned(),

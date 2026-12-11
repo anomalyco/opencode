@@ -72,12 +72,13 @@ fn retarget_links(p: &Product, root: &Path, old: Option<&Path>, desktop_written:
     let new_exe = root.join(crate::EXE);
     let replaced = root.join(EXE);
     let old = old.map(|dir| dir.join(EXE));
+    let clsid = p.toast_activator();
     let workdir = folders::profile().unwrap_or_else(|| root.to_owned());
     let retarget = |link: &Path, desktop| {
         if shortcut::target_of(link).is_some_and(|t| {
             same_path(&t, &replaced) || old.as_ref().is_some_and(|exe| same_path(&t, exe)) || (desktop && same_path(&t, &new_exe))
         }) {
-            shortcut::create(link, &new_exe, p.id(), p.name(), &workdir)?;
+            shortcut::create(link, &new_exe, p.id(), Some(clsid.as_str()), p.name(), &workdir)?;
         }
         Ok::<(), String>(())
     };

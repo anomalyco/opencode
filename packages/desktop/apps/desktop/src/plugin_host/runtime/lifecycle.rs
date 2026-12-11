@@ -8,10 +8,11 @@ use rune_psychoscript::{Data, ErrorKind, JsVal, LogLevel, Script};
 use std::sync::atomic::Ordering;
 
 use super::boot::save_record;
+use super::trust::step_trust;
 use super::{app_half, dormant, hot, plugin, poll_state, sources, vm};
 use crate::App;
 use crate::plugin_host::{
-    FlyoutEvent, Hot, HotEffect, Life, LifeEffect, LifeEvent, Origin, Overlay, Trust, TrustEffect, TrustEvent,
+    FlyoutEvent, Hot, HotEffect, Life, LifeEffect, LifeEvent, Origin, Overlay, Trust, TrustEvent,
     bump, console, cx, epoch, mark, project_request, requests, server_sources, servers, services, stores, tasks,
 };
 use crate::shell::perf::spans;
@@ -743,7 +744,9 @@ pub fn toggle(app: &mut App, id: &str, tx: &mut Tx) {
     let Some(i) = app.plugins.find(id) else { return };
     let p = &app.plugins.list[i];
     match &p.life {
-        Life::Running(_) | Life::Reloading(_) | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant => {
+        // Running, Reloading, Dormant, and Errored plugins are enabled (switch ON): clicking
+        // disables them cleanly (stopping any errored script and revoking third-party trust).
+        Life::Running(_) | Life::Reloading(_) | Life::Errored { .. } | Life::Dormant => {
             dormant::forget(app, id);
             drive(app, i, LifeEvent::Disable);
             app_half::stop(id);
@@ -751,6 +754,19 @@ pub fn toggle(app: &mut App, id: &str, tx: &mut Tx) {
             app.plugins.disabled.insert(id.to_owned());
             // A plugin from outside the app: the OK goes with the switch, so on again asks again.
             step_trust(app, i, TrustEvent::Revoke);
+        }
+        // Deferred after "Not now" (switch OFF): the first click re-opens the trust prompt.
+        Life::AwaitingTrust => {
+            if matches!(p.trust, Trust::Granting { .. }) {
+                return;
+            }
+            let allows = p.trust.allows();
+            app.plugins.disabled.remove(id);
+            if allows {
+                drive(app, i, LifeEvent::Load);
+            } else {
+                step_trust(app, i, TrustEvent::Ask);
+            }
         }
         Life::Disabled => {
             let allows = p.trust.allows();
@@ -765,31 +781,4 @@ pub fn toggle(app: &mut App, id: &str, tx: &mut Tx) {
         Life::Discovered | Life::Loading | Life::Refused(_) => return,
     }
     save_record(app, id, None);
-}
-
-/// Steps plugin `i`'s trust with `event` and carries out what the step asks for.
-pub fn step_trust(app: &mut App, i: usize, event: TrustEvent) {
-    let trust = std::mem::replace(&mut app.plugins.list[i].trust, Trust::NotNeeded);
-    let (trust, effects) = trust.step(event);
-    app.plugins.list[i].trust = trust;
-    let id = app.plugins.list[i].manifest.id.clone();
-    for effect in effects {
-        match effect {
-            TrustEffect::Save(hash) => {
-                app.plugins.disabled.remove(&id);
-                app.plugins.trusted.insert(id.clone(), hash);
-                let who = id.clone();
-                save_record(app, &id, Some(Box::new(move |app: &mut App, tx: &mut Tx, result| {
-                    if let Some(i) = app.plugins.find(&who) {
-                        step_trust(app, i, TrustEvent::Saved(result));
-                    }
-                    tx.instant();
-                })));
-            }
-            // The caller writes the record (with the switch it changed).
-            TrustEffect::Forget => { app.plugins.trusted.remove(&id); }
-            TrustEffect::Load => drive(app, i, LifeEvent::Load),
-            TrustEffect::Report(e) => console::push(&id, LogLevel::Error, &e),
-        }
-    }
 }

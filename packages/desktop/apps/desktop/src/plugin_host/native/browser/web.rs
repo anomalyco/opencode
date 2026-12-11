@@ -21,7 +21,15 @@ use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::services::{lazy_signals, spec_half};
 use crate::plugin_host::vm::Vmx;
 
-const UNSUPPORTED: &str = "The browser isn't available on this platform yet in OpenCode (Rune)";
+const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(channel) => matches!(channel.as_bytes(), b"stable"),
+    None => false,
+};
+const UNSUPPORTED: &str = if STABLE {
+    "The browser isn't available on this platform yet in OpenCode"
+} else {
+    "The browser isn't available on this platform yet in OpenCode (Rune)"
+};
 
 struct WebBrowserHost;
 

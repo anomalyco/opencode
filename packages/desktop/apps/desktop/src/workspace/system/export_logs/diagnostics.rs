@@ -125,7 +125,7 @@ fn build_system_json(app: &App) -> Value {
     json!({
         "schema": "opencode.export.system.v1",
         "app": {
-            "name": "OpenCode (Rune)",
+            "name": crate::launch::window_title(),
             "version": crate::updater::build_version(),
             "channel": crate::updater::build_channel(),
             "commit": crate::updater::build_commit(),

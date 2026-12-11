@@ -95,7 +95,7 @@ const DEFAULT_BUILD: BuildInfo = BuildInfo {
     channel: "local",
     version: "0.0.0",
     commit: None,
-    product_name: "OpenCode (Rune)",
+    product_name: if feed::STABLE { "OpenCode" } else { "OpenCode (Rune)" },
 };
 
 /// Registers the host build identity, updates directory and error formatter.

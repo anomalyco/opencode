@@ -273,6 +273,15 @@ fn parse_enabled_obj(raw: &str) -> Option<bool> {
     serde_json::from_str::<EnabledPref>(raw).ok()?.enabled
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_bool_pref(raw: &str) -> Option<bool> {
+    match raw.trim_matches([' ', '\t', '\n', '\r']) {
+        "true" => Some(true),
+        "false" => Some(false),
+        trimmed => parse_enabled_obj(trimmed),
+    }
+}
+
 /// Syncs `plugin.updater` / `autoCheck` (`{"enabled": bool}` or bool, default `true`) into
 /// `opencode_feature_updater::set_auto_check` whenever the store version changes
 /// (`packages/gui-plugins/src/updater/main.ts:33-40`, `opencode#68277`).
@@ -291,16 +300,12 @@ pub(crate) fn sync_auto_check_pref() {
         return;
     }
     let enabled = crate::plugin_host::stores::text("updater", "plugin.updater", "autoCheck")
-        .and_then(|raw| match raw.trim_matches([' ', '\t', '\n', '\r']) {
-            "true" => Some(true),
-            "false" => Some(false),
-            trimmed => parse_enabled_obj(trimmed),
-        })
+        .and_then(|raw| parse_bool_pref(&raw))
         .unwrap_or(true);
     opencode_feature_updater::set_auto_check(enabled);
 }
 
-/// Syncs `plugin.updater` / `installOnQuit` (`{"enabled": bool}`, default `false`) into
+/// Syncs `plugin.updater` / `installOnQuit` (`{"enabled": bool}` or bool, default `false`) into
 /// `opencode_feature_updater::set_install_on_quit` whenever the store version changes
 /// (`packages/gui-plugins/src/updater/main.ts:33-68`, `opencode#66501`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -318,7 +323,7 @@ pub(crate) fn sync_install_on_quit_pref() {
         return;
     }
     let enabled = crate::plugin_host::stores::text("updater", "plugin.updater", "installOnQuit")
-        .and_then(|raw| parse_enabled_obj(&raw))
+        .and_then(|raw| parse_bool_pref(&raw))
         .unwrap_or(false);
     opencode_feature_updater::set_install_on_quit(enabled);
 }

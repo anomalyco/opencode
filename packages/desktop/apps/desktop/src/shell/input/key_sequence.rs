@@ -248,7 +248,8 @@ fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, 
     let strokes = [leader_buf.as_stroke(), StrokeRef::from_tx(ev, tx)];
     let matched = chords.match_strokes_filtered(&strokes, &ctx, &[&ctx], |_| false);
     if let Some(id) = matched.exact.into_iter().flatten().next() {
-        run(s, &id, tx);
+        let chord = exact_matched_chord(&id, &strokes, tx.key_platform()).or(matched.last_chord);
+        run(s, &id, chord, tx);
         return true;
     }
     if matched.has_longer_prefix
@@ -363,7 +364,7 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
     let bare = ev.mods == Mods::default();
     let blocked = is_blocked(s);
     let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();
-    let mut run_id: Option<String> = None;
+    let mut run_id: Option<(String, Option<Chord>)> = None;
     let (took, effects) = if blocked {
         (false, machine.step(ChordEvent::Cancel))
     } else if matches!(ev.key, Key::Escape) && bare {
@@ -391,7 +392,8 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
             |c| editing && suppress_in_text_field(c),
         );
         if let Some(id) = matched.exact.into_iter().flatten().next() {
-            run_id = Some(id);
+            let chord = exact_matched_chord(&id, &strokes, tx.key_platform()).or(matched.last_chord);
+            run_id = Some((id, chord));
             (true, machine.step(ChordEvent::Completed))
         } else if matched.has_longer_prefix
             && let Some(chord) = matched.last_chord
@@ -407,23 +409,35 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
         tx.instant();
         s.kernel.slots.get_mut(&SEQUENCE).machine = machine;
     }
-    if let Some(id) = run_id {
-        run(s, &id, tx);
+    if let Some((id, chord)) = run_id {
+        run(s, &id, chord, tx);
     }
     took
+}
+
+/// Returns the final `Chord` of the exact binding for `id` whose strokes match `strokes`
+/// (avoiding `StrokeMatch::last_chord`, which Rune may pick from a longer matching prefix).
+fn exact_matched_chord(id: &str, strokes: &[StrokeRef<'_>], platform: KeyPlatform) -> Option<Chord> {
+    let kb = keymap::overrides::bindings(id)?;
+    kb.sequences().iter().rev().find_map(|seq| {
+        let chords = seq.chords();
+        (chords.len() == strokes.len()
+            && strokes.iter().zip(chords.iter()).all(|(s, c)| s.matches(c, platform)))
+        .then(|| chords[chords.len() - 1])
+    })
 }
 
 /// Runs the command whose chord just finished. A table row's command lives in the key handler
 /// that owns its shortcut, so the handlers run once more with that row fired: each
 /// `Bind::matches` then answers for it alone, and the stand-in key (a modifier's release) is
 /// nobody's shortcut. Any other command runs by its id, as the palette runs it.
-fn run(s: &mut App, id: &str, tx: &mut Tx) {
+fn run(s: &mut App, id: &str, chord: Option<Chord>, tx: &mut Tx) {
     if Bind::by_id(id).is_none() {
         s.run_command(id, tx);
         return;
     }
     let stand_in = KeyEvent { key: Key::Modifier { modifier: Modifier::Fn, pressed: false }, mods: Mods::default() };
-    sequence::with_fired(id, || super::keys::on_key(s, &stand_in, tx));
+    sequence::with_fired_chord(id, chord, || super::keys::on_key(s, &stand_in, tx));
 }
 
 /// The command's title for the hint (`command.title(id)`), its id when it has none here.

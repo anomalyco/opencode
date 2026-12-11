@@ -212,34 +212,179 @@ mod platform {
 
 #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
 mod platform {
-    /// The clip through the system's player: `afplay` on macOS, PulseAudio's `paplay` (or ALSA's
-    /// `aplay`) elsewhere. It plays from the app's cache folder, written there on first use; a
-    /// packaged macOS app plays the file in its bundle.
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    /// Serializes kill-previous + spawn-next so two workers never overlap audio playback.
+    /// Lock ordering: always acquire `SPAWN_LOCK` before `ACTIVE`.
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+    static ACTIVE: Mutex<Option<(u64, Child)>> = Mutex::new(None);
+    static WAKE: Condvar = Condvar::new();
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    #[cfg(not(bundle_assets))]
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// The clip through the system's player: `afplay` on macOS, PipeWire's `pw-play`,
+    /// PulseAudio's `paplay`, or ALSA's `aplay` elsewhere. It plays from the app's cache folder,
+    /// written there atomically on first use; a packaged macOS app plays the file in its bundle.
     #[cfg(not(bundle_assets))]
     pub fn play(id: &str, wav: &'static [u8]) {
         let Some(dir) = crate::dirs::data().map(|d| d.join("sounds")) else { return };
         let path = dir.join(format!("{id}.wav"));
-        std::thread::spawn(move || {
-            if !path.exists() {
-                std::fs::create_dir_all(&dir).ok();
-                if std::fs::write(&path, wav).is_err() {
+        let ticket = GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        WAKE.notify_all();
+        std::thread::Builder::new()
+            .name("opencode-sound".into())
+            .spawn(move || {
+                if GENERATION.load(Ordering::Acquire) != ticket || !ensure_cached(&dir, &path, wav) {
                     return;
                 }
-            }
-            run(&path);
-        });
+                run(&path, ticket);
+            })
+            .ok();
     }
 
     #[cfg(bundle_assets)]
     pub fn play(id: &str, _: &'static [u8]) {
         let Some(path) = crate::bundle::path(&format!("sounds/{id}.wav")) else { return };
-        std::thread::spawn(move || run(&path));
+        let ticket = GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        WAKE.notify_all();
+        std::thread::Builder::new()
+            .name("opencode-sound".into())
+            .spawn(move || {
+                if GENERATION.load(Ordering::Acquire) != ticket {
+                    return;
+                }
+                run(&path, ticket);
+            })
+            .ok();
     }
 
-    fn run(path: &std::path::Path) {
-        let players: &[&str] = if cfg!(target_os = "macos") { &["afplay"] } else { &["paplay", "aplay"] };
+    /// Writes `wav` to `path` atomically via a unique sibling temp file and `rename`, so
+    /// concurrent previews or interrupted writes never leave a truncated WAV in the cache.
+    #[cfg(not(bundle_assets))]
+    fn ensure_cached(dir: &Path, path: &Path, wav: &[u8]) -> bool {
+        if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == wav.len() as u64) {
+            return true;
+        }
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.wav");
+        let tmp = dir.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+        if std::fs::write(&tmp, wav).is_err() {
+            std::fs::remove_file(&tmp).ok();
+            return false;
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            std::fs::remove_file(&tmp).ok();
+            return std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == wav.len() as u64);
+        }
+        true
+    }
+
+    fn reap(mut child: Child) {
+        child.kill().ok();
+        child.wait().ok();
+    }
+
+    /// Kills and reaps the child owned by `ticket` under `SPAWN_LOCK` so no newer worker can
+    /// spawn before the prior child stops.
+    fn reap_owned(ticket: u64) {
+        let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = {
+            let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            active.take_if(|(t, _)| *t == ticket)
+        };
+        if let Some((_, child)) = mine {
+            reap(child);
+        }
+    }
+
+    /// Reaps the child owned by `ticket` when it exits (returning whether it exited with status 0),
+    /// or kills and reaps it immediately if a newer `play` superseded `ticket`.
+    fn wait_and_reap(ticket: u64) -> bool {
+        let mut guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if GENERATION.load(Ordering::Acquire) != ticket {
+                drop(guard);
+                reap_owned(ticket);
+                return false;
+            }
+            let Some((t, child)) = guard.as_mut() else {
+                return false;
+            };
+            if *t != ticket {
+                return false;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    guard.take();
+                    return status.success();
+                }
+                Ok(None) => {
+                    let (next, _) = WAKE
+                        .wait_timeout(guard, Duration::from_millis(25))
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = next;
+                }
+                Err(_) => {
+                    drop(guard);
+                    reap_owned(ticket);
+                    return false;
+                }
+            }
+        }
+    }
+
+    fn run(path: &Path, ticket: u64) {
+        let players: &[&str] = if cfg!(target_os = "macos") {
+            &["afplay"]
+        } else {
+            &["pw-play", "paplay", "aplay"]
+        };
         for player in players {
-            if std::process::Command::new(player).arg(path).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) {
+            {
+                let _spawn = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                if GENERATION.load(Ordering::Acquire) != ticket {
+                    return;
+                }
+                let prev = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some((_, child)) = prev {
+                    reap(child);
+                }
+                if GENERATION.load(Ordering::Acquire) != ticket {
+                    return;
+                }
+                let Ok(child) = Command::new(player)
+                    .arg(path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    continue;
+                };
+                let displaced = {
+                    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+                    if GENERATION.load(Ordering::Acquire) != ticket {
+                        Some(child)
+                    } else {
+                        active.replace((ticket, child)).map(|(_, old)| old)
+                    }
+                };
+                if let Some(old) = displaced {
+                    reap(old);
+                    if GENERATION.load(Ordering::Acquire) != ticket {
+                        return;
+                    }
+                }
+            }
+            if wait_and_reap(ticket) || GENERATION.load(Ordering::Acquire) != ticket {
                 return;
             }
         }

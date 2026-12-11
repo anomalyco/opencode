@@ -304,7 +304,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         "version": crate::updater::build_version(),
         "channel": crate::updater::build_channel(),
         "commit": crate::updater::build_commit(),
-        "name": "OpenCode (Rune)",
+        "name": crate::launch::window_title(),
         "packaged": !cfg!(debug_assertions),
         "platform": platform(),
         "arch": arch(),

@@ -90,20 +90,25 @@ fn release_notes_enabled() -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn parse_bool_pref(raw: &str) -> Option<bool> {
+    match raw.trim_matches([' ', '\t', '\n', '\r']) {
+        "true" => Some(true),
+        "false" => Some(false),
+        trimmed => parse_enabled_obj(trimmed),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn auto_check_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "autoCheck")
-        .and_then(|raw| match raw.trim_matches([' ', '\t', '\n', '\r']) {
-            "true" => Some(true),
-            "false" => Some(false),
-            trimmed => parse_enabled_obj(trimmed),
-        })
+        .and_then(|raw| parse_bool_pref(&raw))
         .unwrap_or(true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn install_on_quit_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "installOnQuit")
-        .and_then(|raw| parse_enabled_obj(&raw))
+        .and_then(|raw| parse_bool_pref(&raw))
         .unwrap_or(false)
 }
 

@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 pub use hex_client::{Fix, Heard, Presence, Problem};
 use hex_client::Cmd;
 use rune::machine::{Attempt, Seq};
-use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, Tx, Waker};
 
 use machine::{Effect, Event, Phase, Rec, step};
 pub use view::{status, toolbar};
@@ -89,14 +89,24 @@ pub enum SubmitKind {
     InPlace,
 }
 
+/// The exact primary key that started a push-to-talk hold on `key_down`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldKey {
+    /// Matched primary chord key from the specific Dictate chord that triggered the hold.
+    pub chord: ChordKey,
+    /// Physical hardware key captured on key-down when the platform reports one.
+    pub physical: Option<PhysicalKeyCode>,
+}
+
 /// Host state and callbacks required by Hex voice dictation in the composer.
 pub trait DictationHost: opencode_kernel::AppEnv {
     fn dictation(&self) -> &Dictation;
     fn dictation_mut(&mut self) -> &mut Dictation;
     /// Mutable access to the composer text editor for inserting dictated words at the caret.
     fn composer_mut(&mut self) -> &mut TextEdit;
-    /// Whether `ev` matches the host's configured Dictate shortcut (default ⇧⌘M).
-    fn is_dictate_bind(&self, ev: &KeyEvent, tx: &Tx) -> bool;
+    /// If `ev` matches the host's configured Dictate shortcut (default ⇧⌘M), returns the exact
+    /// primary key of the chord that matched so push-to-talk tracks only that key on release.
+    fn dictate_bind_key(&self, ev: &KeyEvent, tx: &Tx) -> Option<HoldKey>;
     /// Keycap labels for the Dictate shortcut tooltip (e.g. `["⇧", "⌘", "M"]`).
     fn dictate_keycaps(&self) -> Vec<String> {
         Vec::new()
@@ -256,14 +266,14 @@ pub fn start(host: &mut dyn DictationHost) {
         return;
     }
     let now = host.clock();
-    run(host, Event::Toggle { now, held: false }, None);
+    run(host, Event::Toggle { now, hold: None }, None);
 }
 
 /// Stops the microphone; the words land at the caret when Hex has them.
 pub fn stop(host: &mut dyn DictationHost) {
     if host.dictation().recording() {
         let now = host.clock();
-        run(host, Event::Toggle { now, held: false }, None);
+        run(host, Event::Toggle { now, hold: None }, None);
     }
 }
 
@@ -275,7 +285,7 @@ pub fn cancel(host: &mut dyn DictationHost) {
 pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
     tx.follow_edge();
     let now = tx.clock();
-    run(host, Event::Toggle { now, held: false }, Some(tx));
+    run(host, Event::Toggle { now, hold: None }, Some(tx));
 }
 
 /// Clears a failed dictation error back to idle; true when an error was present.
@@ -399,13 +409,45 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bo
     took
 }
 
-/// ⇧⌘M starts or finishes; while a recording is on, Esc throws it away.
+/// Matches a key-up event against the exact primary key that started the push-to-talk hold:
+/// prefers physical scancode equality when both events carry one, and falls back to Rune's
+/// layout-base, Ctrl-char, and non-ASCII matching on the recorded chord key regardless of
+/// which modifiers remain held.
+fn matches_hold_release(hold: HoldKey, ev: &KeyEvent, tx: &Tx) -> bool {
+    if let (Some(down), Some(up)) = (hold.physical, tx.physical_key()) {
+        return down == up;
+    }
+    let mut probe = Chord::new(hold.chord);
+    let m = ev.mods;
+    if m.shift {
+        probe = probe.with(ChordMod::Shift);
+    }
+    if m.alt {
+        probe = probe.with(ChordMod::Alt);
+    }
+    if m.ctrl {
+        probe = probe.with(ChordMod::Ctrl);
+    }
+    if m.logo {
+        probe = probe.with(ChordMod::Super);
+    }
+    if m.cmd {
+        probe = probe.with(ChordMod::Primary);
+    }
+    if tx.key_modifier_state().hyper() {
+        probe = probe.with(ChordMod::Hyper);
+    }
+    probe.matches_tx(ev, tx)
+}
+
+/// ⇧⌘M (or the rebound Dictate shortcut) starts or finishes; while a recording is on, Esc throws
+/// it away.
 pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if host.is_dictate_bind(ev, tx) {
+    if let Some(hold_key) = host.dictate_bind_key(ev, tx) {
         if !tx.key_repeat() {
             tx.follow_edge();
             let now = tx.clock();
-            run(host, Event::Toggle { now, held: true }, Some(tx));
+            run(host, Event::Toggle { now, hold: Some(hold_key) }, Some(tx));
         }
         return true;
     }
@@ -417,19 +459,14 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-/// The shortcut's M coming up (with ⌘ still down, or after it): a hold past `HOLD` was
-/// push-to-talk, so the recording finishes.
+/// The exact primary key that started the hold coming up (with its modifiers still down, or after
+/// them): a hold past `HOLD` was push-to-talk, so the recording finishes.
 pub fn key_up(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let non_ascii = matches!(&ev.key, Key::Command(c) if !c.is_ascii())
-        || matches!(&ev.key, Key::Text(t) if !t.is_ascii());
-    let m = matches!(&ev.key, Key::Command('m'))
-        || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("m"))
-        || (non_ascii && tx.physical_key() == Some(rune::PhysicalKeyCode::KeyM));
-    let held = matches!(
-        host.dictation().phase,
-        Phase::Starting { hold: Some(_), .. } | Phase::Listening { hold: Some(_), .. }
-    );
-    if !m || !held {
+    let hold_key = match host.dictation().phase {
+        Phase::Starting { hold: Some(hold), .. } | Phase::Listening { hold: Some(hold), .. } => hold.key,
+        _ => return false,
+    };
+    if !matches_hold_release(hold_key, ev, tx) {
         return false;
     }
     let now = tx.clock();

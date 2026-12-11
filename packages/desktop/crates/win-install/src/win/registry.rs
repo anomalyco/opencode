@@ -109,23 +109,36 @@ pub fn remove_scheme_if_ours(scheme: &str, root: &Path) -> Option<String> {
     CURRENT_USER.remove_tree(&path).ok().map(|()| format!("removed HKCU\\{path}"))
 }
 
-/// The name and icon Windows shows on the install's toasts (`AppUserModelId\<id>`), which the app
-/// takes without writing (`rune_notify::adopt`).
+/// The name, icon, and COM toast activator Windows uses for the install's toasts
+/// (`AppUserModelId\<id>` and `CLSID\<clsid>\LocalServer32`), which the app takes without
+/// writing (`rune_notify::adopt`, `rune_notify::serve_activations`).
 pub fn write_identity(p: &Product, root: &Path) -> Result<(), String> {
+    let clsid = p.toast_activator();
     let key = CURRENT_USER.create(identity_key(p)).map_err(|e| format!("notification identity: {e}"))?;
     key.set_string("DisplayName", p.name()).map_err(|e| format!("notification identity name: {e}"))?;
+    key.set_string("CustomActivator", clsid.as_str())
+        .map_err(|e| format!("notification identity activator: {e}"))?;
     let icon = root.join(NOTIFICATION_ICON);
     if icon.is_file() {
         key.set_string("IconUri", icon.to_string_lossy()).map_err(|e| format!("notification identity icon: {e}"))?;
     } else {
         key.remove_value("IconUri").ok();
     }
+    let exe = root.join(EXE);
+    let exe = exe.to_string_lossy();
+    CURRENT_USER
+        .create(format!(r"Software\Classes\CLSID\{clsid}\LocalServer32"))
+        .and_then(|k| k.set_string("", format!("\"{exe}\" --toast-activated")))
+        .map_err(|e| format!("notification activator server: {e}"))?;
     Ok(())
 }
 
-
 fn identity_key(p: &Product) -> String {
     format!(r"Software\Classes\AppUserModelId\{}", p.id())
+}
+
+fn clsid_key(p: &Product) -> String {
+    format!(r"Software\Classes\CLSID\{}", p.toast_activator())
 }
 
 /// Gives `opencode://` back to the registered stable install or OpenCode Desktop when an earlier
@@ -197,7 +210,8 @@ fn opencode_desktop() -> Option<PathBuf> {
 /// keeps for it.
 pub fn remove_identity(p: &Product) -> Vec<String> {
     [
-        format!(r"Software\Classes\AppUserModelId\{}", p.id()),
+        identity_key(p),
+        clsid_key(p),
         format!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{}", p.id()),
     ]
     .into_iter()

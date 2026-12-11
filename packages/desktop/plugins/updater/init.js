@@ -253,7 +253,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const updaterDisabled = state == null || state.phase === "disabled";
             const installOnQuitDisabled = updaterDisabled || state.phase === "download-required";
             const autoCheckOn = boolPref(autoCheck.Get(), true);
-            const quitOn = asObject(installOnQuit.Get()).enabled === true;
+            const quitOn = boolPref(installOnQuit.Get(), false);
             return v.Memo(
                 "updates",
                 `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}:${line || ""}:${busy}:${bar}`,

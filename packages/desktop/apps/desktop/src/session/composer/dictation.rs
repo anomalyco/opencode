@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{KeyEvent, TextEdit, Tx, Waker};
+use rune::{Chord, KeyEvent, TextEdit, Tx, Waker};
 
 use crate::App;
 
@@ -87,6 +87,30 @@ pub(crate) fn submit_mode(s: &mut App, mode: crate::send::SubmitMode, tx: &mut T
     submit(s, kind, tx)
 }
 
+/// Resolves the specific `Bind::Dictate` chord (single-stroke alternative or final stroke of a
+/// multi-stroke sequence) that matched `ev`, falling back to the first bound chord if fired
+/// synthetically through `sequence::with_fired`.
+#[cfg(not(target_arch = "wasm32"))]
+fn matched_dictate_chord(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
+    if let Some(chord) = crate::keymap::sequence::fired_chord(crate::keymap::Bind::Dictate.id()) {
+        return Some(chord);
+    }
+    if let Some(kb) = crate::keymap::overrides::bindings(crate::keymap::Bind::Dictate.id()) {
+        return kb
+            .sequences()
+            .iter()
+            .filter_map(|seq| seq.chords().last().copied())
+            .find(|c| c.matches_tx(ev, tx))
+            .or_else(|| kb.sequences().first().and_then(|seq| seq.chords().last().copied()));
+    }
+    let defaults = crate::keymap::Bind::Dictate.default_keybind().chords_on(tx.key_platform());
+    defaults
+        .iter()
+        .copied()
+        .find(|c| c.matches_tx(ev, tx))
+        .or_else(|| defaults.first().copied())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl DictationHost for App {
     fn dictation(&self) -> &Dictation {
@@ -106,16 +130,20 @@ impl DictationHost for App {
         }
     }
 
-    fn is_dictate_bind(&self, ev: &KeyEvent, tx: &Tx) -> bool {
+    fn dictate_bind_key(&self, ev: &KeyEvent, tx: &Tx) -> Option<HoldKey> {
         // The browser's device toolbar takes the chord in the channels its plugin offers it in
         // (`App.Channel` dev or local, which every unnamed channel such as `pr-625` maps to).
         if !self.dictation().active() && !matches!(crate::updater::build_channel(), "stable" | "prod" | "latest" | "beta") {
             let field = self.plugins.editors.borrow().iter().any(|((p, _), e)| p == "browser" && e.focused);
             if self.focused_browser_pane(field).is_some() {
-                return false;
+                return None;
             }
         }
-        crate::keymap::Bind::Dictate.matches_tx(ev, tx)
+        if !crate::keymap::Bind::Dictate.matches_tx(ev, tx) {
+            return None;
+        }
+        let chord = matched_dictate_chord(ev, tx)?;
+        Some(HoldKey { chord: chord.key(), physical: tx.physical_key() })
     }
 
     fn dictate_keycaps(&self) -> Vec<String> {

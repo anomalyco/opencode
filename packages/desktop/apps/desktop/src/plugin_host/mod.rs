@@ -8,7 +8,7 @@
 //!   debug build runs them from the repository, so saving one reloads it); `--plugin-dir`,
 //!   overrides and installed plugins come from their folders, and one from outside the app waits
 //!   for a one-time OK ([`trust`]) keyed by its files' SHA-256.
-//! - **Lifecycle** ([`runtime::lifecycle`]): `drive`, `reload`, `poll`, `toggle`, and `step_trust`.
+//! - **Lifecycle** ([`runtime::lifecycle`]): `drive`, `reload`, `poll`, and `toggle`.
 //! - **Contributions** reach the app's surfaces ([`surfaces`], [`contrib`], [`panels`],
 //!   [`commands`], [`ui::view`]).
 //! - **Rendering** ([`surfaces`]): each contribution's render is memoized on the script's
@@ -56,7 +56,7 @@ pub use flyout::{Flyout, FlyoutEvent, Overlay};
 pub use machines::{Hot, HotEffect, Life, LifeEffect, LifeEvent, Trust, TrustEffect, TrustEvent};
 pub use plugin::{Half, Plugin};
 pub use runtime::boot::{boot_builtin, doze_owed, ensure_plugin_running, first_frame, setup};
-pub use runtime::lifecycle::{dispose_window, drive, fire_named, poll, reload, step_trust, toggle};
+pub use runtime::lifecycle::{dispose_window, drive, fire_named, poll, reload, toggle};
 pub use servers::{
     ServerRec, all as contributed_servers, authenticating as server_authenticating, changed as servers_changed,
     connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,

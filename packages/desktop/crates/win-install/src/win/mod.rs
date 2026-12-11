@@ -53,12 +53,13 @@ pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<
     if !exe.is_file() {
         return Err(format!("{} has no {EXE}", root.display()));
     }
+    let clsid = p.toast_activator();
     let workdir = folders::profile().unwrap_or_else(|| root.to_path_buf());
     let start = folders::programs().ok_or("no Start menu folder")?.join(link_name(p));
-    shortcut::create(&start, &exe, p.id(), p.name(), &workdir)?;
+    shortcut::create(&start, &exe, p.id(), Some(clsid.as_str()), p.name(), &workdir)?;
     if desktop_shortcut {
         let desktop = folders::desktop().ok_or("no Desktop folder")?.join(link_name(p));
-        shortcut::create(&desktop, &exe, p.id(), p.name(), &workdir)?;
+        shortcut::create(&desktop, &exe, p.id(), Some(clsid.as_str()), p.name(), &workdir)?;
     }
     registry::write_entry(p, root, size_kb(root))?;
     registry::write_scheme(p.scheme(), p.name(), &exe)?;
@@ -69,16 +70,32 @@ pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<
 }
 
 /// After an update put a new version in `root`: its version and size in Apps & features, its
-/// notification identity, and `opencode://` handed back if an earlier build took it. Does nothing
-/// when `root` isn't `p`'s registered install (a portable copy, a development build).
+/// notification identity, its existing Start menu / Desktop shortcuts' `ToastActivatorCLSID`,
+/// and `opencode://` handed back if an earlier build took it. Does nothing when `root` isn't
+/// `p`'s registered install (a portable copy, a development build).
 pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
     if !installed_root(p).is_some_and(|r| same_path(&r, root)) {
         return Ok(Vec::new());
     }
     registry::write_entry(p, root, size_kb(root))?;
     registry::write_identity(p, root)?;
+    let exe = root.join(EXE);
+    let mut refreshed_links = false;
+    if exe.is_file() {
+        let clsid = p.toast_activator();
+        for link in [folders::programs(), folders::desktop()]
+            .into_iter()
+            .flatten()
+            .map(|dir| dir.join(link_name(p)))
+        {
+            if shortcut::target_of(&link).is_some_and(|t| same_path(&t, &exe)) {
+                shortcut::stamp_toast_clsid(&link, clsid.as_str())?;
+                refreshed_links = true;
+            }
+        }
+    }
     let done: Vec<String> = hand_back_legacy_scheme(p).into_iter().collect();
-    if !done.is_empty() {
+    if !done.is_empty() || refreshed_links {
         folders::associations_changed();
     }
     Ok(done)

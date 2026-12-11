@@ -198,7 +198,7 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
     let server_count = u16::try_from(crate::servers::runtime::listed().len()).unwrap_or(u16::MAX);
 
     ExportMeta {
-        app: "opencode-rune",
+        app: if channel == "prod" { "opencode" } else { "opencode-rune" },
         app_version: crate::updater::build_version(),
         channel,
         os: std::env::consts::OS,

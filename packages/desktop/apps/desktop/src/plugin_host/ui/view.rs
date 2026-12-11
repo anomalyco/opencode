@@ -6,8 +6,29 @@ use rune::{El, Tx, col, row, text};
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::icons::intern;
-use crate::plugin_host::{Life, Plugin, dormant, reload, toggle};
+use crate::plugin_host::{Life, Plugin, Tier, dormant, reload, toggle};
 use crate::view::UI_MED;
+
+const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(channel) => matches!(channel.as_bytes(), b"stable"),
+    None => false,
+};
+
+fn show_dev_untracked(app: &App) -> bool {
+    !STABLE || (cfg!(feature = "knobs") && rune::Tracked::untracked(&app.diag.knobs).open)
+}
+
+fn show_dev(app: &App) -> bool {
+    !STABLE || (cfg!(feature = "knobs") && app.diag.knobs.open)
+}
+
+fn listed_in_settings(lp: &Plugin, dev: bool) -> bool {
+    if dev || lp.tier != Tier::Bundled {
+        return true;
+    }
+    // Keep broken built-ins visible for recovery and previously-disabled built-ins restorable.
+    matches!(lp.life, Life::Errored { .. } | Life::Refused(_) | Life::Disabled)
+}
 
 /// Scoped plugin surface version for the inline Settings `rune::region_with` boundary.
 /// Tracks plugin lifecycle, settings pages/rows/tooltips, server auth actions on `Page::Servers`,
@@ -17,9 +38,12 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     use crate::settings::pages::Page;
 
     let plugins = rune::Tracked::untracked(&app.plugins);
-    let page = &app.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES).page;
+    let pages = app.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES);
+    let page = &pages.page;
     let on_extensions = matches!(page, Page::Extensions);
     let on_servers = matches!(page, Page::Servers);
+    let on_local_server = crate::servers::runtime::is_local_sidecar(&pages.server.key);
+    let dev = show_dev_untracked(app);
     let mut h = std::hash::DefaultHasher::new();
     (
         crate::plugin_host::epoch(),
@@ -28,6 +52,8 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
         super::tooltip::slot_version_any(app, &["page:", "page-actions:", "setting:", "server:"]),
         crate::plugin_host::server_sources::version(),
         on_extensions.then(crate::plugin_host::console::version),
+        on_local_server,
+        dev,
     )
         .hash(&mut h);
     for pl in &plugins.list {
@@ -35,7 +61,7 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
         let has_settings = !c.settings_pages.is_empty() || !c.settings.is_empty() || !c.menu_items.is_empty();
         drop(c);
         (pl.half.id.as_ref(), pl.life.listed(), pl.running(), pl.life.label(), pl.life.why()).hash(&mut h);
-        if on_extensions {
+        if on_extensions && dev {
             pl.memory_bytes_split().hash(&mut h);
         }
         if has_settings || on_extensions || on_servers {
@@ -72,30 +98,56 @@ pub(crate) fn settings_surfaces_version(app: &App) -> u64 {
     h.finish()
 }
 
-/// Settings › Plugins. Nothing when no plugin is installed.
+/// Settings › Plugins (`packages/app/src/runtime/plugin/extension-plugins.tsx`): shown only when
+/// Settings is viewing the own local server. On `stable` (outside developer/knobs mode), healthy
+/// built-in plugins stay hidden so users cannot disable core features (`Updater`, `Terminal`,
+/// `Browser`, `Review`), and raw developer telemetry (`Inspect`, VM KB memory) stays hidden.
 pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
+    let server = &s.kernel.slots.get(&crate::settings::SETTINGS_PAGES).server.key;
+    if !crate::servers::runtime::is_local_sidecar(server) {
+        return None;
+    }
     let plugins = &s.plugins.list;
     if plugins.is_empty() {
         return None;
     }
-    let titles: Vec<String> = plugins.iter().map(|lp| format!("{} {}", lp.manifest.name, lp.manifest.version)).collect();
-    let rows = plugins.iter().zip(&titles).map(|(lp, title)| (format!("plugin-{}", lp.manifest.id), title.as_str(), status(lp), controls(p, lp)));
-    let list = crate::settings::settings_card(p, "plugins-list", rows);
-    let own = (0..plugins.len()).filter_map(|i| plugin_rows(s, p, i));
-    Some(col().key("plugins-settings").w_full().gap(32.0).child(crate::settings::section(p, "Plugins", list)).children(own))
+    let dev = show_dev(s);
+    let visible: Vec<&Plugin> = plugins.iter().filter(|lp| listed_in_settings(lp, dev)).collect();
+    let own: Vec<El> = (0..plugins.len()).filter_map(|i| plugin_rows(s, p, i)).collect();
+    if visible.is_empty() && own.is_empty() {
+        return None;
+    }
+    let mut root = col().key("plugins-settings").w_full().gap(32.0);
+    if !visible.is_empty() {
+        let titles: Vec<String> = visible.iter().map(|lp| format!("{} {}", lp.manifest.name, lp.manifest.version)).collect();
+        let rows = visible.iter().zip(&titles).map(|(lp, title)| {
+            (format!("plugin-{}", lp.manifest.id), title.as_str(), status(lp, dev), controls(p, lp, dev))
+        });
+        let list = crate::settings::settings_card(p, "plugins-list", rows);
+        root = root.child(crate::settings::section(p, "Plugins", list));
+    }
+    Some(root.children(own))
 }
 
-fn status(lp: &Plugin) -> String {
-    let mut meta = format!("{} · JS {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label());
-    let mem = lp.memory_bytes();
-    if mem > 0 {
-        meta.push_str(" · ");
-        meta.push_str(&format_memory(mem));
+fn status(lp: &Plugin, dev: bool) -> String {
+    let mut meta = if dev {
+        format!("{} · JS {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label())
+    } else {
+        format!("{} · {}", lp.tier.label(), lp.life.label())
+    };
+    if dev {
+        let mem = lp.memory_bytes();
+        if mem > 0 {
+            meta.push_str(" · ");
+            meta.push_str(&format_memory(mem));
+        }
     }
     let mut parts = vec![meta];
     parts.extend(lp.manifest.description.clone().filter(|d| !d.is_empty()));
     parts.extend(lp.life.why().map(str::to_owned));
-    parts.push(lp.origin.describe());
+    if dev || lp.tier != Tier::Bundled {
+        parts.push(lp.origin.describe());
+    }
     parts.join("\n")
 }
 
@@ -108,14 +160,20 @@ fn format_memory(bytes: usize) -> String {
     }
 }
 
-fn controls(p: &Pal, lp: &Plugin) -> El {
+fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
     let id = lp.manifest.id.clone();
-    let switchable = matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant);
+    // On stable outside dev mode, built-ins cannot be disabled, but a previously-disabled one keeps
+    // its OFF switch so the user can restore it.
+    let allow_toggle = dev || lp.tier != Tier::Bundled || matches!(lp.life, Life::Disabled);
+    let switchable = allow_toggle
+        && matches!(lp.life, Life::Running(_) | Life::Reloading(_) | Life::Disabled | Life::Errored { .. } | Life::AwaitingTrust | Life::Dormant);
     let toggle = switchable.then(|| {
         let id = id.clone();
-        crate::settings::switch(p, &format!("plugin-switch-{id}"), lp.life.listed()).on_press(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx))
+        // Enabled-but-failed plugins show ON so the switch disables them while Reload retries.
+        let on = lp.life.listed() || matches!(lp.life, Life::Errored { .. });
+        crate::settings::switch(p, &format!("plugin-switch-{id}"), on).on_press(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx))
     });
-    let inspect = {
+    let inspect = dev.then(|| {
         let id = id.clone();
         let label = opencode_i18n::t!("rune.plugins.inspect");
         row()
@@ -133,7 +191,7 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
                 super::inspector::open(app, id.clone(), tx);
             })
             .child(text(label).font(UI_MED).color(p.text))
-    };
+    });
     let reload = matches!(lp.life, Life::Running(_) | Life::Errored { .. } | Life::Dormant).then(|| {
         let label = opencode_i18n::t!("rune.plugins.reload");
         row()
@@ -162,7 +220,7 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
             })
             .child(text(label).font(UI_MED).color(p.text))
     });
-    row().gap(8.0).center_y().child(inspect).children(reload).children(toggle)
+    row().gap(8.0).center_y().children(inspect).children(reload).children(toggle)
 }
 
 /// The settings rows plugin `i` registered, under its name.

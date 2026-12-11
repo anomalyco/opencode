@@ -46,14 +46,21 @@ pub fn first(id: &str) -> Option<Vec<Chord>> {
 }
 
 thread_local! {
-    /// The command whose chord just finished, while its key runs through the key handlers.
-    static FIRED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The command whose chord just finished, and its matched final stroke, while its key runs
+    /// through the key handlers.
+    static FIRED: RefCell<Option<(String, Option<Chord>)>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with command `id` fired: every `Bind::matches` answers for `id` alone, whatever
 /// key it is asked about, so the handler that owns the command runs it as its own shortcut would.
 pub fn with_fired<R>(id: &str, f: impl FnOnce() -> R) -> R {
-    let before = FIRED.with(|fired| fired.replace(Some(id.to_owned())));
+    with_fired_chord(id, None, f)
+}
+
+/// Like [`with_fired`], also exposing the matched final stroke (`chord`) via [`fired_chord`] so
+/// handlers receiving a synthetic stand-in key still know which stroke triggered the command.
+pub fn with_fired_chord<R>(id: &str, chord: Option<Chord>, f: impl FnOnce() -> R) -> R {
+    let before = FIRED.with(|fired| fired.replace(Some((id.to_owned(), chord))));
     let out = f();
     FIRED.with(|fired| *fired.borrow_mut() = before);
     out
@@ -61,5 +68,11 @@ pub fn with_fired<R>(id: &str, f: impl FnOnce() -> R) -> R {
 
 /// While a chord's command is fired ([`with_fired`]): whether it is `id`. `None` otherwise.
 pub fn fired_is(id: &str) -> Option<bool> {
-    FIRED.with(|fired| fired.borrow().as_deref().map(|f| f == id))
+    FIRED.with(|fired| fired.borrow().as_ref().map(|(f, _)| f == id))
+}
+
+/// While a chord's command is fired ([`with_fired_chord`]): the matched final stroke if `id`
+/// matches, else `None`.
+pub fn fired_chord(id: &str) -> Option<Chord> {
+    FIRED.with(|fired| fired.borrow().as_ref().filter(|(f, _)| f == id).and_then(|(_, c)| *c))
 }

@@ -4,10 +4,13 @@
 //! What the user chose is the plugin's record in the app's database (`super::boot::save_record`).
 
 use rune::{El, Tx, row, spacer, text};
+use rune_psychoscript::LogLevel;
 
+use super::boot::save_record;
+use super::lifecycle::drive;
 use crate::App;
 use crate::palette::Pal;
-use crate::plugin_host::{Life, Trust, TrustEvent, step_trust};
+use crate::plugin_host::{Life, LifeEvent, Trust, TrustEffect, TrustEvent, console};
 use crate::view::UI;
 use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit, button};
 use rune_kit::ButtonVariant;
@@ -56,5 +59,38 @@ fn answer(app: &mut App, id: &str, event: TrustEvent, tx: &mut Tx) {
     tx.animated();
     if let Some(i) = app.plugins.find(id) {
         step_trust(app, i, event);
+    }
+}
+
+/// Steps plugin `i`'s trust with `event` and carries out what the step asks for.
+pub(super) fn step_trust(app: &mut App, i: usize, event: TrustEvent) {
+    let trust = std::mem::replace(&mut app.plugins.list[i].trust, Trust::NotNeeded);
+    let (trust, effects) = trust.step(event);
+    app.plugins.list[i].trust = trust;
+    let id = app.plugins.list[i].manifest.id.clone();
+    for effect in effects {
+        match effect {
+            TrustEffect::Save(hash) => {
+                app.plugins.disabled.remove(&id);
+                app.plugins.trusted.insert(id.clone(), hash);
+                let who = id.clone();
+                save_record(
+                    app,
+                    &id,
+                    Some(Box::new(move |app: &mut App, tx: &mut Tx, result| {
+                        if let Some(i) = app.plugins.find(&who) {
+                            step_trust(app, i, TrustEvent::Saved(result));
+                        }
+                        tx.instant();
+                    })),
+                );
+            }
+            // The caller writes the record (with the switch it changed).
+            TrustEffect::Forget => {
+                app.plugins.trusted.remove(&id);
+            }
+            TrustEffect::Load => drive(app, i, LifeEvent::Load),
+            TrustEffect::Report(e) => console::push(&id, LogLevel::Error, &e),
+        }
     }
 }
