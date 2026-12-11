@@ -194,13 +194,7 @@ export const openrouter = Provider.make({
   auth: Provider.apiKey("OPENROUTER_API_KEY"),
   apis: {
     language: [
-      Api.http({
-        name: "chat-completions",
-        kind: "language",
-        protocol,
-        path: OpenAIChat.PATH,
-        framing: OpenAIChat.framing,
-      }).with<OpenRouterNativeOptionsInput>({
+      { ...OpenAIChat.api, protocol }.with<OpenRouterNativeOptionsInput>({
         capabilities: (modelID) => ({ cache: { affinity: true, explicit: gatewayCache(modelID) } }),
       }),
       Api.http({
