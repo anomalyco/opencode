@@ -237,10 +237,28 @@ function createServerController(
     remove: (sessionID) => sdk.api.session.remove({ sessionID }),
   })
 
+  // A /btw side thread shows in its session's side panel, so it is kept and evicted with that session.
+  const mainOf = (sessionID: string) => {
+    const fork = data.session.get(sessionID)?.fork
+
+    return fork?.side ? fork.sessionID : sessionID
+  }
+
   // Transcripts otherwise stay loaded for every session this window ever opened. Open tabs and the three most
   // recently viewed sessions keep theirs; any other session reloads its transcript when it is opened again.
   createSessionRetention({
-    session: data.session,
+    session: {
+      list: data.session.list,
+      message: data.session.message,
+      root: (sessionID) => data.session.root(mainOf(sessionID)),
+      evict: (sessionID) => {
+        data.session.evict(sessionID)
+        data.session
+          .list()
+          .filter((session) => session.fork?.side && session.fork.sessionID === sessionID)
+          .forEach((session) => data.session.evict(session.id))
+      },
+    },
     current: () => {
       const route = currentRoute()
 

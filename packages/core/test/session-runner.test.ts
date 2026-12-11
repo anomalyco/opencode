@@ -15,6 +15,7 @@ import {
 } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
+import { anthropic } from "@opencode/ai/providers/anthropic"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
 import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
@@ -90,6 +91,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
   Queue,
   Schema,
   Scope,
@@ -353,6 +355,18 @@ const layer = Layer.unwrap(
               input: Schema.Struct({}),
               output: Schema.Struct({}),
               execute: () => Effect.succeed({ output: {} }),
+            },
+            // Stands in for the handoff tool, which only side threads see.
+            handoff: {
+              name: "handoff",
+              description: "Pass a message to the main agent",
+              input: Schema.Struct({ message: Schema.String }),
+              output: Schema.Struct({}),
+              execute: ({ message }) =>
+                Effect.sync(() => {
+                  state.executions.push(`handoff: ${message}`)
+                  return { output: {} }
+                }),
             },
           },
           { codemode: false },
@@ -1827,6 +1841,75 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[2])[0]).toContain("<summary>\n## Objective\n- Entry summary\n</summary>")
     expect(yield* s.inbox).toEqual([])
   })
+
+  scenario(
+    "a side thread repeats the main session's request and offers handoff after the copied history",
+    function* (s) {
+      // Anthropic takes a tool added partway through the conversation without changing the leading tool list.
+      s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
+      yield* s.llm.push(TestLLM.text("First answer", "text-first"))
+      yield* s.runPrompt("First question")
+      yield* s.llm.push(
+        TestLLM.toolCall("call-handoff", "handoff", { message: "Use the other approach" }),
+        TestLLM.text("Passed on", "text-passed"),
+      )
+      const before = s.requests.length
+      const thread = yield* s.session.createSide({ sessionID, question: "Why that approach?" })
+      yield* s.session.wait(thread.id)
+      const side = s.requests[before]
+      // The added tool runs, though the leading tool list leaves it out.
+      expect(s.executions).toEqual(["handoff: Use the other approach"])
+      yield* s.runPrompt("Main follow-up")
+      const main = s.requests.at(-1)
+      if (!side || !main) throw new Error("Expected both requests")
+
+      expect(thread).toMatchObject({ title: "Why that approach?", fork: { sessionID, side: true } })
+      expect(side.tools.map((tool) => tool.name)).not.toContain("handoff")
+      expect(side.messages.find((message) => message.role === "system" && message.tools)).toMatchObject({
+        tools: { add: [{ name: "handoff" }] },
+      })
+      expect(userTexts(side).at(-1)).toBe("Why that approach?")
+      // On the wire, the tools, system prompt and copied history match, so the main session's cached prefix holds.
+      const sent = (yield* compileRequest({ ...side, cache: "none" })).body
+      const expected = (yield* compileRequest({ ...main, cache: "none" })).body
+      const messages = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
+      const copied = messages(expected.messages).slice(0, -1)
+      expect(sent.tools).toEqual(expected.tools)
+      expect(sent.system).toEqual(expected.system)
+      expect(messages(sent.messages).slice(0, copied.length)).toEqual(copied)
+      expect(JSON.stringify(sent.messages)).toContain("tool_addition")
+      expect(JSON.stringify(sent.messages)).toContain("<side-thread>")
+    },
+  )
+
+  scenario(
+    "a side thread copies the history from the latest summary on and is listed only with its session",
+    function* (s) {
+      yield* s.runPrompt("Before summary")
+      yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: Model.Ref.make({
+          id: Model.ID.make(s.currentModel.id),
+          providerID: Provider.ID.make(s.currentModel.provider),
+        }),
+        text: "## Objective\n- Side summary",
+      })
+      yield* s.runPrompt("After summary")
+      const thread = yield* s.session.createSide({ sessionID, question: "What next?" })
+      yield* s.session.wait(thread.id)
+
+      const copied = yield* s.session.messages({ sessionID: thread.id, order: "asc" })
+      expect(copied[0]?.type).toBe("compaction")
+      expect(copied.some((message) => message.type === "user" && message.text === "Before summary")).toBe(false)
+      expect(copied.some((message) => message.type === "user" && message.text === "After summary")).toBe(true)
+      expect((yield* s.session.listSides(sessionID)).map((item) => item.id)).toEqual([thread.id])
+      expect((yield* s.session.list({})).data.map((item) => item.id)).not.toContain(thread.id)
+
+      yield* s.session.remove(sessionID)
+      expect(yield* s.session.get(thread.id).pipe(Effect.option)).toEqual(Option.none())
+    },
+  )
 
   scenario(
     "restores installed native context with auto disabled and preserves it across fork and revert",

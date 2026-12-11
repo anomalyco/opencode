@@ -8,4 +8,19 @@ export default {
   "error.empty": "The model replied without any text.",
   retry: "Retry",
   copy: "Copy answer",
+  "thread.followUp": "Ask a follow-up, or ask it to hand work to the main agent",
+  "thread.tip":
+    "Side threads can't change files. Ask for a change, like “tell the main agent to apply this”, and it hands the work to the main agent once you approve.",
+  "thread.tip.dismiss": "Dismiss tip",
+  "thread.send": "Send",
+  "thread.stop": "Stop",
+  "thread.label": "Side thread",
+  "thread.handoff.title": "Hand this to the main agent?",
+  "thread.handoff.description":
+    "The side thread wants to pass a message to the main agent, which reads it once it finishes its current work.",
+  "thread.handoff.allow": "Allow",
+  "thread.handoff.reject": "Reject",
+  "threads.title": "Side questions",
+  "threads.empty": "No side questions yet. Ask one with /btw and your question.",
+  "threads.delete": "Delete side question",
 }

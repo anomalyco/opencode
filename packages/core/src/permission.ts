@@ -18,6 +18,7 @@ import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
+import { SessionSide } from "./session/side.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -230,7 +231,10 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return {
+        side: session.fork?.side === true,
+        policy: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+      }
     })
 
     const nested: Interface["nested"] = (call, parent) =>
@@ -247,7 +251,12 @@ const layer = Layer.effect(
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const statements = ManagedPolicy.statements(yield* config.entries())
-      const base = yield* configured(input.sessionID, input.agent)
+      const configuration = yield* configured(input.sessionID, input.agent)
+      const base = configuration.policy
+      // Refused when the tool runs, not hidden from the request, so a side thread keeps the main session's tools and
+      // with them its cached prompt prefix.
+      if (configuration.side && SessionSide.refused(input.action, input.resources))
+        return { effect: "deny" as const, message: SessionSide.refusal, policy: base }
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
         return { effect: "deny" as const, policy: base }
       const policy = ManagedPolicy.toolPolicy(statements, input, options)

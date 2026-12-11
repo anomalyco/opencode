@@ -3,6 +3,8 @@ import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { createMemo, createSignal, Show } from "solid-js"
+import { useData } from "../../context/data"
+import { DialogSideThreads } from "./btw-threads"
 import { Spinner } from "../../component/spinner"
 import { useConfig } from "../../config"
 import { useClipboard } from "../../context/clipboard"
@@ -29,12 +31,29 @@ export default Plugin.define({
 
     context.ui.slot({
       append: "prompt.footer.status",
-      render: () => {
+      render: (input) => {
         const theme = useTheme()
+        const data = useData()
+        // Side threads of the session on screen, or of its main session when a thread is on screen.
+        const running = createMemo(() => {
+          const sessionID = input.sessionID
+          if (!sessionID) return 0
+          const fork = data.session.get(sessionID)?.fork
+          const main = fork?.side ? fork.sessionID : sessionID
+          return data.session
+            .list()
+            .filter(
+              (session) =>
+                session.fork?.side &&
+                session.fork.sessionID === main &&
+                session.id !== sessionID &&
+                data.session.status(session.id) === "running",
+            ).length
+        })
         return (
-          <Show when={pending() > 0}>
+          <Show when={pending() + running() > 0}>
             <box flexShrink={0}>
-              <Spinner color={theme.hue.interactive[200]}>/btw</Spinner>
+              <Spinner color={theme.hue.interactive[200]}>{running() > 1 ? `/btw ${running()}` : "/btw"}</Spinner>
             </box>
           </Show>
         )
@@ -45,15 +64,50 @@ export default Plugin.define({
       append: "app",
       render() {
         const toast = useToast()
+        const data = useData()
         // Dialogs render beside PluginProvider, so Answer cannot call usePlugin().
         const plugins = usePlugin()
+
+        // A thread is a fork of the session's current context, opened in place of the timeline.
+        const ask = async (sessionID: string, question: string) => {
+          setPending((count) => count + 1)
+          await context.client.experimental.session.side
+            .create({ sessionID, question })
+            .then((thread) => {
+              // Known before navigating, so its session's tab stays selected instead of a new tab opening.
+              data.session.remember(thread)
+              context.ui.router.navigate({ type: "session", sessionID: thread.id })
+            })
+            .catch((cause: unknown) => toast.error(cause))
+            .finally(() => setPending((count) => count - 1))
+        }
+        const askNew = async (sessionID: string) => {
+          const question = await context.ui.dialog.prompt({ title: "/btw", placeholder: "Ask anything" })
+          if (question?.trim()) await ask(sessionID, question.trim())
+        }
+
+        // Without side threads, /btw answers once in a dialog from the session's context.
+        const answer = async (sessionID: string, question: string) => {
+          setPending((count) => count + 1)
+          await context.client.session
+            .generate({ sessionID, prompt: [instructions, question].join("\n\n") })
+            .then((result) => {
+              context.ui.dialog.show(() => (
+                <Answer question={question} answer={result.text.trim()} markdown={plugins.markdown} />
+              ))
+              context.ui.dialog.set({ size: "large", centered: true })
+            })
+            .catch((cause: unknown) => toast.error(cause))
+            .finally(() => setPending((count) => count - 1))
+        }
+
         context.keymap.layer(() => ({
           mode: "global",
           commands: [
             {
               id: "session.aside",
               title: "Ask a side question",
-              description: "One-shot answer from the session's context without adding to the conversation",
+              description: "Ask about the session in a side thread, without adding to the conversation",
               group: "Session",
               palette: true,
               slash: { name: "btw", arguments: true },
@@ -63,20 +117,17 @@ export default Plugin.define({
                   toast.show({ message: "Open a session first", variant: "warning" })
                   return
                 }
-                const question =
-                  input?.trim() || (await context.ui.dialog.prompt({ title: "/btw", placeholder: "Ask anything" }))
-                if (!question) return
-                setPending((count) => count + 1)
-                await context.client.session
-                  .generate({ sessionID: route.sessionID, prompt: [instructions, question].join("\n\n") })
-                  .then((result) => {
-                    context.ui.dialog.show(() => (
-                      <Answer question={question} answer={result.text.trim()} markdown={plugins.markdown} />
-                    ))
-                    context.ui.dialog.set({ size: "large", centered: true })
-                  })
-                  .catch((cause: unknown) => toast.error(cause))
-                  .finally(() => setPending((count) => count - 1))
+                const session = data.session.get(route.sessionID)
+                const question = input?.trim()
+                if (!data.location.flag("side_threads", session?.location)) {
+                  const asked =
+                    question || (await context.ui.dialog.prompt({ title: "/btw", placeholder: "Ask anything" }))
+                  if (asked) await answer(route.sessionID, asked)
+                  return
+                }
+                const main = session?.fork?.side ? session.fork.sessionID : route.sessionID
+                if (question) return ask(main, question)
+                context.ui.dialog.show(() => <DialogSideThreads sessionID={main} onNew={() => void askNew(main)} />)
               },
             },
           ],

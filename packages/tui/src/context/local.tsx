@@ -563,7 +563,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const existing = new Set(
           data.session
             .list()
-            .filter((x) => x.parentID === undefined)
+            .filter((x) => x.parentID === undefined && !x.fork?.side)
             .map((x) => x.id),
         )
         return sessionStore.pinned.filter((id) => existing.has(id)).slice(0, 9)

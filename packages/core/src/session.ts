@@ -53,6 +53,7 @@ import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
 import { SessionCommand } from "./session/command.js"
+import { SessionSide } from "./session/side.js"
 import {
   SessionMove,
   DestinationNotFoundError,
@@ -109,6 +110,8 @@ type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: Sess
 type ForkInput = {
   sessionID: SessionSchema.ID
   before?: SessionMessage.ID
+  /** Make a /btw side thread: see `SessionSide`. */
+  side?: boolean
 }
 
 export {
@@ -146,6 +149,17 @@ export interface Interface {
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  /** Forks the session's current context into a /btw side thread titled and prompted with `question`. */
+  readonly createSide: (
+    input: SessionSide.CreateInput,
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    | Effect.Error<ReturnType<Interface["fork"]>>
+    | Effect.Error<ReturnType<Interface["synthetic"]>>
+    | Effect.Error<ReturnType<Interface["prompt"]>>
+  >
+  /** The session's /btw side threads, newest first. */
+  readonly listSides: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info[], NotFoundError>
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
     readonly variables?: SessionEnvironment.Variables
@@ -401,10 +415,13 @@ const layer = Layer.effect(
             sessionID,
             parentID: parent.id,
             boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
+            ...(input.side ? { side: true } : {}),
             ...inherited,
           })
           .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
         const forked = yield* result.get(sessionID).pipe(Effect.orDie)
+        // A side thread reads its own notice instead of the fork hooks' (see side.create).
+        if (input.side) return forked
         yield* Effect.gen(function* () {
           yield* Plugin.awaitActivation
           const hooks = yield* PluginHooks.Service
@@ -416,6 +433,23 @@ const layer = Layer.effect(
         return forked
       }),
       get: sessions.operations.get,
+      createSide: Effect.fn("Session.createSide")(function* (input) {
+        const thread = yield* result.fork({ sessionID: input.sessionID, side: true })
+        yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
+        yield* result.synthetic({
+          sessionID: thread.id,
+          text: SessionSide.notice,
+          description: SessionSide.noticeDescription,
+          metadata: { notice: SessionSide.NOTICE_KIND },
+          resume: false,
+        })
+        yield* result.prompt({ sessionID: thread.id, text: input.question })
+        return yield* result.get(thread.id)
+      }),
+      listSides: Effect.fn("Session.listSides")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return yield* store.list({ side: sessionID })
+      }),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
@@ -428,7 +462,7 @@ const layer = Layer.effect(
         yield* execution.awaitIdle(sessionID)
         yield* jobs.cancelSession(sessionID)
         yield* transport.close(sessionID)
-        const children = yield* store.list({ parentID: sessionID })
+        const children = [...(yield* store.list({ parentID: sessionID })), ...(yield* store.list({ side: sessionID }))]
         // Delete the parent before its children: an interrupted child settles through the report
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.

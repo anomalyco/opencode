@@ -39,6 +39,7 @@ export const SessionTable = sqliteTable(
     parent_id: text().$type<SessionSchema.ID>(),
     fork_session_id: text().$type<SessionSchema.ID>(),
     fork_boundary: text({ mode: "json" }).$type<Session.ForkBoundary>(),
+    fork_side: integer({ mode: "boolean" }),
     slug: text().notNull(),
     directory: directoryColumn().notNull(),
     path: pathColumn(),

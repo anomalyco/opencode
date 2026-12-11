@@ -35,6 +35,8 @@ export const Info = Schema.Struct({
   fork: Schema.Struct({
     sessionID: ID,
     boundary: ForkBoundary,
+    /** A /btw side thread of `sessionID`: it can't change files and is listed only with its session's side threads. */
+    side: Schema.Boolean.pipe(optional),
   }).pipe(optional),
   projectID: Project.ID,
   agent: Agent.ID.pipe(optional),

@@ -26,6 +26,8 @@ export default Plugin.define({
   stores: {
     // Each open /btw tab's chat (its question and answer), kept until its tab closes.
     chats: Store.session(Chats, { chats: [] }),
+    // Tips a side thread shows until the user has seen what they teach.
+    tips: Store.global(Schema.Struct({ handoff: Schema.Boolean }), { handoff: true }),
   },
   i18n: { en },
 })

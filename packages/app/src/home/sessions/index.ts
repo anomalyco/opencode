@@ -35,7 +35,7 @@ export async function loadHomeSessionIndex(
 
 // Keep this filter for locally known sessions merged into the fetched index.
 export function parseHomeSessionIndex(sessions: SessionInfo[]) {
-  return sessions.filter((session) => !session.parentID && session.time.archived === undefined)
+  return sessions.filter((session) => !session.parentID && !session.fork?.side && session.time.archived === undefined)
 }
 
 export function mergeHomeSessionIndex(fetched: readonly SessionInfo[], known: readonly SessionInfo[]) {

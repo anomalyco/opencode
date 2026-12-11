@@ -316,6 +316,37 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.side.create", "/api/experimental/session/:sessionID/side", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ question: Schema.NonEmptyString }),
+        success: Schema.Struct({ data: PublicSessionInfo }),
+        error: [InvalidRequestError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.session.side.create",
+            summary: "Ask a side question",
+            description:
+              "Fork the session's current context into a /btw side thread, titled and prompted with the question. The thread can read but not change files, can hand work to the session, and is listed only with its session's side threads. Returns once the question is queued. Experimental: may change without compatibility guarantees.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.side.list", "/api/experimental/session/:sessionID/side", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Array(PublicSessionInfo) }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.side.list",
+          summary: "List side threads",
+          description:
+            "List the session's /btw side threads, newest first. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.switchAgent", "/api/session/:sessionID/agent", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ agent: Agent.ID }),
