@@ -1296,7 +1296,14 @@ dependencies = [
  "opencode-ui",
  "opencode-util",
  "opentui",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_regular_expression",
+ "oxc_span",
  "psychoscript",
+ "psychoscript-std",
  "ring",
  "serde",
  "serde_json",
@@ -1776,8 +1783,8 @@ dependencies = [
 
 [[package]]
 name = "psychoscript"
-version = "0.2.0"
-source = "git+https://github.com/anomalyco/psychoscript?rev=aeba13aa135062cd007ef122d1cb0f20b9860bb6#aeba13aa135062cd007ef122d1cb0f20b9860bb6"
+version = "0.6.0"
+source = "git+https://github.com/anomalyco/psychoscript?rev=0a0a8dbdc57d2a5f886f800e27f724e0ffe5f19b#0a0a8dbdc57d2a5f886f800e27f724e0ffe5f19b"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",
@@ -1808,6 +1815,23 @@ dependencies = [
  "url",
  "web-time",
  "writeable",
+]
+
+[[package]]
+name = "psychoscript-std"
+version = "0.4.0"
+source = "git+https://github.com/anomalyco/psychoscript?rev=0a0a8dbdc57d2a5f886f800e27f724e0ffe5f19b#0a0a8dbdc57d2a5f886f800e27f724e0ffe5f19b"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "psychoscript",
+ "serde_json",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1874,7 +1898,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "regress"
 version = "0.12.0"
-source = "git+https://github.com/simonklee/regress?rev=85b62c8ac9cb727876fbe583c1c60c8deef4d3f1#85b62c8ac9cb727876fbe583c1c60c8deef4d3f1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
 dependencies = [
  "memchr",
 ]

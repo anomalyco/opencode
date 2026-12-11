@@ -1223,7 +1223,7 @@ export const dict = {
   "session.goAction.extraUsage": "Uključi Use balance",
   "session.goAction.upgrade": "Nadogradi na Go Plus",
   "session.goAction.addBalance": "Dodaj stanje",
-  "session.goBalance.goTitle": "Go limit je potrošen.",
+  "session.goBalance.goTitle": "OpenCode Go limit je potrošen.",
   "session.goBalance.title": "Vaše stanje je prazno.",
   "session.goBalance.empty": "Vaše stanje je potrošeno.",
   "session.goBalance.ownerOrAdmin": "Vlasnik ili administrator može dodati stanje.",

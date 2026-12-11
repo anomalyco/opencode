@@ -1,11 +1,11 @@
 import { Effect } from "effect"
-import { AIError, InvalidRequestError, type LLMRequest, type ProviderConfigurationError } from "../schema/index.js"
+import { AIError, type LLMRequest } from "../schema/index.js"
 
 /**
  * A base URL, or an effect that builds one when a model is made: it reads the environment then, and fails on settings
  * that name no valid host.
  */
-export type BaseURL = string | Effect.Effect<string, ProviderConfigurationError>
+export type BaseURL = string | Effect.Effect<string, AIError>
 
 export interface EndpointInput<Body, Request = LLMRequest> {
   readonly request: Request
@@ -60,7 +60,7 @@ export const resolve = <Body, Request>(
     ? Effect.succeed({ ...endpoint, baseURL: endpoint.baseURL })
     : endpoint.baseURL.pipe(
         Effect.map((baseURL) => ({ ...endpoint, baseURL })),
-        Effect.mapError((error) => new AIError({ reason: new InvalidRequestError({ message: error.message }) })),
+        Effect.mapError((error) => new AIError({ reason: new AIError.InvalidRequest({ message: error.message }) })),
       )
 
 export const trimBaseUrl = (value: string) => value.replace(/\/+$/, "")
@@ -84,7 +84,7 @@ export const render = <Body, Request = LLMRequest>(
 export const parse = (value: string): Effect.Effect<URL, AIError> => {
   const url = URL.parse(value)
   return url === null
-    ? Effect.fail(new AIError({ reason: new InvalidRequestError({ message: `Invalid request URL: ${value}` }) }))
+    ? Effect.fail(new AIError({ reason: new AIError.InvalidRequest({ message: `Invalid request URL: ${value}` }) }))
     : Effect.succeed(url)
 }
 

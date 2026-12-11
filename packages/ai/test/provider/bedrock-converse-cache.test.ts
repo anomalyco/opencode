@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, CacheHint, Message, ToolCallPart } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
 
 const bedrock = AmazonBedrock.amazonBedrock({ apiKey: "fixture" })
 
@@ -63,7 +64,7 @@ describe("Bedrock Converse cache policy", () => {
                 role: "assistant",
                 content: [{ text: "Answer" }, { toolUse: { name: "lookup" } }],
               },
-              { role: "user", content: [{ toolResult: { content: [{ json: "Result" }] } }] },
+              { role: "user", content: [{ toolResult: { content: [{ text: "Result" }] } }] },
             ],
           })
         }),
@@ -128,7 +129,8 @@ describe("Bedrock Converse cache policy", () => {
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
             ai.request({
-              model: LanguageModel.update(bedrock.model(arn), {
+              model: languageModel({
+                ...bedrock.model(arn),
                 capabilities: { cache: { explicit: { targets: ["tools", "system", "messages"] } } },
               }),
               system: [
@@ -161,7 +163,8 @@ describe("Bedrock Converse cache policy", () => {
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: LanguageModel.update(bedrock.model(id), {
+            model: languageModel({
+              ...bedrock.model(id),
               capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
             }),
             system: "System prefix",

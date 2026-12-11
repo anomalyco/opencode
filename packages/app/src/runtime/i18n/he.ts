@@ -1125,7 +1125,7 @@ export const dict = {
   "session.goAction.extraUsage": "הפעלת Use balance",
   "session.goAction.upgrade": "שדרוג ל-Go Plus",
   "session.goAction.addBalance": "הוספת יתרה",
-  "session.goBalance.goTitle": "מגבלת Go נוצלה.",
+  "session.goBalance.goTitle": "מגבלת OpenCode Go נוצלה.",
   "session.goBalance.title": "היתרה שלך ריקה.",
   "session.goBalance.empty": "היתרה שלך נגמרה.",
   "session.goBalance.ownerOrAdmin": "בעלים או מנהל יכולים להוסיף יתרה.",

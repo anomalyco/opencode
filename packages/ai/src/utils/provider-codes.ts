@@ -4,7 +4,7 @@ import { isRecord } from "./record.js"
 
 const decodeJson = Schema.decodeUnknownOption(Json)
 
-/** Error codes a provider error body carries, in their original case. The first is its primary code (`AIError.code`). */
+/** Error codes a provider error body carries, in their original case. */
 export function providerCodes(value: unknown) {
   const decoded = typeof value === "string" ? Option.getOrUndefined(decodeJson(value)) : value
   if (!isRecord(decoded)) return []
@@ -41,3 +41,9 @@ export function providerCodes(value: unknown) {
 export function awsErrorType(value: unknown) {
   return typeof value === "string" ? [value.replace(/:.*/s, "").replace(/^[^#]*#/, "")] : []
 }
+
+/** The primary code a failed response or error event reports: its body's first code, else AWS's `x-amzn-errortype`. */
+export const reportedCode = (
+  body: string | undefined,
+  http: { readonly headers: Record<string, string> } | undefined,
+) => [...(body === undefined ? [] : providerCodes(body)), ...awsErrorType(http?.headers["x-amzn-errortype"])][0]

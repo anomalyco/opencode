@@ -6,10 +6,10 @@ import { Azure } from "../../src/providers/azure.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
-const send = (model: Parameters<typeof ai.request>[0]["model"]) =>
+const send = (model: Parameters<typeof ai.request>[0]["model"], apiKey?: string) =>
   Effect.gen(function* () {
     const seen: Array<Request> = []
-    yield* ai.generate(ai.request({ model, prompt: "Hi" })).pipe(
+    yield* ai.generate(ai.request({ model, prompt: "Hi", apiKey })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -46,6 +46,26 @@ describe("Azure Messages", () => {
       )
 
       expect(request.url).toBe("https://gateway.example/anthropic/v1/messages")
+    }),
+  )
+
+  it.effect("sends per-request apiKey in api-key or x-api-key instead of Authorization", () =>
+    Effect.gen(function* () {
+      const provider = Azure.azure({
+        resourceName: "fixture",
+        apiKey: "k1",
+        headers: { authorization: "Bearer stale" },
+      })
+      const responses = yield* send(provider.model("gpt-5"), "k2")
+      const chat = yield* send(provider.model("gpt-5", { api: "chat-completions" }), "k2")
+      const messages = yield* send(provider.model("claude-haiku-4-5", { api: "messages" }), "k2")
+
+      expect(responses.headers.get("api-key")).toBe("k2")
+      expect(responses.headers.get("authorization")).toBeNull()
+      expect(chat.headers.get("api-key")).toBe("k2")
+      expect(chat.headers.get("authorization")).toBeNull()
+      expect(messages.headers.get("x-api-key")).toBe("k2")
+      expect(messages.headers.get("authorization")).toBeNull()
     }),
   )
 })

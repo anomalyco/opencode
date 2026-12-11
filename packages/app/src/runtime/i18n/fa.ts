@@ -1142,7 +1142,7 @@ export const dict = {
   "session.goAction.extraUsage": "فعال کردن Use balance",
   "session.goAction.upgrade": "ارتقا به Go Plus",
   "session.goAction.addBalance": "افزودن موجودی",
-  "session.goBalance.goTitle": "سقف Go تمام شد.",
+  "session.goBalance.goTitle": "سقف OpenCode Go تمام شد.",
   "session.goBalance.title": "موجودی شما خالی است.",
   "session.goBalance.empty": "موجودی شما تمام شده است.",
   "session.goBalance.ownerOrAdmin": "مالک یا مدیر می‌تواند موجودی اضافه کند.",

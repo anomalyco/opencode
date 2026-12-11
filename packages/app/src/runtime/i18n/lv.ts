@@ -1170,7 +1170,7 @@ export const dict = {
   "session.goAction.extraUsage": "Ieslēgt Use balance",
   "session.goAction.upgrade": "Jaunināt uz Go Plus",
   "session.goAction.addBalance": "Papildināt atlikumu",
-  "session.goBalance.goTitle": "Go limits ir izsmelts.",
+  "session.goBalance.goTitle": "OpenCode Go limits ir izsmelts.",
   "session.goBalance.title": "Jūsu atlikums ir tukšs.",
   "session.goBalance.empty": "Jūsu atlikums ir beidzies.",
   "session.goBalance.ownerOrAdmin": "Īpašnieks vai administrators var papildināt atlikumu.",

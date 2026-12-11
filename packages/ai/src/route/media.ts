@@ -8,11 +8,8 @@ import { MediaProtocol } from "./media-protocol.js"
 import type { Route as GenerationRoute, Started } from "../generation.js"
 import {
   AIError,
-  AIErrorReason,
-  InvalidProviderOutputError,
-  InvalidRequestError,
   ProviderID,
-  UnsupportedOperationError,
+  withContext,
   mergeNativeOptions,
   mergeTransport,
   type BaseRequest,
@@ -28,6 +25,7 @@ export type Execute = Interface["execute"]
 export type MediaRequest = BaseRequest<{
   readonly id: string
   readonly provider: ProviderID
+  readonly api?: { readonly metadataKey?: string }
   readonly options?: ModelOptions
 }>
 
@@ -143,7 +141,7 @@ const READ_RETRY = Schedule.max([
   Schedule.modifyDelay(({ input, duration }) =>
     Effect.succeed(
       Duration.min(
-        input.reason._tag === "RateLimit" || input.reason._tag === "ProviderInternal"
+        input.reason._tag === "RateLimit" || input.reason._tag === "Provider"
           ? Duration.max(duration, Duration.millis(input.reason.retryAfterMs ?? 0))
           : duration,
         READ_RETRY_MAX_DELAY,
@@ -172,7 +170,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     exchange: Exchange,
     execute: Execute,
   ): GenerationRoute<Response> => {
-    // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `ProviderInternal` too, and
+    // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `Provider` failure too, and
     // re-reading it would spin until the caller's deadline.
     const get = (path: string) =>
       transport.call("GET", path, exchange, execute).pipe(
@@ -231,7 +229,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
       Effect.mapError(
         (cause) =>
           new AIError({
-            reason: new InvalidRequestError({ message: `${id} is not a ${protocol.id} job ID`, cause }),
+            reason: new AIError.InvalidRequest({ message: `${id} is not a ${protocol.id} job ID`, cause }),
           }),
       ),
       Effect.map((token) => generationRoute(token, model, transport.exchange(model), execute)),
@@ -275,12 +273,8 @@ export const stream = <Request extends MediaRequest, Event, Response, Frame, Sta
               error.reason.http !== undefined
                 ? error
                 : new AIError({
-                    reason: AIErrorReason.make({
-                      ...error.reason,
-                      message: error.reason.message,
-                      cause: error.reason.cause,
-                      http,
-                    }),
+                    reason: withContext(error.reason, { http }),
+                    partial: error.partial,
                   }),
             ),
           )
@@ -442,7 +436,7 @@ const providerURL = (path: string) => {
   return url === null
     ? Effect.fail(
         new AIError({
-          reason: new InvalidProviderOutputError({ message: `The provider returned an invalid URL: ${path}` }),
+          reason: new AIError.InvalidOutput({ message: `The provider returned an invalid URL: ${path}` }),
         }),
       )
     : Effect.succeed(url)
@@ -494,7 +488,7 @@ const rejectUnsupported = <Request extends object>(
   if (present.length === 0) return Effect.void
   return Effect.fail(
     new AIError({
-      reason: new UnsupportedOperationError({
+      reason: new AIError.Unsupported({
         operation: `media.${present[0]}`,
         provider,
         route,

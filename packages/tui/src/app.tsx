@@ -1,6 +1,7 @@
 import { existsSync } from "fs"
 import path from "path"
-import { render, useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { render, useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "./util/terminal-dimensions"
 import "./component/spinner-renderable"
 import { Effect, Latch } from "effect"
 import { Service, type Endpoint } from "@opencode/client/effect/service"

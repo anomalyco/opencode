@@ -1135,7 +1135,7 @@ export const dict = {
   "session.goAction.extraUsage": "Lülita Use balance sisse",
   "session.goAction.upgrade": "Mine üle Go Plusile",
   "session.goAction.addBalance": "Lisa saldot",
-  "session.goBalance.goTitle": "Go limiit on täis.",
+  "session.goBalance.goTitle": "OpenCode Go limiit on täis.",
   "session.goBalance.title": "Sinu saldo on tühi.",
   "session.goBalance.empty": "Teie saldo on otsas.",
   "session.goBalance.ownerOrAdmin": "Omanik või administraator saab saldot lisada.",

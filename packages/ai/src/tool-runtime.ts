@@ -1,14 +1,13 @@
 import { Effect, Schema } from "effect"
 import {
   AIError,
-  InvalidProviderOutputError,
   StreamEvent,
   type ToolCallPart,
   ToolFailure,
   ToolResultValue,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
-import { compiled, project, type Tool } from "./tool.js"
+import { compiled, executeOf, project, type AnyTool, type ToolExecute, type ToolExecuteContext } from "./tool.js"
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
@@ -22,7 +21,7 @@ export interface DispatchResult {
  * a call it got wrong or a `ToolFailure`; a value that breaks the tool's own `output` schema is a bug in the tool, so
  * it fails with an `AIError` instead.
  */
-export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> => {
+export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> => {
   const name = call.namespace === undefined ? call.name : `${call.namespace}.${call.name}`
   const tool = tools.find((item) => item.name === name)
   if (!tool)
@@ -32,10 +31,10 @@ export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect
         value: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
       }),
     )
-  if (!tool.execute)
-    return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
+  const execute = executeOf(tool)
+  if (!execute) return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
 
-  return decodeAndExecute(tool, tool.execute, call).pipe(
+  return decodeAndExecute(tool, execute, call).pipe(
     Effect.map((value) => result(call, value)),
     Effect.catchTag("Tool.Error", (failure) => Effect.succeed(result(call, { type: "error", value: failure.message }))),
   )
@@ -49,7 +48,7 @@ export interface PendingCall {
 }
 
 /** Run a step's tool calls concurrently, with results in call order. */
-export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<PendingCall>) =>
+export const runTools = (tools: ReadonlyArray<AnyTool>, calls: ReadonlyArray<PendingCall>) =>
   Effect.forEach(
     calls,
     (item) => {
@@ -60,12 +59,35 @@ export const runTools = (tools: ReadonlyArray<Tool>, calls: ReadonlyArray<Pendin
     { concurrency: "unbounded" },
   )
 
-const decodeAndExecute = (tool: Tool, execute: NonNullable<Tool["execute"]>, call: ToolCallPart) => {
+const toToolFailure = (error: unknown) =>
+  new ToolFailure({ message: error instanceof Error ? error.message : String(error), error })
+
+const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  "then" in value &&
+  typeof value.then === "function"
+
+const invoke = (
+  execute: ToolExecute<any, any>,
+  input: unknown,
+  context: ToolExecuteContext,
+): Effect.Effect<unknown, ToolFailure> =>
+  Effect.try({ try: () => execute(input, context), catch: toToolFailure }).pipe(
+    Effect.flatMap((output) => {
+      if (Effect.isEffect(output)) return output as Effect.Effect<unknown, ToolFailure>
+      if (isPromiseLike(output))
+        return Effect.tryPromise({ try: () => Promise.resolve(output), catch: toToolFailure })
+      return Effect.succeed(output)
+    }),
+  )
+
+const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: ToolCallPart) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
     Effect.flatMap((decoded) =>
-      execute(decoded, {
+      invoke(execute, decoded, {
         id: call.id,
         name: call.name,
         namespace: call.namespace,
@@ -75,7 +97,7 @@ const decodeAndExecute = (tool: Tool, execute: NonNullable<Tool["execute"]>, cal
             Effect.mapError(
               (error) =>
                 new AIError({
-                  reason: new InvalidProviderOutputError({
+                  reason: new AIError.InvalidOutput({
                     message: `Tool ${tool.name} returned a value that doesn't match its output schema: ${error.message}`,
                   }),
                 }),

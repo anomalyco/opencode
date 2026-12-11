@@ -1163,7 +1163,7 @@ export const dict = {
   "session.goAction.extraUsage": "Укључи Use balance",
   "session.goAction.upgrade": "Надогради на Go Plus",
   "session.goAction.addBalance": "Додај стање",
-  "session.goBalance.goTitle": "Go ограничење је потрошено.",
+  "session.goBalance.goTitle": "OpenCode Go ограничење је потрошено.",
   "session.goBalance.title": "Ваше стање је празно.",
   "session.goBalance.empty": "Ваше стање је потрошено.",
   "session.goBalance.ownerOrAdmin": "Власник или администратор може да дода стање.",

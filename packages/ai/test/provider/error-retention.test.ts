@@ -96,7 +96,7 @@ describe("provider error retention", () => {
         .generate(ai.request({ model: Google.google(options).model("gemini"), prompt: "hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Invalid google/generate-content stream event")
       expect(error.reason.body).toBe(body)
       expect(error.reason.http?.status).toBe(200)
@@ -113,7 +113,7 @@ describe("provider error retention", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.reason.body).toBe(body)
       expect(error.reason.http).toMatchObject({ status: 200, headers: { "x-provider-trace": "trace-null" } })
       expect(error.reason.http?.url).toStartWith("https://provider.test/")
@@ -126,7 +126,7 @@ describe("provider error retention", () => {
       const error = yield* ai
         .generate(ai.request({ model: Anthropic.anthropic(options).model("claude"), prompt: "hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.reason.body).toBe(body)
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)

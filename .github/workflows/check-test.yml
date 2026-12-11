@@ -133,6 +133,16 @@ jobs:
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
+      - name: Run model-based tests
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          if [ "$AFFECTED" = "true" ]; then
+            bun turbo test:tear --affected
+            exit 0
+          fi
+          bun turbo test:tear
+
       - name: Verify packed codemode package
         if: runner.os == 'Linux'
         working-directory: packages/codemode
@@ -147,6 +157,11 @@ jobs:
             exit 0
           fi
           bun turbo verify:package --filter=@opencode/sdk
+
+      - name: Install Rust toolchain
+        if: runner.os == 'Linux'
+        working-directory: packages/cli-rs
+        run: rustup toolchain install
 
       - name: Check generated client
         if: runner.os == 'Linux'

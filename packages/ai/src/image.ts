@@ -5,7 +5,6 @@ import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   NativeMetadata,
   NativeOptions,
   Usage,
@@ -42,7 +41,7 @@ const ImageRequestSchema = Schema.Struct({
   model: ImageModelSchema,
   prompt: Schema.String,
   images: Schema.optional(Schema.Array(Media.AssetSchema)),
-  n: Schema.optional(Schema.Int),
+  n: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   aspect: Schema.optional(ImageAspectRatio),
   resolution: Schema.optional(Schema.String),
   native: Schema.optional(NativeOptions),
@@ -66,6 +65,7 @@ export type ImageRequestInput<Model extends ImageModel = ImageModel> = Omit<
 > & {
   /** Edit sources or style/subject references, in order: assets or plain data with a detectable type. */
   readonly images?: ReadonlyArray<Media.Input>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
   readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
@@ -117,9 +117,9 @@ export const collectImageResponse = (events: ReadonlyArray<ImageEvent>): Effect.
   if (finish === undefined)
     return Effect.fail(
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.Provider({
           message: "The image stream completed without a finish event",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     )
@@ -169,7 +169,7 @@ export function stream(input: ImageRequestInput, options?: AwaitOptions) {
   )
 }
 
-/** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
+/** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
 export function start<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
 ): Effect.Effect<ImageJob, AIError, AIService>
@@ -191,7 +191,7 @@ export const result = (
   options?: JobOptions,
 ): Effect.Effect<ImageResponse, AIError, AIService> => AIService.use((ai) => ai.image.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
 export const cancel = (model: ImageModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AIService> =>
   AIService.use((ai) => ai.image.cancel(model, id, options))
 

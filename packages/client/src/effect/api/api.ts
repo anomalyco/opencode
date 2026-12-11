@@ -26,13 +26,13 @@ import type { EventLog } from "@opencode/schema/event-log"
 import type { Workspace } from "@opencode/schema/workspace"
 import type { Instruction } from "@opencode/schema/instruction"
 import type { Snapshot } from "@opencode/schema/snapshot"
+import type { Credential } from "@opencode/schema/credential"
 import type { Shell } from "@opencode/schema/shell"
 import type { Generate } from "@opencode/schema/generate"
 import type { Provider } from "@opencode/schema/provider"
 import type { Integration } from "@opencode/schema/integration"
 import type { Mcp } from "@opencode/schema/mcp"
 import type { PtyTicket } from "@opencode/schema/pty-ticket"
-import type { Credential } from "@opencode/schema/credential"
 import type { PermissionSaved } from "@opencode/schema/permission-saved"
 import type { FileSystem } from "@opencode/schema/filesystem"
 import type { Command } from "@opencode/schema/command"
@@ -1006,6 +1006,7 @@ export type ExperimentalSessionLogOutput =
             readonly assistantMessageID: SessionMessage.ID
             readonly agent: Agent.ID
             readonly model: Model.Ref
+            readonly credentialID?: Credential.ID | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly started: number
           }
@@ -1360,6 +1361,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly reason: "auto" | "manual"
             readonly model?: Model.Ref | undefined
+            readonly credentialID?: Credential.ID | undefined
             readonly native?: SessionMessage.Native | undefined
             readonly text: string
             readonly cost?: Money.USD | undefined
@@ -2571,6 +2573,8 @@ export type ExperimentalAutomationCreateInput = {
   readonly trigger: Automation.Trigger
   readonly action: Automation.ActionInput
   readonly expires?: string | undefined
+  readonly timeout?: string | undefined
+  readonly state?: Schema.Json | undefined
 }
 export type ExperimentalAutomationCreateOutput = Automation.Info
 export type ExperimentalAutomationCreateOperation<E = never> = (
@@ -2591,6 +2595,20 @@ export type ExperimentalAutomationGetOutput = Automation.Info
 export type ExperimentalAutomationGetOperation<E = never> = (
   input: ExperimentalAutomationGetInput,
 ) => Effect.Effect<ExperimentalAutomationGetOutput, E>
+
+export type ExperimentalAutomationUpdateInput = {
+  readonly automationID: Automation.ID
+  readonly name?: string | undefined
+  readonly trigger?: Automation.Trigger | undefined
+  readonly action?: Automation.ActionInput | undefined
+  readonly expires?: string | false | undefined
+  readonly timeout?: string | false | undefined
+  readonly state?: Schema.Json | undefined
+}
+export type ExperimentalAutomationUpdateOutput = Automation.Info
+export type ExperimentalAutomationUpdateOperation<E = never> = (
+  input: ExperimentalAutomationUpdateInput,
+) => Effect.Effect<ExperimentalAutomationUpdateOutput, E>
 
 export type ExperimentalAutomationPauseInput = { readonly automationID: Automation.ID }
 export type ExperimentalAutomationPauseOutput = Automation.Info
@@ -2974,6 +2992,7 @@ export interface ExperimentalApi<E = never> {
     readonly create: ExperimentalAutomationCreateOperation<E>
     readonly list: ExperimentalAutomationListOperation<E>
     readonly get: ExperimentalAutomationGetOperation<E>
+    readonly update: ExperimentalAutomationUpdateOperation<E>
     readonly pause: ExperimentalAutomationPauseOperation<E>
     readonly resume: ExperimentalAutomationResumeOperation<E>
     readonly run: ExperimentalAutomationRunOperation<E>

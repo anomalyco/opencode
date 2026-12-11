@@ -217,7 +217,7 @@ const layer = Layer.effect(
           environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
-        // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
+        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
       })
       const cwd = yield* sessionCwd.current(session.id)
@@ -277,7 +277,7 @@ const layer = Layer.effect(
         db,
         selection.session.id,
         selection.instructions,
-        model.ref,
+        model,
       )
       const messages = history.entries.map((entry) => entry.message)
       return {

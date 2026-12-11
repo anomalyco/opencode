@@ -7,7 +7,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   CacheHint,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -31,6 +31,7 @@ import {
 } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const codec = new EventStreamCodec(toUtf8, fromUtf8)
 const utf8Encoder = new TextEncoder()
@@ -881,7 +882,7 @@ describe("Bedrock Converse route", () => {
           )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+          reason: { _tag: "Provider", problem: "incomplete-stream" },
           message: `Incomplete Bedrock Converse event-stream frame: ${partial.length} buffered bytes remain at end of stream`,
         })
         expect(error.reason.body).toBe(Base64.encode(partial))
@@ -932,7 +933,7 @@ describe("Bedrock Converse route", () => {
         )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput" },
+          reason: { _tag: "InvalidOutput" },
           message: `Bedrock Converse stopped with ${reason}`,
         })
         expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1017,8 +1018,8 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
-        classification: "incomplete-stream",
+        _tag: "Provider",
+        problem: "incomplete-stream",
         http: {
           status: 200,
           headers: { "content-type": "application/vnd.amazon.eventstream" },
@@ -1340,7 +1341,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("round-trips reassigned provider reasoning and usage metadata in its own namespace", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: model.id,
         provider: "custom-bedrock",
         api: model.api.with({ metadataKey: "custom-bedrock" }),
@@ -1602,7 +1603,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1635,7 +1636,7 @@ describe("Bedrock Converse route", () => {
       ])
       const error = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "A future provider failure" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "A future provider failure" })
     }),
   )
 
@@ -1676,7 +1677,7 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "Input is too long for requested model",
       })
     }),
@@ -1707,7 +1708,7 @@ describe("Bedrock Converse route", () => {
         Effect.flip,
       )
 
-      expect(serverError).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "Upstream model failed" })
+      expect(serverError).toMatchObject({ reason: { _tag: "Provider" }, message: "Upstream model failed" })
       expect(clientError).toMatchObject({ reason: { _tag: "InvalidRequest" }, message: "Upstream rejected request" })
     }),
   )
@@ -1719,7 +1720,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "BadStream: Stream failed",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1739,7 +1740,7 @@ describe("Bedrock Converse route", () => {
       const error = yield* ai
         .generate(baseRequest)
         .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)

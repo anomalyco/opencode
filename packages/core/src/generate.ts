@@ -157,7 +157,7 @@ export const layer = Layer.effect(
             model: resolved.model,
             prompt: input.prompt,
             // Gateways require session attribution even for a stateless call; no Session is stored.
-            http: { headers: { "x-opencode-session": SessionID.create() } },
+            http: { headers: { "x-opencode-session": SessionID.create() }, fetch: resolved.fetch },
           }),
         )
         .pipe(
@@ -314,9 +314,9 @@ export const layer = Layer.effect(
           credentials(
             video(model, (resolved) =>
               ai.video.status(resolved, id).pipe(
-                // An unreadable job state won't become readable on the next poll.
+                // A read the provider refuses fails the same way on the next poll; a timed-out one may not.
                 Effect.catchIf(
-                  (error) => error.reason._tag === "InvalidProviderOutput" && !error.isRetryable,
+                  (error) => !error.isRetryable && error.reason._tag !== "Timeout",
                   (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
                 ),
               ),
@@ -359,33 +359,38 @@ function resolutionError(ref: Model.Ref | undefined, type: Model.Type, error: Mo
 
 const providerFailure = {
   InvalidRequest: "invalid_request",
+  ContextOverflow: "invalid_request",
+  PayloadTooLarge: "invalid_request",
+  MediaLimit: "invalid_request",
+  InvalidReasoning: "invalid_request",
   Authentication: "authentication",
   RateLimit: "rate_limit",
   QuotaExceeded: "rate_limit",
-  ContentPolicy: "content_filter",
-  ProviderInternal: "provider",
-  Transport: "provider",
-  InvalidProviderOutput: "provider",
-  UnknownProvider: "provider",
+  ContentFilter: "content_filter",
+  Provider: "provider",
+  Network: "provider",
+  InvalidOutput: "provider",
   Timeout: "provider",
-  // `runText` calls `generate`, not `ai.text`, so it never sees a cut-off answer.
-  AnswerCutOff: "provider",
+  // `runText` calls `generate`, not `ai.text`, so it never sees these.
+  Incomplete: "provider",
   JobIncomplete: "provider",
-} satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
+} satisfies Record<
+  Exclude<AIError["reason"]["_tag"], "Unsupported" | "ProviderConfiguration">,
+  typeof ProviderFailure.Type
+>
 
 function providerError(ref: Model.Ref, error: AIError) {
   const reason = error.reason
-  if (reason._tag === "InvalidRequest" && reason.http === undefined)
+  const failure =
+    reason._tag === "Unsupported" || reason._tag === "ProviderConfiguration" ? undefined : providerFailure[reason._tag]
+  // A request rejected before it was sent is the caller's mistake, not the provider's.
+  if (failure === undefined || (failure === "invalid_request" && reason.http === undefined))
     return new InvalidRequestError({ message: reason.message })
-  if (reason._tag === "UnsupportedOperation") return new InvalidRequestError({ message: reason.message })
-  const status = "http" in reason ? reason.http?.status : undefined
-  const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
+  const status = reason.http?.status
+  const retryAfterMs = error.retryAfterMs
   return new ProviderRequestError({
     providerID: ref.providerID,
-    reason:
-      reason._tag === "ProviderInternal" && (status === 503 || status === 529)
-        ? "overloaded"
-        : providerFailure[reason._tag],
+    reason: reason._tag === "Provider" && (status === 503 || status === 529) ? "overloaded" : failure,
     message: reason.message,
     ...(status === undefined ? {} : { status }),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),

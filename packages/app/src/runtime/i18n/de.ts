@@ -1182,7 +1182,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance aktivieren",
   "session.goAction.upgrade": "Auf Go Plus upgraden",
   "session.goAction.addBalance": "Guthaben aufladen",
-  "session.goBalance.goTitle": "Go-Limit aufgebraucht.",
+  "session.goBalance.goTitle": "OpenCode-Go-Limit aufgebraucht.",
   "session.goBalance.title": "Dein Guthaben ist leer.",
   "session.goBalance.empty": "Ihr Guthaben ist aufgebraucht.",
   "session.goBalance.ownerOrAdmin": "Ein Inhaber oder Administrator kann Guthaben aufladen.",

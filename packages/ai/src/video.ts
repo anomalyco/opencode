@@ -72,6 +72,7 @@ export type VideoRequestInput<Model extends VideoModel = VideoModel> = Omit<
   readonly start?: Media.ImageAsset | Media.Data
   readonly end?: Media.ImageAsset | Media.Data
   readonly references?: ReadonlyArray<Media.Input>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
   readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
@@ -169,7 +170,7 @@ export const result = (
   options?: JobOptions,
 ): Effect.Effect<VideoResponse, AIError, AI.Service> => AI.Service.use((ai) => ai.video.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
 export const cancel = (model: VideoModel, id: string, options?: JobOptions): Effect.Effect<void, AIError, AI.Service> =>
   AI.Service.use((ai) => ai.video.cancel(model, id, options))
 

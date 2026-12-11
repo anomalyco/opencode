@@ -1168,6 +1168,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    timeout?: AutomationDuration
     running?: boolean
     state?: unknown
     time: {
@@ -1480,15 +1481,18 @@ declare module "opencode:plugin" {
       model_speeds?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
+      codemode_shell_timeout?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
       compaction_jobs?: boolean
+      session_tools?: boolean
       sqlite_fts?: boolean
       litellm?: boolean
-      go_notices?: boolean
+      portkey?: boolean
+      kong?: boolean
       browser_stream_tunnel?: boolean
       identities?: boolean
       rich_media?: boolean
@@ -3228,6 +3232,7 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     text: string
     cost?: MoneyUSD
@@ -3626,6 +3631,7 @@ declare module "opencode:plugin" {
     type: "assistant"
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
     snapshot?: {
       start?: SnapshotID
@@ -3689,6 +3695,7 @@ declare module "opencode:plugin" {
     status: "completed"
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     summary: string
     cost?: MoneyUSD
@@ -4069,6 +4076,7 @@ declare module "opencode:plugin" {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     snapshot?: SnapshotID
     started: number
   }>
@@ -4350,7 +4358,7 @@ declare module "opencode:plugin" {
   }>
 
   export type TuiSessionSelect = _Event1<"tui.session.select", {
-    sessionID: SessionID & unknown
+    sessionID: SessionID
   }>
 
   export type TuiToastShow = _Event1<"tui.toast.show", {
@@ -4929,6 +4937,8 @@ declare module "opencode:plugin" {
           trigger: AutomationTrigger
           action: AutomationActionInput
           expires?: string
+          timeout?: string
+          state?: unknown
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string
@@ -4948,6 +4958,15 @@ declare module "opencode:plugin" {
         }) => Promise<AutomationInfo>
         run: (input: {
           automationID: string
+        }) => Promise<AutomationInfo>
+        update: (input: {
+          automationID: string
+          name?: string
+          trigger?: AutomationTrigger
+          action?: AutomationActionInput
+          expires?: string | false
+          timeout?: string | false
+          state?: unknown
         }) => Promise<AutomationInfo>
       }
       blob: {
@@ -5112,7 +5131,7 @@ declare module "opencode:plugin" {
           call: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             name: unknown
             arguments?: Record<string, unknown> | null
           }) => Promise<{
@@ -5122,7 +5141,7 @@ declare module "opencode:plugin" {
           resource: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             uri: string
           }) => Promise<{
             location: LocationPublicRef

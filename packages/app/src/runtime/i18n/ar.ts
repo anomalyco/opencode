@@ -1190,7 +1190,7 @@ export const dict = {
   "session.goAction.extraUsage": "تفعيل Use balance",
   "session.goAction.upgrade": "الترقية إلى Go Plus",
   "session.goAction.addBalance": "إضافة رصيد",
-  "session.goBalance.goTitle": "تم استخدام حد Go بالكامل.",
+  "session.goBalance.goTitle": "تم استخدام حد OpenCode Go بالكامل.",
   "session.goBalance.title": "رصيدك فارغ.",
   "session.goBalance.empty": "نفد رصيدك.",
   "session.goBalance.ownerOrAdmin": "يمكن للمالك أو المسؤول إضافة رصيد.",

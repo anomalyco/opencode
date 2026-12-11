@@ -311,7 +311,7 @@ export function make<
   const hooks = options.hooks ?? {}
   const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
-  const bound = new Set([...globalNames, "tools", "search"])
+  const bound = new Set([...globalNames, "tools", "search", "globalThis"])
   for (const extension of extensions) {
     for (const name of Object.keys(extension.globals)) {
       if (bound.has(name)) throw new TypeError(`Extension "${extension.name}" global "${name}" is already defined.`)
@@ -355,6 +355,8 @@ export function make<
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
       // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
       translate: { functions: "drop", promises: "await" },
+      // A real `globalThis`: names nothing declares read and write its own properties, as in a script.
+      globalObject: { name: "globalThis" },
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made

@@ -1,6 +1,8 @@
 //! Runs each script plugin activation in its own confined psychoscript VM on the UI thread.
 
+mod asi;
 pub(crate) mod bind;
+mod regex;
 pub(crate) mod value;
 pub(crate) mod vm;
 
@@ -65,7 +67,7 @@ pub struct Built {
 impl Built {
     pub fn new(sources: &Sources) -> Result<Self, String> {
         let manifest = parse_manifest(sources)?;
-        let compiled = vm::Compiled::new(sources, &manifest.id, &manifest.entry, bind::PRELUDE)?;
+        let compiled = bind::compile(sources, &manifest.id, &manifest.entry)?;
         Ok(Self { manifest, compiled })
     }
 

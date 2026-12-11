@@ -4,7 +4,6 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
 import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
-import { Auth } from "../route/auth.js"
 import type { ApiKeyInput } from "../secret.js"
 import { encodeJson } from "../utils/json.js"
 import { statelessResponses } from "./open-responses-options.js"
@@ -54,10 +53,7 @@ export const cloudflareAIGateway = ({
   }
   const native = baseURL === undefined
   const gatewayAuth = {
-    auth: Auth.fromAuthentication(
-      Provider.apiKey(CloudflareShared.gatewayAuthEnvVars, { header: "cf-aig-authorization", prefix: "Bearer " }),
-      key,
-    ),
+    auth: Provider.apiKey(CloudflareShared.gatewayAuthEnvVars, { header: "cf-aig-authorization", prefix: "Bearer " }),
   }
   const gatewayHeader = { "cf-aig-gateway-id": gateway }
   return Provider.make({
@@ -77,7 +73,7 @@ export const cloudflareAIGateway = ({
               ? { baseURL: passthrough("openai"), ...gatewayAuth }
               : { options: { http: { headers: gatewayHeader } } },
           ),
-        AnthropicMessages.api.with<OpenAINativeOptionsInput>(
+        AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>(
           native
             ? { baseURL: passthrough("anthropic/v1"), ...gatewayAuth }
             : { options: { http: { headers: gatewayHeader } } },
@@ -108,7 +104,10 @@ export type Settings = Provider.SettingsOf<typeof cloudflareAIGateway>
  * Gateway model IDs name the upstream: `openai/` models use Responses and `anthropic/` models Messages, under the
  * upstream's own model ID on the native endpoints; every other model uses chat.
  */
-export const model: ProviderPackage.Model<Settings, OpenAINativeOptionsInput> = (modelID, settings) => {
+export const model: ProviderPackage.Model<
+  Settings,
+  OpenAINativeOptionsInput | AnthropicMessages.NativeOptionsInput
+> = (modelID, settings) => {
   const provider = cloudflareAIGateway(settings)
   const native = settings.baseURL === undefined
   if (modelID.startsWith("openai/"))

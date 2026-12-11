@@ -2,16 +2,16 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatible } from "../../src/providers/openai-compatible.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
 const request = ai.request({
-  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-    "example-model",
-  ),
+  model: openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model", {
+    api: "responses",
+  }),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }

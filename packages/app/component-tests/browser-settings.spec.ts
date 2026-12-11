@@ -95,7 +95,7 @@ test("no setting decides what an import brings: the import section has its brows
   await expect(section.locator("p")).toHaveCount(0)
   await expect(view.advanced).toHaveAttribute("aria-expanded", "true")
   // Advanced holds two switches, neither of them about importing.
-  await expect(view.root.getByRole("switch")).toHaveCount(3)
+  await expect(view.root.getByRole("switch")).toHaveCount(2)
   await expect(view.root.getByRole("switch", { name: /history/i })).toHaveCount(0)
   await expect(view.stored).not.toContainText("importHistory")
 })
@@ -106,7 +106,6 @@ test("each switch is named by its row's title, and each row says what it does in
 
   // The switch's accessible name is the row's title, so a screen reader hears what the row shows.
   for (const [id, title, description] of [
-    ["settings-browser-links", "Open links in OpenCode", "Hold Shift and click a link to use your default browser"],
     ["settings-browser-remote", "Share sign-ins with remote servers", "Only turn on for servers you trust, since they can access your signed\u2011in sites"],
     ["settings-browser-agent-pages", "Open browser automatically", "Show the tab when the agent opens a page or file for you"],
   ] as const) {
@@ -121,6 +120,30 @@ test("each switch is named by its row's title, and each row says what it does in
   const sites = view.root.getByRole("region", { name: "Site permissions", exact: true })
   await expect(sites.locator('[data-slot="settings-row-title"]')).toHaveText("No saved permissions")
   await expect(sites.locator("p")).toHaveText("Agent and remote server tabs ask again. Clearing browsing data keeps saved permissions.")
+})
+
+test("the links row is a select of where links open, kept as a boolean, and its line names Shift's other place", async ({ page }) => {
+  const view = await open(page)
+  const row = view.root.locator('[data-action="settings-browser-links"]')
+  const select = row.getByRole("group", { name: "Open links in", exact: true }).getByRole("button")
+
+  await expect(row.locator('[data-slot="settings-row-title"]')).toHaveText("Open links in")
+  await expect(row.locator('[data-slot="settings-row-description"]')).toHaveText(
+    "Hold Shift and click a link to open it in the other one",
+  )
+  await expect(row.getByRole("switch")).toHaveCount(0)
+  await expect(select).toHaveText("OpenCode")
+  await expect(view.stored).toContainText('"links":true')
+
+  await select.click()
+  await page.getByRole("option", { name: "Default browser", exact: true }).click()
+  await expect(select).toHaveText("Default browser")
+  await expect(view.stored).toContainText('"links":false')
+
+  await select.click()
+  await page.getByRole("option", { name: "OpenCode", exact: true }).click()
+  await expect(select).toHaveText("OpenCode")
+  await expect(view.stored).toContainText('"links":true')
 })
 
 test("the red button asks first: Cancel, Escape, Enter on Cancel and a click outside clear nothing, and the confirm clears once", async ({ page }) => {

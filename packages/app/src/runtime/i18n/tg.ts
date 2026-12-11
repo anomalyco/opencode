@@ -1163,7 +1163,7 @@ export const dict = {
   "session.goAction.extraUsage": "Фаъол кардани Use balance",
   "session.goAction.upgrade": "Гузариш ба Go Plus",
   "session.goAction.addBalance": "Илова кардани баланс",
-  "session.goBalance.goTitle": "Ҳадди Go тамом шуд.",
+  "session.goBalance.goTitle": "Ҳадди OpenCode Go тамом шуд.",
   "session.goBalance.title": "Баланси шумо холӣ аст.",
   "session.goBalance.empty": "Баланси шумо тамом шуд.",
   "session.goBalance.ownerOrAdmin": "Соҳиб ё маъмур метавонад баланс илова кунад.",

@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
-import { LanguageModel } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -45,6 +44,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { eventually } from "./lib/eventually"
 import { registerToolPlugin } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const e2e = testEffect(Layer.empty)
 
@@ -95,7 +95,7 @@ const modelLayer = Layer.succeed(
     resolve: () =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "build",
             provider: "test",
             api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -110,7 +110,7 @@ const modelLayer = Layer.succeed(
   }),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("unexpected request", "unexpected") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("unexpected request", "unexpected") })
 
 const harness = Effect.fnUntraced(function* () {
   const dir = yield* tmpdirScoped()

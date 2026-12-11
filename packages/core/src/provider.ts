@@ -95,6 +95,10 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/google/interactions", () => import("@opencode/ai/providers/google/interactions")],
   ["@opencode/ai/providers/google/embeddings", () => import("@opencode/ai/providers/google/embeddings")],
   ["@opencode/ai/providers/google/images", () => import("@opencode/ai/providers/google/images")],
+  [
+    "@opencode/ai/providers/google/interactions-images",
+    () => import("@opencode/ai/providers/google/interactions-images"),
+  ],
   ["@opencode/ai/providers/google/speech", () => import("@opencode/ai/providers/google/speech")],
   ["@opencode/ai/providers/google/transcriptions", () => import("@opencode/ai/providers/google/transcriptions")],
   ["@opencode/ai/providers/google/videos", () => import("@opencode/ai/providers/google/videos")],
@@ -110,6 +114,10 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/google-vertex/responses", () => import("@opencode/ai/providers/google-vertex/responses")],
   ["@opencode/ai/providers/google-vertex/embeddings", () => import("@opencode/ai/providers/google-vertex/embeddings")],
   ["@opencode/ai/providers/google-vertex/images", () => import("@opencode/ai/providers/google-vertex/images")],
+  [
+    "@opencode/ai/providers/google-vertex/interactions-images",
+    () => import("@opencode/ai/providers/google-vertex/interactions-images"),
+  ],
   ["@opencode/ai/providers/google-vertex/speech", () => import("@opencode/ai/providers/google-vertex/speech")],
   [
     "@opencode/ai/providers/google-vertex/transcriptions",
@@ -160,10 +168,12 @@ const builtins = new Map<string, () => Promise<unknown>>([
     "@opencode/ai/providers/openai-compatible/transcriptions",
     () => import("@opencode/ai/providers/openai-compatible/transcriptions"),
   ],
+  // Removed from @opencode/ai; kept here so existing configs, Copilot routes, and catalogs resolve to Responses.
   [
     "@opencode/ai/providers/openai-compatible-responses",
-    () => import("@opencode/ai/providers/openai-compatible-responses"),
+    () => import("@opencode/ai/providers/openai-compatible/responses"),
   ],
+  ["@opencode/ai/providers/opencode", () => import("@opencode/ai/providers/opencode")],
   ["@opencode/ai/providers/opencode/decisions", () => import("@opencode/ai/providers/opencode/decisions")],
   ["@opencode/ai/providers/opencode/transcriptions", () => import("@opencode/ai/providers/opencode/transcriptions")],
   ["@opencode/ai/providers/openrouter", () => import("@opencode/ai/providers/openrouter")],
