@@ -38,8 +38,8 @@ use crate::core::VtCore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::inbox::{SocketWait, WatchedSocket};
 use crate::pty::{
-    COALESCE_BUDGET, COALESCE_MAX_BYTES, Screen, SessionStatus, SharedState, TerminalConfig, WorkerCmd,
-    apply_worker_cmd, build_core,
+    COALESCE_BUDGET, COALESCE_MAX_BYTES, DirtyKind, Screen, SessionStatus, SharedState,
+    TerminalConfig, WorkerCmd, apply_worker_cmd, build_core,
 };
 use crate::types::VtEvent;
 
@@ -247,7 +247,7 @@ impl<'a> Worker<'a> {
 
     /// Takes every command, then the socket's output up to the coalescing budget.
     fn step(&mut self, cmd_rx: &Receiver<WorkerCmd>, ws: &mut impl Link) -> Flow {
-        let mut dirty = false;
+        let mut dirty = DirtyKind::None;
         let mut events = Vec::new();
         let mut show = Vec::new();
         let now = Instant::now();
@@ -285,7 +285,7 @@ impl<'a> Worker<'a> {
                     self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
                     let size = self.grid.size;
                     self.grid.resize(&mut self.screen.core, size);
-                    dirty = true;
+                    dirty.mark_immediate();
                     if drained {
                         break;
                     }
@@ -293,10 +293,16 @@ impl<'a> Worker<'a> {
                 Ok(WorkerCmd::SetTheme(theme)) => {
                     self.screen.core.set_theme(theme);
                     let _ = self.screen.core.take_pty_writes();
-                    dirty = true;
+                    dirty.mark_immediate();
                 }
-                Ok(WorkerCmd::Interact) => events.push(Event::Interacted),
-                Ok(WorkerCmd::Break) if self.console => events.push(Event::Input(CTRL_BREAK.to_vec())),
+                Ok(WorkerCmd::Interact) => {
+                    self.screen.note_user_input(now);
+                    events.push(Event::Interacted);
+                }
+                Ok(WorkerCmd::Break) if self.console => {
+                    self.screen.note_user_input(now);
+                    events.push(Event::Input(CTRL_BREAK.to_vec()));
+                }
                 Ok(WorkerCmd::Show(reply)) => show.push(reply),
                 Ok(cmd) => {
                     let mut input = Vec::new();
@@ -331,7 +337,7 @@ impl<'a> Worker<'a> {
                     fed += bytes.len();
                     self.screen.feed(&bytes, self.shared, self.waker);
                     let _ = self.screen.core.take_pty_writes();
-                    dirty = true;
+                    dirty.mark_output();
                     continue;
                 }
                 Ok(Message::Text(text)) => {
@@ -339,7 +345,7 @@ impl<'a> Worker<'a> {
                     if msg["type"].as_str() == Some("title_changed") {
                         let title = msg["title"].as_str().unwrap_or_default().to_owned();
                         self.shared.events.lock().push(VtEvent::TitleChanged(title));
-                        dirty = true;
+                        dirty.mark_immediate();
                         continue;
                     }
                     // The title the shell set before this attached (a fresh cmd names itself at
@@ -365,7 +371,7 @@ impl<'a> Worker<'a> {
             };
             let ended = matches!(event, Event::Exited { .. } | Event::SocketClosed);
             let effects = self.conn.step(event);
-            dirty = true;
+            dirty.mark_immediate();
             if let Some(flow) = self.carry_out(effects, ws) {
                 return flow;
             }
@@ -384,10 +390,10 @@ impl<'a> Worker<'a> {
             };
         }
 
-        if dirty {
-            self.screen.changed(self.shared, self.waker);
-        } else {
-            self.screen.woke(self.shared, self.waker);
+        match dirty {
+            DirtyKind::Immediate => self.screen.changed(self.shared, self.waker),
+            DirtyKind::Output => self.screen.changed_output(self.shared, self.waker),
+            DirtyKind::None => self.screen.woke(self.shared, self.waker),
         }
         for reply in show {
             self.screen.show(self.shared, self.waker, reply);

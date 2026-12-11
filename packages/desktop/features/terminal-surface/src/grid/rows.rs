@@ -311,6 +311,7 @@ pub(super) fn build_rows(
     scale: f32,
     slot_rows: usize,
     shown: bool,
+    narrow: bool,
 ) -> Vec<Rc<GridRow>> {
     let now = Instant::now();
     let style_sig = RowStyleSig::new(style_key, style, p);
@@ -321,7 +322,7 @@ pub(super) fn build_rows(
             cache.entry(tab_id.to_owned()).or_insert_with(|| TabGridCache {
                 panel_key: panel_key(tab_id),
                 vis: if shown {
-                    TabVis::Shown { at: now, narrow: false }
+                    TabVis::Shown { at: now, narrow }
                 } else {
                     TabVis::Hidden { since: now }
                 },
@@ -335,7 +336,7 @@ pub(super) fn build_rows(
             })
         };
         if shown {
-            tab_cache.vis = TabVis::Shown { at: now, narrow: false };
+            tab_cache.vis = TabVis::Shown { at: now, narrow };
         } else if matches!(tab_cache.vis, TabVis::Shown { .. }) {
             tab_cache.vis = TabVis::Hidden { since: now };
         }

@@ -59,7 +59,7 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
             .px(16.0)
             .child(text(why).font(UI).color(p.muted)),
         (None, Some(id)) => {
-            let el = grid::render_terminal_pane(s, p, &wk, Some(id), size, 1.0, !s.is_composer_focused(), true);
+            let el = grid::render_narrow_terminal_pane(s, p, &wk, Some(id), size, 1.0, !s.is_composer_focused(), true);
             grid::mark_tab_narrow_shown(id);
             if ws.is_some_and(|w| w.tabs.iter().any(|t| t.id == id && matches!(t.mount, crate::mount::Mount::Unmounted))) {
                 ops::terminal_waker(s)();

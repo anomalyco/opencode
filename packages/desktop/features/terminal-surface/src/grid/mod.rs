@@ -15,7 +15,7 @@ use opencode_ui::style::{UI, UI_SMALL};
 use terminal::TerminalSnapshot;
 
 pub use self::metrics::{cell_metrics, cell_metrics_at, cell_tracking, set_custom_font, terminal_font_style};
-use self::paint::{render_cursor, render_marks, render_preedit};
+use self::paint::{hovered_link_state, render_cursor, render_hovered_links, render_marks, render_preedit};
 pub(crate) use self::pointer::poll_edge_scroll;
 pub use self::quote::{QuotePlace, QuoteSource};
 pub use self::rows::{clear_idle_rows, trim_hidden_rows};
@@ -25,9 +25,9 @@ pub(crate) use self::rows::{
     mark_tab_narrow_shown, scan_hidden_rows,
 };
 use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_quote_bar, render_scrollbar};
-use self::rows::{build_rows, cell_fg_color};
+use self::rows::build_rows;
 use crate::mount::TextDrag;
-use crate::{HoverLink, TerminalSurfaceHost, TerminalTab, find, links};
+use crate::{TerminalSurfaceHost, TerminalTab, find};
 
 /// The terminal's pane, which owns its keys while the screen in it has focus.
 pub const VIEWPORT_KEY: &str = "terminal-viewport";
@@ -62,6 +62,37 @@ pub fn render_terminal_pane<H: TerminalSurfaceHost + 'static>(
     env_scale: f32,
     focused: bool,
     shown: bool,
+) -> El {
+    render_terminal_pane_inner(s, p, ws_key, tab_id, pane_size, env_scale, focused, shown, false)
+}
+
+/// Narrow mobile view variant of [`render_terminal_pane`] that marks the viewport and grid cache
+/// as narrow-mode so pointer drag focus checks do not require wide side-pane focus.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_narrow_terminal_pane<H: TerminalSurfaceHost + 'static>(
+    s: &H,
+    p: &Pal,
+    ws_key: &str,
+    tab_id: Option<&str>,
+    pane_size: (f32, f32),
+    env_scale: f32,
+    focused: bool,
+    shown: bool,
+) -> El {
+    render_terminal_pane_inner(s, p, ws_key, tab_id, pane_size, env_scale, focused, shown, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_terminal_pane_inner<H: TerminalSurfaceHost + 'static>(
+    s: &H,
+    p: &Pal,
+    ws_key: &str,
+    tab_id: Option<&str>,
+    pane_size: (f32, f32),
+    env_scale: f32,
+    focused: bool,
+    shown: bool,
+    narrow: bool,
 ) -> El {
     let (font_choice, style) = terminal_font_style(s.knobs());
     // ghostty-web's whole-device-pixel cell, the glyphs spaced one cell apart. `env_scale` is the
@@ -131,6 +162,7 @@ pub fn render_terminal_pane<H: TerminalSurfaceHost + 'static>(
         body_h,
         focused,
         shown,
+        narrow,
         a11y_active,
     );
 
@@ -206,6 +238,7 @@ struct ScreenIslandCfg {
     avail_h: f32,
     focused: bool,
     shown: bool,
+    narrow: bool,
 }
 
 #[derive(Clone)]
@@ -261,6 +294,7 @@ fn populate_screen_layer(
         cfg.scale,
         slot_rows,
         cfg.shown,
+        cfg.narrow,
     );
 
     let grid_el = rune::grid(cols, cfg.cell_w, cfg.cell_h, rows)
@@ -273,20 +307,12 @@ fn populate_screen_layer(
     };
     let grid_el = wrap_grid(grid_el);
 
-    let hovered = if snap.mouse_tracking {
-        Vec::new()
-    } else {
-        match tab.hover {
-            HoverLink::None => Vec::new(),
-            HoverLink::Plain { col, row } | HoverLink::Followable { col, row } => {
-                links::span(snap, col, row)
-            }
-        }
-    };
+    let (hovered, follows) = hovered_link_state(snap, tab.hover.get());
 
     // Find's matches in view, under the text: the session's Find marks (`hit_bg`'s accent at 0.28), the
     // selected one in the accent at half strength so the terminal's text stays readable.
     container = container
+        .cursor(if follows { Cursor::Pointer } else { Cursor::Text })
         .children(snap.find.iter().flat_map(|f| f.hits.iter()).enumerate().map(|(i, hit)| {
             let (x, y) = (f32::from(hit.start) * cfg.cell_w, f32::from(hit.row) * cfg.cell_h);
             let w = f32::from(hit.end.saturating_sub(hit.start) + 1) * cfg.cell_w;
@@ -305,20 +331,7 @@ fn populate_screen_layer(
         container = container.child(render_cursor(p, snap, cfg.cell_w, cfg.cell_h, cfg.focused, lit));
     }
 
-    // The link under the pointer, underlined in its own colour (Windows Terminal and Ghostty do).
-    container = container.children(hovered.iter().map(|&(r, a, b)| {
-        let color = snap
-            .screen_rows
-            .get(usize::from(r))
-            .and_then(|row| row.cells.get(usize::from(a)))
-            .map_or(p.text, cell_fg_color);
-        let y = f32::from(r + 1) * cfg.cell_h - 2.0;
-        el().key(format!("terminal-link-{r}"))
-            .absolute(f32::from(a) * cfg.cell_w, y)
-            .size(f32::from(b - a) * cfg.cell_w, 1.0)
-            .fill(color)
-            .inert()
-    }));
+    container = container.children(render_hovered_links(p, snap, &hovered, cfg.cell_w, cfg.cell_h));
 
     // The quote last taken: where its comment editor measures from, while its rows still hold;
     // once they don't, its source is gone for good (`quote-machine.ts:258-270`).
@@ -346,20 +359,15 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
     body_h: f32,
     focused: bool,
     shown: bool,
+    narrow: bool,
     a11y_active: bool,
 ) -> El {
     let style_key = (font_choice, style.size.to_bits(), cell_w.to_bits(), cell_h.to_bits(), scale.to_bits());
     let avail_h = body_h.max(cell_h);
     let clip_w = f32::from(fit_cols) * cell_w;
 
-    let follows = !snap.mouse_tracking
-        && match tab.hover {
-            HoverLink::Followable { col, row } => !links::span(snap, col, row).is_empty(),
-            HoverLink::None | HoverLink::Plain { .. } => false,
-        };
-
     let ime_pos = (focused && !snap.cursor.password_input).then(|| crate::retained::cursor_ime_cell(snap));
-    tab.retained.note_outer_rendered(tab, snap_gen, snap, ime_pos);
+    tab.retained.note_outer_rendered(tab, snap_gen, snap, ime_pos, a11y_active);
 
     let input = ViewportInput {
         ws_key: ws_key.to_owned(),
@@ -369,6 +377,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         cols_cap: snap.cols.max(1),
         rows_cap: snap.rows.max(1),
         reports: snap.mouse_tracking,
+        narrow,
         origin: (PAD_X, PAD_Y),
     };
     let text_input = ViewportInput { origin: (0.0, 0.0), ..input.clone() };
@@ -387,6 +396,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         avail_h,
         focused,
         shown,
+        narrow,
     };
 
     let canvas_base = el()
@@ -418,7 +428,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
 
     // Quote: a settled selection offers to go into the composer, under its last line (above
     // when that's the screen's bottom), as Desktop's `TerminalQuote` does.
-    if matches!(tab.drag, TextDrag::Idle)
+    if matches!(tab.drag.get(), TextDrag::Idle)
         && let Some(selected) = tab.session.selected_text()
         && s.can_quote_terminal_selection(&selected)
         && let Some((left, last)) = selection_corner(snap)
@@ -456,7 +466,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         .pr(PAD_X - SCROLLBAR_W)
         .pt(PAD_Y)
         .pb(PAD_Y)
-        .cursor(if follows { Cursor::Pointer } else { Cursor::Text })
+        .cursor(Cursor::Text)
         .pointer_buttons([PointerButton::Middle]);
     let outer = attach_viewport_handlers::<H>(outer, input);
 

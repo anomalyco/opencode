@@ -221,10 +221,12 @@ pub struct TerminalTab {
     pub custom_title: bool,
     pub session: TabSession,
     pub backend: TabBackend,
-    pub scroll_px_accum: f32,
-    pub drag: mount::TextDrag,
+    /// Interior-mutable wheel accumulator so scroll ticks stay inside `RetainedRegion`.
+    pub scroll_px_accum: Cell<f32>,
+    /// Interior-mutable drag state so selection moves stay inside `RetainedRegion`.
+    pub drag: Cell<mount::TextDrag>,
     /// While a drag selecting text is held at the text's top or bottom edge.
-    pub edge_scroll: Option<mount::EdgeScroll>,
+    pub edge_scroll: Cell<Option<mount::EdgeScroll>>,
     /// Whether it has an attachment (`surface-machine.ts`).
     pub mount: mount::Mount,
     pub(crate) fit: Cell<mount::Fit>,
@@ -238,7 +240,8 @@ pub struct TerminalTab {
     pub(crate) focused: Cell<bool>,
     /// The cell under the pointer and whether the follow modifier (Ctrl, ⌘ on macOS) was held:
     /// the link there (`links::span`) is underlined, and followable with the modifier.
-    pub hover: HoverLink,
+    /// Interior-mutable so link-highlight updates splice via `RetainedRegion` without dirtying `TerminalPane`.
+    pub hover: Cell<HoverLink>,
     /// Where the quote last taken with its comment editor came from (`grid::quote`).
     pub(crate) quote_source: Cell<Option<grid::QuoteSource>>,
     /// `RetainedRegion` islands, reactive `Selector`, and IME sync state (`retained.rs`).

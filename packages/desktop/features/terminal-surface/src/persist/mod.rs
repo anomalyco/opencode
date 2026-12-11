@@ -547,10 +547,10 @@ pub fn ensure_terminal_workspace_hydrated(host: &mut dyn TerminalSurfaceHost, ws
             Some(TerminalTab {
                 id: item.id, title: item.title, title_number: item.title_number, custom_title: item.custom_title,
                 session: TabSession::attached(session), backend: TabBackend::Stream(handle),
-                scroll_px_accum: 0.0, drag: mount::TextDrag::Idle, edge_scroll: None,
+                scroll_px_accum: Cell::new(0.0), drag: Cell::new(mount::TextDrag::Idle), edge_scroll: Cell::new(None),
                 mount: mount::Mount::Live { connection: 0 }, fit: Cell::new(mount::Fit::Unmeasured),
                 preedit: None, cwd: directory.clone(), find: None, focused: Cell::new(false),
-                hover: HoverLink::None, quote_source: Cell::new(None), retained: crate::retained::TabRetained::default(),
+                hover: Cell::new(HoverLink::None), quote_source: Cell::new(None), retained: crate::retained::TabRetained::default(),
             })
         })
         .collect();

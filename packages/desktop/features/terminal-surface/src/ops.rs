@@ -159,6 +159,15 @@ pub fn focus_terminal_surface(host: &mut dyn TerminalSurfaceHost) {
     pane.reset_blink(now);
 }
 
+pub(crate) fn terminal_tab_untracked<'a>(host: &'a dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str) -> Option<&'a TerminalTab> {
+    host.terminal_untracked()
+        .workspaces
+        .get(ws_key)?
+        .tabs
+        .iter()
+        .find(|t| t.id == tab_id)
+}
+
 pub fn terminal_tab_mut<'a>(host: &'a mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str) -> Option<&'a mut TerminalTab> {
     host.terminal_mut()
         .workspaces
@@ -423,16 +432,16 @@ pub fn persistent_tab(
         title: info.title,
         session: TabSession::attached(session),
         backend: TabBackend::PersistentPty,
-        scroll_px_accum: 0.0,
-        drag: mount::TextDrag::Idle,
-        edge_scroll: None,
+        scroll_px_accum: Cell::new(0.0),
+        drag: Cell::new(mount::TextDrag::Idle),
+        edge_scroll: Cell::new(None),
         mount: mount::Mount::Live { connection: host.terminal().connections },
         fit: Cell::new(mount::Fit::Unmeasured),
         preedit: None,
         cwd: info.cwd.clone(),
         find: None,
         focused: Cell::new(false),
-        hover: HoverLink::None,
+        hover: Cell::new(HoverLink::None),
         quote_source: Cell::new(None),
         retained: crate::retained::TabRetained::default(),
     })
@@ -484,16 +493,16 @@ fn insert_stream_with(
         custom_title: false,
         session: TabSession::attached(session),
         backend: wrap(handle),
-        scroll_px_accum: 0.0,
-        drag: mount::TextDrag::Idle,
-        edge_scroll: None,
+        scroll_px_accum: Cell::new(0.0),
+        drag: Cell::new(mount::TextDrag::Idle),
+        edge_scroll: Cell::new(None),
         mount: mount::Mount::Live { connection },
         fit: Cell::new(mount::Fit::Unmeasured),
         preedit: None,
         cwd: directory,
         find: None,
         focused: Cell::new(false),
-        hover: HoverLink::None,
+        hover: Cell::new(HoverLink::None),
         quote_source: Cell::new(None),
         retained: crate::retained::TabRetained::default(),
     });

@@ -22,7 +22,7 @@ use terminal::{ScrollbarSnapshot, SessionStatus, TerminalSnapshot};
 
 use crate::grid::QuoteSource;
 use crate::mount::{Mount, TextDrag};
-use crate::{HoverLink, TerminalTab, links};
+use crate::{HoverLink, TerminalTab};
 
 /// Quiet dwell (seconds) after streaming cursor movement before one full rebuild aligns
 /// out-of-region `terminal-ime` to the resting cursor cell.
@@ -173,31 +173,38 @@ const FLAG_PASSWORD_INPUT: u8 = 1 << 1;
 const FLAG_REVEALED: u8 = 1 << 2;
 const FLAG_STATUS_FAILED: u8 = 1 << 3;
 const FLAG_FIND_OPEN: u8 = 1 << 4;
-const FLAG_FOLLOWS_LINK: u8 = 1 << 5;
-const FLAG_HAS_FIND_COUNTS: u8 = 1 << 6;
+const FLAG_HAS_FIND_COUNTS: u8 = 1 << 5;
 
 /// Narrow structural outer-shell digest of a [`TerminalTab`]: captures ONLY state rendered
 /// outside the isolated `screen` and `scrollbar` [`RetainedRegion`]s.
 ///
 /// Intentionally excludes per-PTY-tick `session.generation()`, `cursor_offset()`, live cell rows,
-/// scrollbar thumb position, and 2 Hz cursor blink phase so streaming output never busts enclosing
-/// `region_with` / `memo_with_hash` caches or triggers Psychoscript JS re-entry.
+/// scrollbar thumb position, 2 Hz cursor blink phase, active drag anchors, and retained link hover
+/// state so streaming output, selection moves, and hovered link changes never bust enclosing
+/// `region_with` / `memo_with_hash` caches or trigger Psychoscript JS re-entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OuterShellStamp {
     failure_hash: u64,
     marks_hash: u64,
     preedit_hash: u64,
     quote_source: Option<QuoteSource>,
-    drag: TextDrag,
     mount: Mount,
     find_total: u32,
     find_selected: Option<NonZeroU32>,
-    hover: HoverLink,
+    /// Populated only while AccessKit screen-reader mode renders the grid outside `RetainedRegion`.
+    a11y_hover: HoverLink,
     quote_corner: Option<(u16, u16)>,
     ime_pos: Option<(u16, u16)>,
     cols: u16,
     rows: u16,
     flags: u8,
+}
+
+impl OuterShellStamp {
+    #[inline]
+    pub(crate) const fn has_quote_corner(self) -> bool {
+        self.quote_corner.is_some()
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -220,6 +227,8 @@ pub(crate) struct TabRetained {
     pub(crate) last_scrollbar: Cell<ScrollbarSnapshot>,
     /// Explicit resting-cursor sync machine for out-of-region `terminal-ime`.
     pub(crate) ime_sync: Cell<ImeSyncState>,
+    /// Whether the last outer render bypassed `RetainedRegion` for AccessKit screen-reader mode.
+    pub(crate) a11y_active: Cell<bool>,
 }
 
 impl TabRetained {
@@ -233,12 +242,20 @@ impl TabRetained {
         self.ime_sync.get().rendered_pos()
     }
 
+    #[inline]
+    pub(crate) fn has_rendered_quote_corner(&self) -> bool {
+        self.last_outer
+            .get()
+            .is_some_and(OuterShellStamp::has_quote_corner)
+    }
+
     /// Resets cached generation and structural snapshots after a PTY session reattaches.
     pub(crate) fn reset_for_reattach(&self) {
         self.last_gen.set(u64::MAX);
         self.last_outer.set(None);
         self.last_scrollbar.set(ScrollbarSnapshot::default());
         self.ime_sync.set(ImeSyncState::Unsynced);
+        self.a11y_active.set(false);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -249,6 +266,7 @@ impl TabRetained {
         snap_gen: u64,
         snap: &TerminalSnapshot,
         ime_pos: Option<(u16, u16)>,
+        a11y_active: bool,
     ) {
         let mut ime = self.ime_sync.get();
         let event = match ime_pos {
@@ -257,7 +275,8 @@ impl TabRetained {
         };
         let _ = ime.step(event);
         self.ime_sync.set(ime);
-        let stamp = compute_outer_stamp(tab, snap, ime_pos);
+        self.a11y_active.set(a11y_active);
+        let stamp = compute_outer_stamp(tab, snap, ime_pos, a11y_active);
         self.last_outer.set(Some(stamp));
         self.last_scrollbar.set(snap.scrollbar);
         self.last_gen.set(snap_gen);
@@ -322,22 +341,23 @@ pub(crate) fn compute_outer_stamp(
     tab: &TerminalTab,
     snap: &TerminalSnapshot,
     ime_pos: Option<(u16, u16)>,
+    a11y_active: bool,
 ) -> OuterShellStamp {
     let (status_failed, failure_hash) = status_failure_stamp(tab);
     let find_open = tab.find.is_some();
     let find_counts = find_open
         .then(|| snap.find.as_ref().map(|f| (f.total, f.selected)))
         .flatten();
-    let quote_corner = if matches!(tab.drag, TextDrag::Idle) {
+    let quote_corner = if matches!(tab.drag.get(), TextDrag::Idle) {
         crate::grid::selection_corner(snap)
     } else {
         None
     };
-    let follows_link = !snap.mouse_tracking
-        && match tab.hover {
-            HoverLink::Followable { col, row } => !links::span(snap, col, row).is_empty(),
-            HoverLink::None | HoverLink::Plain { .. } => false,
-        };
+    let a11y_hover = if a11y_active {
+        tab.hover.get()
+    } else {
+        HoverLink::None
+    };
     let mut flags = 0u8;
     if snap.mouse_tracking {
         flags |= FLAG_MOUSE_TRACKING;
@@ -353,9 +373,6 @@ pub(crate) fn compute_outer_stamp(
     }
     if find_open {
         flags |= FLAG_FIND_OPEN;
-    }
-    if follows_link {
-        flags |= FLAG_FOLLOWS_LINK;
     }
     let (find_total, find_selected) = match find_counts {
         Some((total, selected)) => {
@@ -374,11 +391,10 @@ pub(crate) fn compute_outer_stamp(
         marks_hash: hash_marks(snap),
         preedit_hash: hash_preedit(tab),
         quote_source: tab.quote_source.get().filter(|s| s.matches_snap(snap)),
-        drag: tab.drag,
         mount: tab.mount,
         find_total,
         find_selected,
-        hover: tab.hover,
+        a11y_hover,
         quote_corner,
         ime_pos,
         cols: snap.cols,
@@ -389,21 +405,29 @@ pub(crate) fn compute_outer_stamp(
 
 /// Pulls `tab`'s structural [`OuterShellStamp`] through `tab.retained.outer_selector` with
 /// `PartialEq` early cutoff so enclosing `rune::region` / `memo_with_hash` scopes stay clean when
-/// live PTY output or cursor blink advances `session.generation()` without structural change.
+/// live PTY output, cursor blink, selection drags, or hovered link changes stay viewport-local.
 pub fn outer_shell_stamp(tab: &TerminalTab) -> OuterShellStamp {
     let ime_pos = tab.retained.rendered_ime_pos();
+    let a11y = tab.retained.a11y_active.get();
+    let drag_idle = matches!(tab.drag.get(), TextDrag::Idle);
+    let a11y_hover = if a11y {
+        tab.hover.get()
+    } else {
+        HoverLink::None
+    };
     let key = (
         tab.session.generation(),
-        tab.drag,
+        drag_idle,
         tab.mount,
-        tab.hover,
+        a11y_hover,
         tab.find.is_some(),
         hash_preedit(tab),
         tab.quote_source.get(),
         ime_pos,
+        a11y,
     );
     *tab.retained.outer_selector.get_or_compute_eq(key, || {
         let snap = tab.session.peek();
-        compute_outer_stamp(tab, &snap, ime_pos)
+        compute_outer_stamp(tab, &snap, ime_pos, a11y)
     })
 }

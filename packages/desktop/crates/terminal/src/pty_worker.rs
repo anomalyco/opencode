@@ -15,24 +15,64 @@ use crate::pty::{
     SessionStatus, SharedState, TerminalConfig, WorkerCmd, build_core,
 };
 
+/// Kind of screen change accumulated during one worker turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DirtyKind {
+    #[default]
+    None,
+    /// Streaming PTY output eligible for bounded visual coalescing under measured CPU pressure.
+    Output,
+    /// Interactive UI or structural change that must publish immediately.
+    Immediate,
+}
+
+impl DirtyKind {
+    #[inline]
+    pub(crate) fn mark_output(&mut self) {
+        if *self == Self::None {
+            *self = Self::Output;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mark_immediate(&mut self) {
+        *self = Self::Immediate;
+    }
+}
+
 /// Applies a command that changes the emulator; `false` ends the worker. Encoded input goes to
-/// `out_bytes`; `dirty` says the screen changed.
+/// `out_bytes`; `dirty` records whether the screen changed interactively or via output.
 pub(crate) fn apply_worker_cmd(
     cmd: WorkerCmd,
     screen: &mut Screen,
     shared: &SharedState,
     out_bytes: &mut Vec<u8>,
-    dirty: &mut bool,
+    dirty: &mut DirtyKind,
 ) -> bool {
-    let core = &mut screen.core;
     match cmd {
-        WorkerCmd::WriteRaw(data) => { out_bytes.extend_from_slice(&data); return true; }
-        WorkerCmd::Key(key) => { out_bytes.extend_from_slice(&core.encode_key(&key)); return true; }
-        WorkerCmd::Mouse(mouse) => { out_bytes.extend_from_slice(&core.encode_mouse(mouse)); return true; }
-        WorkerCmd::Paste(text) => { out_bytes.extend_from_slice(&core.encode_paste(&text)); return true; }
+        WorkerCmd::WriteRaw(data) => {
+            screen.note_user_input(Instant::now());
+            out_bytes.extend_from_slice(&data);
+            return true;
+        }
+        WorkerCmd::Key(key) => {
+            screen.note_user_input(Instant::now());
+            out_bytes.extend_from_slice(&screen.core.encode_key(&key));
+            return true;
+        }
+        WorkerCmd::Mouse(mouse) => {
+            screen.note_user_input(Instant::now());
+            out_bytes.extend_from_slice(&screen.core.encode_mouse(mouse));
+            return true;
+        }
+        WorkerCmd::Paste(text) => {
+            screen.note_user_input(Instant::now());
+            out_bytes.extend_from_slice(&screen.core.encode_paste(&text));
+            return true;
+        }
         WorkerCmd::Persist(reply) => {
             let snap = shared.snapshot.lock().clone();
-            let buffer = core.serialize_vt_capped(MAX_PERSIST_SCROLLBACK);
+            let buffer = screen.core.serialize_vt_capped(MAX_PERSIST_SCROLLBACK);
             screen.note_history_read();
             reply
                 .send(PersistedTerminal {
@@ -45,34 +85,48 @@ pub(crate) fn apply_worker_cmd(
                 .ok();
             return true;
         }
-        WorkerCmd::LinkAt { col, row, reply } => { reply.send(core.hyperlink_at(col, row)).ok(); return true; }
+        WorkerCmd::LinkAt { col, row, reply } => {
+            reply.send(screen.core.hyperlink_at(col, row)).ok();
+            return true;
+        }
         WorkerCmd::SelectionHtml(reply) => {
-            let html = core.selected_html();
+            let html = screen.core.selected_html();
             screen.note_history_read();
             reply.send(html).ok();
             return true;
         }
-        WorkerCmd::Interact | WorkerCmd::Break | WorkerCmd::Nudge | WorkerCmd::Show(_) => return true,
+        WorkerCmd::Interact | WorkerCmd::Break => {
+            screen.note_user_input(Instant::now());
+            return true;
+        }
+        WorkerCmd::Nudge | WorkerCmd::Show(_) => return true,
         WorkerCmd::Shutdown => return false,
-        WorkerCmd::Scroll(op) => core.scroll(op),
-        WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px } => core.resize(cols, rows, cell_w_px, cell_h_px),
+        WorkerCmd::Scroll(op) => screen.core.scroll(op),
+        WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px } => {
+            screen.core.resize(cols, rows, cell_w_px, cell_h_px);
+        }
         WorkerCmd::Select(op) => {
-            core.select(op);
-            *shared.selected_text.lock() = core.selected_text();
+            screen.core.select(op);
+            *shared.selected_text.lock() = screen.core.selected_text();
             screen.note_history_read();
         }
-        WorkerCmd::SetTheme(theme) => { core.set_theme(theme); out_bytes.extend_from_slice(&core.take_pty_writes()); }
+        WorkerCmd::SetTheme(theme) => {
+            screen.core.set_theme(theme);
+            out_bytes.extend_from_slice(&screen.core.take_pty_writes());
+        }
         WorkerCmd::Output(chunk) => {
             shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
-            core.feed(&chunk);
-            out_bytes.extend_from_slice(&core.take_pty_writes());
+            screen.core.feed(&chunk);
+            out_bytes.extend_from_slice(&screen.core.take_pty_writes());
+            dirty.mark_output();
+            return true;
         }
         WorkerCmd::Exit(code) => shared.set_status(SessionStatus::Exited { code }),
-        WorkerCmd::Find(needle) => core.find(needle.as_deref()),
-        WorkerCmd::FindStep(older) => core.find_step(older),
-        WorkerCmd::ClearScrollback => core.clear_scrollback(),
+        WorkerCmd::Find(needle) => screen.core.find(needle.as_deref()),
+        WorkerCmd::FindStep(older) => screen.core.find_step(older),
+        WorkerCmd::ClearScrollback => screen.core.clear_scrollback(),
     }
-    *dirty = true;
+    dirty.mark_immediate();
     true
 }
 
@@ -108,7 +162,7 @@ pub(crate) fn run_stream_worker(
             }
         };
 
-        let (mut dirty, mut show, burst, mut fed, mut next) = (false, None, Instant::now(), 0usize, first);
+        let (mut dirty, mut show, burst, mut fed, mut next) = (DirtyKind::None, None, Instant::now(), 0usize, first);
         more = false;
         sink.clear();
         while let Some(cmd) = next.take() {
@@ -124,7 +178,7 @@ pub(crate) fn run_stream_worker(
                         }
                     }
                     screen.core.resize(cols, rows, cell_w_px, cell_h_px);
-                    dirty = true;
+                    dirty.mark_immediate();
                 }
                 WorkerCmd::Output(mut chunk) => {
                     fed += chunk.len();
@@ -143,7 +197,7 @@ pub(crate) fn run_stream_worker(
                     shared.cursor.fetch_add(chunk.len() as i64, Ordering::AcqRel);
                     screen.feed(&chunk, &shared, &waker);
                     drop(screen.core.take_pty_writes());
-                    dirty = true;
+                    dirty.mark_output();
                 }
                 cmd => {
                     if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
@@ -165,10 +219,10 @@ pub(crate) fn run_stream_worker(
                 }
             };
         }
-        if dirty {
-            screen.changed(&shared, &waker);
-        } else {
-            screen.woke(&shared, &waker);
+        match dirty {
+            DirtyKind::Immediate => screen.changed(&shared, &waker),
+            DirtyKind::Output => screen.changed_output(&shared, &waker),
+            DirtyKind::None => screen.woke(&shared, &waker),
         }
         if let Some(reply) = show {
             screen.show(&shared, &waker, reply);

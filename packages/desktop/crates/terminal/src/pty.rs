@@ -23,8 +23,8 @@ use crate::core::VtCore;
 use crate::inbox::{Inbox, SocketWait};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::persistent_pty::run_persistent_worker;
-use crate::publish::{self, Handoff, Publish};
-pub(crate) use crate::pty_worker::apply_worker_cmd;
+use crate::publish::{self, FOREGROUND_ECHO_WINDOW, Handoff, PressureMode, Publish, Urgency};
+pub(crate) use crate::pty_worker::{DirtyKind, apply_worker_cmd};
 use crate::pty_worker::run_stream_worker;
 use crate::theme::TerminalTheme;
 use crate::types::{KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
@@ -255,14 +255,17 @@ impl TerminalSession {
     pub fn snapshot(&self) -> Arc<TerminalSnapshot> {
         let now = monotonic_ns();
         let last = self.shared.read_at.swap(now, Ordering::AcqRel);
-        if self.shared.handoff.read() {
+        if self.shared.handoff.read(now) {
             // A page can't wait for its own task: it takes the next screen on a later read.
             if !cfg!(target_arch = "wasm32") && now.saturating_sub(last) >= SHOWN_AGAIN.as_nanos() as u64 {
                 let (tx, rx) = mpsc::channel();
                 if self.inbox.send(WorkerCmd::Show(tx)) {
                     rx.recv_timeout(SHOW_WAIT).ok();
-                    // The fresh snapshot is this read's.
-                    self.shared.handoff.read();
+                    // The fresh snapshot is this read's; if a newer change already marked `WANTED`
+                    // while `Show` was publishing, wake the worker so the final screen never stalls.
+                    if self.shared.handoff.consume_shown(monotonic_ns()) {
+                        self.inbox.nudge();
+                    }
                 }
             } else {
                 self.inbox.nudge();
@@ -389,10 +392,18 @@ impl Drop for TerminalSession {
     }
 }
 
+fn epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
 /// Nanoseconds since the first call in this process, never 0.
 fn monotonic_ns() -> u64 {
-    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    (EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64).max(1)
+    (epoch().elapsed().as_nanos() as u64).max(1)
+}
+
+fn instant_ns(at: Instant) -> u64 {
+    (at.saturating_duration_since(epoch()).as_nanos() as u64).max(1)
 }
 
 pub(crate) fn bootstrap_initial(
@@ -435,6 +446,9 @@ pub(crate) fn build_core(
 pub(crate) struct Screen {
     pub(crate) core: VtCore,
     pub(crate) publish: Publish,
+    pressure: PressureMode,
+    last_publish: Option<Instant>,
+    echo_until: Option<Instant>,
     compress: Compress,
     /// Whether the emulator's own title changes name the tab; a session terminal's come from
     /// the server (`title_changed`).
@@ -444,7 +458,21 @@ pub(crate) struct Screen {
 impl Screen {
     pub(crate) fn new(core: VtCore, titles: bool) -> Screen {
         let compress = Compress::new(core.compression_activity(), Instant::now());
-        Screen { core, publish: Publish::Current, compress, titles }
+        Screen {
+            core,
+            publish: Publish::Current,
+            pressure: PressureMode::Normal,
+            last_publish: None,
+            echo_until: None,
+            compress,
+            titles,
+        }
+    }
+
+    /// Arms the foreground echo window so output immediately following keyboard, mouse, paste, or
+    /// interact input flushes with zero visual coalescing delay.
+    pub(crate) fn note_user_input(&mut self, now: Instant) {
+        self.echo_until = Some(now + FOREGROUND_ECHO_WINDOW);
     }
 
     /// Earliest deadline owned by the screen (frame hold or idle scrollback compression).
@@ -481,17 +509,46 @@ impl Screen {
     /// Steps the publish machine and carries out its action. Events the UI needs whatever it
     /// draws (bell, title, folder) reach it even when no snapshot goes.
     pub(crate) fn step(&mut self, event: publish::Event, shared: &SharedState, waker: &Waker) {
-        let (next, action) = self.publish.step(event, Instant::now(), &shared.handoff);
+        let now = Instant::now();
+        let now_ns = instant_ns(now);
+        let echo_active = self.echo_until.is_some_and(|until| now < until);
+        let pace_window = if echo_active {
+            Duration::ZERO
+        } else {
+            self.pressure.pace_window(shared.handoff.lag_ema_us())
+        };
+        let read_ns = shared.handoff.last_read_ns();
+        let since_read = if read_ns == 0 {
+            Duration::MAX
+        } else {
+            Duration::from_nanos(now_ns.saturating_sub(read_ns))
+        };
+        let since_publish = self
+            .last_publish
+            .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
+        let since_anchor = since_read.min(since_publish);
+        let event = match event {
+            publish::Event::Changed { held, urgency: Urgency::Replaceable } if echo_active => {
+                publish::Event::Changed { held, urgency: Urgency::Immediate }
+            }
+            publish::Event::Woke { held, immediate } => {
+                publish::Event::Woke { held, immediate: immediate || echo_active }
+            }
+            other => other,
+        };
+        let (next, action) = self
+            .publish
+            .step(event, now, pace_window, since_anchor, &shared.handoff);
         self.publish = next;
         let has_events = self.flush_events(shared);
         match action {
-            publish::Action::Publish => self.extract(shared, waker),
+            publish::Action::Publish => self.extract(shared, waker, now, now_ns),
             publish::Action::Nothing if has_events => waker(),
             publish::Action::Nothing => {}
         }
     }
 
-    fn extract(&mut self, shared: &SharedState, waker: &Waker) {
+    fn extract(&mut self, shared: &SharedState, waker: &Waker, now: Instant, now_ns: u64) {
         self.core.clear_render_hold();
         let snap = self.core.snapshot();
         if !shared.revealed.load(Ordering::Acquire) && snap.screen_rows.iter().any(|r| !r.trimmed_text().is_empty()) {
@@ -499,16 +556,19 @@ impl Screen {
         }
         self.core.sync_cache_bytes(shared);
         *shared.snapshot.lock() = snap;
+        self.last_publish = Some(now);
+        shared.handoff.note_published(now_ns);
         shared.generation.fetch_add(1, Ordering::Release);
         waker();
     }
 
     /// Publishes the final screen of a worker that is ending, read or not.
     pub(crate) fn last(&mut self, shared: &SharedState, waker: &Waker) {
+        let now = Instant::now();
         self.flush_events(shared);
         shared.handoff.published();
         self.publish = Publish::Current;
-        self.extract(shared, waker);
+        self.extract(shared, waker, now, instant_ns(now));
     }
 
     /// Feeds a program's output, stepping the publish machine at the end of each synchronized
@@ -521,29 +581,46 @@ impl Screen {
             let (frame, rest) = bytes.split_at(at + END.len());
             self.core.feed(frame);
             if !self.core.render_held() {
-                self.changed(shared, waker);
+                self.changed_output(shared, waker);
             }
             bytes = rest;
         }
         self.core.feed(bytes);
     }
 
-    /// The screen changed.
+    /// The screen changed interactively (scroll, selection, resize, find, theme, checkpoint):
+    /// publish immediately without visual coalescing.
     pub(crate) fn changed(&mut self, shared: &SharedState, waker: &Waker) {
         let held = self.core.render_held();
-        self.step(publish::Event::Changed { held }, shared, waker);
+        self.step(
+            publish::Event::Changed { held, urgency: Urgency::Immediate },
+            shared,
+            waker,
+        );
+    }
+
+    /// Replaceable streaming output changed the screen: publishes immediately when unpressured or
+    /// within the foreground echo window, or coalesces visually under measured CPU pressure.
+    pub(crate) fn changed_output(&mut self, shared: &SharedState, waker: &Waker) {
+        let held = self.core.render_held();
+        self.step(
+            publish::Event::Changed { held, urgency: Urgency::Replaceable },
+            shared,
+            waker,
+        );
     }
 
     /// The worker woke without new output.
     pub(crate) fn woke(&mut self, shared: &SharedState, waker: &Waker) {
         let held = self.core.render_held();
-        self.step(publish::Event::Woke { held }, shared, waker);
+        self.step(publish::Event::Woke { held, immediate: false }, shared, waker);
     }
 
     /// Publishes now for a reader that waits (`WorkerCmd::Show`), unless the program holds its frame.
     pub(crate) fn show(&mut self, shared: &SharedState, waker: &Waker, reply: Sender<()>) {
-        if self.publish == Publish::Behind {
-            self.woke(shared, waker);
+        if matches!(self.publish, Publish::Behind { .. } | Publish::Coalescing { .. }) {
+            let held = self.core.render_held();
+            self.step(publish::Event::Show { held }, shared, waker);
         }
         reply.send(()).ok();
     }

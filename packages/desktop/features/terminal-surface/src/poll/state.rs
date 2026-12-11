@@ -532,10 +532,10 @@ pub(super) fn compute_poll_stamp(
                 block_settle |= renaming;
                 (
                     renaming,
-                    tab.drag,
-                    tab.edge_scroll.is_some(),
+                    tab.drag.get(),
+                    tab.edge_scroll.get().is_some(),
                     tab.find.is_some(),
-                    tab.hover != HoverLink::None,
+                    tab.hover.get() != HoverLink::None,
                     tab.preedit.is_some(),
                     pane.pending_paste.is_some(),
                     pane.pending_osc8.is_some(),

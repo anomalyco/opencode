@@ -1,12 +1,13 @@
 //! The grid's painted overlays: finished-command marks in the margin, the phase-locked cursor,
-//! and the input method's composition.
+//! hovered link underlines, and the input method's composition.
 
 use rune::{El, LineCap, Shape, Span, TextStyle, canvas, el, rich};
 use opencode_ui::palette::Pal;
 use terminal::{CursorShape, TerminalSnapshot};
 
+use super::rows::cell_fg_color;
 use super::{PAD_X, PAD_Y};
-use crate::input;
+use crate::{HoverLink, input, links};
 
 /// Finished commands (the shell's OSC 133 marks): a dot in the margin beside each one's prompt,
 /// the success colour for exit 0 and the danger colour for any other, saying how it ended.
@@ -126,4 +127,47 @@ pub(super) fn render_preedit(
         .inert()
         .child(rich(pre.text.clone(), vec![span]).font(style))
         .children(caret.map(|cx| el().key("terminal-preedit-caret").absolute(cx, 0.0).size(1.0, cell_h).fill(snap.cursor_color.to_rune())))
+}
+
+/// Resolves the hovered link spans and whether the viewport should show `Cursor::Pointer`,
+/// keeping both link underline painting and follow-cursor updates inside the retained screen island.
+pub(super) fn hovered_link_state(
+    snap: &TerminalSnapshot,
+    hover: HoverLink,
+) -> (Vec<(u16, u16, u16)>, bool) {
+    if snap.mouse_tracking {
+        return (Vec::new(), false);
+    }
+    match hover {
+        HoverLink::None => (Vec::new(), false),
+        HoverLink::Plain { col, row } => (links::span(snap, col, row), false),
+        HoverLink::Followable { col, row } => {
+            let spans = links::span(snap, col, row);
+            let follows = !spans.is_empty();
+            (spans, follows)
+        }
+    }
+}
+
+/// The link under the pointer, underlined in its own colour (Windows Terminal and Ghostty do).
+pub(super) fn render_hovered_links<'a>(
+    p: &'a Pal,
+    snap: &'a TerminalSnapshot,
+    hovered: &'a [(u16, u16, u16)],
+    cell_w: f32,
+    cell_h: f32,
+) -> impl Iterator<Item = El> + 'a {
+    hovered.iter().map(move |&(r, a, b)| {
+        let color = snap
+            .screen_rows
+            .get(usize::from(r))
+            .and_then(|row| row.cells.get(usize::from(a)))
+            .map_or(p.text, cell_fg_color);
+        let y = f32::from(r + 1) * cell_h - 2.0;
+        el().key(format!("terminal-link-{r}"))
+            .absolute(f32::from(a) * cell_w, y)
+            .size(f32::from(b - a) * cell_w, 1.0)
+            .fill(color)
+            .inert()
+    })
 }

@@ -6,8 +6,8 @@ use std::sync::{Arc, Weak};
 
 use opencode_ui::keymap::{logo_held, modifier_label};
 use rune::{
-    Anim, Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, Spring, TextStyle,
-    Transition, Tx, WheelEvent, el, icon, row, text,
+    Anim, Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, RegionToken, Spring,
+    TextStyle, Transition, Tx, WheelEvent, el, icon, row, text,
 };
 use opencode_ui::style::composer_fill;
 use opencode_ui::palette::Pal;
@@ -33,6 +33,8 @@ pub(super) struct ViewportInput {
     pub cols_cap: u16,
     pub rows_cap: u16,
     pub reports: bool,
+    /// Whether this viewport is rendered in narrow mobile view rather than a wide side/bottom pane.
+    pub narrow: bool,
     /// Where the text starts in the handling element: the viewport's padding, or zero on the
     /// screen text itself.
     pub origin: (f32, f32),
@@ -55,21 +57,89 @@ fn handle_key(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut Tx) ->
     side_ops::key_terminal(host, ev, tx)
 }
 
+fn tab_is_already_focused(
+    host: &dyn TerminalSurfaceHost,
+    input: &ViewportInput,
+    tab: &crate::TerminalTab,
+    tx: &Tx,
+) -> bool {
+    if tx.focused() != Some(super::SCREEN_KEY) || host.is_composer_focused() {
+        return false;
+    }
+    let pane = host.terminal_untracked();
+    if pane.focus_claim.is_pending() {
+        return false;
+    }
+    if host.is_story_stage() {
+        return pane.story.is_focused();
+    }
+    let active_matches = pane
+        .workspaces
+        .get(&input.ws_key)
+        .and_then(|ws| {
+            ws.active
+                .as_deref()
+                .or_else(|| ws.tabs.first().map(|t| t.id.as_str()))
+        })
+        == Some(input.tab_id.as_str());
+    if !active_matches {
+        return false;
+    }
+    if input.narrow {
+        return !host.is_window_blurred();
+    }
+    tab.focused.get()
+        && host.is_side_focused()
+        && host
+            .focused_pane_shown_tab()
+            .as_deref()
+            .and_then(|k| k.strip_prefix(side_ops::PLUGIN)?.strip_prefix(':'))
+            == Some(input.tab_id.as_str())
+}
+
+enum DragOutcome {
+    LiveOnly,
+    Retained(RegionToken),
+    Outer,
+    FollowLink,
+}
+
 fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
-    ops::focus_terminal_surface(host);
+    let already_focused = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
+        .is_some_and(|t| tab_is_already_focused(host, input, t, tx));
+    let mut needs_outer = !already_focused;
+    if needs_outer {
+        ops::focus_terminal_surface(host);
+    }
     let (lx, ly, col, row) = input.cell(d.x, d.y);
     let mods = tx.mods();
     let button = tx.button();
-    let mut follow_link = false;
-    {
-        let Some(t) = ops::terminal_tab_mut(host, &input.ws_key, &input.tab_id) else {
+    let outcome = {
+        let pane = host.terminal_untracked();
+        let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
             return;
         };
+        let can_retain = !pane.a11y_active.get() && t.retained.both_mounted();
+        let mut blink_relit = false;
         // A press takes control of a shared terminal at this pane's size (interacted).
         if matches!(d.phase, Phase::Down) {
             t.session.interact();
+            if already_focused {
+                let now = host.clock();
+                blink_relit = !pane.cursor_lit(now);
+                pane.reset_blink_untracked(now);
+            }
         }
+        let local_outcome = |outer: bool, relit: bool| {
+            if outer || (relit && !can_retain) {
+                DragOutcome::Outer
+            } else if relit {
+                DragOutcome::Retained(t.retained.screen.token())
+            } else {
+                DragOutcome::LiveOnly
+            }
+        };
         if input.reports && !mods.shift {
             let kind = match d.phase {
                 Phase::Down => MouseKind::Press,
@@ -87,83 +157,102 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 alt: mods.alt,
                 cmd: logo_held(mods),
             });
-            return;
-        }
-        if button != PointerButton::Primary {
-            return;
-        }
-        let mut held = false;
-        match d.phase {
-            // Shift+press (without Ctrl/⌘/Alt) moves the end of the selection there, and dragging
-            // keeps moving it; on a link it clears the selection and the release opens the link,
-            // as Desktop's click handler does whatever is selected (`terminal.tsx:312-340`).
-            Phase::Down
-                if mods.shift
-                    && !primary_link_mod(mods)
-                    && !mods.alt
-                    && d.clicks == 1
-                    && t.session.selected_text().is_some()
-                    && !links::is_url_at(&t.session.peek(), col, row) =>
-            {
-                t.drag = TextDrag::Extending;
-                t.session.select(SelectionOp::Extend(GridPoint::Viewport { col, row }));
-            }
-            Phase::Move if t.drag == TextDrag::Extending => {
-                t.session.select(SelectionOp::Extend(GridPoint::Viewport { col, row }));
-                held = true;
-            }
-            Phase::Down => {
-                let top = t.session.peek().scrollbar.offset as u32;
-                t.drag = TextDrag::Selecting { anchor: (col, top + u32::from(row)) };
-                match d.clicks {
-                    2 => t.session.select(SelectionOp::Word(GridPoint::Viewport { col, row })),
-                    3.. => t.session.select(SelectionOp::Line(GridPoint::Viewport { col, row })),
-                    _ => t.session.select(SelectionOp::Clear),
-                }
-            }
-            Phase::Move => {
-                if (d.dx.hypot(d.dy)) > 3.0
-                    && let TextDrag::Selecting { anchor } = t.drag
+            local_outcome(needs_outer, blink_relit)
+        } else if button != PointerButton::Primary {
+            local_outcome(needs_outer, blink_relit)
+        } else {
+            let mut follow_link = false;
+            let mut held = false;
+            match d.phase {
+                // Shift+press (without Ctrl/⌘/Alt) moves the end of the selection there, and dragging
+                // keeps moving it; on a link it clears the selection and the release opens the link,
+                // as Desktop's click handler does whatever is selected (`terminal.tsx:312-340`).
+                Phase::Down
+                    if mods.shift
+                        && !primary_link_mod(mods)
+                        && !mods.alt
+                        && d.clicks == 1
+                        && t.session.selected_text().is_some()
+                        && !links::is_url_at(&t.session.peek(), col, row) =>
                 {
-                    // Alt drags a block, as in Windows Terminal, iTerm2 and Ghostty.
-                    t.session.select(SelectionOp::Range {
-                        start: GridPoint::Screen { col: anchor.0, row: anchor.1 },
-                        end: GridPoint::Viewport { col, row },
-                        rectangular: mods.alt,
-                    });
+                    needs_outer |= t.retained.has_rendered_quote_corner();
+                    t.drag.set(TextDrag::Extending);
+                    t.session.select(SelectionOp::Extend(GridPoint::Viewport { col, row }));
+                }
+                Phase::Move if t.drag.get() == TextDrag::Extending => {
+                    t.session.select(SelectionOp::Extend(GridPoint::Viewport { col, row }));
                     held = true;
                 }
-            }
-            Phase::Up => {
-                let extending = t.drag == TextDrag::Extending;
-                t.drag = TextDrag::Idle;
-                t.edge_scroll = None;
-                // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
-                // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
-                // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
-                let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
-                if !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
-                    follow_link = true;
+                Phase::Down => {
+                    needs_outer |= t.retained.has_rendered_quote_corner();
+                    let top = t.session.peek().scrollbar.offset as u32;
+                    t.drag.set(TextDrag::Selecting { anchor: (col, top + u32::from(row)) });
+                    match d.clicks {
+                        2 => t.session.select(SelectionOp::Word(GridPoint::Viewport { col, row })),
+                        3.. => t.session.select(SelectionOp::Line(GridPoint::Viewport { col, row })),
+                        _ => t.session.select(SelectionOp::Clear),
+                    }
+                }
+                Phase::Move => {
+                    if (d.dx.hypot(d.dy)) > 3.0
+                        && let TextDrag::Selecting { anchor } = t.drag.get()
+                    {
+                        // Alt drags a block, as in Windows Terminal, iTerm2 and Ghostty.
+                        t.session.select(SelectionOp::Range {
+                            start: GridPoint::Screen { col: anchor.0, row: anchor.1 },
+                            end: GridPoint::Viewport { col, row },
+                            rectangular: mods.alt,
+                        });
+                        held = true;
+                    }
+                }
+                Phase::Up => {
+                    let extending = t.drag.get() == TextDrag::Extending;
+                    t.drag.set(TextDrag::Idle);
+                    t.edge_scroll.set(None);
+                    // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
+                    // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
+                    // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
+                    let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
+                    if !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
+                        follow_link = true;
+                    } else if t.retained.has_rendered_quote_corner()
+                        || super::selection_corner(&t.session.peek()).is_some()
+                        || t.session.selected_text().is_some()
+                    {
+                        needs_outer = true;
+                    }
                 }
             }
+            // A drag held at or past the text's top or bottom edge scrolls the terminal
+            // ([`poll_edge_scroll`]) until it moves back inside or lets go.
+            if held {
+                let dir = edge::edge_dir(d.y - input.origin.1, f32::from(input.rows_cap) * input.cell_h);
+                let next_edge = match t.edge_scroll.get() {
+                    _ if dir == 0 => None,
+                    Some(e) if e.dir == dir => Some(e),
+                    _ => {
+                        let due = tx.clock() + edge::STEP_SECS;
+                        tx.wake_at(due);
+                        Some(EdgeScroll { dir, due, block: mods.alt })
+                    }
+                };
+                t.edge_scroll.set(next_edge);
+            }
+            if follow_link {
+                DragOutcome::FollowLink
+            } else {
+                local_outcome(needs_outer || !can_retain, blink_relit)
+            }
         }
-        // A drag held at or past the text's top or bottom edge scrolls the terminal
-        // ([`poll_edge_scroll`]) until it moves back inside or lets go.
-        if held {
-            let dir = edge::edge_dir(d.y - input.origin.1, f32::from(input.rows_cap) * input.cell_h);
-            t.edge_scroll = match t.edge_scroll {
-                _ if dir == 0 => None,
-                Some(e) if e.dir == dir => Some(e),
-                _ => {
-                    let due = tx.clock() + edge::STEP_SECS;
-                    tx.wake_at(due);
-                    Some(EdgeScroll { dir, due, block: mods.alt })
-                }
-            };
+    };
+    match outcome {
+        DragOutcome::LiveOnly => tx.live_only(),
+        DragOutcome::Retained(token) => tx.retained_only(token),
+        DragOutcome::Outer => {
+            let _ = host.terminal_mut();
         }
-    }
-    if follow_link {
-        links::follow(host, &input.ws_key, &input.tab_id, col, row, tx);
+        DragOutcome::FollowLink => links::follow(host, &input.ws_key, &input.tab_id, col, row, tx),
     }
 }
 
@@ -176,17 +265,17 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         .terminal_untracked()
         .workspaces
         .values()
-        .any(|ws| ws.tabs.iter().any(|t| t.edge_scroll.is_some()));
+        .any(|ws| ws.tabs.iter().any(|t| t.edge_scroll.get().is_some()));
     if !any_active {
         return false;
     }
     let now = tx.clock();
-    let mut stepped = false;
-    for ws in host.terminal_mut().workspaces.values_mut() {
-        for t in &mut ws.tabs {
-            let Some(mut e) = t.edge_scroll else { continue };
-            if t.drag == TextDrag::Idle {
-                t.edge_scroll = None;
+    for ws in host.terminal_untracked().workspaces.values() {
+        for t in &ws.tabs {
+            let Some(mut e) = t.edge_scroll.get() else { continue };
+            let drag = t.drag.get();
+            if drag == TextDrag::Idle {
+                t.edge_scroll.set(None);
                 continue;
             }
             if now >= e.due {
@@ -197,7 +286,7 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
                     GridPoint::Viewport { col: snap.cols.saturating_sub(1), row: snap.rows.saturating_sub(1) }
                 };
                 t.session.scroll(ScrollOp::Delta(isize::from(e.dir) * edge::LINES));
-                match t.drag {
+                match drag {
                     TextDrag::Selecting { anchor } => t.session.select(SelectionOp::Range {
                         start: GridPoint::Screen { col: anchor.0, row: anchor.1 },
                         end,
@@ -206,45 +295,46 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
                     _ => t.session.select(SelectionOp::Extend(end)),
                 }
                 e.due = now + edge::STEP_SECS;
-                t.edge_scroll = Some(e);
-                stepped = true;
+                t.edge_scroll.set(Some(e));
             }
             tx.wake_at(e.due);
         }
     }
-    stepped
+    false
 }
 
 fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: WheelEvent, tx: &mut Tx) -> bool {
     tx.instant();
-    let Some(t) = ops::terminal_tab_mut(host, &input.ws_key, &input.tab_id) else {
+    let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
         return false;
     };
-    let snap = t.session.snapshot();
+    let snap = t.session.peek();
     let step = if ev.precise { input.cell_h } else { input.cell_h * 0.5 }.max(4.0);
     if snap.mouse_tracking && !ev.mods.shift {
-        if ev.dy.abs() < 0.5 {
-            return true;
+        if ev.dy.abs() >= 0.5 {
+            let btn = if ev.dy > 0.0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+            t.session.send_mouse(MouseInput {
+                kind: MouseKind::Press,
+                button: btn,
+                x_px: (ev.x - PAD_X).max(0.0),
+                y_px: (ev.y - PAD_Y).max(0.0),
+                shift: ev.mods.shift,
+                ctrl: ev.mods.ctrl,
+                alt: ev.mods.alt,
+                cmd: logo_held(ev.mods),
+            });
         }
-        let btn = if ev.dy > 0.0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
-        t.session.send_mouse(MouseInput {
-            kind: MouseKind::Press,
-            button: btn,
-            x_px: (ev.x - PAD_X).max(0.0),
-            y_px: (ev.y - PAD_Y).max(0.0),
-            shift: ev.mods.shift,
-            ctrl: ev.mods.ctrl,
-            alt: ev.mods.alt,
-            cmd: logo_held(ev.mods),
-        });
+        tx.live_only();
         return true;
     }
-    t.scroll_px_accum += ev.dy;
-    let lines = (t.scroll_px_accum / step).trunc() as isize;
+    let accum = t.scroll_px_accum.get() + ev.dy;
+    let lines = (accum / step).trunc() as isize;
     if lines == 0 {
+        t.scroll_px_accum.set(accum);
+        tx.live_only();
         return true;
     }
-    t.scroll_px_accum -= (lines as f32) * step;
+    t.scroll_px_accum.set(accum - (lines as f32) * step);
     // The alternate screen has no scrollback: a pager or editor that didn't ask for the
     // mouse scrolls by arrow keys (xterm's alternate scroll, `?1007`), as every terminal does.
     if snap.alt_screen {
@@ -252,20 +342,22 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
         for _ in 0..lines.unsigned_abs().min(50) {
             t.session.send_key(KeyInput::press(key));
         }
+        tx.live_only();
         return true;
     }
     // Natural scrolling: positive `dy` moves content down, revealing older lines (`-lines`).
     t.session.scroll(ScrollOp::Delta(-lines));
+    tx.live_only();
     true
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
     let (lx, ly, _, _) = input.cell(p.x, p.y);
     let forwarded = {
-        let Some(t) = ops::terminal_tab_mut(host, &input.ws_key, &input.tab_id) else { return };
+        let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else { return };
         // A program reading the mouse gets the right button (press and release together: the
         // release isn't heard apart); otherwise the terminal's menu.
-        if t.session.snapshot().mouse_tracking && !tx.mods().shift {
+        if t.session.peek().mouse_tracking && !tx.mods().shift {
             for kind in [MouseKind::Press, MouseKind::Release] {
                 t.session.send_mouse(MouseInput {
                     kind,
@@ -283,7 +375,9 @@ fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportIn
             false
         }
     };
-    if !forwarded {
+    if forwarded {
+        tx.live_only();
+    } else {
         menu::open(host, &input.ws_key, &input.tab_id, p.window(), tx);
     }
 }
@@ -393,13 +487,9 @@ thread_local! {
 fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
     let (lx, ly, col, row) = input.cell(p.x, p.y);
     let mods = tx.mods();
-    let (next, drawn_same) = {
-        let Some(t) = host
-            .terminal_untracked()
-            .workspaces
-            .get(&input.ws_key)
-            .and_then(|ws| ws.tabs.iter().find(|t| t.id == input.tab_id))
-        else {
+    {
+        let pane = host.terminal_untracked();
+        let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
             return;
         };
         if input.reports && !mods.shift {
@@ -416,7 +506,7 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             tx.live_only();
             return;
         }
-        let prev_hover = t.hover;
+        let prev_hover = t.hover.get();
         let primary = primary_link_mod(mods);
         // Fast path: when Shift URL probing is unnecessary and the hovered cell + follow state are
         // unchanged, skip locking `session.peek()`, `links::span()`, and `terminal_mut()`.
@@ -469,28 +559,63 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
                 cache.slots[now_idx].span.as_deref().is_none_or(<[_]>::is_empty)
             }
         });
-        (next, drawn_same)
-    };
-    if let Some(t) = ops::terminal_tab_mut(host, &input.ws_key, &input.tab_id) {
-        t.hover = next;
+        t.hover.set(next);
+        if drawn_same {
+            tx.live_only();
+            return;
+        }
+        if !pane.a11y_active.get() && t.retained.screen.is_mounted() {
+            tx.retained_only(t.retained.screen.token());
+            return;
+        }
     }
-    if drawn_same {
-        tx.live_only();
-    }
+    let _ = host.terminal_mut();
 }
 
-fn handle_hover_change(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, inside: bool) {
-    if !inside
-        && host
-            .terminal_untracked()
-            .workspaces
-            .get(ws_key)
-            .and_then(|ws| ws.tabs.iter().find(|t| t.id == tab_id))
-            .is_some_and(|t| t.hover != HoverLink::None)
-        && let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id)
-    {
-        t.hover = HoverLink::None;
+fn handle_hover_change(
+    host: &mut dyn TerminalSurfaceHost,
+    ws_key: &str,
+    tab_id: &str,
+    inside: bool,
+    tx: &mut Tx,
+) {
+    if inside {
+        tx.live_only();
+        return;
     }
+    {
+        let pane = host.terminal_untracked();
+        let Some(t) = ops::terminal_tab_untracked(host, ws_key, tab_id) else {
+            tx.live_only();
+            return;
+        };
+        let (pc, pr) = match t.hover.get() {
+            HoverLink::None => {
+                tx.live_only();
+                return;
+            }
+            HoverLink::Plain { col, row } | HoverLink::Followable { col, row } => (col, row),
+        };
+        let content_gen = t.session.generation();
+        let snap = t.session.peek();
+        let had_link = !snap.mouse_tracking && {
+            let key = HoverKey { ws_key, tab_id, content_gen, snap: &snap, col: pc, row: pr };
+            HOVER_SPAN_CACHE.with_borrow_mut(|cache| {
+                let idx = cache.ensure_span(key, None);
+                cache.slots[idx].span.as_deref().is_some_and(|s| !s.is_empty())
+            })
+        };
+        t.hover.set(HoverLink::None);
+        if !had_link {
+            tx.live_only();
+            return;
+        }
+        if !pane.a11y_active.get() && t.retained.screen.is_mounted() {
+            tx.retained_only(t.retained.screen.token());
+            return;
+        }
+    }
+    let _ = host.terminal_mut();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -509,7 +634,7 @@ fn handle_scrollbar_drag(
         Phase::Down => {
             let frac = ((d.y - thumb_h * 0.5) / travel.max(1.0)).clamp(0.0, 1.0);
             let target = (frac * max_row as f32).round() as usize;
-            if let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) {
+            if let Some(t) = ops::terminal_tab_untracked(host, ws_key, tab_id) {
                 t.session.scroll(ScrollOp::Row(target));
             }
             d.data = target as f32;
@@ -517,12 +642,13 @@ fn handle_scrollbar_drag(
         Phase::Move => {
             let frac = ((d.y - thumb_h * 0.5) / travel.max(1.0)).clamp(0.0, 1.0);
             let target = (frac * max_row as f32).round() as usize;
-            if let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) {
+            if let Some(t) = ops::terminal_tab_untracked(host, ws_key, tab_id) {
                 t.session.scroll(ScrollOp::Row(target));
             }
         }
         Phase::Up => {}
     }
+    tx.live_only();
 }
 
 fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, cell: (f32, f32), tx: &mut Tx) {
@@ -556,7 +682,7 @@ pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: 
         .on_wheel(move |app: &mut H, ev: WheelEvent, tx: &mut Tx| handle_wheel(app, &wheel_in, ev, tx))
         .on_secondary_press_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| handle_secondary_press(app, &menu_in, p, tx))
         .on_pointer_move_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| handle_pointer_move(app, &move_in, p, tx))
-        .on_hover_change(move |app: &mut H, inside: bool, _tx: &mut Tx| handle_hover_change(app, &wk_leave, &tid_leave, inside))
+        .on_hover_change(move |app: &mut H, inside: bool, tx: &mut Tx| handle_hover_change(app, &wk_leave, &tid_leave, inside, tx))
 }
 
 /// The screen text's own drag: it is a focusable element (the terminal's Tab stop), and a press

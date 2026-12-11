@@ -280,10 +280,10 @@ fn is_tab_detachable(
     }
     if tab.focused.get()
         || focus.is_some_and(|(fw, fid)| fw == wk && fid == &tab.id)
-        || !matches!(tab.drag, mount::TextDrag::Idle)
-        || tab.edge_scroll.is_some()
+        || !matches!(tab.drag.get(), mount::TextDrag::Idle)
+        || tab.edge_scroll.get().is_some()
         || tab.find.is_some()
-        || tab.hover != HoverLink::None
+        || tab.hover.get() != HoverLink::None
         || tab.preedit.is_some()
         || pane.renaming.is_renaming_tab(wk, &tab.id)
         || pane.pending_paste.as_ref().is_some_and(|p| p.ws == wk && p.tab == tab.id)

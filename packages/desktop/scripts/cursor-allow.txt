@@ -48,6 +48,7 @@ features/office/src/sheet/mod.rs | Cell | 1 | the sheet's cells: packages/gui-pl
 features/office/src/sheet/mod.rs | Default | 2 | the sheet's headers, over its cell cursor: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870 default outside the cells
 features/egg/src/view.rs | Hidden+Default | 1 | Brick Breaker hides the pointer while it plays: packages/app/src/new-session/brick-breaker.tsx:217
 features/terminal-surface/src/grid/mod.rs | Pointer+Text | 1 | the terminal: the I-beam over its text, the hand over a link it will follow (official's is the ghostty-web widget's own)
+features/terminal-surface/src/grid/mod.rs | Text | 1 | the terminal viewport padding around the retained screen region: matches the terminal's I-beam (official's is the ghostty-web widget's own)
 features/terminal-surface/src/grid/pointer.rs | Default | 1 | the terminal's scroll bar, over the terminal's I-beam: packages/ui/src/components/scroll-view.css:34 default
 crates/browser-pane/src/surface.rs | dynamic | 1 | the web page's own cursor, as the engine reports it
 apps/desktop/src/surfaces/browser/comment.rs | Default | 1 | a page note's editor, over the page's cursor

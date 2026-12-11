@@ -155,8 +155,8 @@ fn attach_terminal(
             grid::evict_tab_rows(id);
             tab.retained.reset_for_reattach();
             tab.fit = Cell::new(mount::Fit::Unmeasured);
-            tab.drag = mount::TextDrag::Idle;
-            tab.edge_scroll = None;
+            tab.drag.set(mount::TextDrag::Idle);
+            tab.edge_scroll.set(None);
             ws.activity
                 .step(idle_detach::ActivityEvent::RefreshedHidden { now });
             true
@@ -260,8 +260,12 @@ fn try_route_retained_updates(
             }
             if gen_changed {
                 let snap = tab.session.peek();
-                let outer =
-                    retained::compute_outer_stamp(tab, &snap, tab.retained.rendered_ime_pos());
+                let outer = retained::compute_outer_stamp(
+                    tab,
+                    &snap,
+                    tab.retained.rendered_ime_pos(),
+                    false,
+                );
                 if tab.retained.last_outer.get() != Some(outer) {
                     return false;
                 }
