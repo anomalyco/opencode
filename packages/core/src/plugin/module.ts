@@ -5,7 +5,6 @@ import { Host } from "@opencode/plugin/host"
 import { GuiBundle, type Source } from "@opencode/schema/plugin"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { createPluginSources } from "@opencode/plugin/source"
-import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { Hash } from "@opencode/util/hash"
 import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
@@ -19,6 +18,7 @@ import { Config } from "../config.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { Wildcard } from "../util/wildcard.js"
 import { Watcher } from "../filesystem/watcher.js"
+import { ensurePluginRuntime } from "#plugin-runtime"
 
 export const make = Effect.fn("PluginModule.make")(function* () {
   // The CLI installs it first; an embedding host such as the SDK gets it here, before any plugin loads.
