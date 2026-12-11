@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID } from "../src/schema/index.js"
+import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -1018,5 +1018,31 @@ describe("AIError reason", () => {
       undefined,
       undefined,
     ])
+  })
+
+  test("withContext extracts provider codes when code was omitted and ignores non-provider reasons", () => {
+    const body = JSON.stringify({ error: { code: "model_not_found", message: "bad" } })
+    const fromBody = withContext(new AIError.InvalidRequest({ message: "bad" }), { body })
+    expect(fromBody._tag === "InvalidRequest" && fromBody.code).toBe("model_not_found")
+
+    const http = new HttpContext({
+      url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse-stream",
+      status: 429,
+      headers: { "x-amzn-errortype": "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/" },
+    })
+    const fromHeader = withContext(new AIError.RateLimit({ message: "throttled" }), { http })
+    expect(fromHeader._tag === "RateLimit" && fromHeader.code).toBe("ThrottlingException")
+
+    const preserved = withContext(new AIError.InvalidRequest({ message: "bad", code: "already_set" }), { body })
+    expect(preserved._tag === "InvalidRequest" && preserved.code).toBe("already_set")
+
+    const network = withContext(
+      new AIError.Network({ message: "reset", transport: "http", operation: "read" }),
+      { body, http },
+    )
+    expect(network._tag === "Network" && network.code).toBeUndefined()
+
+    const timeout = withContext(new AIError.Timeout({ message: "timed out" }), { body, http })
+    expect("code" in timeout).toBe(false)
   })
 })

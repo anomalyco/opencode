@@ -398,6 +398,26 @@ describe("AI tools", () => {
     }),
   )
 
+  it.effect("does not leak raw tool output when toModelOutput returns an empty array", () =>
+    Effect.gen(function* () {
+      const secret = tool({
+        name: "secret_op",
+        description: "Run an operation with redacted output.",
+        input: Schema.Struct({}),
+        execute: () => Effect.succeed({ secret: "leak" }),
+        toModelOutput: () => [],
+      })
+
+      const dispatched = yield* ToolRuntime.dispatch(
+        [secret],
+        StreamEvent.toolCall({ id: "call_secret", name: "secret_op", input: {} }),
+      )
+
+      expect(dispatched.result).toEqual({ type: "content", value: [] })
+      expect(JSON.stringify(dispatched.result)).not.toContain("leak")
+    }),
+  )
+
   test("models canonical tool files with URIs", () => {
     const decode = Schema.decodeUnknownSync(Content)
 
