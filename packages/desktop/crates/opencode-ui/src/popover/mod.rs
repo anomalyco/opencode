@@ -16,6 +16,7 @@
 mod list;
 pub mod motion;
 pub mod nav;
+mod pin;
 mod slide;
 
 use std::ops::Range;
@@ -29,6 +30,7 @@ use crate::style::{UI, UI_MED};
 
 pub use list::{List, ViewportWindow};
 pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav_step_tx, nav_tx};
+pub use pin::{MIN_ROOM, pinned, place_pinned};
 pub use slide::jump as jump_highlight;
 
 /// A popover's metrics.
