@@ -1467,9 +1467,14 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
-      yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "real")))
-      yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "real", "a"), "one"))
-      yield* Effect.promise(() => fs.symlink("real", path.join(tmp.path, "link")))
+      const real = path.join(tmp.path, "real")
+      yield* Effect.promise(() => fs.mkdir(real))
+      yield* Effect.promise(() => fs.writeFile(path.join(real, "a"), "one"))
+      yield* Effect.promise(() =>
+        process.platform === "win32"
+          ? fs.symlink(real, path.join(tmp.path, "link"), "junction")
+          : fs.symlink("real", path.join(tmp.path, "link")),
+      )
       const access = yield* FileAccess.Service
       const fileMutation = yield* FileMutation.Service
       // The resolved target keeps the symlinked text; the typed path names the real directory.
