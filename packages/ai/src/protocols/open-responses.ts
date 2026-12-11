@@ -6,7 +6,6 @@ import { Protocol } from "../route/protocol.js"
 import {
   AIError,
   StreamEvent,
-  ProviderInternalError,
   Usage,
   type FinishReason,
   type LLMRequest,
@@ -20,6 +19,7 @@ import {
   type ToolResultPart,
   type UserMessage,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import type { Media } from "../media.js"
 import { JsonObject, lenient, optionalNull, optionalNullish, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
@@ -64,6 +64,7 @@ export const OpenResponsesOutputText = Schema.Struct({
   text: Schema.String,
 })
 
+// Intentionally strict: do not loosen without asking the owner.
 export const MessagePhase = Schema.NullOr(Schema.Literals(["commentary", "final_answer"]))
 type MessagePhase = Schema.Schema.Type<typeof MessagePhase>
 
@@ -1458,7 +1459,7 @@ export const providerFailure = (event: Event, fallback: string, body = ProviderS
     event.response === undefined &&
     summary === undefined &&
     status === undefined
-      ? new ProviderInternalError({ message, body })
+      ? new AIError.Provider({ message, body, code: reportedCode(body, undefined), problem: "internal" })
       : classifyProviderFailure({ message, status, rawBody: body })
   return new AIError({ reason })
 }

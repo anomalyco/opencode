@@ -7,10 +7,10 @@ import { Media } from "./media.js"
 
 export {
   AspectRatio,
-  Asset,
   AssetEncoded,
   AssetSchema,
   detectMediaType,
+  fromToolFile,
   ImageAssetSchema,
   image,
   Info,
@@ -21,8 +21,18 @@ export {
 } from "./media.js"
 export type { Data, ImageAsset, Inline, Input } from "./media.js"
 
+/**
+ * `Media.Asset`, constructed without download `middleware`: pass fetch-typed `middleware` to `from`, `url` and the
+ * other constructors.
+ */
+export const Asset: new (input: Asset.Input) => Asset = Media.Asset
+export type Asset = Media.Asset
+export declare namespace Asset {
+  export type Input = Omit<Media.Asset.Input, "middleware">
+}
+
 export type AssetOptions = Omit<Media.AssetOptions, "middleware"> & {
-  /** Middleware for downloading a `url` source, with fetch types; see `Media.Asset.Input.middleware`. */
+  /** Middleware for downloading a `url` source, with fetch types. */
   readonly middleware?: FetchMiddleware
 }
 

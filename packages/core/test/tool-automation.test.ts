@@ -181,6 +181,20 @@ describe("AutomationTools", () => {
       const enabled = yield* setup()
       expect(yield* paths(enabled.registry)).toEqual(expect.arrayContaining(names))
       expect(enabled.commands.map((command) => command.name)).toEqual(["automation"])
+      // Field descriptions on optional inputs reach the signature the model reads.
+      const create = codeModeListings((yield* enabled.registry.snapshot()).codeModeCatalog!).find(
+        (tool) => tool.path === "automation.create",
+      )?.line
+      for (const description of [
+        "When it runs:",
+        "When it stops for good:",
+        "Max run duration for code and shell only",
+        "IANA time zone.",
+        "Where the prompt goes:",
+        "JSON passed to every run as input.args.",
+      ])
+        expect(create).toContain(description)
+      expect(create).toContain("timeout?: string,")
     }),
   )
 

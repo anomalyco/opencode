@@ -1,12 +1,6 @@
 import { Cause, Effect, Queue, Stream } from "effect"
 import { Socket } from "effect/socket"
-import {
-  AIError,
-  AIErrorReason,
-  TransportError,
-  type HttpContext,
-  type TransportOperation,
-} from "../../schema/index.js"
+import { AIError, type HttpContext, type TransportOperation, withContext } from "../../schema/index.js"
 import type { ChannelObservation, WebSocketChannelExecutor } from "./websocket-channel.js"
 
 /** Where a socket connects: the URL and handshake headers. */
@@ -29,20 +23,21 @@ export interface Connector {
 }
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
+const OVERSIZED_BODY_PREFIX = 2000
 const transportError = (
   message: string,
   input: {
     readonly operation: TransportOperation
     readonly url?: string
     readonly code?: string
-    readonly phase?: TransportError["phase"]
-    readonly delivery?: TransportError["delivery"]
+    readonly phase?: AIError.Network["phase"]
+    readonly delivery?: AIError.Network["delivery"]
     readonly body?: string
     readonly cause?: unknown
   },
 ) =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message,
       body: input.body,
       cause: input.cause,
@@ -57,11 +52,11 @@ const transportError = (
 
 const annotateTransportError = (
   error: AIError,
-  input: { readonly phase: TransportError["phase"]; readonly delivery: TransportError["delivery"] },
+  input: { readonly phase: AIError.Network["phase"]; readonly delivery: AIError.Network["delivery"] },
 ) =>
-  error.reason._tag === "Transport"
+  error.reason._tag === "Network"
     ? new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           ...error.reason,
           message: error.reason.message,
           cause: error.reason.cause,
@@ -209,15 +204,23 @@ export const fromWebSocket = (ws: Socket.WebSocketLike, input: Handshake): Effec
     // fiber must absorb whole read buffers. Bun delivers over a thousand small frames in one tick.
     const messages = yield* Queue.unbounded<string | Uint8Array, AIError | Cause.Done<void>>()
 
+    // UTF-8 takes at most 3 bytes per UTF-16 code unit, so only long frames need measuring.
     const oversized = (message: string | Uint8Array) =>
-      typeof message === "string" ? new Blob([message]).size > MAX_FRAME_BYTES : message.byteLength > MAX_FRAME_BYTES
+      typeof message === "string"
+        ? message.length * 3 > MAX_FRAME_BYTES && new Blob([message]).size > MAX_FRAME_BYTES
+        : message.byteLength > MAX_FRAME_BYTES
     const rejectOversized = (message: string | Uint8Array) => {
       if (!oversized(message)) return false
       Queue.failCauseUnsafe(
         messages,
         Cause.fail(
           transportError("WebSocket message exceeds the 16 MiB limit", {
-            body: typeof message === "string" ? message : new TextDecoder().decode(message),
+            // A prefix copied through bytes: a sliced string keeps the whole frame alive.
+            body: new TextDecoder().decode(
+              typeof message === "string"
+                ? new TextEncoder().encode(message.slice(0, OVERSIZED_BODY_PREFIX))
+                : message.subarray(0, OVERSIZED_BODY_PREFIX),
+            ),
             url: input.url,
             operation: "read",
             code: "message-too-large",
@@ -352,12 +355,7 @@ export const makeDirect = (
         Effect.mapError(
           (error) =>
             new AIError({
-              reason: AIErrorReason.make({
-                ...error.reason,
-                message: error.reason.message,
-                cause: error.reason.cause,
-                http: error.reason.http ?? connection.http,
-              }),
+              reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
             }),
         ),
       )
@@ -372,7 +370,7 @@ export const makeDirect = (
           }),
           Stream.mapError((error) =>
             annotateTransportError(error, {
-              phase: error.reason._tag === "Transport" && error.reason.phase === "close" ? "close" : "receive",
+              phase: error.reason._tag === "Network" && error.reason.phase === "close" ? "close" : "receive",
               delivery: observed ? "accepted" : "ambiguous",
             }),
           ),
@@ -381,12 +379,7 @@ export const makeDirect = (
               Effect.mapError(
                 (error) =>
                   new AIError({
-                    reason: AIErrorReason.make({
-                      ...error.reason,
-                      message: error.reason.message,
-                      cause: error.reason.cause,
-                      body: frame,
-                    }),
+                    reason: withContext(error.reason, { body: frame }),
                   }),
               ),
               Effect.map((observation) =>
@@ -394,12 +387,7 @@ export const makeDirect = (
                   ? {
                       ...observation,
                       error: new AIError({
-                        reason: AIErrorReason.make({
-                          ...observation.error.reason,
-                          message: observation.error.reason.message,
-                          cause: observation.error.reason.cause,
-                          body: frame,
-                        }),
+                        reason: withContext(observation.error.reason, { body: frame }),
                       }),
                     }
                   : observation,
@@ -411,12 +399,7 @@ export const makeDirect = (
           Stream.mapError(
             (error) =>
               new AIError({
-                reason: AIErrorReason.make({
-                  ...error.reason,
-                  message: error.reason.message,
-                  cause: error.reason.cause,
-                  http: error.reason.http ?? connection.http,
-                }),
+                reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
               }),
           ),
         ),

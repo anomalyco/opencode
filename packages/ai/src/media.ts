@@ -3,7 +3,7 @@ export * as Media from "./media.js"
 import { Result, Schema, SchemaGetter } from "effect"
 import { Base64 } from "effect/encoding"
 import { ProviderID } from "./schema/ids.js"
-import { AIError, InvalidRequestError } from "./schema/errors.js"
+import { AIError } from "./schema/errors.js"
 import { NativeMetadata } from "./schema/options.js"
 import { assetState, stateOf } from "./media-state.js"
 import type { HttpMiddleware } from "./route/executor.js"
@@ -89,7 +89,7 @@ export type Info = Schema.Schema.Type<typeof Info>
 // ---------------------------------------------------------------------------
 
 const invalid = (message: string, cause?: unknown) =>
-  new AIError({ reason: new InvalidRequestError({ message, cause }) })
+  new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })
 
 /** Synchronous view of an inline payload; `undefined` for `url` and `ref` sources, which carry no local bytes. */
 export interface Inline {
@@ -243,6 +243,17 @@ const DATA_URL = /^data:([^;,]+)(?:;[^,]*)*;base64,(.*)$/is
 export const parseDataUrl = (value: string, options?: AssetOptions) => {
   const match = DATA_URL.exec(value)
   return match === null ? undefined : base64(match[2], match[1], options)
+}
+
+/**
+ * The asset a tool-result file names: `uri` holds a data URL, a URL or bare base64, and the declared `mime` wins over a
+ * data URL's own type.
+ */
+export const fromToolFile = (file: { readonly uri: string; readonly mime: string }) => {
+  const parsed = parseDataUrl(file.uri)
+  if (parsed) return from({ ...parsed.source, mediaType: file.mime })
+  if (file.uri.includes("://")) return url(file.uri, { mediaType: file.mime })
+  return base64(file.uri, file.mime)
 }
 
 /** Parse a `data:<mime>;base64,<data>` URL. Malformed input throws a typed `AIError` because constructors are sync. */

@@ -4,19 +4,8 @@ import type { Status } from "../generation.js"
 import { Media } from "../media.js"
 import type { AuthInput } from "./auth.js"
 import { RequestExecutor } from "./executor.js"
-import {
-  AIError,
-  AuthenticationError,
-  ContentPolicyError,
-  type HttpContext,
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  JobIncompleteError,
-  ProviderID,
-  ProviderInternalError,
-  RateLimitError,
-  UnsupportedOperationError,
-} from "../schema/index.js"
+import { AIError, type HttpContext, ProviderID } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 // ---------------------------------------------------------------------------
 // Bodies
@@ -193,40 +182,48 @@ export const stream = <Request, Event, Frame, State>(
 // Response helpers
 // ---------------------------------------------------------------------------
 
-/** Reasons a provider can report for a `failed` generation; anything it does not classify is `ProviderInternal`. */
+/** Reasons a provider can report for a `failed` generation; anything it does not classify is an `internal` `Provider` failure. */
 const FAILURES = {
-  InvalidRequest: InvalidRequestError,
-  Authentication: AuthenticationError,
-  RateLimit: RateLimitError,
-  ProviderInternal: ProviderInternalError,
+  InvalidRequest: AIError.InvalidRequest,
+  Authentication: AIError.Authentication,
+  RateLimit: AIError.RateLimit,
 }
 
-export type Failure = keyof typeof FAILURES
+export type Failure = keyof typeof FAILURES | "Provider"
 
 /** One protocol's route id, display name, and provider, with the decoders and errors that carry them. */
 export const identity = (input: { readonly id: string; readonly name: string; readonly provider: string }) => {
   const provider = ProviderID.make(input.provider)
   const frameError = (message: string, body?: string, cause?: unknown) =>
-    new AIError({ reason: new InvalidProviderOutputError({ route: input.id, message, body, cause }) })
+    new AIError({
+      reason: new AIError.InvalidOutput({ route: input.id, message, body, cause, code: reportedCode(body, undefined) }),
+    })
 
   /**
    * Read a text body while retaining the original payload and HTTP context on every downstream error. `invalid` is a
    * malformed provider document; `failed` is a generation the provider failed, with its classification defaulting to
-   * `ProviderInternal`; `contentPolicy` is a moderated result. `status` maps the provider's job state, and
+   * an `internal` `Provider` failure; `contentPolicy` is a moderated result. `status` maps the provider's job state, and
    * `unfinished` is what `result()` fails with for a job that has not completed.
    */
   const text = Effect.fn("MediaProtocol.text")(function* (response: HttpClientResponse.HttpClientResponse) {
     const http = RequestExecutor.responseHttp(response)
     const body = yield* RequestExecutor.responseText(response)
+    const code = reportedCode(body, http)
     const invalid = (message: string, cause?: unknown) =>
-      new AIError({ reason: new InvalidProviderOutputError({ route: input.id, message, body, http, cause }) })
+      new AIError({ reason: new AIError.InvalidOutput({ route: input.id, message, body, http, cause, code }) })
     return {
       body,
       http,
       invalid,
-      failed: (message: string, failure: Failure = "ProviderInternal") =>
-        new AIError({ reason: new FAILURES[failure]({ message, body, http }) }),
-      contentPolicy: (message: string) => new AIError({ reason: new ContentPolicyError({ message, body, http }) }),
+      failed: (message: string, failure: Failure = "Provider") =>
+        new AIError({
+          reason:
+            failure === "Provider"
+              ? new AIError.Provider({ message, body, http, code, problem: "internal" })
+              : new FAILURES[failure]({ message, body, http, code }),
+        }),
+      contentPolicy: (message: string) =>
+        new AIError({ reason: new AIError.ContentFilter({ message, body, http, code }) }),
       // An unknown state fails rather than reading as running, which would poll until the deadline.
       status: (table: Readonly<Record<string, State>>, raw: string, failed: () => AIError) => {
         if (!Object.hasOwn(table, raw))
@@ -242,7 +239,7 @@ export const identity = (input: { readonly id: string; readonly name: string; re
           expired: "expired",
         }[status.status]
         return new AIError({
-          reason: new JobIncompleteError({
+          reason: new AIError.JobIncomplete({
             message: `${input.name} generation ${id} ${ended}${detail === undefined ? "" : `: ${detail}`}`,
             state: status.status,
             jobId: id,
@@ -294,14 +291,13 @@ export const identity = (input: { readonly id: string; readonly name: string; re
     frameError,
     incomplete: () =>
       new AIError({
-        reason: new InvalidProviderOutputError({
-          route: input.id,
+        reason: new AIError.Provider({
           message: "The provider response ended unexpectedly.",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     unsupported: (operation: string, message: string) =>
-      new AIError({ reason: new UnsupportedOperationError({ operation, provider, route: input.id, message }) }),
+      new AIError({ reason: new AIError.Unsupported({ operation, provider, route: input.id, message }) }),
   }
 }
 
@@ -310,9 +306,9 @@ export type Identity = ReturnType<typeof identity>
 /** A provider job state in package terms. */
 export type State = Status["status"]
 
-/** Map a provider error code through the protocol's table; missing or unmapped codes are `ProviderInternal`. */
+/** Map a provider error code through the protocol's table; missing or unmapped codes are a `Provider` failure. */
 export const failure = (table: Readonly<Record<string, Failure>>, code: string | number | undefined): Failure =>
-  code !== undefined && Object.hasOwn(table, code) ? table[code] : "ProviderInternal"
+  code !== undefined && Object.hasOwn(table, code) ? table[code] : "Provider"
 
 /** A `url` asset whose provider-declared retention window starts now. */
 export const expiringUrl = (url: string, retention: Duration.Duration, options?: Parameters<typeof Media.url>[1]) =>

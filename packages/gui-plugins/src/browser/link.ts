@@ -17,3 +17,8 @@ export function reusableFile(url: string | undefined, intent: "present" | "new")
 export function fileTab<Tab extends { readonly url: string }>(tabs: readonly Tab[], file: string) {
   return tabs.find((tab) => tab.url.split(/[?#]/, 1)[0] === file)
 }
+
+/** Whether a web link the user clicked opens in the app's browser: where the setting says, or the other place with Shift. */
+export function clickOpensInApp(linksInApp: boolean, alternate: boolean | undefined) {
+  return linksInApp !== !!alternate
+}

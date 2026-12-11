@@ -120,6 +120,7 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Jev 1.13                    | jev-1.13                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.13 Free               | jev-1.13-free               | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | GPT Image 2.5 Sunburst      | gpt-image-2.5-sunburst      | `https://opencode.ai/inference/openai/v1/images/generations`                                | `@ai-sdk/openai`            |
+| Nano Banana 3               | gemini-nano-banana-3        | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent`   | `@ai-sdk/google`            |
 | Nano Banana 2.1             | gemini-nano-banana-2.1      | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-2.1:generateContent` | `@ai-sdk/google`            |
 | Grok Imagine Image 2.0      | grok-imagine-image-2.0      | `https://opencode.ai/inference/xai/v1/images/generations`                                   | `@ai-sdk/xai`               |
 | Grok Imagine Video 1.5      | grok-imagine-video-1.5      | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
@@ -248,7 +249,7 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ### Image models
 
-`gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1`, and `grok-imagine-image-2.0` generate and edit images. They aren't chat models, so they never appear in `/models` or the models endpoint,
+`gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1`, `gemini-nano-banana-3`, and `grok-imagine-image-2.0` generate and edit images. They aren't chat models, so they never appear in `/models` or the models endpoint,
 and `opencode/<model-id>` doesn't select them. Call them on their native API with a Console key, or let OpenCode's
 [`generate_image`](/tools#image-generate) tool use an image model by setting
 `experimental.image_generate.model`, for example `opencode/gpt-image-2.5-sunburst`.
@@ -441,8 +442,15 @@ models to generate session titles.
 | Model                  | Price                                | Notes                                                                                        |
 | ---------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------- |
 | GPT Image 2.5 Sunburst | $1.00 / image                        | Plus $8 / $30 per 1M input / output tokens, and $2 per 1M cached input tokens.               |
+| Nano Banana 3          | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Nano Banana 2.1        | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Grok Imagine Image 2.0 | $0.04 / image                        | $0.01 per input image; quality and resolution can raise the output price to $0.05–$0.08.     |
+
+**Nano Banana 3:** Takes text and images and returns text and images, with a 131,072-token context and up to 65,536
+output tokens. Batch requests are billed at half price. Requests are retained for up to 55 days for abuse monitoring, as
+[Privacy](#privacy) notes, and aren't used to train models. It isn't available in Afghanistan, Belarus, Bouvet Island,
+China (including Hong Kong and Macau), Cuba, French Polynesia, the French Southern Territories, Guadeloupe, Iran,
+Martinique, Mayotte, Myanmar, North Korea, Russia, Saint Martin, Sint Maarten, or Svalbard and Jan Mayen.
 
 ### Video pricing
 

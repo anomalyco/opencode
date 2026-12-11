@@ -1,9 +1,7 @@
-import { internal } from "../../api-internal.js"
 import { resolve } from "../../route/credential.js"
 import { Effect, Schema } from "effect"
 import {
   AIError,
-  InvalidProviderOutputError,
   CompactionPart,
   CompactionResponse,
   type LLMRequest,
@@ -22,6 +20,7 @@ import { OpenResponses } from "../open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "../shared.js"
 import { OpenResponsesOptions } from "./open-responses-options.js"
 import { Media } from "../../media.js"
+import { reportedCode } from "../../utils/provider-codes.js"
 
 // /compact has a smaller wire contract than /responses; keep the request controls it accepts.
 const Body = Schema.Struct({
@@ -59,6 +58,7 @@ const MessageFields = {
   type: Schema.Literal("message"),
   id: Schema.optional(Schema.String),
   status: Schema.optional(Schema.String),
+  // Intentionally strict: do not loosen without asking the owner.
   phase: Schema.optional(OpenResponses.MessagePhase),
 }
 const Response = Schema.Struct({
@@ -90,8 +90,7 @@ export const make = (
   adapter: OpenResponses.ProviderAdapter,
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
 ): CompactOperation =>
-  Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
-    const api = internal(request.model.api)
+  Effect.fn("ResponsesCompaction.execute")(function* (request, api, executor, options) {
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
     // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
     // track of them more often.
@@ -141,12 +140,13 @@ export const make = (
     const text = yield* RequestExecutor.responseText(response)
     const invalid = (message: string, cause?: unknown) =>
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.InvalidOutput({
           route: api.name,
           message,
           body: text,
           cause,
           http: RequestExecutor.responseHttp(response),
+          code: reportedCode(text, RequestExecutor.responseHttp(response)),
         }),
       })
     const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Response))(text).pipe(

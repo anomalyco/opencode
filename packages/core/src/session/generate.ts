@@ -157,7 +157,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
 
 const isToolChoiceRejected = (error: unknown): error is AIError => {
   if (!(error instanceof AIError)) return false
-  if (error.reason._tag === "UnsupportedOperation") return true
+  if (error.reason._tag === "Unsupported") return true
   if (error.reason._tag !== "InvalidRequest") return false
   if (error.reason.parameter === "tool_choice" || error.reason.parameter === "toolChoice") return true
   return /tool[_ ]?choice/i.test(`${error.reason.message}\n${error.reason.body ?? ""}`)

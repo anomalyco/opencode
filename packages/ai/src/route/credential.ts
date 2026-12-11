@@ -1,6 +1,6 @@
 import { Effect } from "effect"
 import { handlerOf, type AuthSource } from "../auth-source.js"
-import { AIError, AuthenticationError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import type { ApiKeyInput } from "../secret.js"
 import { Auth } from "./auth.js"
 
@@ -19,4 +19,4 @@ export const resolve = (api: Auth.Authentication | undefined, source: AuthSource
 }
 
 const failing = (message: string) =>
-  Auth.custom(() => Effect.fail(new AIError({ reason: new AuthenticationError({ message }) })))
+  Auth.custom(() => Effect.fail(new AIError({ reason: new AIError.Authentication({ message }) })))

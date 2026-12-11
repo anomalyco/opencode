@@ -1,4 +1,4 @@
-import { internal } from "../api-internal.js"
+import { httpApi, internal, isCustom } from "../api-internal.js"
 import { Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
@@ -20,21 +20,19 @@ import {
   AIError,
   CompactionResponse,
   CompactionCheckpointResponse,
-  AIErrorReason,
   type TextResponse,
   ResponseFold,
-  LanguageModel,
+  type LanguageModel,
   Message,
   StreamEvent,
   type Cost,
   Usage,
-  InvalidProviderOutputError,
-  InvalidRequestError,
   ToolEntry,
   type LLMRequest,
   mergeGeneration,
   mergeNativeOptions,
   mergeTransport,
+  withContext,
   withPartial,
 } from "../schema/index.js"
 
@@ -82,14 +80,17 @@ export interface GenerateMethod {
   (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
+/** Compaction through `api`, the model's own API. */
 export type CompactOperation = (
   request: LLMRequest,
+  api: Api.Http,
   executor: RequestExecutor.Interface,
   options?: Pick<StreamOptions, "http">,
 ) => Effect.Effect<CompactionResponse, AIError>
 
 export type TriggerCompactOperation = (
   request: LLMRequest,
+  api: Api.Http,
   executor: RequestExecutor.Interface,
   options: ExecuteOptions,
 ) => Effect.Effect<CompactionCheckpointResponse, AIError>
@@ -188,10 +189,9 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
 
 const incompleteStreamError = (route: string) =>
   new AIError({
-    reason: new InvalidProviderOutputError({
+    reason: new AIError.Provider({
       message: "The provider response ended unexpectedly.",
-      classification: "incomplete-stream",
-      route,
+      problem: "incomplete-stream",
     }),
   })
 
@@ -233,7 +233,7 @@ const requireBaseURL = (request: LLMRequest): Effect.Effect<LLMRequest, AIError>
   request.model.api.baseURL !== undefined
     ? Effect.succeed(request)
     : Effect.fail(
-        new AIError({ reason: new InvalidRequestError({ message: `${label(request.model)} needs a baseURL` }) }),
+        new AIError({ reason: new AIError.InvalidRequest({ message: `${label(request.model)} needs a baseURL` }) }),
       )
 
 /** Where a model whose base URL is read sends its requests. */
@@ -261,7 +261,7 @@ export const prepareTransport = <Body>(
 
 /** Runs a prepared request through `api`'s transport and decodes its stream with the API's protocol. */
 export const streamPrepared = (
-  api: Api.Language,
+  api: Api.Http,
   prepared: unknown,
   request: LLMRequest,
   runtime: TransportRuntime,
@@ -279,10 +279,7 @@ export const streamPrepared = (
           (frame: unknown, event: unknown = frame) =>
           (error: AIError) =>
             new AIError({
-              reason: AIErrorReason.make({
-                ...error.reason,
-                message: error.reason.message,
-                cause: error.reason.cause,
+              reason: withContext(error.reason, {
                 body:
                   error.reason.body !== undefined && error.reason.body !== ProviderShared.encodeJson(event)
                     ? error.reason.body
@@ -335,12 +332,7 @@ export const streamPrepared = (
             error.reason.http !== undefined || execution.http === undefined
               ? error
               : new AIError({
-                  reason: AIErrorReason.make({
-                    ...error.reason,
-                    message: error.reason.message,
-                    cause: error.reason.cause,
-                    http: execution.http,
-                  }),
+                  reason: withContext(error.reason, { http: execution.http }),
                 }),
           ),
         )
@@ -363,7 +355,7 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
   const resolved = applyCachePolicy(
     applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
-  const headers = internal(resolved.model.api).headers?.({ request: resolved })
+  const headers = httpApi(resolved.model)?.headers?.({ request: resolved })
   return headers === undefined
     ? resolved
     : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }
@@ -395,8 +387,9 @@ export const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, 
     return yield* ProviderShared.invalidRequest(
       `Tool choice names "${forced}", which is not one of the request's tools`,
     )
+  const api = internal(request.model.api)
+  if (isCustom(api)) return { request: prepareRequest(request), api, body: undefined, prepared: undefined }
   const resolved = prepareRequest(yield* requireBaseURL(request))
-  const api = internal(resolved.model.api)
   const body = yield* api.protocol.body.from(resolved)
   const prepared = yield* prepareTransport(api, body, resolved, options)
   return { request: resolved, api, body, prepared }
@@ -422,10 +415,10 @@ export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request
   const compiled = yield* compile(request)
   return {
     api: compiled.api.name,
-    protocol: compiled.api.protocol.id,
+    protocol: isCustom(compiled.api) ? compiled.api.name : compiled.api.protocol.id,
     model: compiled.request.model,
-    body: compiled.body,
-    metadata: { transport: compiled.api.transport.id },
+    body: isCustom(compiled.api) ? compiled.request : compiled.body,
+    metadata: { transport: isCustom(compiled.api) ? compiled.api.name : compiled.api.transport.id },
   }
 })
 
@@ -434,7 +427,10 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
     Effect.gen(function* () {
       const resolved = yield* executeOptions(options)
       const compiled = yield* compile(request, resolved)
-      const stream = streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
+      const route = label(compiled.request.model)
+      const stream = isCustom(compiled.api)
+        ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
+        : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
       return cost === undefined ? stream : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body)))
     }),
@@ -471,20 +467,21 @@ export const textOperations = (executor: RequestExecutor.Interface): TextOperati
   ): Effect.Effect<CompactionResponse, AIError>
   function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
     return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
-      const operations = internal(request.model.api).compact
-      const trigger = operations?.trigger
+      const api = internal(request.model.api)
+      if (isCustom(api)) return unsupportedCompaction(request.model, options?.mechanism)
+      const trigger = api.compact?.trigger
       if (options?.mechanism === "trigger" && trigger)
         return requireBaseURL(request).pipe(
           Effect.flatMap((resolved) =>
             executeOptions(options).pipe(
-              Effect.flatMap((resolvedOptions) => trigger(prepareRequest(resolved), executor, resolvedOptions)),
+              Effect.flatMap((resolvedOptions) => trigger(prepareRequest(resolved), api, executor, resolvedOptions)),
             ),
           ),
         )
-      const endpoint = operations?.endpoint
+      const endpoint = api.compact?.endpoint
       if ((options?.mechanism === undefined || options.mechanism === "endpoint") && endpoint)
         return requireBaseURL(request).pipe(
-          Effect.flatMap((resolved) => endpoint(prepareRequest(resolved), executor, options)),
+          Effect.flatMap((resolved) => endpoint(prepareRequest(resolved), api, executor, options)),
         )
       return unsupportedCompaction(request.model, options?.mechanism)
     })

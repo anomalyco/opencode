@@ -1144,7 +1144,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance 켜기",
   "session.goAction.upgrade": "Go Plus로 업그레이드",
   "session.goAction.addBalance": "잔액 추가",
-  "session.goBalance.goTitle": "Go 한도를 모두 사용했습니다.",
+  "session.goBalance.goTitle": "OpenCode Go 한도를 모두 사용했습니다.",
   "session.goBalance.title": "잔액이 없습니다.",
   "session.goBalance.empty": "잔액이 모두 소진되었습니다.",
   "session.goBalance.ownerOrAdmin": "소유자 또는 관리자가 잔액을 추가할 수 있습니다.",

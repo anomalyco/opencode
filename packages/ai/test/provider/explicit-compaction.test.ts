@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ToolDefinition } from "../../src/effect.js"
 import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
@@ -12,6 +12,7 @@ import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const retained = {
@@ -76,7 +77,7 @@ testEffect(
       },
     })
     const request = ai.request({
-      model: LanguageModel.make({ id: "fixture", provider: "openai", api }),
+      model: languageModel({ id: "fixture", provider: "openai", api }),
       prompt: "hello",
       system: "system instructions",
       http: {
@@ -159,7 +160,7 @@ for (const model of [
         ],
         [
           { ...request, native: { contextManagement: "invalid-generation-option" } },
-          model.provider === "xai" ? "UnsupportedOperation" : "InvalidRequest",
+          model.provider === "xai" ? "Unsupported" : "InvalidRequest",
         ],
       ] as const) {
         const error = yield* ai.generate(candidate).pipe(Effect.flip)
@@ -215,7 +216,7 @@ const retainedItems = [
 for (const model of [
   OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
   ...[undefined, "custom"].map((metadataKey) =>
-    LanguageModel.make({
+    languageModel({
       id: "fixture",
       provider: "openai",
       api: Api.http({
@@ -359,7 +360,7 @@ for (const item of [
         const error = yield* ai
           .compact(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
           .pipe(Effect.flip)
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.reason.body).toContain(JSON.stringify(item))
         expect(error.reason.http?.status).toBe(200)
       }),
@@ -408,9 +409,9 @@ testEffect(fixedResponse("must not execute")).effect("xAI rejects automatic comp
       native: { contextManagement: [{ type: "compaction" }] },
     }
     const error = yield* ai.generate(request).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("UnsupportedOperation")
+    expect(error.reason._tag).toBe("Unsupported")
     expect(error.message).toContain("ai.compact")
-    if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("in-band-compaction")
+    if (error.reason._tag === "Unsupported") expect(error.reason.operation).toBe("in-band-compaction")
   }),
 )
 
@@ -491,9 +492,9 @@ for (const model of [
       Effect.gen(function* () {
         // @ts-expect-error Untyped callers must still receive the runtime capability error.
         const error = yield* ai.compact(ai.request({ model, prompt: "hello" })).pipe(Effect.flip)
-        expect(error.reason._tag).toBe("UnsupportedOperation")
+        expect(error.reason._tag).toBe("Unsupported")
         expect(error.message).toContain("does not support explicit compaction")
-        if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("compact")
+        if (error.reason._tag === "Unsupported") expect(error.reason.operation).toBe("compact")
       }),
   )
 }
@@ -505,7 +506,7 @@ testEffect(
     const error = yield* ai
       .compact(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
       .pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
     expect(error.reason.body).toContain("original payload")
     expect(error.reason.http?.status).toBe(200)
   }),

@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { HttpClientRequest } from "effect/http"
+import { HttpClient, HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
-import { ai, LanguageModel, StreamEvent } from "../src/effect.js"
+import { ai, StreamEvent } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
@@ -11,6 +11,7 @@ import { dynamicResponse, observe, type Call } from "./lib/http.js"
 import { deltaChunk, usageChunk } from "./lib/openai-chunks.js"
 import { protocolStream } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 const ChatCompletions = OpenAIChat.api
 
@@ -46,7 +47,7 @@ const send = (request: ReturnType<typeof ai.request>) =>
     }))
   })
 
-const model = (api: Api.Language) => LanguageModel.make({ id: "deepseek-chat", provider: "deepseek", api })
+const model = (api: Api.Language) => languageModel({ id: "deepseek-chat", provider: "deepseek", api })
 
 describe("Api.with", () => {
   it.effect("returns a copy that sends to the host it names", () =>
@@ -69,7 +70,7 @@ describe("Api.with", () => {
         .with({ options: (modelID) => ({ native: { b: modelID } }) })
       expect(api.capabilities).toEqual({ store: false, tools: { strict: true, choice: ["auto"] } })
       expect(api.compatibility).toEqual({ maxTokensField: "max_tokens", reasoningField: "reasoning" })
-      expect(LanguageModel.make({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
+      expect(languageModel({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
     }),
   )
 
@@ -136,16 +137,16 @@ describe("Api.make", () => {
   const echo = Api.make({
     name: "echo",
     kind: "language",
-    stream: (request, model) =>
+    stream: (request) =>
       Stream.make(
         StreamEvent.textDelta({
           id: "text-0",
-          text: `${model.id}:${request.messages.length}`,
+          text: `${request.model.id}:${request.messages.length}`,
         }),
         StreamEvent.finish({ reason: "stop" }),
       ),
   })
-  const model = LanguageModel.make({ id: "echo-1", provider: "local", api: echo })
+  const model = languageModel({ id: "echo-1", provider: "local", api: echo })
 
   it.effect("streams the function's events", () =>
     Effect.gen(function* () {
@@ -160,24 +161,27 @@ describe("Api.make", () => {
     }),
   )
 
-  it.effect("sends the function's HTTP through the executor with the caller's middleware", () =>
+  it.effect("sends the function's HttpClient requests through the executor with the caller's middleware", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const fetching = LanguageModel.make({
+      const fetching = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({
           name: "fetching",
           kind: "language",
-          stream: (_request, _model, options) =>
-            Stream.unwrap(
-              options.execute(HttpClientRequest.get("https://custom.test/v1/answer")).pipe(
-                Effect.flatMap((response) => response.text),
-                Effect.orDie,
-                Effect.map((text) =>
-                  Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
-                ),
+          // The README's example.
+          stream: (request) =>
+            HttpClient.execute(
+              HttpClientRequest.post("https://echo.example/v1/answer").pipe(
+                HttpClientRequest.bodyJsonUnsafe({ model: request.model.id, messages: request.messages.length }),
               ),
+            ).pipe(
+              Effect.flatMap((response) => response.text),
+              Effect.map((text) =>
+                Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
+              ),
+              Stream.unwrap,
             ),
         }),
       })
@@ -190,29 +194,65 @@ describe("Api.make", () => {
           Effect.provide(
             dynamicResponse((input) =>
               observe(calls, input).pipe(
-                Effect.map(({ call }) => input.respond(call.headers.get("x-middleware") ?? "missing")),
+                Effect.map(({ call }) => input.respond(`${call.headers.get("x-middleware")} ${call.body}`)),
               ),
             ),
           ),
         )
-      expect(calls.map((call) => call.url)).toEqual(["https://custom.test/v1/answer"])
-      expect(Array.from(events)[0]).toMatchObject({ text: "applied" })
+      expect(calls.map((call) => call.url)).toEqual(["https://echo.example/v1/answer"])
+      expect(Array.from(events)[0]).toMatchObject({ text: 'applied {"model":"m","messages":1}' })
     }),
   )
 
+  it.effect("fails a failed status with the classified AIError the HttpClientError carries", () =>
+    Effect.gen(function* () {
+      const causes: Array<unknown> = []
+      const limited = languageModel({
+        id: "m",
+        provider: "local",
+        api: Api.make({
+          name: "limited",
+          kind: "language",
+          stream: () =>
+            Stream.fromEffect(
+              HttpClient.get("https://custom.test/v1/answer").pipe(
+                Effect.tapError((error) => Effect.sync(() => causes.push(error.reason.cause))),
+              ),
+            ).pipe(Stream.flatMap(() => Stream.make(StreamEvent.finish({ reason: "stop" })))),
+        }),
+      })
+      const error = yield* ai.stream(ai.request({ model: limited, prompt: "hi" })).pipe(
+        Stream.runCollect,
+        Effect.flip,
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.succeed(
+              input.respond(JSON.stringify({ error: { message: "Slow down" } }), {
+                status: 429,
+                headers: { "retry-after": "2" },
+              }),
+            ),
+          ),
+        ),
+      )
+      expect(error.reason).toMatchObject({ _tag: "RateLimit", message: "Slow down", retryAfterMs: 2000 })
+      expect(causes).toEqual([error])
+    }),
+  )
   it.effect("compiles with the API's name and the whole request as body", () =>
     Effect.gen(function* () {
       const compiled = yield* compileRequest(ai.request({ model, prompt: "hi" }))
       expect(compiled.api).toBe("echo")
       expect(compiled.protocol).toBe("echo")
-      expect(compiled.model.api.metadataKey).toBeUndefined()
+      // A provider names the API's metadata key after itself when the API sets none.
+      expect(compiled.model.api.metadataKey).toBe("local")
       expect(compiled.body).toMatchObject({ messages: [{ role: "user" }] })
     }),
   )
 
   it.effect("fails when the function's stream ends without finishing", () =>
     Effect.gen(function* () {
-      const unfinished = LanguageModel.make({
+      const unfinished = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({
@@ -228,7 +268,7 @@ describe("Api.make", () => {
           Effect.flip,
           Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
         )
-      expect(error.reason).toMatchObject({ classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
 })

@@ -2,7 +2,7 @@ export * as WebSocketSource from "./promise-websocket-source.js"
 
 import { Effect, Scope, Stream } from "effect"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
-import { AIError, TransportError } from "./schema/index.js"
+import { AIError } from "./schema/index.js"
 
 /** One open socket. `receive` ends or throws when the socket closes. */
 export interface Channel {
@@ -18,15 +18,19 @@ export interface Connector {
 type Hook = "onEvent" | "onHandshake" | "onSend" | "onReceive"
 type Promised<F> = F extends (input: infer I) => Effect.Effect<infer A> ? (input: I) => A | Promise<A> : never
 
-/** `WebSocketPool.Settings` with hooks that return values or Promises. */
-export type Settings = Omit<WebSocketPool.Settings, Hook | "connector"> & {
+/** `WebSocketPool.Settings` with times in milliseconds and hooks that return values or Promises. */
+export type Settings = Omit<WebSocketPool.Settings<number>, Hook | "connector"> & {
   readonly connector?: Connector
-} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings[K]>> }
+} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings<number>[K]>> }
+
+/** `WebSocketPool.Options` with `idleTimeout` in milliseconds. */
+export type Options = WebSocketPool.Options<number>
 
 export interface Pool {
   readonly close: (session: string) => Promise<void>
   readonly closeAll: () => Promise<void>
-  readonly [poolKey]: WebSocketPool.Pool
+  /** The pool behind it, opaque so the Promise API names no Effect types. */
+  readonly [poolKey]: unknown
 }
 
 export const poolKey = Symbol.for("@opencode/ai/WebSocket.pool")
@@ -50,7 +54,8 @@ export const makePool = (settings: Settings = {}): Pool => {
 }
 
 export const source = (value: Pool | Connector): WebSocketPool.Source =>
-  poolKey in value ? value[poolKey] : connector(value)
+  // Only `makePool` sets `poolKey`, to its `WebSocketPool.Pool`.
+  poolKey in value ? (value[poolKey] as WebSocketPool.Pool) : connector(value)
 
 const lift = <I, A>(hook: ((input: I) => A | Promise<A>) | undefined) =>
   hook && ((input: I) => Effect.promise(async () => hook(input)))
@@ -63,7 +68,7 @@ const connector = (value: Connector): WebSocketPool.Connector => ({
         cause instanceof AIError
           ? cause
           : new AIError({
-              reason: new TransportError({
+              reason: new AIError.Network({
                 message: cause instanceof Error ? cause.message : `WebSocket ${phase} failed`,
                 cause,
                 transport: "websocket",
@@ -84,7 +89,7 @@ const connector = (value: Connector): WebSocketPool.Connector => ({
         receive: Stream.fromAsyncIterable(channel.receive, failure("read", "receive")).pipe(
           Stream.concat(Stream.fail(failure("read", "close")("WebSocket closed"))),
         ),
-        close: Effect.promise(async () => channel.close()).pipe(Effect.ignore),
+        close: Effect.tryPromise(async () => channel.close()).pipe(Effect.ignore),
       })),
     )
   },

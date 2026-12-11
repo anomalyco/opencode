@@ -32,6 +32,7 @@ import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
+import { AutomationTable } from "../automation/sql.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -958,6 +959,29 @@ const layer = Layer.effectDiscard(
           },
           { discard: true },
         )
+        // Automations follow the same way, or every run fails because its session moved to another project.
+        const automations = yield* db
+          .select({ id: AutomationTable.id, directory: AutomationTable.directory })
+          .from(AutomationTable)
+          .where(
+            and(
+              inArray(AutomationTable.project_id, candidates),
+              gte(AutomationTable.directory, event.data.directory),
+              lte(AutomationTable.directory, event.data.directory + "\uffff"),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        const moved = automations
+          .filter((row) => FSUtil.contains(event.data.directory, path.resolve(row.directory)))
+          .map((row) => row.id)
+        if (moved.length === 0) return
+        yield* db
+          .update(AutomationTable)
+          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
+          .where(inArray(AutomationTable.id, moved))
+          .run()
+          .pipe(Effect.orDie)
       }),
     )
     yield* Effect.forEach(

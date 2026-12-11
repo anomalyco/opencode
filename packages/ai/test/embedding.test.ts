@@ -109,7 +109,7 @@ describe("Embedding", () => {
           values: ["caption", Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("embeds text only")
     }).pipe(Effect.provide(offline)),
   )
@@ -132,7 +132,7 @@ describe("Embedding", () => {
           values: ["one", "two"],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Expected 2 embeddings, got 1")
     }).pipe(Effect.provide(client((input) => Effect.succeed(json(input, { data: [{ index: 0, embedding: [0.1] }] }))))),
   )
@@ -437,7 +437,7 @@ describe("Embedding", () => {
           values: [Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("embeds text only")
     }).pipe(Effect.provide(offline)),
   )

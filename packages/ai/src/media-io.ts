@@ -6,7 +6,7 @@ import { HttpClientRequest } from "effect/http"
 import { Media } from "./media.js"
 import { stateOf, type AssetState } from "./media-state.js"
 import { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidRequestError } from "./schema/errors.js"
+import { AIError } from "./schema/errors.js"
 import { fileMediaType } from "./utils/media-type.js"
 
 // What `ai` reads and writes assets with, in both APIs: an asset is plain data, so its payload is read here.
@@ -101,4 +101,4 @@ const download = Effect.fn("Media.download")(function* (url: string, state: Asse
 })
 
 const invalid = (message: string, cause?: unknown) =>
-  new AIError({ reason: new InvalidRequestError({ message, cause }) })
+  new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })

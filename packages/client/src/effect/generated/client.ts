@@ -1807,6 +1807,7 @@ const EndpointExperimentalAutomationCreate =
           trigger: input["trigger"],
           action: input["action"],
           expires: input["expires"],
+          timeout: input["timeout"],
         },
       }).pipe(
         Effect.mapError(mapClientError),

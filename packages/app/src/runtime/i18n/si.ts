@@ -1150,7 +1150,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance සක්‍රිය කරන්න",
   "session.goAction.upgrade": "Go Plus වෙත උත්ශ්‍රේණි කරන්න",
   "session.goAction.addBalance": "ශේෂය එක් කරන්න",
-  "session.goBalance.goTitle": "Go සීමාව අවසන් විය.",
+  "session.goBalance.goTitle": "OpenCode Go සීමාව අවසන් විය.",
   "session.goBalance.title": "ඔබගේ ශේෂය හිස්ය.",
   "session.goBalance.empty": "ඔබේ ශේෂය අවසන් වී ඇත.",
   "session.goBalance.ownerOrAdmin": "හිමිකරුවෙකුට හෝ පරිපාලකයෙකුට ශේෂය එක් කළ හැක.",

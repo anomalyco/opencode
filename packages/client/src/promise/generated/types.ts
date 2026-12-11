@@ -3068,6 +3068,7 @@ export type ConfigEntry =
           model_speeds?: boolean
           full_codemode?: boolean
           codemode_repl?: boolean
+          codemode_shell_timeout?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
@@ -3076,7 +3077,8 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
-          go_notices?: boolean
+          portkey?: boolean
+          kong?: boolean
           browser_stream_tunnel?: boolean
           identities?: boolean
           rich_media?: boolean
@@ -3260,6 +3262,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  timeout?: AutomationDuration
   running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
@@ -5329,6 +5332,7 @@ export type ExperimentalAutomationCreateInput = {
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
   readonly expires?: string | undefined
+  readonly timeout?: string | undefined
 }
 
 export type ExperimentalAutomationCreateOutput = { data: AutomationInfo }["data"]

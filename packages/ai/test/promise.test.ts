@@ -133,6 +133,10 @@ const executor = (seen: Array<string>, requested?: (url: string) => void) =>
   )
 
 describe("AI promise client", () => {
+  test("the default client has no dispose to kill its shared runtime", () => {
+    expect("dispose" in ai).toBe(false)
+  })
+
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
@@ -215,7 +219,7 @@ describe("AI promise client", () => {
     expect(response.videos[0]).toBeInstanceOf(Media.Asset)
     expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation" },
+      reason: { _tag: "Unsupported" },
     })
 
     expect(seen).toEqual([
@@ -242,7 +246,7 @@ describe("AI promise client", () => {
     expect(reasons).toEqual(
       ["start", "status", "result", "cancel"].map((operation) =>
         expect.objectContaining({
-          reason: expect.objectContaining({ _tag: "UnsupportedOperation", operation: `image.${operation}` }),
+          reason: expect.objectContaining({ _tag: "Unsupported", operation: `image.${operation}` }),
         }),
       ),
     )
@@ -281,7 +285,7 @@ describe("AI promise client", () => {
     expect(await ai.transcription.status(assemblyai, job.id)).toEqual({ status: "completed" })
     expect((await ai.transcription.result(assemblyai, job.id)).text).toBe("Hello there.")
     expect(await ai.transcription.cancel(assemblyai, job.id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation", operation: "transcription.cancel" },
+      reason: { _tag: "Unsupported", operation: "transcription.cancel" },
     })
     await ai.dispose()
   })
@@ -647,15 +651,18 @@ describe("AI promise client", () => {
         ),
       ),
     })
+    const execute = async () => "hello"
     const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
-      execute: async () => "hello",
+      execute,
     })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
+    expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -730,7 +737,7 @@ describe("AI promise client", () => {
       // @ts-expect-error Untyped callers on routes without a compact endpoint must reject with AIError.
       .compact(ai.request({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }))
       .catch((error: unknown) => error)
-    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("UnsupportedOperation")
+    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("Unsupported")
     expect(paths).toHaveLength(2)
     await ai.dispose()
   })

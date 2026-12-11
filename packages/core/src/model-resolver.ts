@@ -3,11 +3,12 @@ export * as ModelResolver from "./model-resolver.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   ai,
-  LanguageModel,
-  ProviderConfigurationError,
+  type LanguageModel,
   type DecisionModel,
   type ImageModel,
   type VideoModel,
+  AIError,
+  ProviderID,
 } from "@opencode/ai/effect"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
@@ -17,6 +18,7 @@ import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
+import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -133,6 +135,8 @@ export interface Resolved {
   readonly transport?: Provider.Transport
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
+  /** An AI SDK provider's own `fetch`, which each request on the model sends through as its `http.fetch`. */
+  readonly fetch?: typeof globalThis.fetch
 }
 
 export type MediaError =
@@ -253,8 +257,9 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
       const base = resolved.compatibility
         ? capabilities(built.capabilities, resolved.compatibility)
         : built.capabilities
-      return LanguageModel.update(built, {
-        provider: resolved.canonical ?? resolved.providerID,
+      return {
+        ...built,
+        provider: ProviderID.make(resolved.canonical ?? resolved.providerID),
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
         capabilities: {
           ...base,
@@ -274,7 +279,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
             tls: Provider.tls(configured),
           },
         },
-      })
+      }
     },
     catch: (cause) => constructionError(resolved, cause),
   })
@@ -344,6 +349,10 @@ const defaultEncoding = (
     : undefined
 }
 
+// AI SDK settings no native package reads. Core applies `extraBody` and `includeUsage` below; the rest configured the
+// AI SDK provider or call, and a package that forwards unknown options (OpenRouter) would send them in the body.
+const AISDK_KEYS = ["extraBody", "includeUsage", "name", "strictJsonSchema", "supportsStructuredOutputs"] as const
+
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
 const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(function* (
   model: RuntimeInfo,
@@ -359,13 +368,17 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     Effect.mapError((error) => initialization(resolved, "load", error.cause)),
   )
   const settings = {
-    ...(credential ? Struct.omit(mapped, ["accessToken", "apiKey", "authToken"]) : mapped),
+    ...Struct.omit(mapped, credential ? [...AISDK_KEYS, "accessToken", "apiKey", "authToken"] : AISDK_KEYS),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
     headers: resolved.headers,
-    body: resolved.body,
+    // `extraBody` is the AI SDK spelling of `body`; a key in both takes the `body` value.
+    body: isRecord(mapped.extraBody) ? Provider.mergeOverlay(mapped.extraBody, resolved.body) : resolved.body,
   }
-  return { resolved, configured, module, settings }
+  // The AI SDK's `includeUsage: false` turns off `stream_options` for hosts that reject it; `compatibility` wins.
+  const compatibility =
+    configured.includeUsage === false ? { streamUsage: false, ...resolved.compatibility } : resolved.compatibility
+  return { resolved: { ...resolved, compatibility }, configured, module, settings }
 })
 
 type MediaModel = ImageModel | VideoModel | DecisionModel
@@ -412,7 +425,7 @@ const byKind =
     model.kind === kind
 
 const constructionError = (model: RuntimeInfo, cause: unknown) =>
-  cause instanceof ProviderConfigurationError
+  cause instanceof AIError && cause.reason._tag === "ProviderConfiguration"
     ? new ModelConfigurationError({
         providerID: model.providerID,
         modelID: model.id,
@@ -610,6 +623,7 @@ export const layer = Layer.effect(
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
         transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
+        fetch: Provider.isAISDK(runtimeInfo.package) ? AISDK.requestFetch(runtimeInfo.settings ?? {}) : undefined,
       }
     })
     const loadMedia = Effect.fnUntraced(function* <K extends MediaModel["kind"]>(ref: Ref, kind: K) {

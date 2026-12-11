@@ -152,7 +152,7 @@ export const layer = Layer.effect(
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.mapError(
           (error: AIError): Error =>
-            error.reason._tag === "InvalidRequest" || error.reason._tag === "UnsupportedOperation"
+            REJECTED.has(error.reason._tag)
               ? new InvalidRequestError({ message: error.message })
               : new UnavailableError({ message: error.message, service: found.provider }),
         ),
@@ -199,3 +199,13 @@ const missingKeyMessage = {
   google:
     "Voice needs a Google API key on the server (a stored key, GEMINI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, or GOOGLE_API_KEY).",
 } as const
+
+// The provider or the route rejected the request itself, rather than failing to serve it.
+const REJECTED = new Set<AIError["reason"]["_tag"]>([
+  "InvalidRequest",
+  "ContextOverflow",
+  "PayloadTooLarge",
+  "MediaLimit",
+  "InvalidReasoning",
+  "Unsupported",
+])

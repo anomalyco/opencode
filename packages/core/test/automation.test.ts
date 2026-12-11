@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schema, Stream } from "effect"
+import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
@@ -114,6 +114,7 @@ const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, mes
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
 let activationGate: Effect.Effect<void> = Effect.void
+let readGate: Effect.Effect<void> = Effect.void
 let helperGone = false
 let helperModel: Model.Ref | undefined = undefined
 let threadGone = false
@@ -154,6 +155,7 @@ const configureAgent = Layer.effectDiscard(
             })
             .pipe(
               Effect.orDie,
+              Effect.andThen(Effect.suspend(() => readGate)),
               Effect.flatMap(() => {
                 if (slack.failing) return Effect.fail(new Tool.Error({ message: "Slack is down" }))
                 slack.reads++
@@ -352,6 +354,7 @@ const setup = (directory = enabledDirectory) =>
     agentRules = [{ action: "*", resource: "*", effect: "allow" }]
     availableModels = []
     activationGate = Effect.void
+    readGate = Effect.void
     helperGone = false
     helperModel = undefined
     threadGone = false
@@ -1497,6 +1500,55 @@ describe("Automation", () => {
       yield* automations.tick
       expect(wakes).toEqual([sessionID])
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "late" })
+
+      // A run that never ends holds only its own automation: the loop keeps leading and running the others.
+      const stuck = yield* automations.create({
+        sessionID,
+        name: "stuck",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: prompt("stuck"),
+      })
+      const other = yield* automations.create({
+        sessionID,
+        name: "other",
+        trigger: { type: "at", at: "in 2 minutes" },
+        action: prompt("other"),
+      })
+      const entered = yield* Latch.make()
+      activationGate = entered.open.pipe(Effect.andThen(Effect.never))
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* TestClock.adjust("1 minute")
+      yield* entered.await.pipe(Effect.timeout("5 seconds"), TestClock.withLive)
+      // Startup re-wakes the earlier run's pending prompt.
+      wakes.length = 0
+      activationGate = Effect.void
+      expect(yield* Effect.flip(automations.runNow(stuck.id))).toMatchObject({
+        reason: "The automation is already running",
+      })
+
+      yield* TestClock.adjust("2 minutes")
+      yield* automations
+        .get(other.id)
+        .pipe(
+          Effect.repeat({ until: (row) => row.status === "done", schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("5 seconds"),
+          TestClock.withLive,
+        )
+      expect(wakes).toEqual([sessionID])
+      expect(yield* automations.get(stuck.id)).toMatchObject({ status: "active", runCount: 0, running: true })
+      const { db } = yield* Database.Service
+      const lease = yield* db
+        .select()
+        .from(KVTable)
+        .where(eq(KVTable.key, "automation:leader"))
+        .get()
+        .pipe(Effect.orDie)
+      expect((lease?.value as { until: number } | undefined)?.until).toBeGreaterThan(yield* Clock.currentTimeMillis)
+
+      // Deleting the stuck automation stops its run, so nothing is left running here.
+      yield* automations.remove(stuck.id)
+      expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
+      yield* Fiber.interrupt(runner)
     }),
   )
 
@@ -1747,7 +1799,7 @@ describe("Automation", () => {
         })
         expect(yield* bad("// @input: x <<'EOF'\ncat <<EOF\nEOF\necho done\nEOF\nreturn")).toMatchObject({
           reason:
-            "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6",
+            "SyntaxError: Unexpected identifier 'done'. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6\n\n  3 | \n> 4 | echo done\n    |      ^",
         })
         // A tool call that would need approval, as text in a block: only running the program is asked for, once, and
         // the body never runs.
@@ -2387,6 +2439,41 @@ describe("Automation", () => {
             automations.create({ sessionID, name: "fast", trigger: every("10 seconds"), action: code("return") }),
           ),
         ).toMatchObject({ reason: "every must be at least 15 seconds" })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: code("return"),
+              timeout: "soon",
+            }),
+          ),
+        ).toMatchObject({
+          reason: 'Invalid timeout: soon. Use a positive duration like "10 minutes", or omit for no limit.',
+        })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: code("return"),
+              timeout: false as never,
+            }),
+          ),
+        ).toMatchObject({ _tag: "Automation.InvalidError" })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: prompt("check"),
+              timeout: "5 minutes",
+            }),
+          ),
+        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service
@@ -2396,7 +2483,7 @@ describe("Automation", () => {
       }),
     )
 
-    it.effect("waits for plugins when authorizing, but counts activation against the run timeout", () =>
+    it.effect("waits for plugins when authorizing and runs, limiting only the program's own time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         const gate = yield* Latch.make()
@@ -2406,7 +2493,7 @@ describe("Automation", () => {
             sessionID,
             name: "thread",
             trigger: every("1 minute"),
-            action: code(`await tools.slack.read_thread({})`),
+            action: code(`await tools.slack.read_thread({}); return`),
           }),
         )
         yield* Effect.repeat(Effect.yieldNow, { times: 5 })
@@ -2415,15 +2502,41 @@ describe("Automation", () => {
         const automation = yield* Fiber.join(creating)
         expect(automation.status).toBe("active")
 
+        const limited = yield* automations.create({
+          sessionID,
+          name: "limited",
+          trigger: every("1 minute"),
+          action: code(`await tools.slack.read_thread({}); return`),
+          timeout: "3 seconds",
+        })
+        expect(limited.timeout).toBe("3 seconds")
+
+        // Plugin activation doesn't count toward the limit, however long it takes.
         yield* gate.close
+        const reading = yield* Latch.make()
+        readGate = reading.await
         yield* TestClock.adjust("1 minute")
         const running = yield* Effect.forkChild(automations.tick, { startImmediately: true })
-        yield* TestClock.adjust("30 seconds")
-        yield* Fiber.join(running)
-        expect(yield* automations.get(automation.id)).toMatchObject({
+        yield* TestClock.adjust("1 hour")
+        for (const id of [automation.id, limited.id])
+          expect(yield* automations.get(id)).toMatchObject({ runCount: 0, running: true })
+        yield* gate.open
+
+        // The program itself stops at its timeout; without one it runs as long as it takes.
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 })
+        yield* TestClock.adjust("3 seconds")
+        expect(yield* automations.get(limited.id)).toMatchObject({
+          status: "active",
           runCount: 0,
-          lastOutput: "Timed out after 30000ms",
+          lastOutcome: "failed",
+          lastOutput: "Timed out after 3 seconds",
         })
+        expect((yield* automations.get(limited.id)).running).toBeUndefined()
+        yield* TestClock.adjust("1 hour")
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 0, running: true })
+        yield* reading.open
+        yield* Fiber.join(running)
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
       }),
     )
   })

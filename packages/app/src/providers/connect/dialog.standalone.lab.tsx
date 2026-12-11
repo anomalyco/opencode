@@ -156,6 +156,9 @@ export const RedirectPasteRemote = {
 /** A browser sign-in with a notice from the provider: the terms that apply to the Google AI Ultra plan. */
 export const SignInNotice = { render: renderConnection("google-ai-plan") }
 
+/** A notice with two links and text after each, all of which stays. */
+export const SignInNoticeLinks = { render: renderConnection("acme-terms") }
+
 /** A text question before the sign-in, then a browser sign-in with redirect paste. */
 export const TextQuestion = { render: renderConnection("gitlab") }
 

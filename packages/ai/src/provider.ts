@@ -1,6 +1,6 @@
 import { Effect, Struct } from "effect"
 import { Api } from "./api.js"
-import { internal, view } from "./api-internal.js"
+import { byModel, internal, view } from "./api-internal.js"
 import { custom, sourceOf, type AuthSource } from "./auth-source.js"
 import type { Model } from "./model.js"
 import type { ProviderPackage } from "./provider-package.js"
@@ -11,16 +11,15 @@ import {
   AIError,
   type Capabilities,
   type Cost,
-  LanguageModel,
+  type LanguageModel,
   type LanguageModelCompatibility,
   ModelID,
   type Limits,
+  mergeCapabilities,
   mergeRequestOptions,
   type Modalities,
-  ProviderConfigurationError,
   ProviderID,
   type NativeOptions,
-  UnsupportedOperationError,
 } from "./schema/index.js"
 
 /** An API key read from `env` when none is passed, sent as `Authorization: Bearer` unless the options say otherwise. */
@@ -175,8 +174,9 @@ export type Settings<Options = {}> = Declared<Options> & {
   readonly native?: NativeOptions
 }
 
-// Option types keep index signatures so a request's `native` can carry keys the SDK doesn't know yet;
-// settings take only the declared ones, so a misspelled setting is a type error rather than a provider option.
+// Option types keep index signatures so a request's `native` type-checks with keys the SDK doesn't know yet (a
+// language API drops the ones it doesn't declare; `http.body` sends them); settings take only the declared ones, so a
+// misspelled setting is a type error rather than a provider option.
 type Declared<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] }
 
 /** Settings for a provider whose key an `authToken` can replace: one or the other, never both. */
@@ -351,7 +351,7 @@ const select = <K extends Api.Kind>(input: Input<Apis>, kind: K, name: string | 
 
 const unsupported = (provider: string, operation: string, message: string) =>
   new AIError({
-    reason: new UnsupportedOperationError({ message, operation, provider: ProviderID.make(provider) }),
+    reason: new AIError.Unsupported({ message, operation, provider: ProviderID.make(provider) }),
   })
 
 // Package paths pass provider options flat, so every key that isn't a connection setting is one.
@@ -389,20 +389,26 @@ const bind = <A extends Apis, K extends Api.Kind>(
   const options = mergeRequestOptions({ http, native: Object.keys(native).length === 0 ? undefined : native })
   const deployment = { id: ModelID.make(modelID), provider: ProviderID.make(input.id), auth, options }
   return Api.matchKind<K, { readonly [P in Api.Kind]: Model<P> }>(kind, api, {
-    language: (api) =>
-      LanguageModel.make({
-        id: modelID,
-        provider: input.id,
-        api: api.with(connection),
+    language: (api) => {
+      const bound = api.with(connection)
+      const compatibility = byModel(bound.compatibility, modelID)
+      // The API's options, capabilities and compatibility are presets; the settings' options and a definition's facts
+      // go over them.
+      return {
+        kind: "language",
+        id: deployment.id,
+        provider: deployment.provider,
+        api: view(bound, modelID),
         auth,
-        options,
-        // A definition's facts go over what the API sets for every model on this host.
-        capabilities: definition?.capabilities,
-        compatibility: definition?.compatibility,
+        options: mergeRequestOptions(byModel(bound.options, modelID), options),
+        capabilities: mergeCapabilities(byModel(bound.capabilities, modelID), definition?.capabilities),
+        compatibility:
+          compatibility || definition?.compatibility ? { ...compatibility, ...definition?.compatibility } : undefined,
         limits: definition?.limits,
         cost: definition?.cost,
         modalities: definition?.modalities,
-      }),
+      }
+    },
     image: (api) => ({ ...deployment, kind: "image", api: view(api.with(connection), modelID) }),
     speech: (api) => ({ ...deployment, kind: "speech", api: view(api.with(connection), modelID) }),
     transcription: (api) => ({ ...deployment, kind: "transcription", api: view(api.with(connection), modelID) }),
@@ -420,9 +426,11 @@ const bind = <A extends Apis, K extends Api.Kind>(
 // Fails when the model is made, like every other check of a provider's settings.
 const invalid = <A extends Apis>(input: Input<A>, message: string) =>
   Effect.fail(
-    new ProviderConfigurationError({
-      provider: ProviderID.make(input.id),
-      message: `${input.name ?? input.id} ${message}`,
+    new AIError({
+      reason: new AIError.ProviderConfiguration({
+        provider: ProviderID.make(input.id),
+        message: `${input.name ?? input.id} ${message}`,
+      }),
     }),
   )
 

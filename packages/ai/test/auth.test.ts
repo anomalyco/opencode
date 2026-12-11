@@ -4,12 +4,12 @@ import { Headers } from "effect/http"
 import { ai } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { LanguageModel } from "../src/schema/index.js"
 import { Secret } from "../src/secret.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
 const request = ai.request({
-  model: LanguageModel.make({ id: "fake-model", provider: "fake", api: OpenAIChat.api }),
+  model: languageModel({ id: "fake-model", provider: "fake", api: OpenAIChat.api }),
   prompt: "hello",
 })
 

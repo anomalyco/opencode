@@ -1,6 +1,6 @@
 import { Config, Effect, Option } from "effect"
 import { Headers } from "effect/http"
-import { AuthenticationError, AIError, type HttpOptions } from "../schema/index.js"
+import { AIError, type HttpOptions } from "../schema/index.js"
 import { Secret, type ApiKeyInput } from "../secret.js"
 
 export class MissingCredentialError extends Error {
@@ -163,7 +163,7 @@ const toAIError = (error: AuthError): AIError => {
   if (error instanceof AIError) return error
   const message =
     error instanceof MissingCredentialError ? error.message : `Failed to resolve auth config: ${error.message}`
-  return new AIError({ reason: new AuthenticationError({ message, cause: error }) })
+  return new AIError({ reason: new AIError.Authentication({ message, cause: error }) })
 }
 
 export const toEffect =

@@ -14,6 +14,8 @@ import {
   DateTime,
   Deferred,
   Effect,
+  Fiber,
+  FiberHandle,
   FiberMap,
   Latch,
   Layer,
@@ -147,7 +149,8 @@ const LEADER_TTL = 2 * MAX_SLEEP
 const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
 const FAILED_RETRY = 5 * MINUTE
-const TICK_CONCURRENCY = 4
+/** How many scheduled runs this process works on at once. */
+const RUN_CONCURRENCY = 4
 
 const duration = (value: string) =>
   Option.match(durationMillis(value), {
@@ -219,6 +222,27 @@ const finished = (row: Pick<Row, "expires_at">, next: number | undefined) =>
 
 const expired = (row: Pick<Row, "expires_at">, now: number) => row.expires_at !== null && now > row.expires_at
 
+const timedOut = (timeout: string) => `Timed out after ${timeout}`
+
+/** Runs `effect`, switching to `orElse` once the row's timeout has passed since the run started at `now`. */
+const limited = <A, E, R, A2, E2, R2>(
+  row: Pick<Row, "timeout">,
+  now: number,
+  effect: Effect.Effect<A, E, R>,
+  orElse: (timeout: string) => Effect.Effect<A2, E2, R2>,
+) => {
+  const timeout = row.timeout
+  if (timeout === null) return effect
+  return Clock.currentTimeMillis.pipe(
+    Effect.flatMap((at) =>
+      Effect.timeoutOrElse(effect, {
+        duration: Math.max(0, now + millis(timeout) - at),
+        orElse: () => orElse(timeout),
+      }),
+    ),
+  )
+}
+
 const optionalTime = (value: number | null) => (value === null ? undefined : DateTime.makeUnsafe(value))
 
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
@@ -240,6 +264,7 @@ const toInfo = (row: Row, running: boolean): Info => ({
   lastRunAt: optionalTime(row.last_run_at),
   lastOutcome: row.last_outcome ?? undefined,
   lastOutput: row.last_output ?? undefined,
+  timeout: row.timeout ?? undefined,
   ...(running && { running }),
   state: row.state ?? undefined,
   time: { created: DateTime.makeUnsafe(row.time_created), updated: DateTime.makeUnsafe(row.time_updated) },
@@ -259,6 +284,12 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    // Scheduled runs, one per automation, owned by leadership like watches.
+    const runs = yield* FiberMap.make<ID>()
+    const slots = yield* Semaphore.make(RUN_CONCURRENCY)
+    const beat = yield* FiberHandle.make()
+    // Automations a Run now is running in this process.
+    const manual = new Set<ID>()
     // Runs in progress in this process, counted because a timer slot can start before the previous command exits.
     const inflight = new Map<ID, number>()
     const running = <A, E, R>(id: ID, effect: Effect.Effect<A, E, R>) =>
@@ -514,7 +545,11 @@ const layer = Layer.effect(
 
       const admitted = yield* Deferred.make<void, FileSystem.DirectoryNotFoundError>()
       yield* Effect.gen(function* () {
-        const started = yield* AutomationShell.start(owner, action, row.directory).pipe(Effect.result)
+        // The timeout counts from the run's start, launch included, and stops the command.
+        const fail = (timeout: string) => Effect.fail(new Error(timedOut(timeout)))
+        const started = yield* limited(row, now, AutomationShell.start(owner, action, row.directory), fail).pipe(
+          Effect.result,
+        )
 
         // Advance on launch, so the next timer slot or event can start before this command exits.
         yield* settle(
@@ -530,11 +565,14 @@ const layer = Layer.effect(
         )
         yield* Deferred.succeed(admitted, undefined)
 
-        const captured = Result.isSuccess(started) ? ShellResult.output(yield* started.success) : undefined
+        const ended = yield* (
+          Result.isSuccess(started) ? limited(row, now, started.success, fail) : Effect.fail(started.failure)
+        ).pipe(Effect.result)
+        const captured = Result.isSuccess(ended) ? ShellResult.output(ended.success) : undefined
         const output = captured
           ? `Exit code: ${captured.exit ?? "unknown"}\n${captured.output}`
-          : Result.isFailure(started)
-            ? started.failure.message
+          : Result.isFailure(ended)
+            ? ended.failure.message
             : ""
         // A late completion must not replace a newer run's result or the reason the automation paused.
         yield* db
@@ -666,6 +704,7 @@ const layer = Layer.effect(
                 state: row.state,
                 now,
                 runs: row.run_count,
+                ...(row.timeout !== null && { timeout: row.timeout }),
                 ...(event && { event: AutomationEvent.input(event) }),
               }).pipe(inDirectory(row.directory)),
             )
@@ -744,57 +783,91 @@ const layer = Layer.effect(
       return yield* runAction(row, now)
     })
 
-    const tickAt = Effect.fnUntraced(function* (from: number) {
-      const eligible = and(
+    const eligibleAt = (from: number) =>
+      and(
         eq(AutomationTable.status, "active"),
         lte(AutomationTable.next_due_at, from),
         or(isNull(AutomationTable.retry_at), lte(AutomationTable.retry_at, from)),
       )
+
+    const runScheduled = Effect.fnUntraced(function* (id: ID, from: number) {
+      // A Run now that started first has the automation; its slot stays due for the next tick.
+      if (manual.has(id)) return
+      // Selection isn't admission: a timer queued behind slow actions can be paused, removed or rescheduled.
+      const row = yield* db
+        .select()
+        .from(AutomationTable)
+        .where(and(eq(AutomationTable.id, id), eligibleAt(from)))
+        .get()
+        .pipe(Effect.orDie)
+      if (!row) return
+      const now = yield* Clock.currentTimeMillis
+      yield* running(row.id, runDue(row, now)).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+          const error = Cause.squash(cause)
+          // The folder (e.g. a removed worktree) is gone; pause rather than retrying every 5 minutes.
+          if (error instanceof FileSystem.DirectoryNotFoundError)
+            return pauseWith(row, now, `Directory no longer exists: ${error.directory}`)
+          // Back off rather than retrying a failing run on every tick.
+          return Effect.logWarning("automation failed to run", { automationID: row.id, cause }).pipe(
+            Effect.andThen(
+              settle(row, {
+                last_outcome: "failed",
+                last_output: error instanceof Error ? error.message : String(error),
+                retry_at: now + FAILED_RETRY,
+                time_updated: now,
+              }),
+            ),
+          )
+        }),
+      )
+    })
+
+    /**
+     * Starts each due automation that isn't already running here, without waiting for it. A run that never ends
+     * holds only its own automation and one slot, so the rest keep their schedule.
+     */
+    const startDue = Effect.fnUntraced(function* (from: number) {
       const due = yield* db
         .select({ id: AutomationTable.id })
         .from(AutomationTable)
-        .where(eligible)
+        .where(eligibleAt(from))
         .orderBy(asc(AutomationTable.next_due_at))
         .all()
         .pipe(Effect.orDie)
-      yield* Effect.forEach(
-        due,
-        Effect.fnUntraced(function* ({ id }) {
-          // Selection isn't admission: a timer queued behind slow actions can be paused, removed or rescheduled.
-          const row = yield* db
-            .select()
-            .from(AutomationTable)
-            .where(and(eq(AutomationTable.id, id), eligible))
-            .get()
-            .pipe(Effect.orDie)
-          if (!row) return
-          const now = yield* Clock.currentTimeMillis
-          yield* runDue(row, now).pipe(
-            Effect.catchCause((cause) => {
-              if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-              const error = Cause.squash(cause)
-              // The folder (e.g. a removed worktree) is gone; pause rather than retrying every 5 minutes.
-              if (error instanceof FileSystem.DirectoryNotFoundError)
-                return pauseWith(row, now, `Directory no longer exists: ${error.directory}`)
-              // Back off rather than retrying a failing run on every tick.
-              return Effect.logWarning("automation failed to run", { automationID: row.id, cause }).pipe(
-                Effect.andThen(
-                  settle(row, {
-                    last_outcome: "failed",
-                    last_output: error instanceof Error ? error.message : String(error),
-                    retry_at: now + FAILED_RETRY,
-                    time_updated: now,
-                  }),
-                ),
-              )
-            }),
-          )
-        }),
-        { discard: true, concurrency: due.length > 1 ? TICK_CONCURRENCY : 1 },
-      )
+      const started: Array<Fiber.Fiber<void>> = []
+      for (const { id } of due) {
+        if (manual.has(id) || FiberMap.hasUnsafe(runs, id)) continue
+        started.push(
+          yield* FiberMap.run(
+            runs,
+            id,
+            slots.withPermit(runScheduled(id, from)).pipe(
+              // The next slot may be sooner than the loop's wait, which was set before this run moved it.
+              Effect.ensuring(doorbell.open),
+            ),
+            { onlyIfMissing: true },
+          ),
+        )
+      }
+      return started
     }, Effect.withSpan("Automation.tick"))
 
-    const tick = Effect.flatMap(Clock.currentTimeMillis, tickAt)
+    // A run interrupted by remove, or by losing leadership, just didn't happen.
+    const tick = Clock.currentTimeMillis.pipe(
+      Effect.flatMap(startDue),
+      Effect.flatMap((started) =>
+        Effect.forEach(
+          started,
+          (fiber) =>
+            Fiber.join(fiber).pipe(
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.failCause(cause))),
+            ),
+          { discard: true },
+        ),
+      ),
+    )
 
     // Rows due by `from` that could not run (a failed prompt, a retry_at not yet reached) are rechecked after at most
     // MAX_SLEEP, not in a spin.
@@ -835,17 +908,23 @@ const layer = Layer.effect(
           Effect.map((row) => row !== undefined),
         )
 
+    // A run still in flight keeps leadership after its automation is paused, so what it did is still recorded.
+    const hasWork = Effect.zipWith(hasActiveRows(), FiberMap.size(runs), (active, inflight) => active || inflight > 0)
+
     const ownerID = randomUUID()
     // Claim once on startup even with nothing active: a finished automation may have left a prompt pending.
     let leadership: "unchecked" | "leader" | "follower" = "unchecked"
 
     const lease = yield* LeaderLease.make({ key: LEADER_KEY, owner: ownerID, ttl: LEADER_TTL })
 
-    const releaseLeader = Effect.gen(function* () {
+    const demote = Effect.gen(function* () {
       yield* FiberMap.clear(watches)
+      yield* FiberMap.clear(runs)
+      yield* FiberHandle.clear(beat)
       leadership = "follower"
-      yield* lease.release
     })
+
+    const releaseLeader = demote.pipe(Effect.andThen(lease.release))
 
     const heartbeat = Clock.currentTimeMillis.pipe(
       Effect.flatMap(lease.claim),
@@ -1034,19 +1113,20 @@ const layer = Layer.effect(
 
     const loop = Effect.gen(function* () {
       yield* doorbell.close
-      const active = yield* hasActiveRows()
+      const active = yield* hasWork
       if (!active && leadership !== "unchecked") {
         if (leadership === "leader") yield* releaseLeader
         return yield* idle
       }
       const now = yield* Clock.currentTimeMillis
       if (!(yield* lease.claim(now))) {
-        yield* FiberMap.clear(watches)
-        leadership = "follower"
+        yield* demote
         return yield* idle
       }
       if (leadership !== "leader") {
         leadership = "leader"
+        // Renewed for as long as this process leads, so a long run can't let the lease lapse mid-run.
+        yield* FiberHandle.run(beat, heartbeat, { onlyIfMissing: true })
         yield* rewake.pipe(Effect.catchCause((cause) => Effect.logError("automation rewake failed", { cause })))
       }
       if (!active) {
@@ -1055,14 +1135,8 @@ const layer = Layer.effect(
       }
       // No timer tick or next-slot query for event-only databases; timer-only databases need no extra probe.
       if ((yield* reconcileWatches(now)) > 0 && !(yield* hasActiveRows(true))) return yield* idle
-      yield* Effect.scoped(
-        Effect.forkScoped(heartbeat).pipe(
-          Effect.andThen(
-            tickAt(now).pipe(Effect.catchCause((cause) => Effect.logError("automation tick failed", { cause }))),
-          ),
-        ),
-      )
-      if (!(yield* hasActiveRows())) {
+      yield* startDue(now).pipe(Effect.catchCause((cause) => Effect.logError("automation tick failed", { cause })))
+      if (!(yield* hasWork)) {
         yield* releaseLeader
         return yield* idle
       }
@@ -1183,6 +1257,20 @@ const layer = Layer.effect(
       }
     })
 
+    /** Runs a Run now unless this process is already running the automation. */
+    const exclusive = <A, E, R>(effect: Effect.Effect<A, E | InvalidError, R>, id: ID) =>
+      Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          if (manual.has(id) || FiberMap.hasUnsafe(runs, id))
+            return Effect.fail(new InvalidError({ reason: "The automation is already running" }))
+          manual.add(id)
+          return Effect.void
+        }),
+        () => effect,
+        // A scheduled slot skipped meanwhile is still due.
+        () => Effect.sync(() => manual.delete(id)).pipe(Effect.andThen(doorbell.open)),
+      )
+
     return Service.of({
       create: Effect.fn("Automation.create")(function* (input, invocation) {
         const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
@@ -1242,6 +1330,17 @@ const layer = Layer.effect(
           return yield* new InvalidError({
             reason: "The automation expires before it first runs",
           })
+        if (input.timeout !== undefined) {
+          if (input.action.type === "prompt")
+            return yield* new InvalidError({
+              reason: "timeout is only allowed for code and shell actions",
+            })
+          const timeout = input.timeout
+          if (Option.isNone(Option.filter(durationMillis(timeout), (value) => value > 0)))
+            return yield* new InvalidError({
+              reason: `Invalid timeout: ${timeout}. Use a positive duration like "10 minutes", or omit for no limit.`,
+            })
+        }
         const projectID = owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
         const action = yield* resolveAction(input, owner, first.trigger, directory, projectID, invocation).pipe(
           Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
@@ -1261,6 +1360,7 @@ const layer = Layer.effect(
             action,
             next_due_at: first.due,
             expires_at: expiresAt,
+            timeout: input.timeout ?? null,
             time_created: now,
             time_updated: now,
           })
@@ -1366,11 +1466,13 @@ const layer = Layer.effect(
           }),
         )
         return info(yield* find(id))
-      }),
+      }, exclusive),
       remove: Effect.fn("Automation.remove")(function* (id) {
         yield* findVisible(id)
         yield* db.delete(AutomationTable).where(eq(AutomationTable.id, id)).run().pipe(Effect.orDie)
         yield* FiberMap.remove(watches, id)
+        // Frees the slot of a run that never ends.
+        yield* FiberMap.remove(runs, id)
       }),
       enabled: (directory) => settings(directory).pipe(Effect.map((value) => value.enabled)),
       tick,

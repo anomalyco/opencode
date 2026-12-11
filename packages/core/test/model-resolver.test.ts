@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
-import { AI, ai, LanguageModel, Message } from "@opencode/ai/effect"
+import { AI, ai, type LanguageModel, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Exit, Layer } from "effect"
-import { FetchHttpClient, HttpClient, type HttpClientRequest } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
@@ -18,6 +18,7 @@ import { Npm } from "@opencode/util/npm"
 import { withEnv } from "./fixture/env"
 import { noIdentities } from "./fixture/identity"
 import { it } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 // The request a model sends, captured before it leaves; fails when the request fails before it is sent.
 const sent = Effect.fnUntraced(function* (model: LanguageModel) {
@@ -35,16 +36,6 @@ const sent = Effect.fnUntraced(function* (model: LanguageModel) {
   if (request !== undefined) return request
   return yield* Exit.isFailure(exit) ? Effect.failCause(exit.cause) : Effect.die("no request was sent")
 })
-
-// AI SDK models send through their own fetch, so the native HTTP client is never reached.
-const aiClient = AI.layer.pipe(
-  Layer.provide(
-    Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make(() => Effect.die("unexpected native request")),
-    ),
-  ),
-)
 
 // The api-version an Azure model sends.
 const azureQuery = (model: LanguageModel) =>
@@ -732,7 +723,26 @@ describe("ModelResolver", () => {
           })
           for (const _ of tokens.slice()) {
             const resolved = yield* resolver.resolveModel(selection)
-            yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(Effect.provide(aiClient), Effect.exit)
+            // AI SDK requests go out through the client's HTTP.
+            yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(
+              Effect.provide(
+                AI.layer.pipe(
+                  Layer.provide(
+                    Layer.succeed(
+                      HttpClient.HttpClient,
+                      HttpClient.make((request) =>
+                        HttpClientRequest.toWeb(request).pipe(
+                          Effect.flatMap((web) => Effect.promise(() => outbound(web.url, { headers: web.headers }))),
+                          Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
+                          Effect.orDie,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Effect.exit,
+            )
           }
         }).pipe(
           Effect.provide(
@@ -773,6 +783,59 @@ describe("ModelResolver", () => {
         expect(exit._tag).toBe("Failure")
       }),
     ),
+  )
+
+  it.effect("applies AI SDK settings to native packages instead of passing them as provider options", () =>
+    Effect.gen(function* () {
+      const chat = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/openai-compatible", { settings: { baseURL: "https://compatible.example/v1" } }),
+      )
+      yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/custom", {
+          settings: {
+            region: "test",
+            extraBody: { extra: 1, custom: false },
+            includeUsage: false,
+            name: "Proxy",
+            strictJsonSchema: true,
+            supportsStructuredOutputs: true,
+          },
+          body: { custom: true },
+        }),
+        undefined,
+        {
+          loadPackage: () =>
+            Effect.succeed({
+              model: (modelID, settings) => {
+                expect(settings).toEqual({
+                  region: "test",
+                  headers: { "x-test": "header" },
+                  body: { extra: 1, custom: true },
+                })
+                return languageModel({ id: modelID, provider: "package-provider", api: chat.api })
+              },
+            }),
+        },
+      )
+      const usage = (options: RequestOptions) =>
+        ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            ...options,
+            settings: { baseURL: "https://compatible.example/v1", apiKey: "key", ...options.settings },
+          }),
+        ).pipe(
+          Effect.flatMap(sent),
+          Effect.map((request) =>
+            request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : undefined,
+          ),
+          Effect.map((body) => body.stream_options),
+        )
+      expect(yield* usage({})).toEqual({ include_usage: true })
+      expect(yield* usage({ settings: { includeUsage: false } })).toBeUndefined()
+      expect(yield* usage({ settings: { includeUsage: false }, compatibility: { streamUsage: true } })).toEqual({
+        include_usage: true,
+      })
+    }),
   )
 
   it.effect("uses merged API settings for OpenAI-compatible auth and request defaults", () =>
@@ -1239,7 +1302,7 @@ describe("ModelResolver", () => {
                   headers: { "x-package": "header" },
                   body: { custom: true },
                 })
-                return LanguageModel.make({ id: modelID, provider: "package-provider", api: native.api })
+                return languageModel({ id: modelID, provider: "package-provider", api: native.api })
               },
             })
           },
@@ -1286,7 +1349,7 @@ describe("ModelResolver", () => {
                 expect(settings).not.toHaveProperty("server")
                 expect(settings).not.toHaveProperty("orgID")
                 expect(settings).not.toHaveProperty("orgName")
-                return LanguageModel.make({ id: modelID, provider: "package-provider", api: native.api })
+                return languageModel({ id: modelID, provider: "package-provider", api: native.api })
               },
             }),
         }),
@@ -1409,7 +1472,7 @@ describe("ModelResolver", () => {
                     body: { custom: true },
                     ...providerOptions,
                   })
-                  return LanguageModel.make({ id: modelID, provider: "native-provider", api: native.api })
+                  return languageModel({ id: modelID, provider: "native-provider", api: native.api })
                 },
               })
             },
@@ -1456,7 +1519,7 @@ describe("ModelResolver", () => {
               expect(specifier).toBe(nativePackage)
               return Effect.succeed({
                 model: (id) =>
-                  LanguageModel.make({
+                  languageModel({
                     id,
                     provider: "native-provider",
                     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
@@ -1505,7 +1568,7 @@ describe("ModelResolver", () => {
                   thinking: { type: "adaptive", display: "summarized" },
                   effort: "high",
                 })
-                return LanguageModel.make({ id: modelID, provider: "native-provider", api: native.api })
+                return languageModel({ id: modelID, provider: "native-provider", api: native.api })
               },
             })
           },
@@ -1541,7 +1604,7 @@ describe("ModelResolver", () => {
                 transforms: ["middle-out"],
                 provider: { sort: "price", only: ["anthropic"] },
               })
-              return LanguageModel.make({
+              return languageModel({
                 id: modelID,
                 provider: "openrouter",
                 api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
@@ -1575,7 +1638,7 @@ describe("ModelResolver", () => {
                 factory: true,
                 custom: { source: true, catalog: true },
               })
-              return LanguageModel.make({
+              return languageModel({
                 id: modelID,
                 provider: "mistral",
                 api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
@@ -1714,7 +1777,7 @@ describe("ModelResolver", () => {
                 body: { custom: true },
               })
               expect(runtime.settings).not.toHaveProperty("accountId")
-              return LanguageModel.make({
+              return languageModel({
                 id: runtime.modelID ?? runtime.id,
                 provider: runtime.providerID,
                 api: native.api,

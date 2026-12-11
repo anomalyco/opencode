@@ -147,7 +147,7 @@ describe("fetch middleware", () => {
       await ai.dispose()
       expect(unhooked).toEqual([])
       // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
-      if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
+      if (error instanceof AIError && error.reason._tag === "Unsupported") return
       expect(hooked.length).toBeGreaterThan(0)
     })
 

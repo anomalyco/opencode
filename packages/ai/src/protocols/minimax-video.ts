@@ -3,9 +3,10 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 const route = MediaProtocol.identity({ id: "minimax-video", name: "MiniMax Video", provider: "minimax" })
 /** The API host without a version; video is served under `/v2`. */
@@ -102,7 +103,14 @@ const failed = (output: Output, name: string, code: string | number | undefined,
   const message = `${name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
   if (code !== undefined && CONTENT_POLICY.has(String(code))) return output.contentPolicy(message)
   if (code !== undefined && Number(code) === INSUFFICIENT_BALANCE)
-    return new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
+    return new AIError({
+      reason: new AIError.QuotaExceeded({
+        message,
+        body: output.body,
+        http: output.http,
+        code: reportedCode(output.body, output.http),
+      }),
+    })
   return output.failed(message, MediaProtocol.failure(FAILURE, code))
 }
 

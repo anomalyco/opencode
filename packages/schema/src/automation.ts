@@ -26,11 +26,12 @@ export const DurationString = Schema.String.annotate({
   identifier: "Automation.Duration",
   description: 'A duration such as "90 seconds", "5 minutes" or "2 hours".',
 })
+export type DurationString = typeof DurationString.Type
 
 const zone = {
-  tz: Schema.String.pipe(optional).annotate({
+  tz: Schema.String.annotate({
     description: "IANA time zone. Defaults to the configured timezone, then the server's local zone.",
-  }),
+  }).pipe(optional),
 }
 
 /** Runs once: at an instant with an offset, a wall-clock time in `tz` such as "2026-10-27T09:00", or "in 10 minutes". */
@@ -152,6 +153,8 @@ export const Info = Schema.Struct({
   lastRunAt: DateTimeUtcFromMillis.pipe(optional),
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
+  /** A run that takes longer than this is stopped and recorded as failed. */
+  timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
   running: Schema.Boolean.pipe(optional),
   state: Schema.Json.pipe(optional),
@@ -164,10 +167,10 @@ export const PromptActionInput = Schema.Struct({
   prompt: Schema.String.check(Schema.isMinLength(1)).annotate({
     description: "The message the target Session receives, with enough context to act on it without this conversation.",
   }),
-  to: Target.pipe(optional).annotate({
+  to: Target.annotateKey({
     description:
       'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent\'s and creating Session\'s). Defaults to the creating Session.',
-  }),
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.PromptActionInput" })
 export interface PromptActionInput extends Schema.Schema.Type<typeof PromptActionInput> {}
 
@@ -185,7 +188,7 @@ export const CodeActionInput = Schema.Struct({
       'Example code string: if (runs < 2) return; return { done: true, send: { prompt: "Three checks elapsed. Review the build." } }',
     ].join(" "),
   }),
-  args: Schema.Json.pipe(optional).annotate({ description: "JSON passed to every run as input.args." }),
+  args: Schema.Json.annotate({ description: "JSON passed to every run as input.args." }).pipe(optional),
 }).annotate({ identifier: "Automation.CodeActionInput" })
 export interface CodeActionInput extends Schema.Schema.Type<typeof CodeActionInput> {}
 
@@ -214,9 +217,12 @@ export const Request = Schema.Struct({
     description:
       'What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command.',
   }),
-  expires: Schema.String.pipe(optional).annotate({
+  expires: Schema.String.annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
-  }),
+  }).pipe(optional),
+  timeout: Schema.String.annotate({
+    description: 'Max run duration for code and shell only, like "10 minutes" (no limit if unset).',
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 

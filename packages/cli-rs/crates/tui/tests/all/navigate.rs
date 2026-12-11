@@ -88,7 +88,7 @@ deref_harness!(Nav);
 
 fn open(messages: Vec<Value>, info: Info) -> Nav {
     let last = format!("Answer {} three.", messages.len() / 2);
-    open_until(messages, info, &last, 25)
+    open_until(messages, info, &last, 24)
 }
 
 /// [`open`], `height` rows tall, waiting for `shown` instead of the last answer.
@@ -957,7 +957,7 @@ fn a_resize_in_the_frame_of_a_key_never_skips_rows() {
     let mut jumps = Vec::new();
     for step in 0..150 {
         h.app.press("pagedown");
-        h.app.resize(80, if step % 2 == 0 { 26 } else { 25 });
+        h.app.resize(80, if step % 2 == 0 { 25 } else { 24 });
         h.app.advance(Duration::from_millis(1));
         let after = h.idle();
         if shift(&before, &after).is_none_or(|moved| !(-15..0).contains(&moved)) {

@@ -1157,7 +1157,7 @@ export const dict = {
   "session.goAction.extraUsage": "Вклучи Use balance",
   "session.goAction.upgrade": "Надгради на Go Plus",
   "session.goAction.addBalance": "Додај салдо",
-  "session.goBalance.goTitle": "Лимитот на Go е потрошен.",
+  "session.goBalance.goTitle": "Лимитот на OpenCode Go е потрошен.",
   "session.goBalance.title": "Вашето салдо е празно.",
   "session.goBalance.empty": "Вашето салдо е потрошено.",
   "session.goBalance.ownerOrAdmin": "Сопственик или администратор може да додаде салдо.",

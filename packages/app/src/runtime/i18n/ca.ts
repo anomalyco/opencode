@@ -1180,7 +1180,7 @@ export const dict = {
   "session.goAction.extraUsage": "Activa Use balance",
   "session.goAction.upgrade": "Passa a Go Plus",
   "session.goAction.addBalance": "Afegeix saldo",
-  "session.goBalance.goTitle": "Límit de Go esgotat.",
+  "session.goBalance.goTitle": "Límit de OpenCode Go esgotat.",
   "session.goBalance.title": "El teu saldo és buit.",
   "session.goBalance.empty": "El teu saldo s'ha esgotat.",
   "session.goBalance.ownerOrAdmin": "Un propietari o administrador pot afegir saldo.",

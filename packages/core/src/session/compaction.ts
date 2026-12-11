@@ -5,11 +5,9 @@ import {
   ai,
   AIError,
   type ContentPart,
-  InvalidProviderOutputError,
   type LLMRequest,
   Message,
   type ToolEntry,
-  UnknownProviderError,
   type Usage,
 } from "@opencode/ai/effect"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
@@ -709,17 +707,17 @@ export const layer = Layer.effect(
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
-        const tooLarge = cause.details.kind === "payload-too-large"
+        const tooLarge = cause.reason._tag === "PayloadTooLarge"
 
         if (
-          (tooLarge || cause.details.kind === "media-limit") &&
+          (tooLarge || cause.reason._tag === "MediaLimit") &&
           (request === prepared.request || request === shrink.history)
         ) {
           asText = true
           continue
         }
 
-        if (tooLarge || cause.details.kind === "context-overflow") {
+        if (tooLarge || cause.reason._tag === "ContextOverflow") {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -854,15 +852,17 @@ export const layer = Layer.effect(
                   case "unknown":
                     return Effect.fail(
                       new AIError({
-                        reason: new InvalidProviderOutputError({
+                        reason: new AIError.Provider({
                           message: "The provider response ended with an unknown finish reason.",
-                          classification: "incomplete-stream",
+                          problem: "incomplete-stream",
                         }),
                       }),
                     )
                   case "error":
                     return Effect.fail(
-                      new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
+                      new AIError({
+                        reason: new AIError.Provider({ message: "Compaction generation failed", problem: "unknown" }),
+                      }),
                     )
                   case "length":
                     return unusable({

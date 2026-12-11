@@ -1142,7 +1142,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance-y aç",
   "session.goAction.upgrade": "Go Plus-a geç",
   "session.goAction.addBalance": "Balans goş",
-  "session.goBalance.goTitle": "Go limiti gutardy.",
+  "session.goBalance.goTitle": "OpenCode Go limiti gutardy.",
   "session.goBalance.title": "Balansyňyz boş.",
   "session.goBalance.empty": "Balansyňyz gutardy.",
   "session.goBalance.ownerOrAdmin": "Eýe ýa-da administrator balans goşup biler.",

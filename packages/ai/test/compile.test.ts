@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ai, LanguageModel, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { BedrockConverse } from "../src/protocols/bedrock-converse.js"
 import { CohereChat } from "../src/protocols/cohere-chat.js"
@@ -18,6 +18,7 @@ import { it } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 const TargetJson = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(TargetJson)
@@ -61,7 +62,7 @@ describe("request option precedence", () => {
           native: { store: false, reasoningEffort: "low" },
         },
       })
-      const model = LanguageModel.make({
+      const model = languageModel({
         id: "gpt-4o-mini",
         provider: "openai",
         api,
@@ -102,7 +103,7 @@ describe("request option precedence", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-5.5",
             provider: "openai",
             api: openaiChat,
@@ -124,7 +125,7 @@ describe("request option precedence", () => {
   it.effect("keeps the last tool definition for duplicate names", () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: LanguageModel.make({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
+        model: languageModel({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
         prompt: "Use a tool.",
       })
       const prepared = yield* compileRequest({
@@ -153,7 +154,7 @@ describe("request option precedence", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-5.4",
             provider: "openai",
             api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -224,7 +225,7 @@ describe("request option precedence", () => {
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
             ai.request({
-              model: LanguageModel.make({
+              model: languageModel({
                 id: "test-model",
                 provider: "custom",
                 api: protocol.api.with({ baseURL: "https://example.invalid/v1", auth: Auth.bearer("unused") }),
@@ -253,7 +254,7 @@ describe("request option precedence", () => {
       const choose = (name: string) =>
         compileRequest(
           ai.request({
-            model: LanguageModel.make({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
+            model: languageModel({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
             prompt: "Hi",
             tools: [
               ToolDefinition.make({ name: "foo_bar", description: "Top level", inputSchema: {} }),
@@ -284,7 +285,7 @@ describe("request option precedence", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "claude-opus-5",
             provider: "anthropic",
             api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.test/v1/", auth: Auth.bearer("unused") }),
@@ -314,7 +315,7 @@ describe("request option precedence", () => {
     Effect.gen(function* () {
       const body = yield* OpenAIChat.protocol.body.from(
         ai.request({
-          model: LanguageModel.make({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
+          model: languageModel({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
           tools: [
             ToolNamespace.make({
               name: "crm",
@@ -343,7 +344,7 @@ describe("request option precedence", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
+          model: languageModel({ id: "gpt-4o-mini", provider: "openai", api: openaiChat }),
           messages: [
             Message.assistant(ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })),
             Message.user("Continue."),
@@ -363,7 +364,7 @@ describe("request option precedence", () => {
     ai
       .generate(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-4o-mini",
             provider: "openai",
             api: OpenAIChat.api.with({
@@ -421,7 +422,7 @@ describe("request option precedence", () => {
     ai
       .generate(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-4o-mini",
             provider: "openai",
             api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("fresh-key") }),
@@ -466,7 +467,7 @@ describe("request option precedence", () => {
       const response = yield* ai
         .generate(
           ai.request({
-            model: LanguageModel.make({
+            model: languageModel({
               id: "gpt-4o-mini",
               provider: "openai",
               api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -509,7 +510,7 @@ describe("request option precedence", () => {
       const response = yield* ai
         .generate(
           ai.request({
-            model: LanguageModel.make({
+            model: languageModel({
               id: "gpt-4o-mini",
               provider: "openai",
               api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("stale") }),
@@ -549,7 +550,7 @@ describe("request option precedence", () => {
     ai
       .generate(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-4o-mini",
             provider: "openai",
             api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -577,7 +578,7 @@ describe("request option precedence", () => {
     ai
       .generate(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-4o-mini",
             provider: "openai",
             api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -624,7 +625,7 @@ describe("request option precedence", () => {
     ai
       .generate(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-4o-mini",
             provider: "openai",
             api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -653,7 +654,7 @@ describe("request option precedence", () => {
         baseURL: "https://api.anthropic.test/v1/",
         auth: Auth.header("x-api-key", "test"),
       })
-      const model = LanguageModel.make({ id: "claude-sonnet-4-5", provider: "anthropic", api })
+      const model = languageModel({ id: "claude-sonnet-4-5", provider: "anthropic", api })
       const withoutMaxTokens = yield* compileRequest(ai.request({ model, prompt: "Say hello.", cache: "none" }))
       const withMaxTokens = yield* compileRequest(
         ai.request({ model, prompt: "Say hello.", cache: "none", maxTokens: 8_000 }),

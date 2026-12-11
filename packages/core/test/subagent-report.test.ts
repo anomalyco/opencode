@@ -1,6 +1,6 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
-import { AIError, TransportError } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
@@ -454,7 +454,7 @@ describe("SubagentReport settlement", () => {
         if (sessionID === failed)
           return Effect.fail(
             new AIError({
-              reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+              reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
             }),
           )
         if (sessionID === cancelled)

@@ -1131,7 +1131,7 @@ export const dict = {
   "session.goAction.extraUsage": "Kveikja á Use balance",
   "session.goAction.upgrade": "Uppfæra í Go Plus",
   "session.goAction.addBalance": "Bæta við inneign",
-  "session.goBalance.goTitle": "Go-hámarkið er búið.",
+  "session.goBalance.goTitle": "OpenCode Go-hámarkið er búið.",
   "session.goBalance.title": "Inneignin þín er tóm.",
   "session.goBalance.empty": "Inneignin þín er búin.",
   "session.goBalance.ownerOrAdmin": "Eigandi eða stjórnandi getur bætt við inneign.",

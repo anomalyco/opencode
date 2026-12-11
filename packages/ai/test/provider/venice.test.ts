@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message } from "../../src/effect.js"
+import { ai, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { Venice } from "../../src/providers/venice.js"
@@ -13,6 +13,7 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Venice.venice({ apiKey: "fixture" }).model("fixture-model")
 const frame = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
@@ -44,7 +45,11 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
       baseURL: "https://gateway.example/v1",
       queryParams: { deployment: "private" },
     }).model("qwen3-6-27b")
-    const custom = LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-key", "fixture") }) })
+    const custom = languageModel({
+      ...base,
+      auth: undefined,
+      api: base.api.with({ auth: Auth.header("x-key", "fixture") }),
+    })
     expect((yield* Endpoint.render(internal(custom.api), { request, body: compiled.body })).toString()).toBe(
       "https://gateway.example/v1/chat/completions?deployment=private",
     )

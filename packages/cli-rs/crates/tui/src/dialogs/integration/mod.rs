@@ -14,10 +14,12 @@ use opencode_api::generated::{
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
-use opencode_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
+use opencode_ui::dialog::{
+    DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, DialogSize, FooterAction, FooterProps, footer, layout_view,
+};
 use opencode_ui::keymap::Slash;
 use opencode_ui::prompt::{PromptAction, PromptProps, prompt};
-use opencode_ui::select::{Gutter, SelectAction};
+use opencode_ui::select::{Gutter, SelectAction, truncate};
 
 use crate::local::Local;
 use crate::prelude::*;
@@ -923,6 +925,7 @@ impl Oauth {
         let me = self.clone();
         self.flow.local.dialogs.replace(
             move |cx| {
+                cx.dialogs.set_fit(true);
                 let open: Rc<dyn Fn()> = Rc::new(bind!(me, |me| me.open()));
                 let copy: Rc<dyn Fn()> = Rc::new(bind!(me, |me| me.copy()));
                 cx.layer(KeymapLayer::new(vec![
@@ -941,13 +944,7 @@ impl Oauth {
                 ]));
                 let closing = me.clone();
                 cx.on_dismiss(move || closing.close());
-                oauth_view(
-                    cx,
-                    &me.title,
-                    Some((&me.attempt.url, &me.attempt.instructions)),
-                    "Waiting for authorization…",
-                    Some((copy, open)),
-                )
+                oauth_view(cx, &me.title, Some(&me.attempt), "Waiting for authorization…", Some((copy, open)))
             },
             None,
             DialogOptions::default(),
@@ -989,10 +986,11 @@ impl Oauth {
         let me = self.clone();
         self.flow.local.dialogs.replace(
             move |cx| {
+                cx.dialogs.set_fit(true);
                 let closing = me.clone();
                 cx.on_dismiss(move || closing.close());
                 let app = &cx.app;
-                let link = link(cx, &me.attempt.url, Some(Rc::new(bind!(me, |me| me.open()))));
+                let link = link_rows(cx, &me.attempt.url, Some(Rc::new(bind!(me, |me| me.open()))));
                 let waiting = Text::new(
                     app,
                     "Waiting for authorization… Press enter to open the link. If the browser can't reach this \
@@ -1005,7 +1003,11 @@ impl Oauth {
                     error.set_text(message).visible(true);
                 }
                 let instructions = Text::new(app, me.attempt.instructions.clone()).fg(cx.theme.text.muted);
-                let description = View::new(app).gap(1).child(&instructions).child(&link).child(&waiting).child(&error);
+                let description = View::new(app).gap(1).child(&instructions);
+                if let Some(notice) = &me.attempt.notice {
+                    description.add(&Text::new(app, notice.clone()).fg(cx.theme.text.muted));
+                }
+                description.add(&link).add(&waiting).add(&error);
                 let on_confirm = Rc::new(bind!(me, |me, value: &str| {
                     if value.trim().is_empty() {
                         me.open();
@@ -1055,12 +1057,17 @@ impl Oauth {
         let me = self.clone();
         self.flow.local.dialogs.replace(
             move |cx| {
+                cx.dialogs.set_fit(true);
                 let closing = me.clone();
                 cx.on_dismiss(move || closing.close());
                 let (errors, set_error) = error_slot(cx, false);
-                let link = link(cx, &me.attempt.url, Some(Rc::new(bind!(me, |me| me.open()))));
+                let link = link_rows(cx, &me.attempt.url, Some(Rc::new(bind!(me, |me| me.open()))));
                 let instructions = Text::new(&cx.app, me.attempt.instructions.clone()).fg(cx.theme.text.muted);
-                let description = View::new(&cx.app).gap(1).child(&instructions).child(&link).child(&errors);
+                let description = View::new(&cx.app).gap(1).child(&instructions);
+                if let Some(notice) = &me.attempt.notice {
+                    description.add(&Text::new(&cx.app, notice.clone()).fg(cx.theme.text.muted));
+                }
+                description.add(&link).add(&errors);
                 let on_confirm = Rc::new(bind!(me, |me, code: &str| {
                     if code.is_empty() {
                         return;
@@ -1135,8 +1142,41 @@ impl Oauth {
     }
 }
 
-fn link(cx: &DialogCx, url: &str, open: Option<Rc<dyn Fn()>>) -> Text {
-    let text = Text::new(&cx.app, vec![url.fg(cx.theme.markdown.link).link(url.to_owned())]).wrap(WrapMode::Word);
+/// At most two rows for the authorize link, broken where a URL would wrap, with the second truncated when the URL
+/// is longer. Both rows open the full URL.
+fn link_rows(cx: &DialogCx, url: &str, open: Option<Rc<dyn Fn()>>) -> View {
+    let width =
+        DialogSize::Medium.width().min(u32::from(cx.app.size().0.saturating_sub(2))).saturating_sub(2 * DIALOG_INSET)
+            as usize;
+    let rows = View::new(&cx.app);
+    let [first, rest] = link_text(url, width);
+    rows.add(&link_row(cx, &first, url, open.clone()));
+    if !rest.is_empty() {
+        rows.add(&link_row(cx, &rest, url, open));
+    }
+    rows
+}
+
+/// The first row ends at a URL separator when one is in reach; the second keeps its start and an ellipsis.
+fn link_text(url: &str, width: usize) -> [String; 2] {
+    if url.chars().count() <= width {
+        return [url.to_owned(), String::new()];
+    }
+    let head: Vec<char> = url.chars().take(width).collect();
+    let cut = ["/", "?", "&"]
+        .iter()
+        .filter_map(|separator| head.iter().rposition(|c| c.to_string() == *separator))
+        .max()
+        .filter(|cut| *cut > 0 && *cut + 1 < width)
+        .map(|cut| cut + 1)
+        .unwrap_or(width);
+    let first: String = head[..cut].iter().collect();
+    let rest: String = url.chars().skip(cut).collect();
+    [first, truncate(&rest, width)]
+}
+
+fn link_row(cx: &DialogCx, text: &str, url: &str, open: Option<Rc<dyn Fn()>>) -> Text {
+    let text = Text::new(&cx.app, vec![text.fg(cx.theme.markdown.link).link(url.to_owned())]).wrap(WrapMode::None);
     if let Some(open) = open {
         crate::features::links::on_click(&cx.app, &text, move || open());
     }
@@ -1145,30 +1185,33 @@ fn link(cx: &DialogCx, url: &str, open: Option<Rc<dyn Fn()>>) -> Text {
 
 type CopyOpen = (Rc<dyn Fn()>, Rc<dyn Fn()>);
 
-/// `OAuthView`: the title, the URL and instructions once there are any, a status line, and the copy and open
-/// actions.
+/// `OAuthView`: the title, the attempt's URL, instructions and notice once there is one, a status line, and the
+/// copy and open actions.
 fn oauth_view(
     cx: &Rc<DialogCx>,
     title: &str,
-    url: Option<(&str, &str)>,
+    attempt: Option<&IntegrationAttempt>,
     message: &str,
     actions: Option<CopyOpen>,
 ) -> View {
     let app = &cx.app;
     let head = header(cx, HeaderProps::new(title));
     let body = View::new(app).gap(1);
-    if let Some((url, instructions)) = url {
+    if let Some(attempt) = attempt {
         let open = actions.as_ref().map(|(_, open)| open.clone());
-        let details = View::new(app).gap(1).child(&link(cx, url, open));
-        if !instructions.is_empty() {
-            details.add(&Text::new(app, instructions).fg(cx.theme.text.muted));
+        let details = View::new(app).gap(1).child(&link_rows(cx, &attempt.url, open));
+        if !attempt.instructions.is_empty() {
+            details.add(&Text::new(app, attempt.instructions.as_str()).fg(cx.theme.text.muted));
+        }
+        if let Some(notice) = &attempt.notice {
+            details.add(&Text::new(app, notice.as_str()).fg(cx.theme.text.muted));
         }
         body.add(&details);
     }
     body.add(&Text::new(app, message).fg(cx.theme.text.muted));
-    let primary = match (url, actions) {
-        (Some((_, instructions)), Some((copy, open))) => vec![
-            FooterAction::new(if oauth_code(instructions).is_some() { "copy code" } else { "copy link" })
+    let primary = match (attempt, actions) {
+        (Some(attempt), Some((copy, open))) => vec![
+            FooterAction::new(if oauth_code(&attempt.instructions).is_some() { "copy code" } else { "copy link" })
                 .key("c")
                 .on_trigger(move || copy()),
             FooterAction::new("open link").key("enter").on_trigger(move || open()),

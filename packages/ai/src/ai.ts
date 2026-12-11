@@ -16,7 +16,6 @@ import {
 } from "./transcription.js"
 import type { VideoEvent, VideoRequest, VideoResponse } from "./video.js"
 
-export { AIService } from "./ai-service.js"
 export type { Interface } from "./ai-service.js"
 export const Service = AIService
 export type Service = AIService
@@ -80,18 +79,18 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.ef
 export const layerWith = <E, R>(http: Layer.Layer<RequestExecutor.Http, E, R>) => layer.pipe(Layer.provideMerge(http))
 
 /** `AI` over `fetch`: the one layer most programs need. */
-export const fetchLayer = layerWith(RequestExecutor.fetchHttp)
+export const layerFetch = layerWith(RequestExecutor.fetchHttp)
 
-export type Services = Layer.Success<typeof fetchLayer>
+export type Services = Layer.Success<typeof layerFetch>
 
 /**
  * Runs `fn` on every request `base` sends: provider requests and `url` asset downloads. It sees the raw response
  * before status classification, outside scoped ({@link withMiddleware}) and per-call middleware, and inside
  * middleware already on `base`.
  */
-export const middleware = <E = never, R = never>(
+export const layerMiddleware = <E = never, R = never>(
   fn: HttpMiddleware,
-  base: Layer.Layer<Services, E, R> = fetchLayer,
+  base: Layer.Layer<Services, E, R> = layerFetch,
 ): Layer.Layer<Services, E, R> =>
   Layer.effect(
     RequestExecutor.ClientMiddleware,

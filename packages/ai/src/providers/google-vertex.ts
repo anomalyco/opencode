@@ -23,13 +23,7 @@ import { Secret, type ApiKeyInput } from "../secret.js"
 import { Auth } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
-import {
-  AIError,
-  AuthenticationError,
-  ProviderConfigurationError,
-  ProviderID,
-  type LLMRequest,
-} from "../schema/index.js"
+import { AIError, ProviderID, type LLMRequest } from "../schema/index.js"
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -65,7 +59,7 @@ const ID = ProviderID.make("google-vertex")
 const EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google"
 
 // A value from settings, or one read from the environment when it is needed.
-type Lazy<A> = A | Effect.Effect<A, ProviderConfigurationError>
+type Lazy<A> = A | Effect.Effect<A, AIError>
 
 const chain = <A, B>(value: Lazy<A>, f: (value: A) => Lazy<B>): Lazy<B> =>
   Effect.isEffect(value) ? value.pipe(Effect.flatMap((resolved) => Effect.suspend(() => lift(f(resolved))))) : f(value)
@@ -75,10 +69,13 @@ const lift = <A>(value: Lazy<A>) => (Effect.isEffect(value) ? value : Effect.suc
 const env = (names: ReadonlyArray<string>) =>
   Effect.forEach(names, (name) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined))).pipe(
     Effect.map((values) => values.find((value) => value !== undefined)),
-    Effect.mapError((error) => new ProviderConfigurationError({ provider: ID, message: error.message })),
+    Effect.mapError(
+      (error) => new AIError({ reason: new AIError.ProviderConfiguration({ provider: ID, message: error.message }) }),
+    ),
   )
 
-const fail = (message: string) => Effect.fail(new ProviderConfigurationError({ provider: ID, message }))
+const fail = (message: string) =>
+  Effect.fail(new AIError({ reason: new AIError.ProviderConfiguration({ provider: ID, message }) }))
 
 const host = (location: string) => {
   if (location === "global") return "aiplatform.googleapis.com"
@@ -114,7 +111,7 @@ const adc = (project: Lazy<string | undefined>) => {
 
 const adcError = (detail: string, cause: unknown) =>
   new AIError({
-    reason: new AuthenticationError({ message: `Google Application Default Credentials: ${detail}`, cause }),
+    reason: new AIError.Authentication({ message: `Google Application Default Credentials: ${detail}`, cause }),
   })
 
 const tuned = (modelID: string) => modelID.startsWith("endpoints/")
@@ -240,7 +237,7 @@ export const googleVertex = (
           Effect.mapError(
             (error) =>
               new AIError({
-                reason: new AuthenticationError({
+                reason: new AIError.Authentication({
                   message: `Failed to resolve auth config: ${error.message}`,
                   cause: error,
                 }),

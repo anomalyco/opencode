@@ -27,7 +27,7 @@ describe("Image", () => {
       it.effect(`retains ${model.provider} image response body and decode cause: ${body}`, () =>
         Effect.gen(function* () {
           const error = yield* ai.image.generate({ model, prompt: "hello" }).pipe(Effect.flip)
-          expect(error.reason._tag).toBe("InvalidProviderOutput")
+          expect(error.reason._tag).toBe("InvalidOutput")
           expect(error.message).toContain("invalid response")
           expect(error.reason.body).toBe(body)
           expect(error.reason.http).toMatchObject({ status: 200, headers: { "x-image-trace": "trace-1" } })
@@ -246,7 +246,7 @@ describe("Image", () => {
     it.effect("rejects an item with neither b64_json nor url", () =>
       Effect.gen(function* () {
         const error = yield* generate([{}]).pipe(Effect.flip)
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.message).toContain("has neither image data nor a URL")
       }),
     )
@@ -262,7 +262,7 @@ describe("Image", () => {
           prompt: "A lighthouse",
         })
         .pipe(Stream.runDrain, Effect.flip)
-      expect(error.reason._tag).toBe("ContentPolicy")
+      expect(error.reason._tag).toBe("ContentFilter")
       expect(error.message).toContain("rejected by the safety system")
     }).pipe(
       Effect.provide(
@@ -633,7 +633,7 @@ describe("Image", () => {
             native: { mask: Media.bytes(Uint8Array.from([7, 8, 9]), "image/png") },
           })
           .pipe(Effect.flip)
-        expect(error.reason._tag).toBe("UnsupportedOperation")
+        expect(error.reason._tag).toBe("Unsupported")
         expect(error.message).toContain("openrouter image edits take no mask")
       }).pipe(Effect.provide(layer(() => Effect.die("no request expected")))),
     )
@@ -756,12 +756,12 @@ describe("Image", () => {
       const error = yield* ai.image
         .generate({ model, prompt: "A kite" })
         .pipe(Effect.provide(respond([{}])), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("xAI Images result 0 has neither image data nor a URL")
       const moderated = yield* ai.image
         .generate({ model, prompt: "A kite" })
         .pipe(Effect.provide(respond([{ respect_moderation: false }, { respect_moderation: false }])), Effect.flip)
-      expect(moderated.reason._tag).toBe("ContentPolicy")
+      expect(moderated.reason._tag).toBe("ContentFilter")
       expect(moderated.message).toContain("xAI Images withheld every image for content moderation")
       // A partly withheld batch returns the rest and says which ones were withheld.
       const partial = yield* ai.image
@@ -846,7 +846,7 @@ describe("Image", () => {
         program.pipe(
           Effect.flip,
           Effect.tap((error) =>
-            Effect.sync(() => expect(["InvalidRequest", "UnsupportedOperation"]).toContain(error.reason._tag)),
+            Effect.sync(() => expect(["InvalidRequest", "Unsupported"]).toContain(error.reason._tag)),
           ),
         ),
       )
@@ -1131,8 +1131,8 @@ describe("Image", () => {
         ],
         promptFeedback: { blockReason: "SAFETY" },
       })
-      expect(error.reason._tag).toBe("ContentPolicy")
-      if (error.reason._tag !== "ContentPolicy") return
+      expect(error.reason._tag).toBe("ContentFilter")
+      if (error.reason._tag !== "ContentFilter") return
       expect(error.message).toContain("finish reasons: IMAGE_SAFETY")
       expect(JSON.parse(error.reason.body ?? "")).toEqual({
         promptFeedback: { blockReason: "SAFETY" },
@@ -1147,7 +1147,7 @@ describe("Image", () => {
       })
       // A blocked prompt has no candidates at all.
       const blocked = yield* generate({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } })
-      expect(blocked.reason._tag).toBe("ContentPolicy")
+      expect(blocked.reason._tag).toBe("ContentFilter")
       expect(blocked.message).toContain("Google Images blocked the request (PROHIBITED_CONTENT)")
       const declined = yield* generate({
         candidates: [
@@ -1159,7 +1159,7 @@ describe("Image", () => {
           },
         ],
       })
-      expect(declined.reason._tag).toBe("InvalidProviderOutput")
+      expect(declined.reason._tag).toBe("InvalidOutput")
       expect(declined.message).toContain(
         "Google Images returned no final images (finish reasons: STOP): I can't make that image.",
       )
@@ -1184,8 +1184,8 @@ describe("Image", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.n"],
-          ["UnsupportedOperation", "media.n"],
+          ["Unsupported", "media.n"],
+          ["Unsupported", "media.n"],
         ],
       )
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network")))),

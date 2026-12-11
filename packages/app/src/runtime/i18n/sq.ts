@@ -1152,7 +1152,7 @@ export const dict = {
   "session.goAction.extraUsage": "Aktivizo Use balance",
   "session.goAction.upgrade": "Përmirëso në Go Plus",
   "session.goAction.addBalance": "Shto balancë",
-  "session.goBalance.goTitle": "Kufiri i Go u konsumua.",
+  "session.goBalance.goTitle": "Kufiri i OpenCode Go u konsumua.",
   "session.goBalance.title": "Balanca juaj është bosh.",
   "session.goBalance.empty": "Balanca juaj ka mbaruar.",
   "session.goBalance.ownerOrAdmin": "Një zotërues ose administrator mund të shtojë balancë.",

@@ -133,13 +133,13 @@ describe("ai.video.start / OpenRouter", () => {
       const inline = yield* ai.video
         .start({ model, prompt: "x", references: [Media.bytes(Uint8Array.from([0, 0, 0]), "video/mp4")] })
         .pipe(Effect.flip)
-      expect(inline.reason._tag).toBe("UnsupportedOperation")
+      expect(inline.reason._tag).toBe("Unsupported")
       expect(inline.message).toContain("only takes reference video as http(s) URLs")
 
       const audio = yield* ai.video
         .start({ model, prompt: "x", references: [Media.bytes(Uint8Array.from([0x49, 0x44, 0x33]), "audio/mpeg")] })
         .pipe(Effect.flip)
-      expect(audio.reason._tag).toBe("UnsupportedOperation")
+      expect(audio.reason._tag).toBe("Unsupported")
       expect(audio.message).toContain("only takes reference audio as http(s) URLs")
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network")))),
   )
@@ -257,12 +257,12 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
   for (const terminal of [
     {
       body: { status: "failed", error: "Upstream timed out" },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "OpenRouter Video generation failed: Upstream timed out",
     },
     {
       body: { status: "failed", error: "Content policy violation" },
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "OpenRouter Video generation failed: Content policy violation",
     },
     {
@@ -288,7 +288,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
   it.effect("fails cancel as unsupported without a request, since OpenRouter has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.cancel(model, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )
 })

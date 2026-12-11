@@ -582,7 +582,29 @@ test("keeps the OAuth paste prompt layout without new designs", async () => {
   expect(frame.split("Authorize opensend in your browser.").length).toBe(2)
 })
 
-async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
+test("says who signed in when the new connection has a label of its own", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "alice@acme.test" })
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend as alice@acme.test"))
+})
+
+test("keeps the toast to the integration's name when the connection is only labeled after it", async () => {
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "opensend" })
+  const frame = await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend"))
+  expect(frame).not.toContain("Connected opensend as")
+})
+
+/** `signIn` completes the sign-in with a connection under that label. */
+async function renderOAuth(input: {
+  paste?: true
+  newDesigns: boolean
+  signIn?: string
+  notice?: string
+  url?: string
+  width?: number
+  height?: number
+}) {
+  const time = { created: Date.now(), expires: Date.now() + 60_000 }
+  const state = { complete: false }
   const calls = createFetch(async (url, request) => {
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
@@ -594,27 +616,35 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
             id: "opensend",
             name: "opensend",
             methods: [{ type: "oauth", id: "mcp", label: "opensend" }],
-            connections: [],
+            connections:
+              state.complete && input.signIn
+                ? [{ type: "credential", id: "cred_new", label: input.signIn, method: "oauth" }]
+                : [],
             metadata: { source: "mcp" },
           },
         ],
       })
+    if (url.pathname === "/api/model" || url.pathname === "/api/provider") return json({ location, data: [] })
     if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth")
       return json({
         location,
         data: {
           attemptID: "att_test",
-          url: "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
+          url: input.url ?? "https://opensend.example.com/api/auth/oauth2/authorize?response_type=code",
           instructions: "Authorize opensend in your browser. This window will close automatically.",
           mode: "auto",
           ...(input.paste ? { paste: true } : {}),
-          time: { created: Date.now(), expires: Date.now() + 60_000 },
+          ...(input.notice ? { notice: input.notice } : {}),
+          time,
         },
       })
     if (request.method === "DELETE" && url.pathname === "/api/integration/opensend/connect/oauth/att_test")
       return new Response(null, { status: 204 })
-    if (url.pathname === "/api/integration/opensend/connect/oauth/att_test")
-      return json({ location, data: { status: "pending" } })
+    if (url.pathname === "/api/integration/opensend/connect/oauth/att_test") {
+      if (!input.signIn) return json({ location, data: { status: "pending" } })
+      state.complete = true
+      return json({ location, data: { status: "complete", time } })
+    }
     return undefined
   })
 
@@ -642,6 +672,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
                       <DialogProvider>
                         <Probe />
                       </DialogProvider>
+                      <Toast />
                     </ThemeProvider>
                   </LocationProvider>
                 </DataProvider>
@@ -651,7 +682,7 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
         </ConfigProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+    { width: input.width ?? 100, height: input.height ?? 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
 
@@ -660,3 +691,123 @@ async function renderOAuth(input: { paste?: true; newDesigns: boolean }) {
     [Symbol.asyncDispose]: async () => app.renderer.destroy(),
   }
 }
+
+const GOOGLE_NOTICE =
+  "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"
+
+// The full notice wraps at spaces; the URL may break after a hyphen, so only its ends are pinned.
+function expectFullNotice(frame: string) {
+  const text = frame.replace(/\s+/g, " ")
+  expect(text).toContain(
+    "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review.",
+  )
+  expect(text).toContain("https://ai.google.dev/gemini")
+  expect(text).toContain("terms#unpaid-services")
+}
+
+test("wraps the full sign-in notice and keeps the paste prompt whole", async () => {
+  for (const newDesigns of [true, false]) {
+    for (const size of [
+      { width: 100, height: 40 },
+      { width: 80, height: 24 },
+    ]) {
+      await using fixture = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns, ...size })
+      const frame = await fixture.app.waitForFrame(
+        (frame) => frame.includes("Redirect URL") && frame.includes("Unpaid Services Terms") && /submit/i.test(frame),
+      )
+
+      expectFullNotice(frame)
+      expect(frame).toContain("https://opensend.example.com/api/auth/oauth2/")
+      expect(frame).toContain("Redirect URL")
+      // Normal spacing: the title keeps its blank row under it.
+      const lines = frame.split("\n")
+      const title = lines.findIndex((line) => line.includes("opensend") && line.includes("esc"))
+      expect(lines[title + 1]?.trim()).toBe("")
+    }
+  }
+})
+
+test("fits the wrapped notice, url, field and submit at 60x20 with tight spacing", async () => {
+  for (const newDesigns of [true, false]) {
+    await using fixture = await renderOAuth({
+      paste: true,
+      notice: GOOGLE_NOTICE,
+      newDesigns,
+      width: 60,
+      height: 20,
+    })
+    const frame = await fixture.app.waitForFrame(
+      (frame) => frame.includes("Redirect URL") && frame.includes("human review") && /submit/i.test(frame),
+    )
+
+    expectFullNotice(frame)
+    expect(frame).toContain("https://opensend.example.com/api/auth/oauth2/")
+    // Tight spacing: the instructions follow the title with no blank row.
+    const lines = frame.split("\n")
+    const title = lines.findIndex((line) => line.includes("opensend") && line.includes("esc"))
+    expect(lines[title + 1]).toContain("Authorize opensend in your browser.")
+  }
+})
+
+test("needs 19 rows at 60 columns to show the field and submit", async () => {
+  await using fits = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 19 })
+  const frame = await fits.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
+  expect(frame).toMatch(/submit/i)
+
+  await using short = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 18 })
+  const clipped = await short.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
+  expect(clipped).not.toMatch(/submit/i)
+})
+
+test("shows no notice row for a sign-in without one", async () => {
+  for (const size of [
+    { width: 100, height: 40 },
+    { width: 80, height: 24 },
+    { width: 60, height: 20 },
+  ]) {
+    await using fixture = await renderOAuth({ paste: true, newDesigns: true, ...size })
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Redirect URL"))
+    expect(frame).not.toContain("Unpaid Services Terms")
+  }
+})
+
+const GOOGLE_URL =
+  "https://accounts.google.com/o/oauth2/v2/auth?client_id=680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&code_challenge=p9FhV2s6wQ4tY7uZ1aB3cD5eF7gH9iJkLmNoPqRsTuVwXyZ0123456789&code_challenge_method=S256&state=v1B2n3M4k5L6j7H8g9F0eDcBa98ZyxWvuTsrQpoNmlKjIh&nonce=a1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ0123456789"
+
+test("caps the long Google authorize link at two rows while the prompt stays whole", async () => {
+  for (const newDesigns of [true, false]) {
+    for (const size of [
+      { width: 100, height: 40 },
+      { width: 80, height: 24 },
+      { width: 60, height: 20 },
+    ]) {
+      await using fixture = await renderOAuth({
+        paste: true,
+        notice: GOOGLE_NOTICE,
+        url: GOOGLE_URL,
+        newDesigns,
+        ...size,
+      })
+      const frame = await fixture.app.waitForFrame(
+        (frame) =>
+          frame.includes("https://accounts.google.com") &&
+          frame.includes("human review") &&
+          frame.includes("Redirect URL") &&
+          /submit/i.test(frame),
+      )
+
+      expectFullNotice(frame)
+      const rows = frame.split("\n")
+      const first = rows.findIndex((line) => line.includes("https://accounts.google.com"))
+      // The link keeps two rows, and the second carries an ellipsis because the URL is longer.
+      expect(rows[first + 1]).toContain("…")
+      expect(rows[first + 2]?.trim()).toBe("")
+      // Only the two capped rows are drawn; the rest of the URL stays in the copy, open and hyperlink actions.
+      expect(frame).not.toContain("nonce=")
+      expect(rows[first].trim().length).toBeLessThanOrEqual(54)
+      expect(rows[first + 1].trim().length).toBeLessThanOrEqual(54)
+      expect(frame).toContain("Redirect URL")
+      expect(frame).toMatch(/submit/i)
+    }
+  }
+})
