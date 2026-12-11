@@ -434,6 +434,9 @@ fn encode_request_inner(
         }));
     }
     lower_messages(request, adapter, &custom, &mut input)?;
+    if crate::protocols::shared::served_by_meta(request) {
+        input = crate::protocols::shared::attach_tool_media(input);
+    }
 
     let mut body = Map::new();
     body.insert(

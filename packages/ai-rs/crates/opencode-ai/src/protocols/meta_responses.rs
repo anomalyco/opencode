@@ -458,17 +458,7 @@ impl LanguageProtocol for MetaResponsesProtocol {
             })
             .collect();
 
-        let mut body =
-            open_responses::encode_request_with_dialect(&rewritten, &MetaResponsesAdapter)?;
-
-        if let Some(Value::Array(items)) = body.remove("input") {
-            body.insert(
-                "input".into(),
-                Value::Array(crate::protocols::shared::attach_tool_media(items)),
-            );
-        }
-
-        Ok(body)
+        open_responses::encode_request_with_dialect(&rewritten, &MetaResponsesAdapter)
     }
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {

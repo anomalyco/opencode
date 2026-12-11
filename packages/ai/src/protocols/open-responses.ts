@@ -619,14 +619,14 @@ const DEFAULT_EFFORT = "medium"
 
 // Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
 // model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
-export const servedByMeta = (request: LLMRequest) =>
+const servedByMeta = (request: LLMRequest) =>
   request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
 
 // Workaround: Meta's Responses API takes media only in user messages and can't see video or audio in a tool output
 // (it rejects audio with "input[N].output[M] did not match any supported type";
 // https://dev.meta.ai/docs/media-understanding). Moves both to a user message after the complete result batch; the
 // output keeps its text.
-export const attachToolMedia = (items: ReadonlyArray<InputItem>) => {
+const attachToolMedia = (items: ReadonlyArray<InputItem>) => {
   const input: InputItem[] = []
   const media: MediaInput[] = []
   const flush = () => {
@@ -854,11 +854,12 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
 // The system prompt leads `input` as a developer message: GPT-6.2 models never cache top-level `instructions`.
 export const lowerConversation = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const system = ProviderShared.joinText(request.system)
+  const messages = yield* lowerMessages(request, adapter)
   return {
     model: request.model.id,
     input: [
       ...(system ? [{ type: "message" as const, role: "developer" as const, content: system }] : []),
-      ...(yield* lowerMessages(request, adapter)),
+      ...(servedByMeta(request) ? attachToolMedia(messages) : messages),
     ],
   }
 })

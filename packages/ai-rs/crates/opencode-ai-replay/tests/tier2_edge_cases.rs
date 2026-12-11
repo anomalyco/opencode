@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use opencode_ai::providers::{
-    alibaba, meta, minimax, moonshot, openai, opencode, zai, zai_coding_plan,
+    alibaba, meta, minimax, moonshot, openai, opencode, openrouter, zai, zai_coding_plan,
 };
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
@@ -503,6 +503,19 @@ fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
     assert_eq!(
         last["content"][1]["file_data"],
         "data:audio/mpeg;base64,SUQz"
+    );
+
+    // A gateway on the generic Responses route moves it too.
+    let gateway = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with("meta/muse-spark-1.3", ModelDefinition::api("responses"))
+        .unwrap();
+    let input = client.compile_request(&request(gateway)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last["content"][0]["file_data"],
+        "data:audio/wav;base64,UklGRg=="
     );
 
     // Other models keep audio in the tool output.

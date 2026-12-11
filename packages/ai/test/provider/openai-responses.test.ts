@@ -23,6 +23,7 @@ import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as XAI from "../../src/providers/xai.js"
 import { Meta } from "../../src/providers/meta.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 import * as OpenAIResponses from "../../src/protocols/openai-responses.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenResponsesContinuation } from "../../src/protocols/open-responses-continuation.js"
@@ -2192,6 +2193,19 @@ describe("OpenAI Responses route", () => {
       expect(
         (yield* compileRequest(ai.request({ model: meta, messages }))).body.input.at(-1),
         "Meta's own API moves the generic path's audio file parts",
+      ).toMatchObject({
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_file", file_data: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_file", file_data: "data:audio/mpeg;base64,SUQz" },
+        ],
+      })
+
+      const openrouter = OpenRouter.openrouter({ apiKey: "test" }).model("meta/muse-spark-1.3", { api: "responses" })
+      expect(
+        (yield* compileRequest(ai.request({ model: openrouter, messages }))).body.input.at(-1),
+        "a gateway on the generic Responses route moves it too",
       ).toMatchObject({
         type: "message",
         role: "user",
@@ -5205,7 +5219,12 @@ describe("OpenAI Responses route", () => {
             sseEvents(
               {
                 type: "response.output_item.done",
-                item: { type: "image_generation_call", id: "ig_bad", status: "completed", result: { b64_json: "aGk=" } },
+                item: {
+                  type: "image_generation_call",
+                  id: "ig_bad",
+                  status: "completed",
+                  result: { b64_json: "aGk=" },
+                },
               },
               { type: "response.completed", response: {} },
             ),

@@ -95,7 +95,7 @@ const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
     },
     adapter,
   )
-  return { ...body, input: OpenResponses.attachToolMedia(body.input) }
+  return body
 })
 
 const HOSTED_TOOLS = {

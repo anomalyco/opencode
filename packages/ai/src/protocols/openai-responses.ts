@@ -297,10 +297,7 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
   })
   return {
     model: conversation.model,
-    input: [
-      ...layout.head,
-      ...(OpenResponses.servedByMeta(request) ? OpenResponses.attachToolMedia(conversation.input) : conversation.input),
-    ],
+    input: [...layout.head, ...conversation.input],
     ...generation,
     ...Cache.openAIRequestTTL(requestTTL(request)),
     ...(generation.reasoning || reasoning.reasoningMode || reasoning.reasoningContext
