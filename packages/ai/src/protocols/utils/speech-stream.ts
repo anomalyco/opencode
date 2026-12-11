@@ -103,8 +103,10 @@ export const finish = (
 }
 
 export const headerUsage = (unit: "inputCharacters" | "planCredits", value: string | undefined) => {
+  // `Number("")` and `Number("  ")` are 0, so a blank header must be rejected before parsing.
+  if (!value?.trim()) return undefined
   const amount = Number(value)
-  if (!Number.isFinite(amount)) return undefined
+  if (!Number.isFinite(amount) || amount < 0) return undefined
   return new Usage({ experimental: { [unit]: amount } })
 }
 
