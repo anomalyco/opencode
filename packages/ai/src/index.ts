@@ -36,6 +36,7 @@ import {
   type HttpOptionTypes,
   type LLMRequest,
   type NativeOptions,
+  type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
@@ -122,10 +123,7 @@ export type HttpOptions = MillisecondHttp["options"]
 /** HTTP settings for one request, with time limits in milliseconds. */
 export type RequestHttpOptions = MillisecondHttp["request"]
 
-/** A request, or request input, of the Effect API with its `http` time limits in milliseconds. */
-export type PromiseRequest<Request> = Request extends unknown
-  ? Omit<Request, "http"> & { readonly http?: RequestHttpOptions }
-  : never
+export type { PromiseRequest }
 
 // The Effect API's request types, as `@opencode/ai` exports them: with `http` time limits in milliseconds.
 type PromiseBaseRequest<Model, Options = NativeOptions> = PromiseRequest<BaseRequest<Model, Options>>

@@ -16,133 +16,130 @@ import {
   ToolResultPart,
   ToolResultValue,
   type AssistantMessage,
-  type CompactionPartInput,
-  type DeprecatedNative,
-  type JsonSchema,
-  type MediaPartInput,
-  type ReasoningEffort,
+  type ContentPartInput,
   type SystemMessage,
-  type ToolDefinitionInput,
-  type ToolEntryInput,
   type ToolMessage,
-  type ToolNamespaceInput,
   type UserMessage,
 } from "./schema/index.js"
 import type { PromiseToolChangesInput } from "./tool.js"
 
 // Typed views of the schema-backed constructors for the Promise entry point: same runtime values, without Effect's
-// `Schema` methods (`.ast`, `.pipe`, `.annotate`, `.makeEffect`, etc.) on the Promise type surface.
+// `Schema` methods (`.ast`, `.pipe`, `.annotate`, `.makeEffect`, etc.) on the Promise type surface. Each value is
+// paired with its type alias so re-exporting from `src/index.ts` preserves both value and type imports.
 
-export interface TextPartConstructor<A extends { readonly type: string; readonly text: string }, Input = {}> {
-  make(text: string, options?: Omit<A, "type" | "text"> & Input): A
-  make(input: Omit<A, "type"> & Input): A
-}
+type WithoutType<T> = T extends unknown ? { readonly [K in keyof T as K extends "type" ? never : K]: T[K] } : never
 
-export const PromiseModelID: { readonly make: (value: string) => ModelID } = ModelID
-export const PromiseProviderID: { readonly make: (value: string) => ProviderID } = ProviderID
+type PlainMake<F> = F extends (input: infer Input) => infer Output
+  ? (input: Input) => Output
+  : F extends (input: infer Input, ...rest: never[]) => infer Output
+    ? (input: WithoutType<Input>) => Output
+    : F
 
-export const PromiseSystemPart: TextPartConstructor<SystemPart> = SystemPart
-export const PromiseTextPart: TextPartConstructor<TextPart, DeprecatedNative> = TextPart
-export const PromiseReasoningPart: TextPartConstructor<ReasoningPart, DeprecatedNative> = ReasoningPart
+export type PromiseModelID = ModelID
+export const PromiseModelID: Pick<typeof ModelID, "make"> = ModelID
 
-export const PromiseMediaPart: {
-  readonly make: (media: MediaPartInput["media"], options?: Omit<MediaPartInput, "type" | "media">) => MediaPart
-} = MediaPart
+export type PromiseProviderID = ProviderID
+export const PromiseProviderID: Pick<typeof ProviderID, "make"> = ProviderID
 
-export const PromiseToolCallPart: {
-  readonly make: (input: Omit<ToolCallPart, "type"> & DeprecatedNative) => ToolCallPart
-} = ToolCallPart
+export type PromiseSystemPart = SystemPart
+export const PromiseSystemPart: Pick<typeof SystemPart, "make"> = SystemPart
 
-export const PromiseToolResultPart: {
-  readonly make: (
-    input: Omit<ToolResultPart, "type" | "result"> &
-      DeprecatedNative & {
-        readonly result: unknown
-        readonly resultType?: ToolResultValue["type"]
-      },
-  ) => ToolResultPart
-} = ToolResultPart
+export type PromiseTextPart = TextPart
+export const PromiseTextPart: Pick<typeof TextPart, "make"> = TextPart
 
-export const PromiseToolResultValue: {
-  readonly make: (value: unknown, type?: ToolResultValue["type"]) => ToolResultValue
-} = ToolResultValue
+export type PromiseReasoningPart = ReasoningPart
+export const PromiseReasoningPart: Pick<typeof ReasoningPart, "make"> = ReasoningPart
 
-export const PromiseCompactionPart: {
-  readonly make: (input: CompactionPartInput) => CompactionPart
-} = CompactionPart
+export type PromiseMediaPart = MediaPart
+export const PromiseMediaPart: Pick<typeof MediaPart, "make"> = MediaPart
 
-export const PromiseEffortPart: {
-  readonly make: (input?: Omit<EffortPart, "type">) => EffortPart
-} = EffortPart
+export type PromiseToolCallPart = ToolCallPart
+export const PromiseToolCallPart: Pick<typeof ToolCallPart, "make"> = ToolCallPart
 
-export interface ToolDefinitionConstructor {
-  new (input: ToolDefinitionInput): ToolDefinition
+export type PromiseToolResultPart = ToolResultPart
+export const PromiseToolResultPart: Pick<typeof ToolResultPart, "make"> = ToolResultPart
+
+export type PromiseToolResultValue = ToolResultValue
+export const PromiseToolResultValue: Pick<typeof ToolResultValue, "make"> = ToolResultValue
+
+export type PromiseCompactionPart = CompactionPart
+export const PromiseCompactionPart: Pick<typeof CompactionPart, "make"> = CompactionPart
+
+export type PromiseEffortPart = EffortPart
+export const PromiseEffortPart: Pick<typeof EffortPart, "make"> = EffortPart
+
+export type PromiseToolNamespace = ToolNamespace
+export const PromiseToolNamespace: Pick<typeof ToolNamespace, "make"> = ToolNamespace
+
+export type PromiseToolEntry = ToolEntry
+export const PromiseToolEntry: Pick<typeof ToolEntry, "make"> = ToolEntry
+
+export interface ToolDefinitionConstructor extends Pick<typeof ToolDefinition, "make" | "freeformField"> {
+  new (...args: ConstructorParameters<typeof ToolDefinition>): ToolDefinition
   readonly prototype: ToolDefinition
-  readonly make: (input: ToolDefinition.Input) => ToolDefinition
-  readonly freeformField: (schema: JsonSchema, freeform?: ToolDefinition["freeform"]) => string | undefined
 }
+export type PromiseToolDefinition = ToolDefinition
 export const PromiseToolDefinition: ToolDefinitionConstructor = ToolDefinition
-
-export const PromiseToolNamespace: {
-  readonly make: (input: ToolNamespace | ToolNamespaceInput) => ToolNamespace
-} = ToolNamespace
-
-export const PromiseToolEntry: {
-  readonly make: (input: ToolEntryInput) => ToolEntry
-} = ToolEntry
+export declare namespace PromiseToolDefinition {
+  export type Input = ToolDefinition.Input
+}
 
 export type PromiseSystemInput = Omit<Message.SystemInput, "tools"> & {
   readonly tools?: PromiseToolChangesInput
 }
 export type PromiseMessageInput = PromiseSystemInput | Message.UserInput | Message.AssistantInput | Message.ToolInput
 
-export interface MessageConstructors {
-  readonly text: (message: Message) => string
-  readonly reasoning: (message: AssistantMessage) => string
-  readonly toolCalls: (message: AssistantMessage) => Array<ToolCallPart>
+export interface MessageConstructors
+  extends Pick<
+    typeof Message,
+    "text" | "reasoning" | "toolCalls" | "user" | "assistant" | "system" | "effort" | "tool"
+  > {
   make(input: SystemMessage | PromiseSystemInput): SystemMessage
   make(input: UserMessage | Message.UserInput): UserMessage
   make(input: AssistantMessage | Message.AssistantInput): AssistantMessage
   make(input: ToolMessage | Message.ToolInput): ToolMessage
   make(input: Message | PromiseMessageInput): Message
-  readonly user: (input: Message.UserContentInput) => UserMessage
-  readonly assistant: (input: Message.AssistantContentInput) => AssistantMessage
-  readonly system: (input: Message.SystemContentInput) => SystemMessage
-  readonly effort: (input: { readonly effort?: ReasoningEffort; readonly previous?: ReasoningEffort }) => SystemMessage
-  readonly tools: (input: PromiseToolChangesInput) => {
-    readonly role: "system"
-    readonly content: never[]
+  readonly tools: (input: PromiseToolChangesInput) => Omit<ReturnType<typeof Message.tools>, "tools"> & {
     readonly tools: PromiseToolChangesInput
   }
-  readonly tool: (result: ToolResultPart | Parameters<typeof ToolResultPart.make>[0]) => ToolMessage
 }
+export type PromiseMessage = Message
 export const PromiseMessage: MessageConstructors = Message
-
-export interface StreamEventConstructors {
-  readonly compaction: (input: CompactionPartInput) => CompactionPart
-  readonly stepStart: (
-    input: Omit<Extract<StreamEvent, { readonly type: "step-start" }>, "type">,
-  ) => Extract<StreamEvent, { readonly type: "step-start" }>
-  readonly textStart: typeof StreamEvent.textStart
-  readonly textDelta: typeof StreamEvent.textDelta
-  readonly textEnd: typeof StreamEvent.textEnd
-  readonly reasoningStart: typeof StreamEvent.reasoningStart
-  readonly reasoningDelta: typeof StreamEvent.reasoningDelta
-  readonly reasoningEnd: typeof StreamEvent.reasoningEnd
-  readonly toolInputStart: typeof StreamEvent.toolInputStart
-  readonly toolInputDelta: typeof StreamEvent.toolInputDelta
-  readonly toolInputEnd: typeof StreamEvent.toolInputEnd
-  readonly toolInputError: typeof StreamEvent.toolInputError
-  readonly toolCall: typeof StreamEvent.toolCall
-  readonly toolCallText: typeof StreamEvent.toolCallText
-  readonly toolResult: typeof StreamEvent.toolResult
-  readonly media: (
-    input: Omit<Extract<StreamEvent, { readonly type: "media" }>, "type">,
-  ) => Extract<StreamEvent, { readonly type: "media" }>
-  readonly stepFinish: typeof StreamEvent.stepFinish
-  readonly finish: typeof StreamEvent.finish
-  readonly raw: (
-    input: Omit<Extract<StreamEvent, { readonly type: "raw" }>, "type">,
-  ) => Extract<StreamEvent, { readonly type: "raw" }>
+export declare namespace PromiseMessage {
+  export type ContentInput<Part extends { readonly type: string } = ContentPartInput> = Message.ContentInput<Part>
+  export type SystemContentInput = Message.SystemContentInput
+  export type UserContentInput = Message.UserContentInput
+  export type AssistantContentInput = Message.AssistantContentInput
+  export type SystemInput = PromiseSystemInput
+  export type UserInput = Message.UserInput
+  export type AssistantInput = Message.AssistantInput
+  export type ToolInput = Message.ToolInput
+  export type Input = PromiseMessageInput
 }
+
+type StreamEventFactoryKey =
+  | "compaction"
+  | "stepStart"
+  | "textStart"
+  | "textDelta"
+  | "textEnd"
+  | "reasoningStart"
+  | "reasoningDelta"
+  | "reasoningEnd"
+  | "toolInputStart"
+  | "toolInputDelta"
+  | "toolInputEnd"
+  | "toolInputError"
+  | "toolCall"
+  | "toolCallText"
+  | "toolResult"
+  | "media"
+  | "stepFinish"
+  | "finish"
+  | "raw"
+
+export type StreamEventConstructors = {
+  readonly [K in StreamEventFactoryKey]: PlainMake<(typeof StreamEvent)[K]>
+}
+export type PromiseStreamEvent = StreamEvent
 export const PromiseStreamEvent: StreamEventConstructors = StreamEvent

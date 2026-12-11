@@ -36,6 +36,7 @@
         "@opencode/schema": "workspace:*",
         "@smithy/eventstream-codec": "4.2.14",
         "@smithy/util-utf8": "4.2.2",
+        "@standard-schema/spec": "catalog:",
         "aws4fetch": "1.0.20",
         "effect": "catalog:",
         "google-auth-library": "10.9.1",

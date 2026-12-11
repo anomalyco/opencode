@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect"
-import type { StandardSchemaV1 } from "./standard-schema.js"
+import type { StandardSchemaV1 } from "@standard-schema/spec"
 import { tryRequest } from "./media-model.js"
 import { AI } from "./ai.js"
 import {
