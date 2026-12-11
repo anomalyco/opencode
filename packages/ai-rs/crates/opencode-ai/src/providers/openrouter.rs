@@ -236,8 +236,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .auth(AuthSource::bearer_env(["OPENROUTER_API_KEY"]))
         .api(chat_api)
         .api(responses_api)
-        .build()
-        .expect("openrouter provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

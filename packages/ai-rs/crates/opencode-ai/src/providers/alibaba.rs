@@ -99,7 +99,18 @@ pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
     };
 
     let (chat_base, messages_base, responses_base) = resolved_urls;
+    Ok(build_alibaba_provider(
+        chat_base,
+        messages_base,
+        responses_base,
+    ))
+}
 
+fn build_alibaba_provider(
+    chat_base: String,
+    messages_base: String,
+    responses_base: String,
+) -> Provider {
     Provider::builder("alibaba")
         .auth(AuthSource::bearer_env([
             "DASHSCOPE_API_KEY",
@@ -118,7 +129,7 @@ pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
         .api(alibaba_responses::api().with(|o| {
             o.base_url = Some(responses_base);
         }))
-        .build()
+        .build_builtin()
 }
 
 /// Build an Alibaba Model Studio provider for a shared region (e.g. `ap-southeast-1`).
@@ -128,13 +139,20 @@ pub fn provider(region: impl Into<String>) -> Result<Provider> {
 
 /// Build an Alibaba Model Studio provider for a workspace-dedicated host.
 pub fn provider_workspace(region: impl Into<String>, workspace_id: impl Into<String>) -> Provider {
-    try_provider(AlibabaConfig::region(region).workspace_id(workspace_id))
-        .expect("workspace-qualified Alibaba region is always valid")
+    let region = region.into();
+    let workspace_id = workspace_id.into();
+    let host = format!("{workspace_id}.{region}.maas.aliyuncs.com");
+    build_alibaba_provider(
+        format!("https://{host}/compatible-mode/v1"),
+        format!("https://{host}/apps/anthropic/v1"),
+        format!("https://{host}/compatible-mode/v1"),
+    )
 }
 
 /// Build an Alibaba Model Studio provider with a complete base URL override across all APIs.
 pub fn provider_base_url(base_url: impl Into<String>) -> Provider {
-    try_provider(AlibabaConfig::base_url(base_url)).expect("explicit base_url is always valid")
+    let base_url = base_url.into();
+    build_alibaba_provider(base_url.clone(), base_url.clone(), base_url)
 }
 
 /// Alibaba's hosted `web_search` tool for Responses.
@@ -174,21 +192,30 @@ fn hosted_tool(tool_type: &str, description: &str) -> ToolDefinition {
 
 /// Build a Chat Completions model on an Alibaba [`Provider`].
 pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-        .expect("alibaba serves chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "alibaba serves chat-completions",
+    )
 }
 
 /// Build a Messages model on an Alibaba [`Provider`].
 pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("messages"))
-        .expect("alibaba serves messages")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("messages"),
+        "alibaba serves messages",
+    )
 }
 
 /// Build a Responses model on an Alibaba [`Provider`].
 pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("responses"))
-        .expect("alibaba serves responses")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("responses"),
+        "alibaba serves responses",
+    )
 }

@@ -18,6 +18,5 @@ pub fn provider() -> Provider {
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::header_env("x-api-key", ["ANTHROPIC_API_KEY"]))
         .api(anthropic_messages::api())
-        .build()
-        .expect("anthropic provider definition is valid")
+        .build_builtin()
 }

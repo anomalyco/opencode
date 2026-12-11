@@ -431,9 +431,7 @@ impl VertexProviderBuilder {
             builder = builder.header(k, v);
         }
 
-        builder
-            .build()
-            .expect("google-vertex provider definition is valid")
+        builder.build_builtin()
     }
 
     /// Convenience: build and return a default (`generate-content`) Vertex [`Model`].

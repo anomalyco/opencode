@@ -26,8 +26,7 @@ pub fn openai() -> Provider {
         .base_url(openai_decisions::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["OPENAI_API_KEY"]))
         .api(openai_decisions::api())
-        .build()
-        .expect("openai decision provider is valid")
+        .build_builtin()
 }
 
 /// Google `/decisions` provider (`https://generativelanguage.googleapis.com/v1beta`, `x-goog-api-key`).
@@ -43,8 +42,7 @@ pub fn google() -> Provider {
             ],
         ))
         .api(google_decisions::api())
-        .build()
-        .expect("google decision provider is valid")
+        .build_builtin()
 }
 
 /// OpenRouter System One decision provider (`media_input = State`, `OPENROUTER_API_KEY`).
@@ -55,8 +53,7 @@ pub fn openrouter() -> Provider {
         .api(system_one::api().with(|o| {
             o.compatibility.media_input = Some(MediaInput::State);
         }))
-        .build()
-        .expect("openrouter decision provider is valid")
+        .build_builtin()
 }
 
 /// Vercel AI Gateway `/decisions` provider (`openai-decisions`).
@@ -68,8 +65,7 @@ pub fn vercel_ai_gateway() -> Provider {
             "VERCEL_OIDC_TOKEN",
         ]))
         .api(openai_decisions::api())
-        .build()
-        .expect("vercel-ai-gateway decision provider is valid")
+        .build_builtin()
 }
 
 /// Baseten System One decision provider (reuses [`crate::providers::baseten::provider`]).
@@ -91,8 +87,7 @@ pub fn digitalocean() -> Provider {
             o.headers
                 .insert("typesafe-danger-zone-images".into(), "true".into());
         }))
-        .build()
-        .expect("digitalocean decision provider is valid")
+        .build_builtin()
 }
 
 /// OpenCode decision provider (reuses [`crate::providers::opencode::provider`]).

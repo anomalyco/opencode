@@ -19,8 +19,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 ..Compatibility::default()
             };
         }))
-        .build()
-        .expect("deepseek provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

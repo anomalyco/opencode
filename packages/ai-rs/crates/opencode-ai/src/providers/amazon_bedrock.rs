@@ -124,9 +124,7 @@ pub fn builder() -> AmazonBedrockBuilder {
 /// Build an Amazon Bedrock [`Provider`] using ambient AWS settings (`AWS_REGION`, `AWS_BEARER_TOKEN_BEDROCK`,
 /// or the AWS default credential chain).
 pub fn provider() -> Provider {
-    builder()
-        .build()
-        .expect("default amazon-bedrock provider configuration is valid")
+    builder().build_builtin()
 }
 
 /// Hand-written builder for the Amazon Bedrock provider (Converse + Mantle).
@@ -299,7 +297,64 @@ impl AmazonBedrockBuilder {
             pb = pb.header(k, v);
         }
 
-        pb.build()
+        Ok(pb.build_builtin())
+    }
+
+    fn build_builtin(self) -> Provider {
+        let region = resolve_region(self.region.as_deref(), None);
+        let cred_source = AwsCredentialSource::DefaultChain {
+            region: region.clone(),
+            profile: self.profile,
+        };
+        let converse_auth = bedrock_auth(
+            self.api_key.clone(),
+            cred_source.clone(),
+            region.clone(),
+            "bedrock",
+            self.auth_mode,
+        );
+        let mantle_auth = bedrock_auth(
+            self.api_key,
+            cred_source,
+            region.clone(),
+            "bedrock-mantle",
+            self.auth_mode,
+        );
+        let converse_url = format!("https://bedrock-runtime.{region}.amazonaws.com");
+        let mantle_chat_url = format!("https://bedrock-mantle.{region}.api.aws/v1");
+        let mantle_messages_url = format!("https://bedrock-mantle.{region}.api.aws/anthropic/v1");
+        let top_p = self.top_p;
+
+        Provider::builder("amazon-bedrock")
+            .http(self.http)
+            .native_defaults(self.native_defaults)
+            .api(bedrock_converse::api().with(|o| {
+                o.base_url = Some(converse_url);
+                o.auth = Some(converse_auth);
+                o.metadata_key = Some("bedrock".to_owned());
+                o.default_top_p = top_p;
+            }))
+            .api(crate::protocols::open_responses::api().with(|o| {
+                o.base_url = Some(mantle_chat_url.clone());
+                o.auth = Some(mantle_auth.clone());
+                o.metadata_key = Some("mantle".to_owned());
+                o.native_defaults_fn = Some(Arc::new(openai_responses_default_options));
+                o.default_top_p = top_p;
+            }))
+            .api(openai_chat::api().with(|o| {
+                o.base_url = Some(mantle_chat_url);
+                o.auth = Some(mantle_auth.clone());
+                o.metadata_key = Some("mantle".to_owned());
+                o.native_defaults_fn = Some(Arc::new(openai_default_options));
+                o.default_top_p = top_p;
+            }))
+            .api(mantle_messages_api().with(|o| {
+                o.base_url = Some(mantle_messages_url);
+                o.auth = Some(mantle_auth);
+                o.metadata_key = Some("mantle".to_owned());
+                o.default_top_p = top_p;
+            }))
+            .build_builtin()
     }
 }
 

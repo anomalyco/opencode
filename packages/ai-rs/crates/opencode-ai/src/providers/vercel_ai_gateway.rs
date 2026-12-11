@@ -326,8 +326,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .api(messages_api)
         .api(responses_api)
         .api(chat_api)
-        .build()
-        .expect("vercel-ai-gateway provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {
@@ -352,7 +351,10 @@ fn select_api(model_id: &str) -> &'static str {
 pub fn model_for(provider: &Provider, model_id: impl Into<String>) -> Model {
     let id = model_id.into();
     let api_name = select_api(&id);
-    provider
-        .model_with(id, ModelDefinition::api(api_name))
-        .expect("vercel-ai-gateway serves messages, responses, and chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        id,
+        ModelDefinition::api(api_name),
+        "vercel-ai-gateway serves messages, responses, and chat-completions",
+    )
 }

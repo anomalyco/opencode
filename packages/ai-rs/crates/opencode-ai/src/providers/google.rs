@@ -38,7 +38,5 @@ pub fn provider() -> Provider {
     {
         builder = builder.api(crate::protocols::google_transcription::api());
     }
-    builder
-        .build()
-        .expect("google provider definition is valid")
+    builder.build_builtin()
 }

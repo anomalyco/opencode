@@ -16,6 +16,5 @@ pub fn provider() -> Provider {
         .auth(AuthSource::header_env("xi-api-key", ["ELEVENLABS_API_KEY"]))
         .api(elevenlabs_speech::api())
         .api(elevenlabs_transcription::api())
-        .build()
-        .expect("elevenlabs provider definition is valid")
+        .build_builtin()
 }

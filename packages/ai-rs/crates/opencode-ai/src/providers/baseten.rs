@@ -36,6 +36,5 @@ pub fn provider() -> Provider {
         .auth(AuthSource::bearer_env(["BASETEN_API_KEY"]))
         .api(openai_chat::api())
         .api(system_one::baseten_api())
-        .build()
-        .expect("baseten provider definition is valid")
+        .build_builtin()
 }

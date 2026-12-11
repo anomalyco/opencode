@@ -31,27 +31,35 @@ pub fn provider() -> Provider {
         .api(regional_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_RESPONSES_BASE_URL.to_owned());
         }))
-        .build()
-        .expect("zai-coding-plan provider definition is valid")
+        .build_builtin()
 }
 
 /// Build a Chat Completions model on a Z.AI Coding Plan [`Provider`].
 pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-        .expect("zai-coding-plan serves chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "zai-coding-plan serves chat-completions",
+    )
 }
 
 /// Build a Messages model on a Z.AI Coding Plan [`Provider`].
 pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("messages"))
-        .expect("zai-coding-plan serves messages")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("messages"),
+        "zai-coding-plan serves messages",
+    )
 }
 
 /// Build a Responses model on a Z.AI Coding Plan [`Provider`].
 pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("responses"))
-        .expect("zai-coding-plan serves responses")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("responses"),
+        "zai-coding-plan serves responses",
+    )
 }

@@ -18,6 +18,5 @@ pub fn provider() -> Provider {
             ["ASSEMBLYAI_API_KEY"],
         ))
         .api(assemblyai_transcription::api())
-        .build()
-        .expect("assemblyai provider definition is valid")
+        .build_builtin()
 }

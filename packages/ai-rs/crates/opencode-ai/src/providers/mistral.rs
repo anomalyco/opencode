@@ -13,8 +13,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["MISTRAL_API_KEY"]))
         .api(mistral_chat::api())
-        .build()
-        .expect("mistral provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

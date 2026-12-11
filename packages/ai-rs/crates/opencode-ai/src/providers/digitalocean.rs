@@ -73,8 +73,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         ]))
         .api(chat_api)
         .api(responses_api)
-        .build()
-        .expect("digitalocean provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

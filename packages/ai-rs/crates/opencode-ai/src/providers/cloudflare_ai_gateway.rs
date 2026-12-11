@@ -167,9 +167,7 @@ pub fn provider(config: CloudflareAiGatewayConfig) -> Provider {
         builder = builder.header("cf-aig-collect-log", log.to_string());
     }
 
-    let built = builder
-        .build()
-        .expect("cloudflare-ai-gateway provider definition is valid");
+    let built = builder.build_builtin();
 
     match config.gateway_api_key {
         Some(key) => built.api_key(key),
@@ -184,9 +182,12 @@ pub fn model_for(config: CloudflareAiGatewayConfig, model_id: &str) -> Model {
     let prov = provider(config);
     if let Some(rest) = model_id.strip_prefix("openai/") {
         let id = if native { rest } else { model_id };
-        return prov
-            .model_with(id, ModelDefinition::api("responses"))
-            .expect("cloudflare-ai-gateway serves responses");
+        return prov.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            id,
+            ModelDefinition::api("responses"),
+            "cloudflare-ai-gateway serves responses",
+        );
     }
     if let Some(rest) = model_id.strip_prefix("anthropic/") {
         let id = if native {
@@ -194,11 +195,18 @@ pub fn model_for(config: CloudflareAiGatewayConfig, model_id: &str) -> Model {
         } else {
             model_id.to_owned()
         };
-        return prov
-            .model_with(id, ModelDefinition::api("messages"))
-            .expect("cloudflare-ai-gateway serves messages");
+        return prov.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            id,
+            ModelDefinition::api("messages"),
+            "cloudflare-ai-gateway serves messages",
+        );
     }
     let id = model_id.strip_prefix("workers-ai/").unwrap_or(model_id);
-    prov.model_with(id, ModelDefinition::api("chat-completions"))
-        .expect("cloudflare-ai-gateway serves chat-completions")
+    prov.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        id,
+        ModelDefinition::api("chat-completions"),
+        "cloudflare-ai-gateway serves chat-completions",
+    )
 }

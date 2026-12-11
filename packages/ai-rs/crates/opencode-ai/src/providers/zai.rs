@@ -16,13 +16,15 @@ pub fn provider() -> Provider {
         .api(zai_chat::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
         }))
-        .build()
-        .expect("zai provider definition is valid")
+        .build_builtin()
 }
 
 /// Build a Chat Completions model on a Z.AI [`Provider`].
 pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-        .expect("zai serves chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "zai serves chat-completions",
+    )
 }

@@ -130,7 +130,5 @@ pub fn provider() -> Provider {
     {
         builder = builder.catalog(crate::catalog::opencode().clone());
     }
-    builder
-        .build()
-        .expect("opencode provider definition is valid")
+    builder.build_builtin()
 }

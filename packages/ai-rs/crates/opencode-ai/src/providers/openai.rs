@@ -125,7 +125,7 @@ impl OpenAiProviderBuilder {
             pb = pb.query_param(k, v);
         }
 
-        pb.build().expect("openai provider definition is valid")
+        pb.build_builtin()
     }
 }
 
