@@ -629,7 +629,7 @@ pub fn run_native() {
     );
     // Where the browser and office engines live follows this app's data root (no I/O until opened).
     if let Some(engine) = dirs::engine() {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         browser_pane::installer::set_home(engine.clone());
         #[cfg(feature = "office")]
         office::engine::set_home(engine);

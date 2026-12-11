@@ -147,7 +147,11 @@ fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
             if let Some((_, path)) = listed.iter().find(|(_, p)| p.eq_ignore_ascii_case(&configured)) {
                 return Some(path.clone());
             }
-            return (configured.as_bytes().get(1) == Some(&b':')).then_some(configured);
+            return (srv.is_local()
+                && cfg!(windows)
+                && configured.as_bytes().get(1) == Some(&b':')
+                && Path::new(&configured).is_file())
+            .then_some(configured);
         }
         let bare = configured
             .len()
@@ -191,8 +195,30 @@ pub fn create(host: &mut dyn TerminalSurfaceHost, srv: &Server, ws_key: &str, se
     if ws.call != Call::Idle {
         return;
     }
+    ws.failure = None;
     ws.call = Call::Creating;
     host.spawn_job(TerminalJob::Create { ws: ws_key.to_owned(), session, create, launch, after });
+}
+
+/// Retries loading/starting terminals for an empty failed workspace (Retry button on `ws.failure`).
+pub fn retry(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tx: &mut Tx) {
+    if host
+        .terminal()
+        .workspaces
+        .get(ws_key)
+        .is_none_or(|ws| !ws.tabs.is_empty() || ws.call != Call::Idle)
+    {
+        return;
+    }
+    host.terminal_mut().workspaces.remove(ws_key);
+    if let Some(sid) = host.active_session_id().map(str::to_owned)
+        && ops::terminal_workspace_key_for_session(host, &sid) == ws_key
+    {
+        crate::side_ops::first_terminal(host, tx);
+    } else {
+        persist::ensure_terminal_workspace_hydrated(host, ws_key);
+    }
+    tx.instant();
 }
 
 /// The server's part of [`list`], off the UI thread.
@@ -263,17 +289,21 @@ pub fn created(host: &mut dyn TerminalSurfaceHost, ws_key: &str, plain: bool, sh
         }
         Err(e) => Err(e),
     };
-    let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) else { return };
     let id = match id {
         Ok((id, tab)) => {
+            let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key) else { return };
             ws.failure = None;
             ws.tabs.extend(tab);
             ws.active = Some(id.clone());
             id
         }
-        Err(_) if !ws.tabs.is_empty() => return,
         Err(e) => {
-            ws.failure = Some(e);
+            if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key)
+                && ws.tabs.is_empty()
+            {
+                ws.failure = Some(e.clone());
+            }
+            host.toast_fail(opencode_i18n::t!("plugin.terminal.create.failed").to_owned(), e);
             tx.instant();
             return;
         }

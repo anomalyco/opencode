@@ -366,7 +366,7 @@ impl Job {
         if !tar_zst {
             return Err(Cut::Rejected(Fault::Corrupt));
         }
-        let mut body = Body::open(&artifact.url, partial, artifact.size, &mut progress, &mut pace, low).map_err(Cut::Failed)?;
+        let mut body = Body::open(artifact, partial, &mut progress, &mut pace, low).map_err(Cut::Failed)?;
         let stream_unpack = allow_stream_unpack && tar_zst && body.resumed_at() == 0;
         if body.resumed_at() > 0 {
             log(&format!(

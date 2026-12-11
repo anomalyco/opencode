@@ -54,7 +54,9 @@ impl SidecarTrust {
             (_, Self::Local) => true,
             (None, _) => false,
             (Some(m), Self::Sha256(allowed)) => m.strip_prefix("sha256:").is_some_and(|h| allowed.iter().any(|a| a == h)),
-            (Some(m), Self::Publisher(name)) => m.strip_prefix("publisher:") == Some(name.as_str()),
+            (Some(m), Self::Publisher(name)) => {
+                m.strip_prefix("publisher:").is_some_and(|actual| publisher_marker_matches(actual, name.as_str()))
+            }
         }
     }
 
@@ -79,6 +81,23 @@ impl SidecarTrust {
             Self::Sha256(_) | Self::Publisher(_) => url.starts_with("https://") || is_local_source(url),
         }
     }
+}
+
+/// Matches an on-disk Windows publisher marker against the configured rule, accepting both Anomaly
+/// Innovations publisher CNs (kept in sync with `crates/authenticode/src/lib.rs::publisher_matches`)
+/// so certificate rotation never invalidates an already-verified engine on disk.
+#[cfg(windows)]
+fn publisher_marker_matches(actual: &str, expected: &str) -> bool {
+    const ACCEPTED: &[&str] = &[
+        "Anomaly Innovations, Inc https://anoma.ly/",
+        "Anomaly Innovations, Inc",
+    ];
+    actual == expected || (ACCEPTED.contains(&expected) && ACCEPTED.contains(&actual))
+}
+
+#[cfg(not(windows))]
+fn publisher_marker_matches(actual: &str, expected: &str) -> bool {
+    actual == expected
 }
 
 /// Reads a non-empty environment override in debug builds only so release builds never bypass trust.
@@ -109,18 +128,113 @@ pub fn is_local_source(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
-/// Resolves a manifest entry `url` against the manifest's own `index` URL.
+/// Whether `url` targets a `file:` path or a loopback/unspecified host (`localhost`, `*.localhost`,
+/// `127.0.0.0/8`, `0.0.0.0`, `[::1]`, `[::]`) over either `http://` or `https://`.
+pub fn is_loopback_or_local_url(url: &str) -> bool {
+    if url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+        return true;
+    }
+    let rest = if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
+        &url[7..]
+    } else if url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        &url[8..]
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.find(']').map_or(host_port, |end| &host_port[..=end + 1])
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let h = host.trim_end_matches('.');
+    h.eq_ignore_ascii_case("localhost")
+        || (h.len() > 10 && h.as_bytes()[h.len() - 10..].eq_ignore_ascii_case(b".localhost"))
+        || h.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+        || h.strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.parse::<std::net::Ipv6Addr>().ok())
+            .is_some_and(|ip| {
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+            })
+}
+
+/// True when `s` begins with a valid RFC 3986 scheme (`ALPHA *(ALPHA / DIGIT / "+" / "-" / ".") ":"`).
+fn has_rfc3986_scheme(s: &str) -> bool {
+    let Some((scheme, _)) = s.split_once(':') else { return false };
+    let mut b = scheme.bytes();
+    b.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+}
+
+/// Normalizes `.` and `..` path segments per RFC 3986 §5.2.4.
+fn remove_dot_segments(mut input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    while !input.is_empty() {
+        if let Some(rest) = input.strip_prefix("../").or_else(|| input.strip_prefix("./")) {
+            input = rest;
+        } else if input.starts_with("/./") {
+            input = &input[2..];
+        } else if input == "/." {
+            input = "/";
+        } else if input.starts_with("/../") || input == "/.." {
+            input = if input == "/.." { "/" } else { &input[3..] };
+            out.truncate(out.rfind('/').unwrap_or(0));
+        } else if input == "." || input == ".." {
+            input = "";
+        } else {
+            let start = usize::from(input.starts_with('/'));
+            let end = input[start..].find('/').map_or(input.len(), |i| start + i);
+            out.push_str(&input[..end]);
+            input = &input[end..];
+        }
+    }
+    out
+}
+
+/// Resolves a manifest entry or redirect `Location` (`url`) against `index` per RFC 3986
+/// (strict scheme check, protocol-relative `//`, root-relative `/`, query-only `?`,
+/// fragment-only `#`, directory-relative paths, and `.`/`..` segment normalization).
 pub fn resolve_relative_url(index: &str, url: &str) -> String {
-    if url.contains("://") || url.starts_with("file:") {
+    if has_rfc3986_scheme(url) {
         return url.to_owned();
     }
-    if let Some(path) = url.strip_prefix('/') {
-        let origin_end = index.find("://").map_or(0, |i| i + 3);
-        let origin = index[origin_end..].find('/').map_or(index, |slash| &index[..origin_end + slash]);
-        return [origin, "/", path].concat();
+    let no_frag = index.split('#').next().unwrap_or(index);
+    if url.is_empty() {
+        return no_frag.to_owned();
     }
-    let dir = index.rfind('/').map_or(index, |slash| &index[..=slash]);
-    [dir, url].concat()
+    if url.starts_with('#') {
+        return [no_frag, url].concat();
+    }
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    if url.starts_with('?') {
+        return [no_query, url].concat();
+    }
+    if let Some(rest) = url.strip_prefix("//") {
+        let Some((scheme, _)) = no_query.split_once("://") else { return url.to_owned() };
+        let (auth_path, suffix) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+        if let Some(slash) = auth_path.find('/') {
+            let (auth, path) = auth_path.split_at(slash);
+            return [scheme, "://", auth, &remove_dot_segments(path), suffix].concat();
+        }
+        return [scheme, "://", rest].concat();
+    }
+    let (rel_path, suffix) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+    let origin_end = no_query.find("://").map_or(0, |i| i + 3);
+    let (origin, base_path) = no_query[origin_end..]
+        .find('/')
+        .map_or((no_query, ""), |slash| no_query.split_at(origin_end + slash));
+    let merged = if rel_path.starts_with('/') {
+        rel_path.to_owned()
+    } else if let Some(slash) = base_path.rfind('/') {
+        [&base_path[..=slash], rel_path].concat()
+    } else {
+        ["/", rel_path].concat()
+    };
+    [origin, &remove_dot_segments(&merged), suffix].concat()
 }
 
 /// Extracts the local filesystem path from a `file:` URL, decoding `%XX` sequences.
@@ -318,9 +432,31 @@ pub fn sidecar_body_agent(timeout: Duration, body_limit: Duration) -> ureq::Agen
     )
 }
 
-/// Builds a shared-TLS `ureq::Agent` for small sidecar release manifests (`body_limit == timeout`).
+/// Builds a shared-TLS `ureq::Agent` for streaming sidecar archives with manual redirect
+/// validation (`max_redirects(0)`, `http_status_as_error(false)`).
+pub fn sidecar_checked_body_agent(timeout: Duration, body_limit: Duration) -> ureq::Agent {
+    crate::build_agent(
+        crate::with_external_buffers(crate::agent_config())
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_recv_body(Some(body_limit))
+            .build(),
+    )
+}
+
+/// Builds a shared-TLS `ureq::Agent` for small sidecar release manifests with a whole-request
+/// `timeout_global` ceiling so connect + headers + body stay strictly within `timeout`.
 pub fn sidecar_index_agent(timeout: Duration) -> ureq::Agent {
-    sidecar_body_agent(timeout, timeout)
+    crate::build_agent(
+        crate::with_external_buffers(crate::agent_config())
+            .timeout_global(Some(timeout))
+            .timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_recv_body(Some(timeout))
+            .build(),
+    )
 }
 
 /// Why a sidecar host could not be reached.
@@ -424,10 +560,36 @@ impl SmallFetchError {
     }
 }
 
+/// Maximum number of HTTP redirects followed when fetching a sidecar release manifest.
+pub const MAX_INDEX_REDIRECTS: usize = 5;
+
+/// Failure from [`fetch_small_checked`], with cold transport payloads boxed (`16 B` on 64-bit).
+pub enum CheckedFetchError {
+    FileNotFound,
+    Untrusted,
+    Request(Box<ureq::Error>),
+    Io(Box<std::io::Error>),
+}
+
+impl CheckedFetchError {
+    #[cold]
+    #[inline(never)]
+    fn request(err: ureq::Error) -> Self {
+        Self::Request(Box::new(err))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn io(err: std::io::Error) -> Self {
+        Self::Io(Box::new(err))
+    }
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::size_of::<RequestError>() == 8);
     assert!(std::mem::size_of::<SmallFetchError>() == 16);
+    assert!(std::mem::size_of::<CheckedFetchError>() == 16);
 };
 
 /// Reads a small manifest (`<= MAX_INDEX_BYTES`) from a `file:` URL or over HTTP via `make_agent`.
@@ -442,13 +604,86 @@ pub fn fetch_small(url: &str, make_agent: impl FnOnce() -> ureq::Agent) -> Resul
     Ok(body)
 }
 
+const SIDECAR_USER_AGENT: &str = "OpenCode";
+
+/// Resolves redirect `location` against `current` and validates it against `trust`, rejecting
+/// `file:` targets, any consecutive remote→local hop, or disallowed schemes.
+fn validate_redirect_target(current: &str, location: &str, trust: &SidecarTrust) -> Option<String> {
+    let next = resolve_relative_url(current, location);
+    if next.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+        || (!is_loopback_or_local_url(current) && is_loopback_or_local_url(&next))
+        || !trust.allows_url(&next)
+    {
+        return None;
+    }
+    Some(next)
+}
+
+fn get_checked_hops(
+    agent: &ureq::Agent, url: &str, from: u64, deadline: Option<std::time::Instant>, trust: &SidecarTrust,
+) -> Result<(String, ureq::http::Response<ureq::Body>), CheckedFetchError> {
+    if !trust.allows_url(url) { return Err(CheckedFetchError::Untrusted); }
+    let mut current = url.to_owned();
+    for hop in 0..=MAX_INDEX_REDIRECTS {
+        let mut req = agent.get(&current).header("User-Agent", SIDECAR_USER_AGENT);
+        if from > 0 { req = req.header("Range", format!("bytes={from}-")); }
+        if let Some(limit) = deadline {
+            let Some(rem) = limit.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) else {
+                return Err(CheckedFetchError::io(std::io::Error::new(ErrorKind::TimedOut, "sidecar manifest fetch timed out")));
+            };
+            req = req.config().timeout_global(Some(rem)).build();
+        }
+        let resp = req.call().map_err(CheckedFetchError::request)?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let loc = (hop < MAX_INDEX_REDIRECTS)
+                .then(|| resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()))
+                .flatten();
+            let Some(loc) = loc else { return Err(CheckedFetchError::request(ureq::Error::StatusCode(status))); };
+            let Some(next) = validate_redirect_target(&current, loc, trust) else { return Err(CheckedFetchError::Untrusted); };
+            current = next;
+            continue;
+        }
+        if !(200..300).contains(&status) { return Err(CheckedFetchError::request(ureq::Error::StatusCode(status))); }
+        return Ok((current, resp));
+    }
+    Err(CheckedFetchError::Untrusted)
+}
+
+/// Reads a small manifest (`<= MAX_INDEX_BYTES`) under one shared `timeout` ceiling with manual
+/// redirect handling (`max_redirects(0)`, up to [`MAX_INDEX_REDIRECTS`] hops), validating every
+/// consecutive redirect hop against `trust` and returning `(final_url, bytes)`.
+pub fn fetch_small_checked(url: &str, timeout: Duration, trust: &SidecarTrust) -> Result<(String, Vec<u8>), CheckedFetchError> {
+    if !trust.allows_url(url) { return Err(CheckedFetchError::Untrusted); }
+    let mut body = Vec::new();
+    if let Some(path) = local_file_url_path(url) {
+        std::fs::File::open(path).and_then(|f| f.take(MAX_INDEX_BYTES).read_to_end(&mut body)).map_err(|_| CheckedFetchError::FileNotFound)?;
+        return Ok((url.to_owned(), body));
+    }
+    let agent = crate::build_agent(
+        crate::with_external_buffers(crate::agent_config())
+            .max_redirects(0).http_status_as_error(false)
+            .timeout_global(Some(timeout)).timeout_connect(Some(timeout))
+            .timeout_recv_response(Some(timeout)).timeout_recv_body(Some(timeout))
+            .build(),
+    );
+    let (final_url, mut resp) = get_checked_hops(&agent, url, 0, Some(std::time::Instant::now() + timeout), trust)?;
+    resp.body_mut().as_reader().take(MAX_INDEX_BYTES).read_to_end(&mut body).map_err(CheckedFetchError::io)?;
+    Ok((final_url, body))
+}
+
 /// Issues a `GET` for `url`, attaching `Range: bytes={from}-` when `from > 0`.
 pub fn get_from(agent: &ureq::Agent, url: &str, from: u64) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let mut req = agent.get(url);
-    if from > 0 {
-        req = req.header("Range", format!("bytes={from}-"));
-    }
+    if from > 0 { req = req.header("Range", format!("bytes={from}-")); }
     req.call()
+}
+
+/// Issues a `GET` for `url` (forwarding `Range: bytes={from}-` when `from > 0` and `User-Agent`
+/// across hops) using a `max_redirects(0)` + `http_status_as_error(false)` `agent`, validating
+/// up to [`MAX_INDEX_REDIRECTS`] consecutive redirect hops against `trust`.
+pub fn get_from_checked(agent: &ureq::Agent, url: &str, from: u64, trust: &SidecarTrust) -> Result<ureq::http::Response<ureq::Body>, CheckedFetchError> {
+    get_checked_hops(agent, url, from, None, trust).map(|(_, resp)| resp)
 }
 
 /// Parses `<start>` from a `Content-Range: bytes <start>-<end>/<total>` response header.

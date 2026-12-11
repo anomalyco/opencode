@@ -17,14 +17,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use net_trust::sidecar::{
-    BODY_LIMIT, NetReason, ReadSlice, RequestError, RequestErrorKind, STALL_TIMEOUT, WatchedReader,
-    classify_io_error, classify_request_error, content_range_start, get_from, local_file_url_path,
-    sidecar_body_agent,
+    BODY_LIMIT, CheckedFetchError, NetReason, ReadSlice, RequestError, RequestErrorKind,
+    STALL_TIMEOUT, WatchedReader, classify_io_error, classify_request_error, content_range_start,
+    get_from_checked, local_file_url_path, sidecar_checked_body_agent,
 };
 use rune::time::Instant;
 use sha2::{Digest, Sha256};
 
-use crate::installer::{Fault, Net, err_write};
+use crate::installer::{Distrust, Fault, Net, err_write};
+use crate::source::{Artifact, Trust};
 
 /// Stall threshold once a page starts waiting on a previously silent background download.
 const JOIN_STALL: Duration = Duration::from_secs(3);
@@ -57,9 +58,10 @@ pub(crate) enum Cut {
     Rejected(Fault),
 }
 
-/// Shared-TLS `ureq::Agent` trusting the system certificate store and honoring proxy env vars.
+/// Shared-TLS `ureq::Agent` trusting the system certificate store and honoring proxy env vars
+/// with manual redirect checking (`max_redirects(0)`, `http_status_as_error(false)`).
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
-    sidecar_body_agent(timeout, BODY_LIMIT)
+    sidecar_checked_body_agent(timeout, BODY_LIMIT)
 }
 
 pub(crate) struct Body<'a> {
@@ -83,16 +85,17 @@ pub(crate) struct Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    /// Opens `url` (`total` bytes, as the index says) after what `partial` already holds.
+    /// Opens `artifact` (`artifact.size` bytes, as the index says) after what `partial` already
+    /// holds, validating every redirect hop against `artifact.trust`.
     /// `progress` hears `(downloaded, total)` every 256 KB of new bytes.
     pub(crate) fn open(
-        url: &str,
+        artifact: &Artifact,
         partial: &Path,
-        total: u64,
         progress: &'a mut dyn FnMut(u64, u64),
         pace: &'a mut dyn FnMut() -> Pace,
         low: &Arc<AtomicBool>,
     ) -> Result<Self, Fault> {
+        let total = artifact.size;
         if let Some(dir) = partial.parent() {
             std::fs::create_dir_all(dir).map_err(|e| err_write(&e))?;
         }
@@ -107,7 +110,7 @@ impl<'a> Body<'a> {
         let source = if have == total {
             None
         } else {
-            match open_source(url, have, low)? {
+            match open_source(&artifact.url, &artifact.trust, have, low)? {
                 Opened::From(reader) => Some(reader),
                 Opened::Whole(reader) => {
                     file.set_len(0).map_err(|e| err_write(&e))?;
@@ -270,14 +273,17 @@ enum Opened {
     Whole(Source),
 }
 
-fn open_source(url: &str, from: u64, low: &Arc<AtomicBool>) -> Result<Opened, Fault> {
+fn open_source(url: &str, trust: &Trust, from: u64, low: &Arc<AtomicBool>) -> Result<Opened, Fault> {
+    if !trust.allows_url(url) {
+        return Err(Fault::Untrusted(Distrust::Rule));
+    }
     if let Some(path) = local_file_url_path(url) {
         let mut file = File::open(path).map_err(|_| Fault::NotPublished)?;
         file.seek(SeekFrom::Start(from)).map_err(|e| err_write(&e))?;
         return Ok(Opened::From(Source::File(file)));
     }
     let agent = agent(Duration::from_secs(30));
-    match get_from(&agent, url, from) {
+    match get_from_checked(&agent, url, from, trust) {
         Ok(resp) => {
             let resumed = from > 0 && resp.status().as_u16() == 206;
             if resumed && content_range_start(&resp) != Some(from) {
@@ -301,10 +307,15 @@ fn open_source(url: &str, from: u64, low: &Arc<AtomicBool>) -> Result<Opened, Fa
             Ok(if resumed || from == 0 { Opened::From(reader) } else { Opened::Whole(reader) })
         }
         // The server lost track of the partial file: start over.
-        Err(ureq::Error::StatusCode(416)) if from > 0 => open_source(url, 0, low).map(|o| match o {
-            Opened::From(r) | Opened::Whole(r) => Opened::Whole(r),
-        }),
-        Err(e) => Err(request_fault(url, e)),
+        Err(CheckedFetchError::Request(err)) if matches!(*err, ureq::Error::StatusCode(416)) && from > 0 => {
+            open_source(url, trust, 0, low).map(|o| match o {
+                Opened::From(r) | Opened::Whole(r) => Opened::Whole(r),
+            })
+        }
+        Err(CheckedFetchError::Untrusted) => Err(Fault::Untrusted(Distrust::Rule)),
+        Err(CheckedFetchError::FileNotFound) => Err(Fault::NotPublished),
+        Err(CheckedFetchError::Request(e)) => Err(request_fault(url, *e)),
+        Err(CheckedFetchError::Io(e)) => Err(io_fault(url, &e)),
     }
 }
 

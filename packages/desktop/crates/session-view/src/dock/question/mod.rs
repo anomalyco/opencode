@@ -325,12 +325,14 @@ impl Form {
 }
 
 pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
-    let id = s.active_session_id()?;
-    if s.dock_parent(id).is_some() {
-        return None;
-    }
-    s.dock_pending(id).into_iter().find_map(|p| match p {
-        Pending::Form { id, fields, secret: None, .. } if !fields.is_empty() => Some(Form { id, fields }),
+    let active = s.active_session_id()?;
+    let is_child = s.dock_parent(active).is_some();
+    s.dock_pending(active).into_iter().find_map(|p| match p {
+        Pending::Form { id, session, fields, secret: None, .. }
+            if !fields.is_empty() && (!is_child || super::permission::under(s, &session, active)) =>
+        {
+            Some(Form { id, fields })
+        }
         _ => None,
     })
 }

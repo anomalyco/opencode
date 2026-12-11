@@ -11,10 +11,20 @@
 use std::time::Duration;
 
 pub(crate) use net_trust::sidecar::SidecarTrust as Trust;
-use net_trust::sidecar::{SmallFetchError, debug_env_string, is_local_source, resolve_relative_url};
+use net_trust::sidecar::{
+    CheckedFetchError, debug_env_string, is_local_source, is_loopback_or_local_url, resolve_relative_url,
+};
+use rune::time::Instant;
 use serde_json::Value;
 
-use crate::installer::{Distrust, Fault, Version};
+use crate::installer::{Distrust, ENGINE_REVISION, Fault, Version};
+
+/// Maximum accepted archive byte size (512 MiB).
+const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum number of prior immutable history manifests checked when the live index is newer.
+const MAX_HISTORY_LOOKBACK: u64 = 16;
+/// Total wall-clock budget for scanning immutable history manifests.
+const HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The index's URL: `https://`, `http://` (loopback only, unless the trust rule is a publisher or
 /// hashes), or `file:`. Set when the app is built (`OPENCODE_BROWSER_ENGINE_SOURCE`).
@@ -161,8 +171,44 @@ fn parse_target_artifact(source: &str, target: &Value, trust: &Trust) -> Result<
     let (Some(url), Some(size), Some(sha256)) = (target["url"].as_str(), target["size"].as_u64(), target["sha256"].as_str()) else {
         return Ok(None);
     };
+    if size == 0 || size > MAX_ARCHIVE_BYTES {
+        return Err(Fault::Corrupt);
+    }
     let sha256 = trust.validate_sha256(sha256).ok_or(Fault::Untrusted(Distrust::Rule))?;
-    Ok(Some(Artifact { url: resolve_relative_url(source, url), size, sha256, trust: trust.clone() }))
+    let resolved = resolve_relative_url(source, url);
+    // Never let a remote index redirect an archive download to a local file:/UNC or loopback URL.
+    if (resolved.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+        && !source.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")))
+        || (!is_loopback_or_local_url(source) && is_loopback_or_local_url(&resolved))
+        || !trust.allows_url(&resolved)
+    {
+        return Err(Fault::Untrusted(Distrust::Rule));
+    }
+    Ok(Some(Artifact { url: resolved, size, sha256, trust: trust.clone() }))
+}
+
+fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust) -> Result<Release, Fault> {
+    let (wrapper_key, cef_key) = (format!("{TARGET}-wrapper"), format!("{TARGET}-cef"));
+    let targets = &release["targets"];
+    let has_split = targets[&wrapper_key].is_object() && targets[&cef_key].is_object();
+    let has_legacy = targets[TARGET].is_object();
+    if !has_split && !has_legacy {
+        return Err(Fault::NotPublished);
+    }
+    if has_split
+        && let Some(cef_trust) = cef_trust()
+        && let (Some(cef), Some(wrapper)) = (
+            parse_target_artifact(source, &targets[&cef_key], &cef_trust)?,
+            parse_target_artifact(source, &targets[&wrapper_key], trust)?,
+        )
+    {
+        // Only keep the combined target as a fallback when it also satisfies `trust` (macOS/Windows
+        // `Publisher` or `Local`; Linux `Sha256` pins the wrapper hash so combined legitimately yields `None`).
+        let fallback = if has_legacy { parse_target_artifact(source, &targets[TARGET], trust).ok().flatten() } else { None };
+        return Ok(Release { version, payload: Payload::Split { cef, wrapper, fallback } });
+    }
+    let combined = parse_target_artifact(source, &targets[TARGET], trust)?.ok_or(Fault::NotPublished)?;
+    Ok(Release { version, payload: Payload::Combined(combined) })
 }
 
 /// Reads the index and picks this platform's release: preferring the atomic split pair
@@ -174,36 +220,113 @@ pub(crate) fn latest() -> Result<Release, Fault> {
         return Err(Fault::NotPublished);
     }
     let trust = Trust::parse(&trust).ok_or(Fault::Untrusted(Distrust::Rule))?;
-    if trust == Trust::Local && !is_local_source(source) {
+    if !trust.allows_url(source) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
-    let index: Value = serde_json::from_slice(&fetch_small(source)?).map_err(|_| Fault::Unexpected { host: Fault::host(source) })?;
+    let (final_url, bytes) = fetch_small(source, Duration::from_secs(15), &trust)?;
+    let index: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| Fault::Unexpected { host: Fault::host(&final_url) })?;
     let release = &index["release"];
     let version = release["version"].as_str().and_then(Version::parse).ok_or(Fault::NotPublished)?;
-    let (wrapper_key, cef_key) = (format!("{TARGET}-wrapper"), format!("{TARGET}-cef"));
-    let targets = &release["targets"];
-    let has_split = targets[&wrapper_key].is_object() && targets[&cef_key].is_object();
-    let has_legacy = targets[TARGET].is_object();
-    if !has_split && !has_legacy {
-        return Err(Fault::NotPublished);
-    }
     if !version.accepted() {
-        return Err(Fault::Incompatible { expected: crate::installer::ENGINE_REVISION, served: version });
+        if version.revision > ENGINE_REVISION
+            && let Some(compatible) = find_compatible_in_history(&index, source, &trust)
+        {
+            return Ok(compatible);
+        }
+        return Err(Fault::Incompatible { expected: ENGINE_REVISION, served: version });
     }
-    if has_split
-        && let Some(cef_trust) = cef_trust()
-        && let (Some(cef), Some(wrapper)) = (
-            parse_target_artifact(source, &targets[&cef_key], &cef_trust)?,
-            parse_target_artifact(source, &targets[&wrapper_key], &trust)?,
-        )
-    {
-        // Only keep the combined target as a fallback when it also satisfies `trust` (macOS/Windows
-        // `Publisher` or `Local`; Linux `Sha256` pins the wrapper hash so combined legitimately yields `None`).
-        let fallback = if has_legacy { parse_target_artifact(source, &targets[TARGET], &trust).ok().flatten() } else { None };
-        return Ok(Release { version, payload: Payload::Split { cef, wrapper, fallback } });
+    parse_release(release, version, &final_url, &trust)
+}
+
+fn matches_manifest_coords(doc: &Value, app: &str, artifact: &str, channel: &str) -> bool {
+    doc["app"].as_str() == Some(app) && doc["artifact"].as_str() == Some(artifact) && doc["channel"].as_str() == Some(channel)
+}
+
+fn history_spec<'a>(source: &'a str, index: &Value) -> Option<(&'a str, &'a str, &'a str, &'a str, u64)> {
+    if source.contains(['?', '#']) {
+        return None;
     }
-    let combined = parse_target_artifact(source, &targets[TARGET], &trust)?.ok_or(Fault::NotPublished)?;
-    Ok(Release { version, payload: Payload::Combined(combined) })
+    let (before_channel, channel) = source.strip_suffix(".json")?.rsplit_once('/')?;
+    let (app_prefix, artifact) = before_channel.rsplit_once('/')?;
+    let (before_app, app) = app_prefix.rsplit_once('/')?;
+    let valid_seg = |s: &str| !s.is_empty() && s != "." && s != "..";
+    if before_app.is_empty() || before_app.ends_with('/') || !valid_seg(app) || !valid_seg(artifact) || !valid_seg(channel) {
+        return None;
+    }
+    if !matches_manifest_coords(index, app, artifact, channel) {
+        return None;
+    }
+    let seq = index["sequence"].as_u64()?;
+    (seq > 1).then_some((app_prefix, app, artifact, channel, seq))
+}
+
+/// Extracts the explicit revocation list from the live channel manifest. Fails closed (`None`)
+/// unless at least one of `revoked_versions` / `revokedVersions` (on `index["release"]` or
+/// `index`) is an explicit JSON array of strings, and rejects any present non-array value
+/// (including explicit `null`) or non-string entry.
+fn parse_revoked_versions(index: &Value) -> Option<Vec<String>> {
+    let mut revoked = Vec::new();
+    let mut has_array = false;
+    for slot in [
+        index["release"].get("revoked_versions"),
+        index["release"].get("revokedVersions"),
+        index.get("revoked_versions"),
+        index.get("revokedVersions"),
+    ] {
+        match slot {
+            None => {}
+            Some(Value::Array(arr)) => {
+                has_array = true;
+                for entry in arr {
+                    revoked.push(entry.as_str()?.to_owned());
+                }
+            }
+            Some(_) => return None,
+        }
+    }
+    has_array.then_some(revoked)
+}
+
+/// Walks immutable history manifests (`<app_prefix>/history/<artifact>/<channel>/<seq>.json`)
+/// when the live channel serves a newer `ENGINE_REVISION`, picking the newest non-revoked
+/// compatible engine satisfying this build's trust rule. Fails closed if `revoked_versions` is absent.
+fn find_compatible_in_history(index: &Value, source: &str, trust: &Trust) -> Option<Release> {
+    let (app_prefix, app, artifact, channel, latest_seq) = history_spec(source, index)?;
+    let revoked = parse_revoked_versions(index)?;
+    let min_seq = latest_seq.saturating_sub(MAX_HISTORY_LOOKBACK).max(1);
+    let started = Instant::now();
+
+    for seq in (min_seq..latest_seq).rev() {
+        let Some(remaining) = HISTORY_DEADLINE.checked_sub(started.elapsed()).filter(|d| !d.is_zero()) else { break };
+        let history_url = format!("{app_prefix}/history/{artifact}/{channel}/{seq}.json");
+        if !trust.allows_url(&history_url) {
+            break;
+        }
+        let (final_hist_url, bytes) = match fetch_small(&history_url, remaining.min(Duration::from_secs(5)), trust) {
+            Ok(fetched) => fetched,
+            Err(Fault::Unreachable { .. } | Fault::Blocked { .. }) => break,
+            Err(_) => continue,
+        };
+        let Ok(hist) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        if !matches_manifest_coords(&hist, app, artifact, channel) || hist["sequence"].as_u64() != Some(seq) {
+            continue;
+        }
+        let release = &hist["release"];
+        let Some(raw_version) = release["version"].as_str() else { continue };
+        let Some(version) = Version::parse(raw_version) else { continue };
+        if version.revision < ENGINE_REVISION {
+            break;
+        }
+        let is_revoked = revoked.iter().any(|e| e == raw_version || Version::parse(e) == Some(version));
+        if !version.accepted() || is_revoked {
+            continue;
+        }
+        if let Ok(found) = parse_release(release, version, &final_hist_url, trust) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Current configured trust rule for installed engine bundles, if valid.
@@ -233,11 +356,13 @@ pub(crate) fn accepts_cef_install(cef_dir: &std::path::Path) -> bool {
     cef_trust().is_some_and(|t| t.accepts_dir(cef_dir, crate::installer::TRUST_MARKER))
 }
 
-/// The index, whole (it's a few hundred bytes; at most 1 MB is read).
-fn fetch_small(url: &str) -> Result<Vec<u8>, Fault> {
-    net_trust::sidecar::fetch_small(url, || crate::download::agent(Duration::from_secs(15))).map_err(|err| match err {
-        SmallFetchError::FileNotFound => Fault::NotPublished,
-        SmallFetchError::Request(e) => crate::download::request_fault(url, *e),
-        SmallFetchError::Io(e) => crate::download::io_fault(url, &e),
+/// The index, whole (it's a few hundred bytes; at most 1 MB is read), validating every redirect
+/// hop against `trust` under one shared whole-request `timeout` and returning `(final_url, bytes)`.
+fn fetch_small(url: &str, timeout: Duration, trust: &Trust) -> Result<(String, Vec<u8>), Fault> {
+    net_trust::sidecar::fetch_small_checked(url, timeout, trust).map_err(|err| match err {
+        CheckedFetchError::FileNotFound => Fault::NotPublished,
+        CheckedFetchError::Untrusted => Fault::Untrusted(Distrust::Rule),
+        CheckedFetchError::Request(e) => crate::download::request_fault(url, *e),
+        CheckedFetchError::Io(e) => crate::download::io_fault(url, &e),
     })
 }

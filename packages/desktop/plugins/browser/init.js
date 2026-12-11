@@ -157,12 +157,6 @@ function stepMcpRegistration(state, event) {
 }
 
 function registerMcpTools(ctx, Browser, Layout) {
-    // A build whose engine failed before the window opened offers none of the browser tools; one
-    // with no engine for this platform ("unsupported": no source, or an index that lists none)
-    // offers them once one is published.
-    if (Browser.Engine().state === "failed") {
-        return;
-    }
     let runner = null;
     function getRunner() {
         return runner || (runner = getMcp().create(ctx, Browser, Layout));

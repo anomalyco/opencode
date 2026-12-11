@@ -126,15 +126,37 @@ mcp.create = function (ctx, Browser, Layout) {
     }
 
     async function waitEngine(created) {
-        for (let i = 0; i < 600; i++) {
-            if (Browser.Engine().state !== "starting") {
-                break;
+        const startedAt = Date.now();
+        let startingSince = null;
+        while (true) {
+            const st = Browser.Engine().state;
+            if (st === "downloading" || st === "verifying") {
+                startingSince = null;
+                if (Date.now() - startedAt >= 300000) {
+                    break;
+                }
+                await task.wait(0.2);
+                continue;
             }
-            await task.wait(0.05);
+            if (st === "starting") {
+                const now = Date.now();
+                if (startingSince == null) {
+                    startingSince = now;
+                }
+                if (now - startingSince >= 30000 || now - startedAt >= 300000) {
+                    break;
+                }
+                await task.wait(0.05);
+                continue;
+            }
+            break;
         }
         const eng = Browser.Engine();
         if (eng.state === "ready") {
             return;
+        }
+        if (eng.state === "downloading" || eng.state === "verifying") {
+            throw new Error("Browser engine is still downloading; try again in a moment");
         }
         if (created != null) {
             created.Close();

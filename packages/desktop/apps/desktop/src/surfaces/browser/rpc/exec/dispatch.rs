@@ -29,9 +29,22 @@ fn record_started_step(
 ) {
     match step {
         StepOutcome::Done(outcome) => finish_and_reply(att, app, &connection_id, request_id, outcome, now),
-        StepOutcome::Pending(phase) => {
-            let deadline = phase_deadline(&phase, now);
-            att.active_commands.push(ActiveCommand { connection_id, request_id, is_dialog, deadline, phase });
+        StepOutcome::Pending(mut phase) => {
+            let status = app.workspace_panes.browser.host.status();
+            let (base_timeout, deadline, engine_wait) = phase_deadline(&phase, &status, now);
+            if let ExecPhase::Wake(st) = &mut phase {
+                st.deadline = st.deadline.max(deadline);
+            }
+            att.active_commands.push(ActiveCommand {
+                connection_id,
+                request_id,
+                is_dialog,
+                started_at: now,
+                base_timeout,
+                deadline,
+                engine_wait,
+                phase,
+            });
         }
     }
 }
@@ -128,8 +141,12 @@ fn dispatch_command_after_wake(
     dispatch_verified_command(att, app, &cmd, now, waker, tx)
 }
 
-fn phase_deadline(phase: &ExecPhase, now: Instant) -> Instant {
-    match phase {
+fn phase_deadline(
+    phase: &ExecPhase,
+    status: &browser_pane::EngineStatus,
+    now: Instant,
+) -> (Duration, Instant, nav::EngineWaitProgress) {
+    let mut deadline = match phase {
         ExecPhase::Wake(w) => w.deadline,
         ExecPhase::Wait(w) => (w.deadline + Duration::from_secs(1)).min(now + MAX_WAIT_CMD_TIMEOUT),
         ExecPhase::WaitLoad(w) => w.deadline,
@@ -139,7 +156,11 @@ fn phase_deadline(phase: &ExecPhase, now: Instant) -> Instant {
             now + Duration::from_secs(10)
         }
         _ => now + DEFAULT_CMD_TIMEOUT,
-    }
+    };
+    let base_timeout = deadline.saturating_duration_since(now);
+    let mut engine_wait = nav::EngineWaitProgress::Idle;
+    engine_wait.extend(status, now, now, base_timeout, &mut deadline);
+    (base_timeout, deadline, engine_wait)
 }
 
 fn dispatch_verified_command(
@@ -169,14 +190,22 @@ fn dispatch_verified_command(
 
 fn advance_active_phase(
     cmd: &mut ActiveCommand,
+    status: &browser_pane::EngineStatus,
     changed: &mut bool,
     now: Instant,
     step: StepOutcome,
 ) -> Option<Outcome> {
     match step {
         StepOutcome::Done(outcome) => Some(outcome),
-        StepOutcome::Pending(next_phase) => {
-            cmd.deadline = phase_deadline(&next_phase, now);
+        StepOutcome::Pending(mut next_phase) => {
+            let (base_timeout, deadline, engine_wait) = phase_deadline(&next_phase, status, now);
+            if let ExecPhase::Wake(st) = &mut next_phase {
+                st.deadline = st.deadline.max(deadline);
+            }
+            cmd.started_at = now;
+            cmd.base_timeout = base_timeout;
+            cmd.deadline = deadline;
+            cmd.engine_wait = engine_wait;
             cmd.phase = next_phase;
             *changed = true;
             None
@@ -237,6 +266,17 @@ pub(in super::super) fn poll_commands(
             None
         };
 
+        let engine_status = app.workspace_panes.browser.host.status();
+        cmd.engine_wait.extend(
+            &engine_status,
+            now,
+            cmd.started_at,
+            cmd.base_timeout,
+            &mut cmd.deadline,
+        );
+        if let ExecPhase::Wake(st) = &mut cmd.phase {
+            st.deadline = st.deadline.max(cmd.deadline);
+        }
         let engine_fail = if matches!(cmd.phase, ExecPhase::Wake(_) | ExecPhase::WaitLoad(_)) {
             None
         } else {
@@ -260,7 +300,8 @@ pub(in super::super) fn poll_commands(
                         } else {
                             dispatch_command_after_wake(att, app, wake_cmd, now, waker.clone(), tx)
                         };
-                        advance_active_phase(&mut cmd, &mut changed, now, step)
+                        let next_status = app.workspace_panes.browser.host.status();
+                        advance_active_phase(&mut cmd, &next_status, &mut changed, now, step)
                     }
                 },
                 ExecPhase::Inspect(st) => read::step_inspect(att, app, st),
@@ -280,12 +321,17 @@ pub(in super::super) fn poll_commands(
                                 Some(o)
                             } else {
                                 let step = dispatch_verified_command(att, app, &verified_cmd, now, waker.clone(), tx);
-                                advance_active_phase(&mut cmd, &mut changed, now, step)
+                                let next_status = app.workspace_panes.browser.host.status();
+                                advance_active_phase(&mut cmd, &next_status, &mut changed, now, step)
                             }
                         }
                     }
                 }
-                ExecPhase::WaitLoad(st) => nav::step_wait_load(att, app, st, now, tx),
+                ExecPhase::WaitLoad(st) => {
+                    let out = nav::step_wait_load(att, app, st, now, tx);
+                    cmd.deadline = cmd.deadline.max(st.deadline);
+                    out
+                }
                 ExecPhase::Frames(st) => snapshot::step_frames(att, app, st),
                 ExecPhase::Snapshot(st) => snapshot::step_snapshot(att, app, st, ref_counter),
                 ExecPhase::Eval(st) => read::step_eval(att, app, st),

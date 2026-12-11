@@ -121,7 +121,7 @@ pub fn launch(shell: Shell, program: &str, files: Option<&Path>) -> Option<(Stri
             Some((program.to_owned(), vec!["--init-file".into(), file.to_string_lossy().replace('\\', "/")]))
         }
         Shell::Wsl => {
-            let file = script_file(files?)?.to_string_lossy().replace('\\', "/");
+            let file = script_file(files?)?.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
             // `wsl.exe` runs the user's login shell; when that's bash, the same bash with the script.
             let wsl = if ends_with_ignore_ascii_case(program, b"bash.exe") { "wsl.exe".to_owned() } else { program.to_owned() };
             let sh = format!(

@@ -115,17 +115,26 @@ fn render_terminal_pane_inner<H: TerminalSurfaceHost + 'static>(
             .w_full()
             .h_full()
             .fill(p.bg_base)
-            .child(notice(p, opencode_i18n::t!("plugin.terminal.loading"), None));
+            .child(notice(p, opencode_i18n::t!("plugin.terminal.loading"), None, None));
     };
     if ws.tabs.is_empty()
+        && ws.call == crate::calls::Call::Idle
         && let Some(err) = &ws.failure
     {
+        let wk = ws_key.to_owned();
+        let retry = opencode_ui::widgets::button(
+            opencode_i18n::t!("rune.home.noServer.retryShort"),
+            rune_kit::ButtonVariant::Neutral,
+        )
+        .on_press(move |s: &mut H, tx: &mut rune::Tx| crate::calls::retry(s, &wk, tx))
+        .build(&opencode_ui::palette::kit(p))
+        .key("terminal-retry");
         return col()
             .key("terminal-failed")
             .w_full()
             .h_full()
             .fill(p.bg_base)
-            .child(notice(p, opencode_i18n::t!("plugin.terminal.list.failed"), Some(err)));
+            .child(notice(p, opencode_i18n::t!("plugin.terminal.list.failed"), Some(err), Some(retry)));
     }
 
     let Some(tab) = tab_id
@@ -133,7 +142,12 @@ fn render_terminal_pane_inner<H: TerminalSurfaceHost + 'static>(
         .and_then(|id| ws.tabs.iter().find(|t| t.id == id))
         .or_else(|| ws.tabs.first())
     else {
-        return col().key("terminal-no-active").w_full().h_full().fill(p.bg_base);
+        let base = col().key("terminal-no-active").w_full().h_full().fill(p.bg_base);
+        return if ws.call != crate::calls::Call::Idle {
+            base.child(notice(p, opencode_i18n::t!("plugin.terminal.loading"), None, None))
+        } else {
+            base
+        };
     };
 
     // Sync grid fit when the pane's layout dimensions change.
@@ -211,8 +225,8 @@ fn pane_shell(p: &Pal, viewport: El, find_bar: Option<El>, failure: Option<Strin
         .child(body)
 }
 
-/// Desktop's centred panel notice: a 13 px strong line over a 12 px weak one.
-fn notice(p: &Pal, title: &str, detail: Option<&str>) -> El {
+/// Desktop's centred panel notice: a 13 px strong line over a 12 px weak one, with an optional action.
+fn notice(p: &Pal, title: &str, detail: Option<&str>, action: Option<El>) -> El {
     col()
         .key("terminal-notice")
         .w_full()
@@ -222,6 +236,7 @@ fn notice(p: &Pal, title: &str, detail: Option<&str>) -> El {
         .px(16.0)
         .child(text(title.to_owned()).font(UI).color(if detail.is_some() { p.text } else { p.faint }))
         .children(detail.map(|d| text(d.to_owned()).font(UI_SMALL).color(p.faint)))
+        .children(action.map(|a| a.mt(8.0)))
 }
 
 #[derive(Clone)]

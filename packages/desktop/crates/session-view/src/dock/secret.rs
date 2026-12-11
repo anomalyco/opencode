@@ -110,20 +110,22 @@ impl State {
 /// The background subagent `env-secret` form waiting on the open session, if any.
 pub fn asking<S: DockHost>(s: &S) -> Option<PendingSecretForm> {
     let active = s.active_session_id()?;
-    if s.dock_parent(active).is_some() {
-        return None;
-    }
+    let is_child = s.dock_parent(active).is_some();
     s.dock_pending(active).into_iter().find_map(|p| match p {
-        Pending::Form { id, session, directory, secret: Some(m), .. } if session != active => Some(PendingSecretForm {
-            form_id: id,
-            session_id: session,
-            directory,
-            name: m.name,
-            reason: m.reason,
-            default_scope: m.default_scope,
-            project_id: m.project_id,
-            call_id: m.call_id,
-        }),
+        Pending::Form { id, session, directory, secret: Some(m), .. }
+            if session != active && (!is_child || super::permission::under(s, &session, active)) =>
+        {
+            Some(PendingSecretForm {
+                form_id: id,
+                session_id: session,
+                directory,
+                name: m.name,
+                reason: m.reason,
+                default_scope: m.default_scope,
+                project_id: m.project_id,
+                call_id: m.call_id,
+            })
+        }
         _ => None,
     })
 }

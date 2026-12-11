@@ -341,22 +341,114 @@ fn looks_like_path(p: &str) -> bool {
     (ext || separated) && !numeric
 }
 
+fn local_hostname() -> Option<&'static str> {
+    static HOSTNAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOSTNAME
+        .get_or_init(|| {
+            #[cfg(target_arch = "wasm32")]
+            {
+                None
+            }
+            #[cfg(windows)]
+            {
+                std::env::var_os("COMPUTERNAME")
+                    .or_else(|| std::env::var_os("HOSTNAME"))
+                    .and_then(|v| v.into_string().ok())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            }
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::read_to_string("/proc/sys/kernel/hostname")
+                    .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+                    .ok()
+                    .or_else(|| std::env::var_os("HOSTNAME").and_then(|v| v.into_string().ok()))
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            }
+            #[cfg(target_os = "macos")]
+            {
+                std::env::var_os("HOSTNAME")
+                    .or_else(|| std::env::var_os("HOST"))
+                    .and_then(|v| v.into_string().ok())
+                    .or_else(|| {
+                        let out = std::process::Command::new("/bin/hostname").output().ok()?;
+                        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+                    })
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            }
+            #[cfg(not(any(target_arch = "wasm32", windows, target_os = "linux", target_os = "macos")))]
+            {
+                std::env::var_os("HOSTNAME")
+                    .and_then(|v| v.into_string().ok())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            }
+        })
+        .as_deref()
+}
+
+fn strip_dot_local(host: &str) -> &str {
+    host.len()
+        .checked_sub(6)
+        .filter(|&i| host.is_char_boundary(i) && host[i..].eq_ignore_ascii_case(".local"))
+        .map_or(host, |i| &host[..i])
+}
+
+/// Whether the `host` authority in an OSC 7 `file://<host>/<path>` URI names this machine.
+fn is_local_osc7_host(host: &str) -> bool {
+    let host = host.trim();
+    if host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || matches!(host, "127.0.0.1" | "::1" | "[::1]")
+    {
+        return true;
+    }
+    let Some(local) = local_hostname() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case(local)
+        || strip_dot_local(host).eq_ignore_ascii_case(strip_dot_local(local))
+}
+
 /// The shell's folder as a path: OSC 7's `file://host/path` (percent-decoded; `/C:/x` is `C:/x`),
 /// or the plain path of Windows Terminal's OSC 9;9 (Nushell and PowerShell prompts send it,
-/// sometimes quoted), else the folder the terminal started in.
-pub fn shell_folder(snap: &TerminalSnapshot, started_in: &str) -> String {
-    let Some(rest) = snap.pwd.strip_prefix("file://") else {
+/// sometimes quoted), else the folder the terminal started in. On local servers (`is_local`),
+/// rejects non-local OSC 7 hosts (e.g. from an SSH session inside a local terminal); on remote
+/// servers, accepts valid remote host authorities while still rejecting malformed hosts and UNC paths.
+pub fn shell_folder(snap: &TerminalSnapshot, started_in: &str, is_local: bool) -> String {
+    let rest = if snap.pwd.len() >= 7 && snap.pwd.as_bytes()[..7].eq_ignore_ascii_case(b"file://") {
+        &snap.pwd[7..]
+    } else {
         let plain = snap.pwd.trim().trim_matches('"');
         return if plain.is_empty() { started_in.to_owned() } else { plain.to_owned() };
     };
-    let path = rest.find('/').map_or("", |i| &rest[i..]);
+    let Some(slash) = rest.find('/') else {
+        return started_in.to_owned();
+    };
+    let (host, path) = (&rest[..slash], &rest[slash..]);
+    if path.starts_with("//") {
+        return started_in.to_owned();
+    }
+    let decoded_host: std::borrow::Cow<'_, str> = if host.as_bytes().contains(&b'%') {
+        std::borrow::Cow::Owned(percent_decode(host))
+    } else {
+        std::borrow::Cow::Borrowed(host)
+    };
+    if decoded_host.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return started_in.to_owned();
+    }
+    if is_local && !is_local_osc7_host(&decoded_host) {
+        return started_in.to_owned();
+    }
     let decoded = percent_decode(path);
+    if decoded.is_empty() || decoded.starts_with("//") || decoded.starts_with("/\\") || decoded.starts_with('\\') {
+        return started_in.to_owned();
+    }
     let b = decoded.as_bytes();
     if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
         return decoded[1..].to_owned();
-    }
-    if decoded.is_empty() {
-        return started_in.to_owned();
     }
     // A Windows server's shells: Git Bash says `/c/x` and WSL `/mnt/c/x` for `C:/x`; a folder only
     // WSL has (`/home/u`) is none the server can start in, so the terminal's own is used.
@@ -405,6 +497,7 @@ fn percent_decode(s: &str) -> String {
 /// Plain web URLs route through [`TerminalSurfaceHost::open_web_link`] with `shift` so Shift+click
 /// opens in the system browser (`terminal-key-event.ts:51`) and Ctrl/⌘-click obeys browser policy.
 pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16, row: u16, tx: &mut Tx) {
+    let is_local = crate::ops::live_terminals(host).is_none_or(|(srv, _)| srv.is_local());
     let Some((osc8, osc8_visible, plain, folder)) = crate::ops::terminal_tab_mut(host, wk, tid).map(|t| {
         let snap = t.session.snapshot();
         let linked = snap
@@ -435,7 +528,7 @@ pub fn follow(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, col: u16,
             visible.trim().to_owned()
         });
         let plain = if osc8.is_none() { at(&snap, col, row) } else { None };
-        let folder = shell_folder(&snap, &t.cwd);
+        let folder = shell_folder(&snap, &t.cwd, is_local);
         (osc8, osc8_visible, plain, folder)
     }) else {
         return;

@@ -276,13 +276,14 @@ pub fn new_terminal_in(host: &mut dyn TerminalSurfaceHost, ws_key: &str, after: 
         }
         // Reuse the shown terminal's cwd report, or its own server-side launch folder
         // (e.g. WSL reports /home/me). Only the first tab needs the session folder.
+        let is_local = srv.is_local();
         let directory = {
             let shown = host.terminal().workspaces.get(ws_key).and_then(|ws| {
                 ws.active.as_deref().and_then(|id| ws.tabs.iter().find(|t| t.id == id))
             });
             shown.map_or_else(
                 || directory.clone(),
-                |t| links::shell_folder(&t.session.peek(), if t.cwd.is_empty() { &directory } else { &t.cwd }),
+                |t| links::shell_folder(&t.session.peek(), if t.cwd.is_empty() { &directory } else { &t.cwd }, is_local),
             )
         };
         // The server starts it off this thread: its tab shows when it has (`calls::created`).

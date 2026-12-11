@@ -41,8 +41,8 @@ pub trait DockHost: ComposerHost {
     fn dock_session_label(&self, _id: &str) -> Option<String> {
         None
     }
-    /// Whether permissions are answered without asking.
-    fn dock_auto_accept(&self) -> bool {
+    /// Whether permissions for `session` are answered without asking.
+    fn dock_auto_accept(&self, _session: &str) -> bool {
         false
     }
     /// Whether questions answer from the composer (Desktop's Settings › Experimental ›

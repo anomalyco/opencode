@@ -22,14 +22,11 @@ impl crate::BrowserHost {
     }
 
     /// The engine's profile folder holding `opencode-page-uploads/` (`OPENCODE_BROWSER_PROFILE`,
-    /// else the configured profile, else the shared one).
+    /// else the configured profile, else this app's `browser-profile-<tag>`).
     pub fn uploads_profile_dir(&self) -> Option<PathBuf> {
         #[cfg(feature = "engine")]
         {
-            if let Some(p) = std::env::var_os(crate::profile::PROFILE_ENV).filter(|v| !v.is_empty()) {
-                return Some(PathBuf::from(p));
-            }
-            Some(self.profile_dir.clone().unwrap_or_else(crate::profile::shared_profile_dir))
+            crate::profile::for_spawn(self.profile_dir.as_deref())
         }
         #[cfg(not(feature = "engine"))]
         {

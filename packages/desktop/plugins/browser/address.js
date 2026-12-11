@@ -45,6 +45,9 @@ address.loopback = function (host) {
         h === "localhost" ||
         h === "[::1]" ||
         h === "::1" ||
+        h === "[::]" ||
+        h === "::" ||
+        h === "0.0.0.0" ||
         /^127\.\d+\.\d+\.\d+$/.test(h) ||
         h.endsWith(".localhost")
     );
@@ -98,11 +101,17 @@ address.resolveUrl = function (input) {
     if (trimmed === "") {
         return "about:blank";
     }
-    if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed)) {
-        return trimmed;
+    if (/^:\d+([/?#].*)?$/.test(trimmed)) {
+        return `http://localhost${trimmed}`;
     }
     if (address.searches(trimmed)) {
         return address.searchUrl(trimmed);
+    }
+    if (
+        /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed) ||
+        /^(?:about|data|javascript|blob|file):\S*$/i.test(trimmed)
+    ) {
+        return trimmed;
     }
     const hostMatch = /^[^/?#]*/.exec(trimmed);
     const host = hostMatch ? hostMatch[0] : "";

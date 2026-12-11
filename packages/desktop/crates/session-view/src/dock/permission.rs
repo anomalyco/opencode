@@ -121,13 +121,12 @@ fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
     if pending.is_empty() {
         return pending;
     }
-    let auto_accept = s.dock_auto_accept();
     let mut child = None;
     // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
     pending
         .into_iter()
         .filter(|p| {
-            matches!(p, Pending::Permission { required, .. } if !auto_accept || *required)
+            matches!(p, Pending::Permission { session, required, .. } if *required || !s.dock_auto_accept(session))
                 && (!*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, p.session(), id))
         })
         .collect()
@@ -209,7 +208,7 @@ pub fn sync<S: DockHost>(s: &mut S) -> bool {
         s.dock_mut().permission = QueueState::Empty;
         return true;
     };
-    let auto_accept = s.dock_auto_accept();
+    let auto_accept = s.dock_auto_accept(session);
     let stamp = s.dock_pending_stamp(session);
     if let Some(stamp) = stamp
         && is_settled(s.dock(), session, stamp, auto_accept)
@@ -234,7 +233,7 @@ pub fn sync<S: DockHost>(s: &mut S) -> bool {
     };
     let mut first: Option<&str> = None;
     for p in &pending {
-        if !matches!(p, Pending::Permission { required, .. } if !auto_accept || *required) {
+        if !matches!(p, Pending::Permission { session: req_session, required, .. } if *required || !s.dock_auto_accept(req_session)) {
             continue;
         }
         if *child.get_or_insert_with(|| s.dock_parent(session).is_some()) && !under(s, p.session(), session) {
@@ -317,7 +316,7 @@ pub fn origin<S: DockHost>(s: &S, request_session: &str) -> Option<String> {
 }
 
 /// Whether `session` is `top` or a subagent somewhere under it.
-fn under<S: DockHost>(s: &S, session: &str, top: &str) -> bool {
+pub(super) fn under<S: DockHost>(s: &S, session: &str, top: &str) -> bool {
     let mut at = Some(session.to_owned());
     for _ in 0..32 {
         match at {

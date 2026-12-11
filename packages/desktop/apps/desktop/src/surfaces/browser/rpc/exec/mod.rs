@@ -153,7 +153,10 @@ pub(super) struct ActiveCommand {
     pub connection_id: String,
     pub request_id: String,
     pub is_dialog: bool,
-    pub deadline: Instant,
+    started_at: Instant,
+    base_timeout: Duration,
+    deadline: Instant,
+    engine_wait: nav::EngineWaitProgress,
     phase: ExecPhase,
 }
 

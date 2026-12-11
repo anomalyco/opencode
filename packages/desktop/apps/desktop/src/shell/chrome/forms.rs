@@ -76,7 +76,7 @@ impl App {
         let mut first_secret: Option<&str> = None;
         let mut first_perm: Option<&str> = None;
         let mut pinned_perm: Option<&str> = None;
-        let mut perm_ctx: Option<(bool, Option<&str>)> = None;
+        let mut pinned_slot: Option<Option<&str>> = None;
 
         let family = self.pending.iter().filter(|p| self.root_of(p.session()) == root);
         let globals = global_dir.into_iter().flat_map(|sdir| {
@@ -89,28 +89,30 @@ impl App {
         });
         for p in family.chain(globals) {
             match p {
-                Pending::Form { id, fields, secret: None, .. }
-                    if !is_child && !fields.is_empty() =>
+                Pending::Form { id, session, fields, secret: None, .. }
+                    if !fields.is_empty()
+                        && (!is_child || self.is_under_session(session, active)) =>
                 {
                     return Some(id.as_str());
                 }
                 Pending::Form { id, session, secret: Some(_), .. }
-                    if !is_child && session.as_str() != active && first_secret.is_none() =>
+                    if session.as_str() != active
+                        && (!is_child || self.is_under_session(session, active))
+                        && first_secret.is_none() =>
                 {
                     first_secret = Some(id.as_str());
                 }
                 Pending::Permission { id, session, required, .. } => {
-                    let (auto_accept, pinned) = *perm_ctx.get_or_insert_with(|| {
-                        let pinned = match &self.kernel.slots.get(&crate::question::QUESTION).permission {
+                    let pinned = *pinned_slot.get_or_insert_with(|| {
+                        match &self.kernel.slots.get(&crate::question::QUESTION).permission {
                             session_view::dock::permission::QueueState::Showing {
                                 session: cur,
                                 request_id,
                             } if cur.as_str() == active => Some(request_id.as_str()),
                             _ => None,
-                        };
-                        (self.settings.auto_accept, pinned)
+                        }
                     });
-                    if (!auto_accept || *required)
+                    if (!self.auto_accepts(session) || *required)
                         && (!is_child || self.is_under_session(session, active))
                     {
                         if first_perm.is_none() {
