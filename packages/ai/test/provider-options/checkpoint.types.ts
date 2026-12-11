@@ -1,11 +1,5 @@
 import { Effect } from "effect"
-import {
-  ai,
-  CompactionCheckpointResponse,
-  CompactionResponse,
-  LanguageModel,
-  type LLMRequest,
-} from "../../src/effect.js"
+import { ai, CompactionCheckpointResponse, CompactionResponse, type LLMRequest } from "../../src/effect.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Azure } from "../../src/providers/azure.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
@@ -16,6 +10,7 @@ import { Service } from "../../src/ai.js"
 import { AI, type PromiseRequest } from "../../src/index.js"
 import { Api } from "../../src/api.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
+import { languageModel } from "../lib/model.js"
 
 const webSocket = { session: "session" }
 const responses = {
@@ -47,9 +42,9 @@ ai.compact(request, { mechanism: "other" })
 for (const selected of [
   model,
   OpenAI.model("fixture", {}),
-  LanguageModel.make({ id: "fixture", provider: "openai", api: model.api.with({ baseURL: "https://fixture.test" }) }),
-  LanguageModel.make(LanguageModel.input(model)),
-  LanguageModel.update(model, { options: { maxTokens: 100 } }),
+  languageModel({ id: "fixture", provider: "openai", api: model.api.with({ baseURL: "https://fixture.test" }) }),
+  languageModel(model),
+  languageModel({ ...model, options: { maxTokens: 100 } }),
 ]) {
   ai.compact(ai.request({ model: selected, prompt: "Hello" }), { mechanism: "trigger" })
 }
@@ -100,13 +95,13 @@ ai.compact(unsupported.xai, { mechanism: "trigger" })
 ai.compact(unsupported.compatible, { mechanism: "trigger" })
 // @ts-expect-error Changing the model replaces its capability.
 ai.compact({ ...request, model: azure }, { mechanism: "trigger" })
-ai.compact(ai.request({ model: LanguageModel.update(model, { api: azure.api }), prompt: "Hello" }), {
+ai.compact(ai.request({ model: languageModel({ ...model, api: azure.api }), prompt: "Hello" }), {
   // @ts-expect-error Changing the API replaces its capability.
   mechanism: "trigger",
 })
 ai.compact(
   ai.request({
-    model: LanguageModel.make({
+    model: languageModel({
       id: "fixture",
       provider: "openai",
       api: Api.http({ ...responses, compact: { endpoint: OpenAIResponses.api.compact.endpoint } }),
@@ -120,7 +115,7 @@ ai.compact(
 declare const dynamic: LLMRequest
 declare const patch: Partial<LLMRequest>
 const withoutOperations = ai.request({
-  model: LanguageModel.make({ id: "fixture", provider: "openai", api: Api.http(responses) }),
+  model: languageModel({ id: "fixture", provider: "openai", api: Api.http(responses) }),
   prompt: "Hello",
 })
 // @ts-expect-error An API without operations has no trigger support.

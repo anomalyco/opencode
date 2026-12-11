@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
-import { AIError, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import path from "path"
@@ -42,6 +42,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const childText = "child final response"
 const childModel = Model.Ref.make({ id: Model.ID.make("child"), providerID: Provider.ID.make("test") })
@@ -169,7 +170,7 @@ const completionIt = testEffect(
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({
+                languageModel({
                   id: "child",
                   provider: "test",
                   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

@@ -8,7 +8,6 @@ import {
   EffortPart,
   HttpContext,
   StreamEvent,
-  LanguageModel,
   ModelID,
   ProviderID,
   ReasoningPart,
@@ -20,8 +19,9 @@ import {
 import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
   api: OpenAIChat.api,

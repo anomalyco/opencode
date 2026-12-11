@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
+import { ai, CacheHint, Message } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 describe("OpenRouter", () => {
   it.effect("prepares OpenRouter models through the OpenAI-compatible Chat route", () =>
@@ -131,7 +132,8 @@ describe("OpenRouter", () => {
       const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("vendor/claude-proxy")
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, {
+          model: languageModel({
+            ...model,
             capabilities: { cache: { explicit: { targets: ["tools", "system", "messages"] } } },
           }),
           system: "Base agent",

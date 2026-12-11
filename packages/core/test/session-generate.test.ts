@@ -4,7 +4,6 @@ import {
   AIError,
   AssistantMessage,
   StreamEvent,
-  LanguageModel,
   Message,
   SystemPart,
   ToolDefinition,
@@ -59,13 +58,14 @@ import { asc, eq } from "drizzle-orm"
 import { Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const requests: LLMRequest[] = []
 const options: Array<StreamOptions | undefined> = []
 let instruction: string | Instructions.Unavailable = "Initial context"
 const sessionID = SessionSchema.ID.make("ses_generate_test")
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "generate-model",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

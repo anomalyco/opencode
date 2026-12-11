@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
-import { ai, LanguageModel, StreamEvent } from "../src/effect.js"
+import { ai, StreamEvent } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
@@ -11,6 +11,7 @@ import { dynamicResponse, observe, type Call } from "./lib/http.js"
 import { deltaChunk, usageChunk } from "./lib/openai-chunks.js"
 import { protocolStream } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 const ChatCompletions = OpenAIChat.api
 
@@ -46,7 +47,7 @@ const send = (request: ReturnType<typeof ai.request>) =>
     }))
   })
 
-const model = (api: Api.Language) => LanguageModel.make({ id: "deepseek-chat", provider: "deepseek", api })
+const model = (api: Api.Language) => languageModel({ id: "deepseek-chat", provider: "deepseek", api })
 
 describe("Api.with", () => {
   it.effect("returns a copy that sends to the host it names", () =>
@@ -69,7 +70,7 @@ describe("Api.with", () => {
         .with({ options: (modelID) => ({ native: { b: modelID } }) })
       expect(api.capabilities).toEqual({ store: false, tools: { strict: true, choice: ["auto"] } })
       expect(api.compatibility).toEqual({ maxTokensField: "max_tokens", reasoningField: "reasoning" })
-      expect(LanguageModel.make({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
+      expect(languageModel({ id: "m", provider: "p", api }).options).toEqual({ native: { a: 1, b: "m" } })
     }),
   )
 
@@ -145,7 +146,7 @@ describe("Api.make", () => {
         StreamEvent.finish({ reason: "stop" }),
       ),
   })
-  const model = LanguageModel.make({ id: "echo-1", provider: "local", api: echo })
+  const model = languageModel({ id: "echo-1", provider: "local", api: echo })
 
   it.effect("streams the function's events", () =>
     Effect.gen(function* () {
@@ -163,7 +164,7 @@ describe("Api.make", () => {
   it.effect("sends the function's HttpClient requests through the executor with the caller's middleware", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const fetching = LanguageModel.make({
+      const fetching = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({
@@ -206,7 +207,7 @@ describe("Api.make", () => {
   it.effect("fails a failed status with the classified AIError the HttpClientError carries", () =>
     Effect.gen(function* () {
       const causes: Array<unknown> = []
-      const limited = LanguageModel.make({
+      const limited = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({
@@ -243,14 +244,15 @@ describe("Api.make", () => {
       const compiled = yield* compileRequest(ai.request({ model, prompt: "hi" }))
       expect(compiled.api).toBe("echo")
       expect(compiled.protocol).toBe("echo")
-      expect(compiled.model.api.metadataKey).toBeUndefined()
+      // A provider names the API's metadata key after itself when the API sets none.
+      expect(compiled.model.api.metadataKey).toBe("local")
       expect(compiled.body).toMatchObject({ messages: [{ role: "user" }] })
     }),
   )
 
   it.effect("fails when the function's stream ends without finishing", () =>
     Effect.gen(function* () {
-      const unfinished = LanguageModel.make({
+      const unfinished = languageModel({
         id: "m",
         provider: "local",
         api: Api.make({

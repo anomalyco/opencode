@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, tool, Message } from "../src/effect.js"
+import { ai, StreamEvent, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -8,8 +8,9 @@ import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
 import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
+const model = languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 const it = testEffect(TestLLM.layer())
 const overloaded = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) })
 

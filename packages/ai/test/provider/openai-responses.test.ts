@@ -6,7 +6,7 @@ import {
   ai,
   AIError,
   HttpContext,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -33,8 +33,9 @@ import { dynamicResponse, fixedResponse, noHttp } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { session, through, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4.1-mini",
   provider: "openai",
   api: OpenAIResponses.api.with({
@@ -1316,7 +1317,11 @@ describe("OpenAI Responses route", () => {
           headers: { "api-key": "azure-key", authorization: undefined },
         },
         {
-          model: LanguageModel.update(entra, { api: entra.api.with({ auth: Auth.bearer("entra-token") }) }),
+          model: languageModel({
+            ...entra,
+            auth: undefined,
+            api: entra.api.with({ auth: Auth.bearer("entra-token") }),
+          }),
           headers: { "api-key": undefined, authorization: "Bearer entra-token" },
         },
       ]
@@ -1598,9 +1603,7 @@ describe("OpenAI Responses route", () => {
       yield* ai
         .generate({
           ...request,
-          model: LanguageModel.update(model, {
-            api: model.api.with({ query: { "api-version": "v1" } }),
-          }),
+          model: languageModel({ ...model, api: model.api.with({ query: { "api-version": "v1" } }) }),
         })
         .pipe(
           Effect.provide(
@@ -1674,7 +1677,7 @@ describe("OpenAI Responses route", () => {
     return ai
       .generate({
         ...request,
-        model: LanguageModel.update(oauth, { api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
+        model: languageModel({ ...oauth, auth: undefined, api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
       })
       .pipe(
         Effect.provide(
@@ -2001,7 +2004,7 @@ describe("OpenAI Responses route", () => {
         { type: "function_call", call_id: "call_video", name: "record", arguments: "{}" },
         { type: "function_call_output", call_id: "call_video", output: [tool] },
       ]
-      const custom = LanguageModel.make({
+      const custom = languageModel({
         id: "video-model",
         provider: "custom",
         api: OpenResponses.api.with({ baseURL: "https://provider.example/v1" }),
@@ -2351,7 +2354,7 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
+          model: languageModel({ ...model, capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "request_cache",
         }),

@@ -1,13 +1,5 @@
 import { describe, expect } from "bun:test"
-import {
-  AssistantMessage,
-  LanguageModel,
-  Message,
-  ReasoningPart,
-  SystemPart,
-  TextPart,
-  ToolDefinition,
-} from "@opencode/ai/effect"
+import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -31,6 +23,7 @@ import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
@@ -45,7 +38,7 @@ const session = Session.Info.make({
   location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
 })
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({
+  languageModel({
     id: "gpt-5.5",
     provider: "test",
     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
@@ -383,7 +376,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         session,
         agent: Agent.ID.make("build"),
         model: SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "gpt-5.5",
             provider: "test",
             api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),

@@ -1,7 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
 import { expect } from "bun:test"
-import { LanguageModel } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
@@ -18,6 +17,7 @@ import { Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Stream 
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import type { OpenCodeEvent } from "../src/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(Layer.empty)
 type Sdk = typeof import("../src/effect")
@@ -526,7 +526,7 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
     const createRelease = yield* Deferred.make<void>()
     const modelStarted = yield* Deferred.make<void>()
     yield* Effect.addFinalizer(() => Deferred.succeed(createRelease, undefined).pipe(Effect.asVoid))
-    const model = LanguageModel.make({
+    const model = languageModel({
       id: "workspace-test",
       provider: "test",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -629,7 +629,7 @@ it.live(
         const createStarted = yield* Deferred.make<void>()
         const createRelease = yield* Deferred.make<void>()
         yield* Effect.addFinalizer(() => Deferred.succeed(createRelease, undefined).pipe(Effect.asVoid))
-        const model = LanguageModel.make({
+        const model = languageModel({
           id: "workspace-tool-test",
           provider: "test",
           api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

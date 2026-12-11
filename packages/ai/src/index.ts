@@ -26,7 +26,7 @@ import { RequestExecutor } from "./route/executor.js"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
 import {
   AIError,
-  LanguageModel,
+  type LanguageModel,
   type TextResponse,
   type BaseRequest,
   type CompactionCheckpointResponse,
@@ -607,7 +607,6 @@ export {
   EffortPart,
   isContextOverflow,
   isRetryable,
-  LanguageModel,
   MediaEvent,
   MediaPart,
   Message,

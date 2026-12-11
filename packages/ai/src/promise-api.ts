@@ -41,7 +41,7 @@ export interface Settings extends Omit<Api.LanguageSettings, "baseURL"> {
   readonly baseURL?: string
 }
 
-/** A language API from `Api.make`, which a provider serves and `LanguageModel.make` takes. */
+/** A language API from `Api.make`, which `Provider.make` serves its models on. */
 export interface Language<Name extends string = string> {
   readonly name: Name
   readonly kind: "language"

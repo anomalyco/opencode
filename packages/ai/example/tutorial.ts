@@ -1,7 +1,7 @@
 import { Effect, Formatter, Schema, Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
 import { NodeFileSystem } from "@effect/platform-node"
-import { AI, ai, LanguageModel, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
+import { AI, ai, Message, Provider, ToolRuntime } from "@opencode/ai/effect"
 import { tool } from "@opencode/ai/effect"
 import { Api } from "../src/api.js"
 import { Auth } from "../src/route/auth.js"
@@ -27,9 +27,10 @@ import { openai } from "@opencode/ai/providers"
 // `baseURL`, `headers`, ...) sit next to provider options such as `store`. The
 // API key defaults to `OPENAI_API_KEY`. `.model(id)` uses the default language
 // API (responses), `.model(id, { api: "chat-completions" })` picks another,
-// and `.image(id)` builds an image model.
+// and `.image(id)` builds an image model. A model is plain data: spread it to change its defaults.
 const provider = openai({ store: false })
-const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { maxTokens: 160 } })
+const base = provider.model("gpt-4o-mini")
+const model = { ...base, options: { ...base.options, maxTokens: 160 } }
 
 // 2. Build a provider-neutral request. This is useful when reusing one request
 // across generate and stream examples.
@@ -202,15 +203,8 @@ const FakeApi = Api.http({
   framing: Framing.sse,
 }).with({ baseURL: "https://fake.local", auth: Auth.none })
 
-// A provider is created from settings before model selection; model selectors
-// accept ids only.
-const FakeEcho = {
-  id: ProviderID.make("fake-echo"),
-  provider: () => ({
-    id: ProviderID.make("fake-echo"),
-    model: (id: string) => LanguageModel.make({ id, provider: "fake-echo", api: FakeApi }),
-  }),
-}
+// A provider serves the API; it is created from settings before model selection, and its models come from it.
+const FakeEcho = Provider.make({ id: "fake-echo", apis: { language: FakeApi } })
 
 // 7. Run the fake provider offline. `AI.layerMiddleware` sees every HTTP
 // request before it is sent; here it answers with two SSE frames instead of
@@ -225,7 +219,7 @@ const fakeClients = AI.layerMiddleware((request) =>
 )
 
 const generateFake = Effect.gen(function* () {
-  const response = yield* ai.generate({ model: FakeEcho.provider().model("echo-1"), prompt: "Say hello." })
+  const response = yield* ai.generate({ model: FakeEcho().model("echo-1"), prompt: "Say hello." })
   console.log("\n== fake provider ==")
   console.log("generated text:", Message.text(response.message))
 })

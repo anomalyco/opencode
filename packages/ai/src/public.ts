@@ -12,7 +12,6 @@ export {
   RequestEncoding,
   ReasoningEfforts,
   ReasoningEffort,
-  LanguageModel,
   LanguageModelSchema,
   CacheTTL,
   CacheHint,
@@ -76,6 +75,7 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
+  LanguageModel,
   LanguageModelCompatibility,
   ModelOptions,
   Capabilities,
@@ -85,7 +85,6 @@ export type {
   HttpOptions,
   RequestHttpOptions,
   RequestOptions,
-  LanguageModelInput,
   NativeOptionsOf,
   LLMRequest,
   MediaPartInput,

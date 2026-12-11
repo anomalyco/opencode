@@ -13,7 +13,6 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
-  LanguageModel,
 } from "../../src/effect.js"
 import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
@@ -26,6 +25,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const anthropicApi = AnthropicMessages.api.with({
   baseURL: "https://api.anthropic.test/v1/",
@@ -33,7 +33,7 @@ const anthropicApi = AnthropicMessages.api.with({
   metadataKey: "anthropic",
 })
 
-const anthropicModel = (id: string, provider = "anthropic") => LanguageModel.make({ id, provider, api: anthropicApi })
+const anthropicModel = (id: string, provider = "anthropic") => languageModel({ id, provider, api: anthropicApi })
 
 const model = anthropicModel("claude-sonnet-4-5")
 
@@ -902,7 +902,7 @@ describe("Anthropic Messages route", () => {
 
   const video = { type: "video", source: { type: "base64", media_type: "video/mp4", data: "AAECAw==" } }
   const videoFile = { type: "file" as const, uri: "data:video/mp4;base64,AAECAw==", mime: "video/mp4" }
-  const customModel = LanguageModel.make({
+  const customModel = languageModel({
     id: "video-model",
     provider: "custom",
     api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
@@ -951,7 +951,7 @@ describe("Anthropic Messages route", () => {
 
       const native = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "video-model",
             provider: "anthropic",
             api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
@@ -1083,8 +1083,8 @@ describe("Anthropic Messages route", () => {
         auth: Auth.header("x-api-key", "test"),
         metadataKey: "anthropic",
       })
-      const coding = (provider: string, id: string) => LanguageModel.make({ id, provider, api: codingApi })
-      const moonshot = LanguageModel.make({
+      const coding = (provider: string, id: string) => languageModel({ id, provider, api: codingApi })
+      const moonshot = languageModel({
         id: "kimi-k2.6",
         provider: "moonshotai",
         api: AnthropicMessages.api.with({
@@ -1111,7 +1111,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("lets an explicit signature requirement override inference", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "k3",
         provider: "kimi-for-coding",
         api: AnthropicMessages.api.with({
@@ -1129,7 +1129,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("sends thinking back with the empty signature the endpoint streamed", () =>
     Effect.gen(function* () {
-      const glm = LanguageModel.make({
+      const glm = languageModel({
         id: "glm-4.6",
         provider: "custom-gateway",
         api: AnthropicMessages.api.with({
@@ -1177,7 +1177,7 @@ describe("Anthropic Messages route", () => {
 
       const required = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({ ...glm, compatibility: { requireSignature: true } }),
+          model: languageModel({ ...glm, compatibility: { requireSignature: true } }),
           messages: [
             Message.assistant([
               { type: "reasoning", text: "Reasoning.", native: { "custom-gateway": { signature: "" } } },
@@ -1220,7 +1220,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("round-trips compatible provider metadata in its own namespace", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "custom-model",
         provider: "custom-anthropic",
         api: Api.http({
@@ -1320,7 +1320,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "custom-model",
         provider: "custom-anthropic",
         api: Api.http({
