@@ -82,6 +82,20 @@ impl ToolDefinition {
             is_async: None,
         }
     }
+
+    pub fn cache(mut self, hint: CacheHint) -> Self {
+        self.cache = Some(hint);
+        self
+    }
+}
+
+/// Mid-conversation tool declaration additions and removals carried by a system message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolChanges {
+    #[serde(default)]
+    pub add: Vec<ToolEntry>,
+    #[serde(default)]
+    pub remove: Vec<String>,
 }
 
 /// Grouped namespace of tools.

@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{CacheHint, NativeMetadata, ReasoningEffort};
-use crate::schema::tools::ToolResultValue;
+use crate::schema::tools::{ToolChanges, ToolResultValue};
 
 /// Text part inside a system prompt or system message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,11 @@ impl SystemPart {
             cache: None,
             metadata: None,
         }
+    }
+
+    pub fn cache(mut self, hint: CacheHint) -> Self {
+        self.cache = Some(hint);
+        self
     }
 }
 
@@ -54,11 +59,23 @@ impl TextPart {
             native: None,
         }
     }
+
+    pub fn cache(mut self, hint: CacheHint) -> Self {
+        self.cache = Some(hint);
+        self
+    }
+
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningPart {
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,9 +86,20 @@ impl ReasoningPart {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            encrypted: None,
             cache: None,
             native: None,
         }
+    }
+
+    pub fn encrypted(mut self, encrypted: impl Into<String>) -> Self {
+        self.encrypted = Some(encrypted.into());
+        self
+    }
+
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
     }
 }
 
@@ -98,6 +126,16 @@ impl MediaPart {
 
     pub fn filename(mut self, filename: impl Into<String>) -> Self {
         self.filename = Some(filename.into());
+        self
+    }
+
+    pub fn cache(mut self, hint: CacheHint) -> Self {
+        self.cache = Some(hint);
+        self
+    }
+
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
         self
     }
 }
@@ -129,6 +167,16 @@ impl ToolCallPart {
             native: None,
         }
     }
+
+    pub fn provider_executed(mut self, executed: bool) -> Self {
+        self.provider_executed = Some(executed);
+        self
+    }
+
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,10 +206,41 @@ impl ToolResultPart {
             native: None,
         }
     }
+
+    pub fn cache(mut self, hint: CacheHint) -> Self {
+        self.cache = Some(hint);
+        self
+    }
+
+    pub fn provider_executed(mut self, executed: bool) -> Self {
+        self.provider_executed = Some(executed);
+        self
+    }
+
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CompactionPart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Anthropic compaction text: `Some(Some(summary))` on success, `Some(None)` on failed compaction (`null`).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub text: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,9 +249,12 @@ pub struct CompactionPart {
     pub native: Option<NativeMetadata>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EffortPart {
-    pub effort: ReasoningEffort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ReasoningEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ReasoningEffort>,
 }
 
 /// Content parts permitted inside a user message.
@@ -222,7 +304,12 @@ pub enum AssistantContentPart {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemMessage {
+    #[serde(default)]
     pub content: Vec<SystemPart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortPart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ToolChanges>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,12 +380,46 @@ impl Message {
     pub fn system(text: impl Into<String>) -> Self {
         Self::System(SystemMessage {
             content: vec![SystemPart::new(text)],
+            effort: None,
+            tools: None,
         })
     }
 
     pub fn system_parts(parts: impl IntoIterator<Item = SystemPart>) -> Self {
         Self::System(SystemMessage {
             content: parts.into_iter().collect(),
+            effort: None,
+            tools: None,
+        })
+    }
+
+    /// Mid-conversation reasoning effort update marker.
+    pub fn effort(effort: Option<ReasoningEffort>, previous: Option<ReasoningEffort>) -> Self {
+        Self::System(SystemMessage {
+            content: Vec::new(),
+            effort: Some(EffortPart { effort, previous }),
+            tools: None,
+        })
+    }
+
+    /// Mid-conversation tool declaration update marker.
+    pub fn tools(changes: ToolChanges) -> Self {
+        Self::System(SystemMessage {
+            content: Vec::new(),
+            effort: None,
+            tools: Some(changes),
+        })
+    }
+
+    /// Mid-conversation tool declaration update accompanied by system text parts.
+    pub fn system_with_tools(
+        parts: impl IntoIterator<Item = SystemPart>,
+        changes: ToolChanges,
+    ) -> Self {
+        Self::System(SystemMessage {
+            content: parts.into_iter().collect(),
+            effort: None,
+            tools: Some(changes),
         })
     }
 

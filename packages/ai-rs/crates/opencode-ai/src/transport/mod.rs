@@ -1,5 +1,6 @@
 //! HTTP transport abstraction, middleware chain, per-phase timeouts, and SSE/WebSocket seams.
 
+pub mod continuation;
 #[cfg(feature = "reqwest-transport")]
 pub mod reqwest_transport;
 pub mod sse;
@@ -25,6 +26,7 @@ use crate::error::{
 };
 use crate::schema::options::TimeoutConfig;
 
+pub use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt, MemoryContinuation};
 pub use ws_trait::{
     WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions,
 };
@@ -203,6 +205,7 @@ pub type TimedBodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 /// Checked HTTP response whose status is `< 400` and whose body enforces chunk/total timeouts.
 pub struct ExecutedResponse {
+    pub url: String,
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub body: TimedBodyStream,
@@ -279,9 +282,10 @@ impl RequestExecutor {
             response.body,
             timeouts.effective_chunk(),
             total_deadline,
-            url,
+            url.clone(),
         );
         Ok(ExecutedResponse {
+            url,
             status: response.status,
             headers: response.headers,
             body: timed_body,

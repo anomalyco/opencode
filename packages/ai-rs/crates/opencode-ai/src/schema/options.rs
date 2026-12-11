@@ -90,9 +90,79 @@ impl<'de> Deserialize<'de> for ReasoningEffort {
     }
 }
 
+/// Whether a [`CacheHint`] marks an ephemeral or persistent breakpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheHintKind {
+    #[default]
+    Ephemeral,
+    Persistent,
+}
+
 /// Cache hint attached to a system part, content part, or tool definition.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheHint {
+    #[serde(rename = "type", default)]
+    pub kind: CacheHintKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<String>,
+}
+
+impl CacheHint {
+    pub fn ephemeral() -> Self {
+        Self {
+            kind: CacheHintKind::Ephemeral,
+            ttl: None,
+        }
+    }
+
+    pub fn ephemeral_with_ttl(ttl: impl Into<String>) -> Self {
+        Self {
+            kind: CacheHintKind::Ephemeral,
+            ttl: Some(ttl.into()),
+        }
+    }
+
+    pub fn persistent() -> Self {
+        Self {
+            kind: CacheHintKind::Persistent,
+            ttl: None,
+        }
+    }
+}
+
+/// Check whether `value` matches the models.dev cache TTL grammar (`^\d+(ms|s|m|h|d)$`).
+pub fn is_valid_cache_ttl(value: &str) -> bool {
+    let suffix_len = if value.ends_with("ms") {
+        2
+    } else if value.ends_with(['s', 'm', 'h', 'd']) {
+        1
+    } else {
+        return false;
+    };
+    let digits = &value[..value.len() - suffix_len];
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Message-level placement strategy for [`CachePolicyObject`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheMessagesPolicy {
+    Disabled,
+    LatestUserMessage,
+    LatestAssistant,
+    Tail(usize),
+}
+
+/// Fine-grained prompt cache policy object mirroring `CachePolicyObject` in `@opencode/ai`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachePolicyObject {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messages: Option<CacheMessagesPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
@@ -107,6 +177,38 @@ pub enum CachePolicy {
         #[serde(skip_serializing_if = "Option::is_none")]
         ttl: Option<String>,
     },
+    Custom(CachePolicyObject),
+}
+
+/// Targets that accept inline cache breakpoints on an endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheTarget {
+    Tools,
+    System,
+    Messages,
+}
+
+/// Whether a model/API accepts inline cache breakpoints, and with what limits/targets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExplicitCacheCapability {
+    All,
+    Configured {
+        #[serde(rename = "maxBreakpoints", skip_serializing_if = "Option::is_none")]
+        max_breakpoints: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        targets: Option<Vec<CacheTarget>>,
+    },
+}
+
+/// Mid-conversation tool change kinds a model/protocol can emit in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolUpdateKind {
+    Add,
+    Remove,
+    Replace,
 }
 
 /// Request-body compression encoding.
@@ -295,6 +397,27 @@ pub struct Capabilities {
     pub strict_tools: Option<bool>,
     #[serde(rename = "affinity", skip_serializing_if = "Option::is_none")]
     pub affinity: Option<bool>,
+    #[serde(rename = "explicitCache", skip_serializing_if = "Option::is_none")]
+    pub explicit_cache: Option<ExplicitCacheCapability>,
+    #[serde(rename = "systemUpdates", skip_serializing_if = "Option::is_none")]
+    pub system_updates: Option<bool>,
+    #[serde(rename = "reasoningUpdates", skip_serializing_if = "Option::is_none")]
+    pub reasoning_updates: Option<bool>,
+    #[serde(
+        rename = "reasoningBlockBinding",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reasoning_block_binding: Option<bool>,
+    #[serde(rename = "toolUpdates", skip_serializing_if = "Option::is_none")]
+    pub tool_updates: Option<Vec<ToolUpdateKind>>,
+    #[serde(rename = "messageThreads", skip_serializing_if = "Option::is_none")]
+    pub message_threads: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<bool>,
+    #[serde(rename = "topP", skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<bool>,
+    #[serde(rename = "topK", skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<bool>,
 }
 
 /// Host/model compatibility overrides read by protocols.
@@ -306,6 +429,8 @@ pub struct Compatibility {
     pub reasoning_field: Option<String>,
     #[serde(rename = "requireReasoning", skip_serializing_if = "Option::is_none")]
     pub require_reasoning: Option<bool>,
+    #[serde(rename = "requireSignature", skip_serializing_if = "Option::is_none")]
+    pub require_signature: Option<bool>,
     #[serde(
         rename = "requireFinishReason",
         skip_serializing_if = "Option::is_none"

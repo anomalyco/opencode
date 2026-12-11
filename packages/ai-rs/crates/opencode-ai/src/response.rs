@@ -202,6 +202,7 @@ impl ResponseFold {
         self.content
             .push(AssistantContentPart::Reasoning(ReasoningPart {
                 text: String::new(),
+                encrypted: None,
                 cache: None,
                 native: native.clone(),
             }));
@@ -224,6 +225,7 @@ impl ResponseFold {
             }
             self.content[slot.content_index] = AssistantContentPart::Reasoning(ReasoningPart {
                 text: slot.text.clone(),
+                encrypted: None,
                 cache: None,
                 native: slot.native.clone(),
             });
@@ -248,6 +250,7 @@ impl ResponseFold {
             }
             self.content[slot.content_index] = AssistantContentPart::Reasoning(ReasoningPart {
                 text: slot.text.clone(),
+                encrypted: None,
                 cache: None,
                 native: slot.native.clone(),
             });
