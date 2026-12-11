@@ -100,10 +100,14 @@ function formatList(sessions: ReadonlyArray<SessionInfo>, includeDirectory: bool
     .map((session) =>
       [
         session.id,
-        (session.title ?? "Untitled session").replace(/[\r\n\t]/g, " "),
+        terminalText(session.title ?? "Untitled session"),
         new Date(session.time.updated).toLocaleString(),
-        ...(includeDirectory ? [session.location.directory.replace(/[\r\n\t]/g, " ")] : []),
+        ...(includeDirectory ? [terminalText(session.location.directory)] : []),
       ].join("\t"),
     )
     .join(EOL)
+}
+
+function terminalText(value: string) {
+  return Bun.stripANSI(value.replace(/[\r\n\t]/g, " ")).replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
 }
