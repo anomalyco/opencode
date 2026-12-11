@@ -59,13 +59,7 @@ fn text_selection_impl(
 fn version_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let lc = host.line_comments();
-    if let Some(session) = lc.session(&notes.session) {
-        for c in session.on_file(path) {
-            (&c.id, c.selection, &c.comment).hash(&mut h);
-        }
-        hash_mode(session.mode(notes.surface, path), &mut h);
-    }
-    (host.spellcheck(), lc.plus_quiet).hash(&mut h);
+    (lc.file_version(&notes.session, notes.surface, path), host.spellcheck()).hash(&mut h);
     h.finish()
 }
 
@@ -104,11 +98,11 @@ fn plus_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: O
 }
 
 fn pointer_moved_impl(host: &mut dyn LineCommentsHost, tx: &mut Tx) {
-    if !host.line_comments().plus_quiet {
+    if host.line_comments().plus_quiet.is_none() {
         tx.live_only();
         return;
     }
-    host.line_comments_mut().plus_quiet = false;
+    host.line_comments_mut().plus_quiet = None;
 }
 
 impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
@@ -154,7 +148,11 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn plus_quiet(&self, s: &H) -> bool {
-        s.line_comments().plus_quiet
+        s.line_comments().plus_quiet_for(&self.session, self.surface)
+    }
+
+    fn plus_quiet_on(&self, s: &H, path: &str) -> bool {
+        s.line_comments().plus_quiet_on(&self.session, self.surface, path)
     }
 
     fn pointer_moved(&self, s: &mut H, tx: &mut Tx) {
@@ -183,7 +181,7 @@ pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {
     std::mem::discriminant(mode).hash(h);
     mode.selected().hash(h);
     if let Some(d) = mode.draft() {
-        (&d.text.text, d.text.range(), d.text.focused, d.height.map(f32::to_bits)).hash(h);
+        (&d.text, d.field.alternate, d.height.map(f32::to_bits)).hash(h);
         (d.field.mention.items(), d.field.mention.active()).hash(h);
     }
     if let Mode::Viewing { id, .. } | Mode::Editing { id, .. } = mode {

@@ -33,7 +33,7 @@ pub use keys::key;
 pub use state::status;
 pub(crate) use state::{open_review, prepare_route, stored_review_mode};
 pub use ui_view::view;
-pub use versions::{meta_version, narrow_version, totals_version, tree_version, version};
+pub use versions::{meta_version, narrow_version, totals_version, tree_version, version, view_version};
 
 fn defer_review_action(what: &str, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) -> JsResult<()> {
     with_app(what, |app| {

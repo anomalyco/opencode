@@ -445,7 +445,7 @@ impl<S: 'static> Inner<S> {
         let notes_version = self.v.notes.as_ref().map_or(0, |notes| notes.version(s, &self.path));
         let commented = self.v.notes.as_ref().is_some_and(|notes| notes.commented(s, &self.path, Side::New, n));
         let selected = st.selection().is_some_and(|sel| sel.contains(n)) || commented;
-        let quiet = self.v.notes.as_ref().is_some_and(|notes| notes.plus_quiet(s));
+        let quiet = self.v.notes.as_ref().is_some_and(|notes| notes.plus_quiet_on(s, &self.path));
         // Find lights rows by what each holds, so a key rebuilds only rows whose matches moved.
         let matches = row_matches_hash(st, n);
         let lid = st.line_id(n);

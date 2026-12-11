@@ -468,6 +468,30 @@ fn hash_path_map<V>(
     acc.finish_into(h);
 }
 
+/// The single file path the narrow Files view currently displays for `session`
+/// (`features/files/src/narrow.rs`), or `None` while browsing the tree or with no open file tab.
+fn narrow_active_path(app: &App, files: &crate::files::FilesPane, session: &str) -> Option<String> {
+    fn file_id(k: &str) -> Option<&str> {
+        k.strip_prefix("file:").filter(|id| *id != crate::files::data::OPEN_TAB_ID)
+    }
+    if files
+        .sessions
+        .get(session)
+        .is_some_and(|w| w.narrow == crate::files::narrow::NarrowFiles::Browse)
+    {
+        return None;
+    }
+    let side = app.kernel.slots.get(&crate::panels::SIDE);
+    let tabs = &side.sessions.get(app.panel_root(session))?.tab_state.tabs;
+    let selected = tabs
+        .active
+        .as_deref()
+        .and_then(file_id)
+        .filter(|act| tabs.all.iter().any(|k| file_id(k) == Some(*act)))
+        .or_else(|| tabs.all.iter().find_map(|k| file_id(k)))?;
+    crate::files::data::file_tab_path(selected)
+}
+
 /// The version of what `Dep::Files(session)` reads: the tree, the finds and every open file's
 /// state, with where its code is scrolled (a scroll asks for the rows it brings into view).
 pub fn version(app: &App, session: &str) -> u64 {
@@ -488,8 +512,18 @@ pub fn version(app: &App, session: &str) -> u64 {
         hash_path_map(&w.pdfs, |path, pdf, eh| hash_pdf_state(app, session, path, pdf, eh), &mut h);
         files.stage_size.get().map(f32::to_bits).hash(&mut h);
     }
-    // The narrow Files view's `PoseOnly` scroll owner and key (`C9-2`).
+    // The narrow Files view's `PoseOnly` scroll owner and key (`C9-2`), plus its active file's
+    // line comments.
     crate::surfaces::files::code_pose_stamp(app, session).hash(&mut h);
+    let active_comments = narrow_active_path(app, files, session).map(|path| {
+        let ver = app
+            .kernel
+            .slots
+            .get(&crate::line_comments::LINE_COMMENTS)
+            .file_version(session, crate::line_comments::Surface::Files, &path);
+        (path, ver)
+    });
+    active_comments.hash(&mut h);
     h.finish()
 }
 
@@ -553,6 +587,11 @@ pub fn doc_version(app: &App, session: &str, path: &str) -> u64 {
             files.stage_size.get().map(f32::to_bits).hash(&mut h);
         }
     }
+    app.kernel
+        .slots
+        .get(&crate::line_comments::LINE_COMMENTS)
+        .file_version(session, crate::line_comments::Surface::Files, path)
+        .hash(&mut h);
     h.finish()
 }
 

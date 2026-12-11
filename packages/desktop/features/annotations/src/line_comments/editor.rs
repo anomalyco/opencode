@@ -67,7 +67,7 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
         }
     }
     if host.line_comments().version(&spot.session) != before {
-        host.line_comments_mut().plus_quiet = true;
+        host.line_comments_mut().plus_quiet = Some(spot.clone());
         tx.follow_edge();
     }
 }

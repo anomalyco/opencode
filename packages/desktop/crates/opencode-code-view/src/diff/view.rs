@@ -336,7 +336,7 @@ impl<S: 'static> DiffRowRenderer<S> {
                 let (path, (side, line_no)) = (file.path(), match (meta.old_line, meta.new_line) { (Some(o), None) => (Side::Old, Some(o)), (_, n) => (Side::New, n) });
                 let sel = row_in_selection(doc, meta.file, idx);
                 let commented = self.notes.as_ref().is_some_and(|n| line_no.is_some_and(|ln| n.commented(s, path, side, ln)));
-                let nver = self.notes.as_ref().map(|n| (n.version(s, path), n.plus_quiet(s)));
+                let nver = self.notes.as_ref().map(|n| (n.version(s, path), n.plus_quiet_on(s, path)));
                 let hl_ver = line_no.map_or(0, |n| doc.syntax.line_version(meta.file, LineRef::new(side, n)));
                 memo(&key, (self.viewer_key.as_str(), self.look.version, locale, doc.rev(), sel, commented, nver, hl_ver), || {
                     build_narrow_line(self, s, doc, path, meta, idx, raw, gutter, side, line_no, sel || commented)
@@ -389,7 +389,7 @@ fn build_narrow_line<S: 'static>(
     if let Some(n) = line_no { ct = ct.key(crate::notes::text_key(meta.file, Some(side), n)); }
     let code = col().key("code").grow(1.0).min_w(0.0).px(l.adv).child(ct).children(no_nl.then(|| text(opencode_i18n::t!("rune.diff.noNewline")).font(l.mono).color(l.plain).opacity(0.6).key("eof")));
     let mut line_el = row().w_full().min_h(LINE_H).items_start().fill(bg).child(num).child(code);
-    if let (Some(nc), Some(ln)) = (&r.notes, line_no) && !nc.plus_quiet(s) {
+    if let (Some(nc), Some(ln)) = (&r.notes, line_no) && !nc.plus_quiet_on(s, path) {
         let (nc, po) = (nc.clone(), path.to_owned());
         line_el = line_el.hover_group().child(crate::notes::plus_button(&r.pal, gutter, opencode_i18n::t!("ui.lineComment.submit"), move |s: &mut S, tx: &mut Tx| nc.plus(s, &po, Some(side), ln, tx)));
     }

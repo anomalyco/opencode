@@ -76,8 +76,21 @@ pub fn version(app: &App, session: &str) -> DiffVersion {
     )
 }
 
+/// The version of what `Dep::DiffView(session)` reads: the diff document state (`version`)
+/// plus the session's wide-Review line comments and inline draft editors (`LINE_COMMENTS`).
+pub fn view_version(app: &App, session: &str) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    version(app, session).hash(&mut h);
+    app.kernel
+        .slots
+        .get(&crate::line_comments::LINE_COMMENTS)
+        .surface_version(session, crate::line_comments::Surface::Review)
+        .hash(&mut h);
+    h.finish()
+}
+
 /// The version of what `Dep::NarrowReview(session)` reads: the session stamp, each open
-/// narrow diff's path and row/wrap revisions, and the session's line comments.
+/// narrow diff's path and row/wrap revisions, and the session's narrow-Review line comments.
 pub fn narrow_version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     if let Some(sr) = session_review(app, session) {
@@ -87,6 +100,10 @@ pub fn narrow_version(app: &App, session: &str) -> u64 {
             (path, doc.keys_rev(), doc.rev()).hash(&mut h);
         }
     }
-    app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).version(session).hash(&mut h);
+    app.kernel
+        .slots
+        .get(&crate::line_comments::LINE_COMMENTS)
+        .surface_version(session, crate::line_comments::Surface::Narrow)
+        .hash(&mut h);
     h.finish()
 }

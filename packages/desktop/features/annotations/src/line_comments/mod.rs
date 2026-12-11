@@ -215,9 +215,9 @@ pub struct LineComments {
     pub(crate) spare: TextEdit,
     /// The composer card the user opened last (`activeContextID`), lit until clicked again.
     pub active_card: Option<u64>,
-    /// A box opened or closed under a pointer that hasn't moved since: the gutter's `+` hides
-    /// until it does (`LineNotes::plus_quiet`).
-    pub plus_quiet: bool,
+    /// A box opened or closed at this spot under a pointer that hasn't moved since: the gutter's
+    /// `+` hides until it does (`LineNotes::plus_quiet`).
+    pub plus_quiet: Option<Spot>,
     /// What the database keeps of every session's list (`saved`).
     pub(crate) saved: saved::Saved,
 }
@@ -256,6 +256,75 @@ impl LineComments {
                 host::hash_mode(mode, &mut h);
             }
         }
+        h.finish()
+    }
+
+    /// Whether `plus_quiet` currently hides `+` buttons for `(sid, surface)`.
+    pub fn plus_quiet_for(&self, sid: &str, surface: Surface) -> bool {
+        self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && q.surface == surface)
+    }
+
+    /// Whether `plus_quiet` currently hides `+` buttons for `(sid, surface, path)`.
+    pub fn plus_quiet_on(&self, sid: &str, surface: Surface, path: &str) -> bool {
+        self.plus_quiet
+            .as_ref()
+            .is_some_and(|q| q.session == sid && q.surface == surface && q.path == path)
+    }
+
+    /// What session `sid`'s comments and `surface`'s inline boxes show, for multi-file memoized
+    /// surfaces (`Dep::DiffView`, `Dep::NarrowReview`).
+    pub fn surface_version(&self, sid: &str, surface: Surface) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.plus_quiet_for(sid, surface).hash(&mut h);
+        if let Some(s) = self.sessions.get(sid) {
+            s.list.len().hash(&mut h);
+            for c in &s.list {
+                (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
+            }
+            if let Some(m) = s.modes.get(&surface) {
+                m.len().hash(&mut h);
+                match m.len() {
+                    0 => {}
+                    1 => {
+                        if let Some((path, mode)) = m.iter().next() {
+                            path.hash(&mut h);
+                            host::hash_mode(mode, &mut h);
+                        }
+                    }
+                    _ => {
+                        let mut modes: Vec<_> = m.iter().collect();
+                        modes.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                        for (path, mode) in modes {
+                            path.hash(&mut h);
+                            host::hash_mode(mode, &mut h);
+                        }
+                    }
+                }
+            }
+        }
+        h.finish()
+    }
+
+    /// What session `sid`'s comments and inline box on `path` in `surface` show, for single-file
+    /// memoized views (`Dep::FilesDoc`, narrow `Dep::Files`).
+    pub fn file_version(&self, sid: &str, surface: Surface, path: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        static IDLE: Mode = Mode::Idle;
+        let quiet = self.plus_quiet_on(sid, surface, path);
+        let session = self.sessions.get(sid);
+        let mode = session.map_or(&IDLE, |s| s.mode(surface, path));
+        if !quiet && matches!(mode, Mode::Idle) && session.is_none_or(|s| s.on_file(path).next().is_none()) {
+            return 0;
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        quiet.hash(&mut h);
+        if let Some(s) = session {
+            for c in s.on_file(path) {
+                (&c.id, c.selection, &c.comment).hash(&mut h);
+            }
+        }
+        host::hash_mode(mode, &mut h);
         h.finish()
     }
 
