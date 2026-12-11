@@ -171,6 +171,14 @@ impl Clips {
             })
     }
 
+    pub(crate) fn has_active_work(&self) -> bool {
+        self.slots.any_active(|c| {
+            c.player.is_playing()
+                || c.track.dragging()
+                || matches!(c.overlay.get(), Overlay::Loading | Overlay::Active { .. })
+        })
+    }
+
     pub(crate) fn poll(&self, active: Option<&str>, animate_hide: bool, tx: &mut Tx) -> bool {
         self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
             if is_active {

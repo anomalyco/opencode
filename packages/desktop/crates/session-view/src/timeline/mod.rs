@@ -32,7 +32,10 @@ mod wrap;
 pub use dividers::divider_runs;
 pub use parts::*;
 pub use tail::*;
-pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
+pub use projection::{
+    Projection, TurnMeta, is_climbing as projection_climbing, poll as projection_poll, rows,
+    wanted as projection_wanted,
+};
 pub use turn_cache::turn_rows;
 pub(crate) use row_height::{math_version_tracked, note_math_changed};
 pub(crate) use tls::{forget_sessions, rest_trim, retain_sessions};

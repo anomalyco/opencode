@@ -159,6 +159,18 @@ impl<C> ClipSlots<C> {
         }
     }
 
+    /// True when any clip slot is starting or matches `pred` (O(1) when empty).
+    pub(crate) fn any_active(&self, mut pred: impl FnMut(&C) -> bool) -> bool {
+        let slots = self.slots.borrow();
+        if slots.is_empty() {
+            return false;
+        }
+        slots.values().any(|slot| match slot {
+            ClipSlot::Starting { .. } => true,
+            ClipSlot::Active { clip, .. } => clip.upgrade().is_some_and(|c| pred(&c)),
+        })
+    }
+
     pub(crate) fn poll_slots(
         &self,
         active: Option<&str>,

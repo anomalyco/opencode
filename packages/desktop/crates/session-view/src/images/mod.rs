@@ -261,6 +261,13 @@ impl MediaStore {
         self.markdown.set_waker(waker);
     }
 
+    /// True while any inline timeline video or audio clip is loading, playing, scrubbing, or
+    /// awaiting overlay auto-hide (O(1) when no media clips are mounted).
+    #[inline]
+    pub fn has_active_playback(&self) -> bool {
+        self.videos.has_active_work() || self.audio.has_active_work()
+    }
+
     /// Whether a ref's bytes landed since the last call. The host's `poll` returns it, so a ref
     /// still showing its loading box turns into its image without waiting for input.
     pub fn poll(&self) -> bool { self.media.landed.swap(false, Ordering::AcqRel) | self.markdown.poll() }

@@ -19,6 +19,13 @@ use crate::{App, Source};
 /// 1 job when non-empty, waking with `Duration::ZERO` whenever queued items carry over).
 const MAX_JOBS_PER_FRAME: usize = 16;
 const JOB_SLICE_BUDGET: Duration = Duration::from_millis(2);
+/// Tight interactive job-drain caps during scroll/animation/drag so `jobs.poll` stays `< 0.5 ms`
+/// on active frames while still draining at least 1 job and waking immediately for carryover.
+const INTERACTIVE_MAX_JOBS_PER_FRAME: usize = 2;
+const INTERACTIVE_JOB_SLICE_BUDGET: Duration = Duration::from_micros(500);
+/// Brief post-input tail window keeping interactive caps active across periodic `80 ms`
+/// `PollMode::Full` ticks during continuous wheel/pointer scrolling.
+const INTERACTIVE_INPUT_WINDOW: Duration = Duration::from_millis(150);
 const PENDING_SHRINK_THRESHOLD: usize = 64;
 const PENDING_SHRINK_TO: usize = 16;
 
@@ -255,11 +262,30 @@ impl App {
         !q.is_empty()
     }
 
+    /// Selects adaptive `(max_jobs, budget)` limits: tighter (`2` jobs / `0.5 ms`) during active
+    /// scrolling, scroll inertia, dragging, timeline animations, or recent user input, and full
+    /// (`16` jobs / `2 ms`) when idle or during cold boot before first user input.
+    #[inline]
+    fn job_slice_limits(&self, tx: &Tx) -> (usize, Duration) {
+        let interactive = self.live()
+            && (crate::tick::is_scroll_or_anim_active()
+                || tx.input_waiting()
+                || tx.is_app_dragging()
+                || crate::tick::is_resize_dragging(self)
+                || rune::last_input().is_some_and(|at| at.elapsed() < INTERACTIVE_INPUT_WINDOW));
+        if interactive {
+            (INTERACTIVE_MAX_JOBS_PER_FRAME, INTERACTIVE_JOB_SLICE_BUDGET)
+        } else {
+            (MAX_JOBS_PER_FRAME, JOB_SLICE_BUDGET)
+        }
+    }
+
     fn drain_server_jobs(
         &mut self,
         tx: &mut Tx,
         bounded: bool,
         max_jobs: usize,
+        budget: Duration,
         started: Instant,
     ) -> (usize, bool) {
         // Snapshot channel before executing so newly enqueued work preserves strict next-poll FIFO.
@@ -282,7 +308,7 @@ impl App {
             {
                 switched_with_more = true;
             }
-            if bounded && (ran >= max_jobs || started.elapsed() >= JOB_SLICE_BUDGET) {
+            if bounded && (ran >= max_jobs || started.elapsed() >= budget) {
                 break;
             }
         }
@@ -303,6 +329,7 @@ impl App {
         tx: &mut Tx,
         bounded: bool,
         max_jobs: usize,
+        budget: Duration,
         started: Instant,
     ) -> (usize, bool) {
         // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll.
@@ -315,7 +342,7 @@ impl App {
             let Some(apply) = next else { break };
             apply(self, tx);
             ran += 1;
-            if bounded && (ran >= max_jobs || started.elapsed() >= JOB_SLICE_BUDGET) {
+            if bounded && (ran >= max_jobs || started.elapsed() >= budget) {
                 break;
             }
         }
@@ -353,33 +380,35 @@ impl App {
     /// Lands finished server jobs on the checked-out server half (`servers::runtime::background`).
     pub(crate) fn poll_server_jobs(&mut self, tx: &mut Tx) -> bool {
         let bounded = !crate::headless() || crate::harness_writes();
-        let (ran, _) = self.drain_server_jobs(tx, bounded, MAX_JOBS_PER_FRAME, Instant::now());
+        let (max_jobs, budget) = self.job_slice_limits(tx);
+        let (ran, _) = self.drain_server_jobs(tx, bounded, max_jobs, budget, Instant::now());
         let now = *self.clock;
         crate::connect::picker_reads::poll(self, now, tx);
         ran > 0
     }
 
-    /// Lands finished window and active-server jobs, bounded by a per-frame slice in live mode.
+    /// Lands finished window and active-server jobs, bounded by an adaptive per-frame slice in live mode.
     pub(crate) fn poll_jobs(&mut self, tx: &mut Tx) -> bool {
         let bounded = !crate::headless() || crate::harness_writes();
         let started = Instant::now();
+        let (max_jobs, budget) = self.job_slice_limits(tx);
         let turn = if bounded { self.step_turn(QueueTurnEvent::BeginPoll) } else { QueueTurn::WindowFirst };
         let mut any = match turn {
             QueueTurn::ServerFirst => {
-                let (srv_ran, srv_more) = self.drain_server_jobs(tx, bounded, MAX_JOBS_PER_FRAME, started);
+                let (srv_ran, srv_more) = self.drain_server_jobs(tx, bounded, max_jobs, budget, started);
                 if srv_more {
                     self.step_turn(QueueTurnEvent::DeferWindow);
                     srv_ran > 0
                 } else {
-                    let rem = MAX_JOBS_PER_FRAME.saturating_sub(srv_ran);
-                    if bounded && srv_ran > 0 && (rem == 0 || started.elapsed() >= JOB_SLICE_BUDGET) {
+                    let rem = max_jobs.saturating_sub(srv_ran);
+                    if bounded && srv_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
                         if self.has_pending_window_jobs() {
                             self.step_turn(QueueTurnEvent::DeferWindow);
                             tx.wake_after(Duration::ZERO);
                         }
                         true
                     } else {
-                        let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), started);
+                        let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
                         if win_more {
                             self.step_turn(QueueTurnEvent::DeferServer);
                         }
@@ -388,20 +417,20 @@ impl App {
                 }
             }
             QueueTurn::WindowFirst => {
-                let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, MAX_JOBS_PER_FRAME, started);
+                let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, max_jobs, budget, started);
                 if win_more {
                     self.step_turn(QueueTurnEvent::DeferServer);
                     win_ran > 0
                 } else {
-                    let rem = MAX_JOBS_PER_FRAME.saturating_sub(win_ran);
-                    if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= JOB_SLICE_BUDGET) {
+                    let rem = max_jobs.saturating_sub(win_ran);
+                    if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
                         if self.has_pending_server_jobs() {
                             self.step_turn(QueueTurnEvent::DeferServer);
                             tx.wake_after(Duration::ZERO);
                         }
                         true
                     } else {
-                        let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), started);
+                        let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), budget, started);
                         win_ran > 0 || srv_ran > 0
                     }
                 }

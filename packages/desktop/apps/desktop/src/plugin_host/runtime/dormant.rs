@@ -296,25 +296,35 @@ pub fn wake(app: &mut App, id: &str, why: Why) -> bool {
         return false;
     }
     let Some(i) = app.plugins.find(id).filter(|&i| matches!(app.plugins.list[i].life, Life::Dormant)) else { return false };
+    #[cfg(debug_assertions)]
     let started = rune::time::Instant::now();
     let asleep = app.plugins.dormant.asleep.remove(id).unwrap_or_default();
-    let pre = super::precompile::take(app, id, &app.plugins.list[i].origin);
-    if app.plugins.list[i].precompiled.is_none() {
-        app.plugins.list[i].precompiled = pre;
-    }
     release_app_half(id);
     *app.plugins.list[i].half.contribs.borrow_mut() = Contribs::default();
+    // `lifecycle::start_loaded` consumes any off-thread `precompile::Prepared` bundle (including
+    // warmed `Arc`-shared `Catalogs` and `Sources`) directly so async store loads keep it intact.
     drive(app, i, LifeEvent::Load);
     // The events kept for it, but for those still waiting for this poll: it hears those with the rest.
-    let pending = app.plugins.events.borrow().clone();
-    let kept: Vec<_> = asleep.events.into_inner().into_iter().filter(|e| !pending.contains(e)).collect();
+    let asleep_events = asleep.events.into_inner();
+    let kept: Vec<_> = if asleep_events.is_empty() {
+        Vec::new()
+    } else {
+        let pending = app.plugins.events.borrow();
+        asleep_events.into_iter().filter(|e| !pending.contains(e)).collect()
+    };
+    #[cfg(debug_assertions)]
     let caught = kept.len();
     if !kept.is_empty() {
         app.plugins.dormant.catch_up.entry(id.to_owned()).or_default().extend(kept);
     }
     let running = app.plugins.list[i].running();
-    let when = match why { Why::Use => "first use", Why::Near => "next turn (a session near, or a surface showing it)", Why::Idle => "idle time" };
-    eprintln!("plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros());
+    #[cfg(debug_assertions)]
+    {
+        let when = match why { Why::Use => "first use", Why::Near => "next turn (a session near, or a surface showing it)", Why::Idle => "idle time" };
+        eprintln!("plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros());
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = why;
     rune::marks::mark(wake_mark(id));
     bump();
     running
@@ -575,10 +585,6 @@ pub fn listens(app: &App, ty: &str) -> bool {
         .asleep
         .values()
         .any(|a| a.record.events.iter().any(|p| ty.starts_with(p.as_str())))
-}
-
-pub(super) fn peek_precompiled(app: &App, id: &str, origin: &crate::plugin_host::Origin) -> Option<rune_psychoscript::Compiled> {
-    super::precompile::peek(app, id, origin)
 }
 
 pub use super::poll_state::DormantReadiness;

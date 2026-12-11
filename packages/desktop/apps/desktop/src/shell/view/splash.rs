@@ -182,6 +182,14 @@ pub(crate) struct Splash {
     state: Cell<State>,
 }
 
+impl Splash {
+    /// True once the boot splash has settled into [`State::Revealed`].
+    #[inline]
+    pub(crate) fn is_revealed(&self) -> bool {
+        self.state.get() == State::Revealed
+    }
+}
+
 pub(crate) static SPLASH: Slot<Splash> = Slot::new();
 
 fn should_show(s: &App) -> bool {

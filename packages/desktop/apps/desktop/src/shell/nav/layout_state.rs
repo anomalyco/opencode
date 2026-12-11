@@ -22,7 +22,7 @@ pub static PEEK: Slot<SidebarPeekState> = Slot::new();
 pub(crate) struct PeekInput {
     pointer: Cell<PeekPointer>,
     dwell: Cell<f64>,
-    queued: RefCell<Vec<PeekEvent>>,
+    pub(crate) queued: RefCell<Vec<PeekEvent>>,
 }
 
 pub(crate) static PEEK_INPUT: Slot<PeekInput> = Slot::new();

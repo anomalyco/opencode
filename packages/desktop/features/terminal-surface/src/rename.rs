@@ -94,7 +94,7 @@ impl Renames {
         self.field_mut().map(|f| &mut f.field)
     }
 
-    fn needs_poll(&self) -> bool {
+    pub fn needs_poll(&self) -> bool {
         !matches!(&self.edit, Edit::Idle) && !matches!(&self.edit, Edit::Editing { at } if at.field.focused)
     }
 

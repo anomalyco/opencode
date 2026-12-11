@@ -90,10 +90,8 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
         return false;
     }
     super::first_screen::migrate_pairing_keep_screen_active(app, id);
-    let (manifest, origin, tier) = (p.manifest.clone(), p.origin.clone(), p.tier);
-    let catalogs = origin.own_catalogs();
-    let sources = origin.own_scripts(&plugin_folder(&origin, &manifest.id), &entry);
-    let compiled = p.precompiled.clone().or_else(|| dormant::peek_precompiled(app, id, &origin)).and_then(|c| c.with_entry(&entry).ok());
+    let (manifest, origin, tier, precompiled) = (p.manifest.clone(), p.origin.clone(), p.tier, p.precompiled.clone());
+    let (catalogs, sources, compiled) = super::precompile::resolve_app_half(app, id, &origin, precompiled, &entry);
     app_half::ensure(app, tier, &manifest, catalogs, &origin, sources, compiled);
     true
 }
@@ -103,13 +101,15 @@ fn start_loaded(app: &mut App, i: usize) {
     let id = app.plugins.list[i].manifest.id.clone();
     super::first_screen::migrate_pairing_keep_screen_active(app, &id);
     let precompiled = app.plugins.list[i].precompiled.take();
-    let p = &app.plugins.list[i];
-    let (manifest, origin, tier) = (p.manifest.clone(), p.origin.clone(), p.tier);
-    let catalogs = origin.own_catalogs();
-    *p.half.catalogs.borrow_mut() = catalogs.clone();
-    sources::intern_origin_icons(&id, &origin);
+    let (manifest, origin, tier) = {
+        let p = &app.plugins.list[i];
+        (p.manifest.clone(), p.origin.clone(), p.tier)
+    };
     let folder = plugin_folder(&origin, &id);
-    let sources = origin.own_scripts(&folder, &manifest.entry);
+    let (catalogs, sources, precompiled) =
+        super::precompile::take_for_start(app, &id, &origin, precompiled, &folder, &manifest.entry);
+    *app.plugins.list[i].half.catalogs.borrow_mut() = catalogs.clone();
+    sources::intern_origin_icons(&id, &origin);
     // Reuse a precompiled bundle (from `boot::adopt` or `dormant` off-thread precompile) or the
     // running app half's bundle. Embedded plugins are already `.psbc`-validated at build time, so
     // synchronous fallback decodes lazily without eager unused-module work or worker-thread spawns.
@@ -333,8 +333,8 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     if let Origin::Dir { dir, .. } = &p.origin {
         app.plugins.list[i].origin = Origin::Dir { dir: dir.clone(), files: prepared.files.clone().into() };
     }
-    // Always discard any boot-time precompiled bundle on reload so disk edits recompile fresh.
     app.plugins.list[i].precompiled = None;
+    super::precompile::clear(app, &app.plugins.list[i].manifest.id);
     if app.plugins.list[i].tier.needs_trust() {
         step_trust(app, i, TrustEvent::FilesChanged(prepared.hash.clone()));
         if !app.plugins.list[i].trust.allows() {

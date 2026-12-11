@@ -663,6 +663,10 @@ pub(super) fn cache_bytes(seen_rc: &mut std::collections::HashSet<usize>) -> usi
 /// region that moves when it is.
 pub fn wanted() -> u64 { WANTED.get() }
 
+/// True while any cached session has partial older spans left to climb (`CLIMBING_COUNT > 0`).
+#[inline]
+pub fn is_climbing() -> bool { CLIMBING_COUNT.get() > 0 }
+
 /// Has the open session's partial projection project the rest, and asks for the next frame,
 /// whose build of the timeline shows it ([`wanted`]).
 pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
