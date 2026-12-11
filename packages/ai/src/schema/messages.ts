@@ -209,10 +209,17 @@ const compactionUnion = Schema.Union([EncryptedCompactionPart, summaryCompaction
 // Suspended so tagged unions of parts and events see one `compaction` case instead of two.
 const compactionPartSchema = Schema.suspend(() => compactionUnion).annotate({ identifier: "AI.Content.Compaction" })
 export type CompactionPart = typeof compactionPartSchema.Type
+export type CompactionPartInput =
+  | (Omit<EncryptedCompactionPart, "type" | "provider"> & { readonly provider: string | ProviderID })
+  | (Omit<typeof summaryCompactionPart.Type, "type" | "provider"> & { readonly provider: string | ProviderID })
+
 export const CompactionPart = withStatics(compactionPartSchema, {
-  make: (
-    input: Omit<EncryptedCompactionPart, "type"> | Omit<typeof summaryCompactionPart.Type, "type">,
-  ): CompactionPart => Schema.decodeUnknownSync(compactionPartSchema)({ type: "compaction", ...input }),
+  make: (input: CompactionPartInput): CompactionPart =>
+    Schema.decodeUnknownSync(compactionPartSchema)({
+      type: "compaction",
+      ...input,
+      provider: typeof input.provider === "string" ? ProviderID.make(input.provider) : input.provider,
+    }),
 })
 
 /** Reasoning effort changed here, from `previous` to `effort`; `undefined` is the model default. */

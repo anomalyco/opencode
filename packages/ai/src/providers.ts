@@ -1,4 +1,3 @@
-export { Provider } from "./provider.js"
 export { alibaba } from "./providers/alibaba.js"
 export { amazonBedrock } from "./providers/amazon-bedrock.js"
 export { anthropicCompatible } from "./providers/anthropic-compatible.js"

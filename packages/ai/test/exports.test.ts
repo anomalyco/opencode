@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClient } from "effect/http"
-import { ai, AI, AIError, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
+import { ai, AI, AIError, Media, Provider, RawEvent, StreamEvent, WebSocket } from "@opencode/ai/effect"
 import {
   alibaba,
   assemblyai,
@@ -20,7 +20,6 @@ import {
   openai,
   openaiCompatible,
   openrouter,
-  Provider,
   typesafeAI,
   vercelAIGateway,
   xai,
@@ -95,7 +94,7 @@ describe("public exports", () => {
     expect(promise.ai.embedding.generate).toBeFunction()
   })
 
-  test("the Promise root exports only the schema values a Promise caller uses", async () => {
+  test("the Promise root exports only the constructor values a Promise caller uses", async () => {
     const promise = await import("@opencode/ai")
     expect(
       Object.entries(promise)
@@ -105,21 +104,15 @@ describe("public exports", () => {
     ).toEqual([
       "AIError",
       "CompactionPart",
-      "ContentBlockID",
       "EffortPart",
-      "MediaEvent",
       "MediaPart",
       "Message",
       "ModelID",
       "ProviderID",
-      "RawEvent",
       "ReasoningPart",
-      "ResponseID",
-      "StepStart",
       "StreamEvent",
       "SystemPart",
       "TextPart",
-      "ToolCallID",
       "ToolCallPart",
       "ToolDefinition",
       "ToolEntry",
@@ -127,6 +120,20 @@ describe("public exports", () => {
       "ToolResultPart",
       "ToolResultValue",
     ])
+    for (const removed of ["ContentBlockID", "ResponseID", "ToolCallID", "StepStart", "MediaEvent", "RawEvent"]) {
+      expect(removed in promise).toBe(false)
+    }
+    for (const removed of [
+      "AspectRatio",
+      "AssetEncoded",
+      "AssetSchema",
+      "ImageAssetSchema",
+      "Info",
+      "Kind",
+      "Source",
+    ]) {
+      expect(removed in promise.Media).toBe(false)
+    }
   })
 
   test("both entry points build custom providers and APIs", async () => {
@@ -135,9 +142,17 @@ describe("public exports", () => {
     expect(promise.Provider.make).toBe(Provider.make)
     expect(effect.Provider).toBe(Provider)
     expect(Object.keys(promise.Api).filter((name) => name !== "Api")).toEqual(["make"])
-    expect(Object.keys(effect.Api).filter((name) => name !== "Api")).toEqual(["make"])
+    expect(
+      Object.keys(effect.Api)
+        .filter((name) => name !== "Api")
+        .sort(),
+    ).toEqual(["make", "with"])
     expect(effect.Api.make).toBe(Api.make)
     expect(promise.Api.make).not.toBe(Api.make)
+    const { ChatCompletions } = await import("@opencode/ai/apis")
+    const lazy = effect.Api.with(ChatCompletions, { baseURL: Effect.succeed("https://lazy.example/v1") })
+    const model = effect.Provider.make({ id: "lazy", apis: { language: lazy } })().model("m")
+    expect(model.api.baseURL).toBe("https://lazy.example/v1")
   })
 
   test("apis entry exposes each wire API under its name", async () => {
@@ -160,12 +175,13 @@ describe("public exports", () => {
     expect(apis.Messages).toBe(AnthropicMessages.api)
   })
 
-  test("both entry points export the raw event type", async () => {
+  test("both entry points support RawEvent and string providers on CompactionPart.make", async () => {
     const promise = await import("@opencode/ai")
-    const event: RawEvent = StreamEvent.raw({ data: { type: "ping" } })
-    const promiseEvent: InstanceType<typeof promise.RawEvent> = event
-    expect(RawEvent).toBe(promise.RawEvent)
-    expect(promiseEvent.type).toBe("raw")
+    const event: RawEvent = promise.StreamEvent.raw({ data: { type: "ping" } })
+    expect(event.type).toBe("raw")
+    const part = promise.CompactionPart.make({ provider: "anthropic", text: "summary" })
+    expect(part.type).toBe("compaction")
+    expect(String(part.provider)).toBe("anthropic")
   })
 
   test("AI.layerWith shares one HttpClient across every client and download", async () => {
@@ -186,9 +202,10 @@ describe("public exports", () => {
     expect(built).toBe(1)
   })
 
-  test("providers entry exports Provider and one function per provider", async () => {
+  test("providers entry exports only built-in provider functions, not Provider", async () => {
     const providers = await import("@opencode/ai/providers")
-    const entries = Object.entries(providers).filter(([name]) => name !== "Provider")
+    expect("Provider" in providers).toBe(false)
+    const entries = Object.entries(providers)
     expect(entries.filter(([name, value]) => typeof value !== "function" || name[0] !== name[0].toLowerCase())).toEqual(
       [],
     )

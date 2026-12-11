@@ -5,8 +5,14 @@ import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
 
+/** Any JSON value. Declared locally so Promise types never reference `effect/Schema`. */
+export type Json = string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json }
+
+/** A JSON object. */
+export type JsonObject = { readonly [key: string]: Json }
+
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
-export type JsonSchema = Schema.Schema.Type<typeof JsonSchema>
+export type JsonSchema = { readonly [x: string]: unknown }
 
 export const mergeJsonRecords = (
   ...items: ReadonlyArray<Record<string, unknown> | undefined>

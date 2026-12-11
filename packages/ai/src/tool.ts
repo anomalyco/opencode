@@ -1,8 +1,9 @@
-import { Effect, JsonSchema, Schema, SchemaIssue } from "effect"
-import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema"
+import { Effect, Schema, SchemaIssue } from "effect"
 import type { Content } from "@opencode/schema/tool"
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "./standard-schema.js"
 import { ToolFailure } from "./schema/errors.js"
 import type { ToolCallPart } from "./schema/messages.js"
+import type { JsonSchema } from "./schema/options.js"
 import {
   ToolDefinition,
   ToolEntry,
@@ -14,17 +15,22 @@ import {
 import { isRecord } from "./utils/record.js"
 
 /**
- * Schema constraint for tool input / output values: no decoding or
- * encoding services are allowed. Tools should be self-contained — anything
- * beyond pure data conversion belongs in the handler closure.
+ * Schema constraint for tool input / output values: no decoding or encoding services are allowed. Matches Effect's
+ * `Schema.Codec<T, E, never, never>` structurally without referencing the `effect` package in Promise declarations.
  */
-export type ToolSchema<T> = Schema.Codec<T, unknown, never, never>
+export interface ToolSchema<out T, out E = unknown> {
+  readonly Type: T
+  readonly Encoded: E
+  readonly DecodingServices: never
+  readonly EncodingServices: never
+  readonly ast: object
+}
 
 /**
  * A tool's `input`: an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...)
  * decodes and types it; a raw JSON Schema leaves it `unknown`.
  */
-export type ToolInput = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema.JsonSchema
+export type ToolInput = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema
 
 /** A tool's `output` schema next to a typed `input`: an Effect Schema or a Standard Schema. */
 export type ToolOutputSchema = ToolSchema<unknown> | StandardSchemaV1
@@ -121,7 +127,7 @@ export interface Tool<
   readonly name: Name
   readonly description: string
   readonly input: Input
-  readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema.JsonSchema
+  readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema
   readonly execute?: Execute
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
   readonly freeform?: Freeform
@@ -143,6 +149,12 @@ export type AnyTool = Tool | PromiseTool
 export interface ToolChangesInput {
   readonly add?: ReadonlyArray<AnyTool | ToolEntryInput>
   readonly remove?: ReadonlyArray<AnyTool | ToolEntryInput | string>
+}
+
+/** Tool changes for `Message.tools` in the Promise API: Promise tools and wire entries only. */
+export interface PromiseToolChangesInput {
+  readonly add?: ReadonlyArray<PromiseTool | ToolEntryInput>
+  readonly remove?: ReadonlyArray<PromiseTool | ToolEntryInput | string>
 }
 
 /** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
@@ -184,7 +196,7 @@ export type ToolOptions<
   readonly async?: boolean
   readonly execute?: Execute
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
-} & { readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema.JsonSchema }
+} & { readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema }
 
 /** Options for `tool` from `@opencode/ai`, whose `execute` returns a value or a Promise. */
 export type PromiseToolOptions<
@@ -239,7 +251,7 @@ export function build<
     : ExecutableTool<Input, Success, Name, Execute>
 export function build(
   config: Omit<ToolOptions<ToolInput, ToolOutputSchema, (...args: never) => unknown>, "output"> & {
-    readonly output?: ToolOutputSchema | JsonSchema.JsonSchema
+    readonly output?: ToolOutputSchema | JsonSchema
   },
   execute: ((input: unknown, context: ToolExecuteContext) => any) | undefined, // each overload types `execute`
 ): Tool<any, any, string, unknown> {
@@ -308,12 +320,12 @@ export const project = (tool: AnyTool, input: unknown, id: ToolCallPart["id"], o
 
 const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
   const input: ToolInput = tool.input
-  const output: ToolOutputSchema | JsonSchema.JsonSchema | undefined = tool.output
-  const outputSchema = Schema.isSchema(output)
+  const output: ToolOutputSchema | JsonSchema | undefined = tool.output
+  const outputSchema: JsonSchema | undefined = Schema.isSchema(output)
     ? toJsonSchema(output)
     : isStandardSchema(output)
       ? standardJsonSchema(tool.name, "output", output)
-      : output
+      : (output as JsonSchema | undefined)
   if (!Schema.isSchema(input) && !isStandardSchema(input))
     return {
       decode: Effect.succeed,
@@ -322,16 +334,18 @@ const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
       definition: definition({
         name: tool.name,
         description: tool.description,
-        inputSchema: input,
+        inputSchema: input as JsonSchema,
         outputSchema,
         freeform: tool.freeform,
         async: tool.async,
       }),
     }
   return {
-    decode: Schema.isSchema(input) ? Schema.decodeUnknownEffect(input) : validate(input),
+    decode: Schema.isSchema(input)
+      ? Schema.decodeUnknownEffect(input as Schema.Codec<unknown, unknown, never, never>)
+      : validate(input),
     encode: Schema.isSchema(output)
-      ? Schema.encodeEffect(output)
+      ? Schema.encodeEffect(output as Schema.Codec<unknown, unknown, never, never>)
       : isStandardSchema(output)
         ? validate(output)
         : (value) => Effect.succeed(value ?? null),
@@ -358,7 +372,7 @@ const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
  * describe an object. Annotations are kept; any other keyword, such as a
  * check's `minProperties`, leaves the schema as Effect emitted it.
  */
-const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
+const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema | undefined => {
   const { not, ...rest } = Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
   if (!isRecord(not) || not.type !== "null" || Object.keys(not).length !== 1) return undefined
   if (!Object.keys(rest).every((key) => annotationKeywords.has(key))) return undefined
@@ -377,7 +391,7 @@ const definition = (input: ToolDefinitionInput) => {
 
 const annotationKeywords = new Set(["title", "description", "default", "examples", "readOnly", "writeOnly"])
 
-const toJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema => {
+const toJsonSchema = (schema: Schema.Top): JsonSchema => {
   const document = Schema.toJsonSchemaDocument(schema, { onExcessProperty: "error" })
   if (Object.keys(document.definitions).length === 0) return document.schema
   return { ...document.schema, $defs: document.definitions }
@@ -430,11 +444,7 @@ const toIssue = (issue: StandardSchemaV1.Issue) => {
 const hasJsonSchema = (schema: StandardSchemaV1): schema is StandardSchemaV1 & StandardJSONSchemaV1 =>
   "jsonSchema" in schema["~standard"]
 
-const standardJsonSchema = (
-  name: string,
-  direction: "input" | "output",
-  schema: StandardSchemaV1,
-): JsonSchema.JsonSchema => {
+const standardJsonSchema = (name: string, direction: "input" | "output", schema: StandardSchemaV1): JsonSchema => {
   if (!hasJsonSchema(schema))
     throw new Error(
       `Tool \`${name}\`'s ${schema["~standard"].vendor} ${direction} schema can't produce JSON Schema. Use a schema that implements Standard JSON Schema (https://standardschema.dev/json-schema), such as a Valibot schema wrapped with \`toStandardJsonSchema\` from @valibot/to-json-schema.`,

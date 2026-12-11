@@ -146,8 +146,8 @@ export type OptionsOf<T> = T extends Api.LanguageApi<string, infer Options, infe
 export type ModelOf<T, Options extends NativeOptions = OptionsOf<T>> =
   T extends Api.LanguageApi<string, infer _Options, infer Compact>
     ? LanguageModel<Options, Compact>
-    : T extends Api.MediaApi<string, Api.MediaKind, infer Request>
-      ? Request["model"]
+    : T extends Api.MediaApi<string, infer K, infer MediaOptions>
+      ? Model<K, MediaOptions>
       : T extends Api.DecisionApi<string, infer DecisionOptions>
         ? Model<"decision", DecisionOptions>
         : T extends Api.EmbeddingApi<string, infer EmbeddingOptions>
@@ -157,7 +157,19 @@ export type ModelOf<T, Options extends NativeOptions = OptionsOf<T>> =
 /** The APIs a provider shows: each one's name, kind and `with`. */
 export type Shown<A extends Apis> = { readonly [K in keyof A]: ShownOf<A[K]> }
 
-type ShownOf<T> = T extends ReadonlyArray<unknown> ? { readonly [I in keyof T]: Api.Public<T[I]> } : Api.Public<T>
+// Non-homomorphic so declaration emit expands each provider's APIs to their public views rather than keeping internal
+// `Api.Http` / `Api.Media` types inside an unexpanded `Shown<...>`.
+type PublicApis<A extends Apis> = { readonly [K in keyof A & Api.Kind]: ShownOf<A[K]> }
+
+type ShownOf<T> = T extends readonly [infer Head, ...infer Tail]
+  ? readonly [Api.Public<Head>, ...ShownTuple<Tail>]
+  : T extends ReadonlyArray<infer E>
+    ? ReadonlyArray<Api.Public<E>>
+    : Api.Public<T>
+
+type ShownTuple<T extends ReadonlyArray<unknown>> = T extends readonly [infer Head, ...infer Tail]
+  ? readonly [Api.Public<Head>, ...ShownTuple<Tail>]
+  : readonly []
 
 /**
  * What any provider takes: the connection settings, plus the provider options `Options` declares, which every request
@@ -236,7 +248,7 @@ type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
  */
 export const make =
   <const A extends Apis, const C extends Catalog = {}>(declared: Input<A, C>) =>
-  (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A, BundleOf<C>> => {
+  (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<PublicApis<A>, BundleOf<C>> => {
     const { input, settings } = identify(declared, options ?? {})
     const auth = credential(input, settings)
     const model = (kind: Api.Kind) => (modelID: string, definition?: Definition) => {
@@ -254,7 +266,7 @@ export const make =
       models: Object.values(input.catalog ?? {}).flatMap((models) => Object.keys(models)),
     }
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
-    return provider as Provider<A, BundleOf<C>>
+    return provider as unknown as Provider<PublicApis<A>, BundleOf<C>>
   }
 
 // A string `provider` names the host only where `idFromSettings` allows it, and is never sent as a provider option.

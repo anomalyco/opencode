@@ -1,6 +1,6 @@
 import type { Effect, Stream } from "effect"
 import type * as PromiseModule from "../src/index.js"
-import type { Client, Poll, PromiseRequest, RunOptions } from "../src/index.js"
+import type { Client, GenerationStatus, Poll, PromiseRequest, RunOptions } from "../src/index.js"
 import type * as EffectModule from "../src/effect.js"
 import type { ai } from "../src/effect.js"
 
@@ -13,9 +13,11 @@ type Assert<T extends Record<string, true>> = T
 
 type PromiseAI = Omit<Client, "dispose" | typeof Symbol.asyncDispose>
 type EffectAI = typeof ai
-// Effect values with no Promise counterpart: Promise tools throw instead of failing with `ToolFailure`, and `ai.loop`
-// runs their tools itself.
-type EffectOnly = "ToolFailure" | "ToolRuntime"
+// Effect values with no Promise counterpart: Promise tools throw instead of failing with `ToolFailure`, `ai.loop`
+// runs their tools itself, and Effect Schema objects (`AIErrorReason`, `Media.*` schemas) are types-only on Promise.
+type EffectOnly = "ToolFailure" | "ToolRuntime" | "AIErrorReason"
+type MediaEffectOnly = "AspectRatio" | "AssetEncoded" | "AssetSchema" | "ImageAssetSchema" | "Info" | "Kind" | "Source"
+type ApiEffectOnly = "with"
 type Namespaces = "image" | "decision" | "embedding" | "video" | "speech" | "transcription"
 
 type Signatures<F> = F extends {
@@ -50,9 +52,11 @@ type WithoutRunOptions<T> = T extends object ? Omit<T, keyof RunOptions | "http"
 // The Promise side polls in milliseconds.
 type Polled<T> = "poll" extends keyof T ? Omit<T, "poll"> & { readonly poll?: Poll } : T
 
+type PromisedResult<A> = A extends EffectModule.GenerationStatus ? GenerationStatus : A
+
 type Promised<R> =
   R extends Effect.Effect<infer A, infer _E, infer _R>
-    ? Promise<A>
+    ? Promise<PromisedResult<A>>
     : R extends Stream.Stream<infer A, infer _E, infer _R>
       ? AsyncIterable<A>
       : R
@@ -80,8 +84,8 @@ type Same<A, B> = [Exclude<A, B> | Exclude<B, A>] extends [never]
 
 export type Checks = [
   Assert<{ exports: Same<keyof typeof PromiseModule, Exclude<keyof typeof EffectModule, EffectOnly>> }>,
-  Assert<{ media: Same<keyof typeof PromiseModule.Media, keyof typeof EffectModule.Media> }>,
-  Assert<{ api: Same<keyof typeof PromiseModule.Api, keyof typeof EffectModule.Api> }>,
+  Assert<{ media: Same<keyof typeof PromiseModule.Media, Exclude<keyof typeof EffectModule.Media, MediaEffectOnly>> }>,
+  Assert<{ api: Same<keyof typeof PromiseModule.Api, Exclude<keyof typeof EffectModule.Api, ApiEffectOnly>> }>,
   Assert<{ keys: Same<keyof PromiseAI, keyof EffectAI> }>,
   Assert<Drift<Omit<PromiseAI, Namespaces>, Omit<EffectAI, Namespaces>>>,
   Assert<Drift<PromiseAI["image"], EffectAI["image"]>>,

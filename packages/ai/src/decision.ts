@@ -7,6 +7,8 @@ import { isModel, type Model } from "./model.js"
 import {
   AIError,
   type BaseRequest,
+  type Json,
+  type JsonObject,
   NativeMetadata,
   NativeOptions,
   Usage,
@@ -27,17 +29,22 @@ export const DecisionMediaPart = Schema.Struct({
 export const DecisionPart = Schema.Union([DecisionTextPart, DecisionJsonPart, DecisionMediaPart]).pipe(
   Schema.toTaggedUnion("type"),
 )
-export type DecisionPart = Schema.Schema.Type<typeof DecisionPart>
+export type DecisionPart =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "json"; readonly value: Json }
+  | { readonly type: "media"; readonly media: Media.Asset; readonly filename?: string | undefined }
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
-export type DecisionMediaPartInput = Omit<typeof DecisionMediaPart.Type, "media"> & {
+export type DecisionMediaPartInput = {
+  readonly type: "media"
   readonly media: Media.Input
   readonly mediaType?: string
+  readonly filename?: string | undefined
 }
 export type DecisionPartInput = Exclude<DecisionPart, { readonly type: "media" }> | DecisionMediaPartInput
 
 /** A plain object is one `json` part. */
-export type DecisionInput = typeof Schema.JsonObject.Type | ReadonlyArray<DecisionPartInput>
+export type DecisionInput = JsonObject | ReadonlyArray<DecisionPartInput>
 
 // ---------------------------------------------------------------------------
 // Questions
