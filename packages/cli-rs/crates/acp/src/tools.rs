@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::paths;
 use crate::update::{
-    Content, Input, Location, RawOutput, TerminalExit, TerminalInfo, TerminalOutput, ToolCall, ToolCallContent,
+    Content, Input, Kind, Location, RawOutput, TerminalExit, TerminalInfo, TerminalOutput, ToolCall, ToolCallContent,
     ToolCallUpdate, Update,
 };
 
@@ -160,18 +160,42 @@ pub fn part_text(parts: &[Part]) -> String {
 /// the pending call creates the display terminal, whose spinner then tracks the call's status.
 pub fn terminal_created(update: &mut Update, id: &str) {
     update.meta.terminal_info = Some(TerminalInfo { terminal_id: id.to_owned() });
+    terminal_link(update, id);
 }
 
 /// Output streamed into the call's terminal. The exit must not ride the same update while the call
 /// stays in progress: Zed marks the terminal exited at the first `terminal_exit` and ignores the rest.
 pub fn terminal_output(update: &mut Update, id: &str, data: &str) {
     update.meta.terminal_output = Some(TerminalOutput { terminal_id: id.to_owned(), data: data.to_owned() });
+    terminal_link(update, id);
 }
 
 /// The end of the call's terminal, so the card stops spinning and shows the exit code the result or
 /// notice reports, if it names one.
 pub fn terminal_exit(update: &mut Update, id: &str, exit: Option<i64>) {
     update.meta.terminal_exit = Some(TerminalExit { terminal_id: id.to_owned(), exit_code: exit });
+    terminal_link(update, id);
+}
+
+/// The tool call's terminal content item, which turns the card into the client's terminal view;
+/// the `_meta` alone only registers the terminal. Content replaces wholesale on every update, so
+/// each shell update re-carries the item.
+fn terminal_link(update: &mut Update, id: &str) {
+    let is_terminal = |content: &ToolCallContent| matches!(content, ToolCallContent::Terminal { .. });
+    match &mut update.kind {
+        Kind::ToolCall(call) => {
+            if !call.content.iter().any(is_terminal) {
+                call.content.insert(0, ToolCallContent::Terminal { terminal_id: Cow::Owned(id.to_owned()) });
+            }
+        }
+        Kind::ToolCallUpdate(update) => {
+            let content = update.content.get_or_insert_with(Vec::new);
+            if !content.iter().any(is_terminal) {
+                content.insert(0, ToolCallContent::Terminal { terminal_id: Cow::Owned(id.to_owned()) });
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The exit code a tool result's metadata reports, if it names one.

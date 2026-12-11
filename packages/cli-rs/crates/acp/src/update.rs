@@ -203,8 +203,14 @@ pub struct RawOutput<'a> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolCallContent<'a> {
-    Content { content: Content<'a> },
+    Content {
+        content: Content<'a>,
+    },
     Diff(Diff),
+    Terminal {
+        #[serde(rename = "terminalId")]
+        terminal_id: Cow<'a, str>,
+    },
 }
 
 impl<'a> ToolCallContent<'a> {

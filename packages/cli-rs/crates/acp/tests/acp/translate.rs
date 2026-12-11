@@ -918,6 +918,39 @@ fn streams_shell_calls_through_the_terminal_meta() {
             null,
         ]),
     );
+    // The card link rides the content, which replaces wholesale on every update: each shell
+    // update re-carries the terminal item, and a non-shell call never grows one.
+    let content_of = |id: &str, status: &str| {
+        result
+            .updates
+            .iter()
+            .rev()
+            .find(|update| {
+                update.get("toolCallId").and_then(Value::as_str) == Some(id)
+                    && update.get("status").and_then(Value::as_str) == Some(status)
+            })
+            .map(|update| update["content"].clone())
+    };
+    assert_eq!(
+        content_of("call_sh_bg", "pending").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // The handoff update materializes the item on an update that had no content.
+    assert_eq!(
+        content_of("call_sh_bg", "in_progress").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // Two helpers run on one completed update: exactly one item, then the text parts.
+    assert_eq!(
+        content_of("call_fg", "completed").unwrap(),
+        json!([
+            { "type": "terminal", "terminalId": "call_fg" },
+            { "type": "content", "content": { "type": "text", "text": "hi" } },
+        ]),
+    );
+    assert_eq!(content_of("call_bad", "failed").unwrap()[0], json!({ "type": "terminal", "terminalId": "call_bad" }),);
+    let read = content_of("call_read", "completed").unwrap();
+    assert!(!read.as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "terminal")));
 }
 
 // A cancelled turn abandons its open shell call: the terminal finishes without an exit code, since
@@ -1016,6 +1049,39 @@ fn replays_shell_calls_through_the_terminal_meta() {
             { "terminal_exit": { "terminal_id": "call_sh_bg", "exit_code": 0 } },
         ]),
     );
+    // The same link rides the replayed content: each replayed shell update re-carries the item.
+    let content_of = |id: &str, status: &str| {
+        updates
+            .iter()
+            .rev()
+            .find(|update| {
+                update.get("toolCallId").and_then(Value::as_str) == Some(id)
+                    && update.get("status").and_then(Value::as_str) == Some(status)
+            })
+            .map(|update| update["content"].clone())
+    };
+    assert_eq!(
+        content_of("call_sh_bg", "pending").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // The handoff update materializes the item on an update that had no content.
+    assert_eq!(
+        content_of("call_sh_bg", "in_progress").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    assert_eq!(
+        content_of("call_sh_bg", "completed").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // Two helpers run on one completed update: exactly one item, then the text parts.
+    assert_eq!(
+        content_of("call_done", "completed").unwrap(),
+        json!([
+            { "type": "terminal", "terminalId": "call_done" },
+            { "type": "content", "content": { "type": "text", "text": "hi" } },
+        ]),
+    );
+    assert_eq!(content_of("call_bad", "failed").unwrap()[0], json!({ "type": "terminal", "terminalId": "call_bad" }),);
 }
 
 // #67598: the standard `subagents` capability maps each child lifecycle status onto a `subagent_update` for its

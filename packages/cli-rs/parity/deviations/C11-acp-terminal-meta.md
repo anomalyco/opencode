@@ -11,7 +11,10 @@ code.
 display terminal, `terminal_output` streams the result text - the handoff text while a backgrounded call
 spins - and `terminal_exit` finishes the card with the exit code the result or notice metadata reports. A
 held backgrounded call streams its output without an exit, because Zed marks the terminal exited at the
-first `terminal_exit` and ignores the completion's code afterwards.
+first `terminal_exit` and ignores the completion's code afterwards. Each shell update also carries a
+`{"type": "terminal", "terminalId"}` content item: the `_meta` alone only registers the terminal entity,
+while the item links it to the card, and a call's content replaces wholesale on every update, so each
+shell update re-carries it.
 
 **Reason.** The generic card a client renders without the protocol shows no running state: the card the
 user watched read done-or-nothing while the command ran for minutes. The protocol is the client's own
