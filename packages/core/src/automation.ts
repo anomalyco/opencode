@@ -232,7 +232,7 @@ const limited = <A, E, R, A2, E2, R2>(
   orElse: (timeout: string) => Effect.Effect<A2, E2, R2>,
 ) => {
   const timeout = row.timeout
-  if (timeout === null || timeout === false) return effect
+  if (timeout === null) return effect
   return Clock.currentTimeMillis.pipe(
     Effect.flatMap((at) =>
       Effect.timeoutOrElse(effect, {
@@ -1336,9 +1336,9 @@ const layer = Layer.effect(
               reason: "timeout is only allowed for code and shell actions",
             })
           const timeout = input.timeout
-          if (timeout !== false && Option.isNone(Option.filter(durationMillis(timeout), (value) => value > 0)))
+          if (Option.isNone(Option.filter(durationMillis(timeout), (value) => value > 0)))
             return yield* new InvalidError({
-              reason: `Invalid timeout: ${timeout}. Use a duration like "10 minutes" or false for no limit.`,
+              reason: `Invalid timeout: ${timeout}. Use a positive duration like "10 minutes", or omit for no limit.`,
             })
         }
         const projectID = owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id

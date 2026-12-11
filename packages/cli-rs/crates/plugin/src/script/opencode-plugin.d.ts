@@ -1182,7 +1182,7 @@ declare module "opencode:plugin" {
   export type AutomationPromptActionInput = {
     type: "prompt"
     prompt: string
-    to?: AutomationTarget & unknown
+    to?: AutomationTarget
   }
 
   export type AutomationShellActionInput = {
@@ -4355,7 +4355,7 @@ declare module "opencode:plugin" {
   }>
 
   export type TuiSessionSelect = _Event1<"tui.session.select", {
-    sessionID: SessionID & unknown
+    sessionID: SessionID
   }>
 
   export type TuiToastShow = _Event1<"tui.toast.show", {
@@ -5118,7 +5118,7 @@ declare module "opencode:plugin" {
           call: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             name: unknown
             arguments?: Record<string, unknown> | null
           }) => Promise<{
@@ -5128,7 +5128,7 @@ declare module "opencode:plugin" {
           resource: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             uri: string
           }) => Promise<{
             location: LocationPublicRef

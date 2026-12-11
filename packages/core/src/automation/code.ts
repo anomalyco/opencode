@@ -16,8 +16,6 @@ import { McpTool } from "../tool/mcp.js"
 import { type Invocation, matchesAuthor } from "./author.js"
 import type { AutomationEvent } from "./event.js"
 
-/** How long a program may run when its automation sets no `timeout`. */
-const DEFAULT_TIMEOUT = "30 seconds"
 const MAX_OUTPUT_BYTES = 32 * 1024
 const CODE_LIMITS: CodeMode.ExecutionLimits = { maxOutputBytes: MAX_OUTPUT_BYTES }
 const VALUE_TRUNCATED = `exceeds the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value]`
@@ -48,8 +46,8 @@ export interface RunInput {
   readonly state: Schema.Json
   readonly now: number
   readonly runs: number
-  /** The automation's `timeout`: a duration, or false for no limit. Defaults to 30 seconds. */
-  readonly timeout?: Automation.Timeout
+  /** The automation's `timeout`, a duration. No limit when unset. */
+  readonly timeout?: string
   readonly event?: ReturnType<typeof AutomationEvent.input>
 }
 
@@ -191,7 +189,7 @@ function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeM
 }
 
 /**
- * Runs the program once under the permissions authorized at creation. The time limit covers the program only, not plugin
+ * Runs the program once under the permissions authorized at creation. A timeout, if set, covers the program only, not plugin
  * activation or connecting MCP servers.
  */
 export const run = Effect.fnUntraced(function* (
@@ -236,8 +234,8 @@ export const run = Effect.fnUntraced(function* (
     args: action.args ?? null,
     ...(input.event && { event: input.event }),
   }
-  const timeout = input.timeout ?? DEFAULT_TIMEOUT
-  const limit = timeout === false ? Option.none() : Automation.durationMillis(timeout)
+  const timeout = input.timeout
+  const limit = timeout === undefined ? Option.none() : Automation.durationMillis(timeout)
   const executed = yield* resolved.success.tools
     .check({
       code: action.code,

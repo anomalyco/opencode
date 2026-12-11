@@ -188,13 +188,13 @@ describe("AutomationTools", () => {
       for (const description of [
         "When it runs:",
         "When it stops for good:",
-        "Code and shell actions only:",
+        "Max run duration for code and shell only",
         "IANA time zone.",
         "Where the prompt goes:",
         "JSON passed to every run as input.args.",
       ])
         expect(create).toContain(description)
-      expect(create).toContain("timeout?: string | false")
+      expect(create).toContain("timeout?: string,")
     }),
   )
 

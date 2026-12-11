@@ -28,12 +28,6 @@ export const DurationString = Schema.String.annotate({
 })
 export type DurationString = typeof DurationString.Type
 
-/** How long a run may take: a duration, or false for no limit. */
-export const Timeout = Schema.Union([DurationString, Schema.Literal(false)]).annotate({
-  identifier: "Automation.Timeout",
-})
-export type Timeout = typeof Timeout.Type
-
 const zone = {
   tz: Schema.String.annotate({
     description: "IANA time zone. Defaults to the configured timezone, then the server's local zone.",
@@ -160,7 +154,7 @@ export const Info = Schema.Struct({
   lastOutcome: Outcome.pipe(optional),
   lastOutput: Schema.String.pipe(optional),
   /** A run that takes longer than this is stopped and recorded as failed. */
-  timeout: Timeout.pipe(optional),
+  timeout: DurationString.pipe(optional),
   /** True while a shell command or code run is in progress on the server that answered. Prompt runs only enqueue. */
   running: Schema.Boolean.pipe(optional),
   state: Schema.Json.pipe(optional),
@@ -226,12 +220,9 @@ export const Request = Schema.Struct({
   expires: Schema.String.annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
   }).pipe(optional),
-  timeout: Schema.Union([Schema.String, Schema.Literal(false)])
-    .annotate({
-      description:
-        'Code and shell actions only: max run duration (e.g. "10 minutes") or false for no limit. Default: 30s for code, no limit for shell.',
-    })
-    .pipe(optional),
+  timeout: Schema.String.annotate({
+    description: 'Max run duration for code and shell only, like "10 minutes" (no limit if unset).',
+  }).pipe(optional),
 }).annotate({ identifier: "Automation.Request" })
 export interface Request extends Schema.Schema.Type<typeof Request> {}
 
