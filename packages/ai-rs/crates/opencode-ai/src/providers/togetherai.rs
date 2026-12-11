@@ -26,8 +26,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 ..Capabilities::default()
             };
         }))
-        .build()
-        .expect("togetherai provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

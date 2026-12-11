@@ -53,8 +53,7 @@ pub fn openai_with_base_url(base_url: impl Into<String>) -> Provider {
         .base_url(base_url)
         .auth(AuthSource::bearer_env(["OPENAI_API_KEY"]))
         .api(image_api)
-        .build()
-        .expect("openai image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -75,8 +74,7 @@ pub fn google() -> Provider {
         ))
         .api(google_images::api())
         .api(google_interactions_images::api())
-        .build()
-        .expect("google image provider definition is valid")
+        .build_builtin()
 }
 
 fn vertex_host(location: &str) -> String {
@@ -99,8 +97,7 @@ pub fn google_vertex_with_api_key(api_key: impl Into<Secret>) -> Provider {
         .api(google_interactions_images::api().with(|o| {
             o.base_url = Some("https://aiplatform.googleapis.com/v1beta1/locations/global".into());
         }))
-        .build()
-        .expect("google-vertex image provider definition is valid")
+        .build_builtin()
 }
 
 /// Google Vertex AI project Images provider authenticated with an OAuth Bearer access token.
@@ -123,8 +120,7 @@ pub fn google_vertex_for_project(
         .api(google_interactions_images::api().with(|o| {
             o.base_url = Some(interactions);
         }))
-        .build()
-        .expect("google-vertex image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -137,8 +133,7 @@ pub fn xai() -> Provider {
         .base_url(xai_images::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["XAI_API_KEY"]))
         .api(xai_images::api())
-        .build()
-        .expect("xai image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -175,8 +170,7 @@ pub fn openrouter() -> Provider {
             OpenAiImageInput::References,
             OpenAiImageField::ImageArray,
         ))
-        .build()
-        .expect("openrouter image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -217,8 +211,7 @@ pub fn vercel_ai_gateway() -> Provider {
             OpenAiImageInput::Edits,
             OpenAiImageField::ImageArray,
         ))
-        .build()
-        .expect("vercel-ai-gateway image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -236,8 +229,7 @@ pub fn azure_for_resource(resource_name: impl AsRef<str>) -> Provider {
         .query_param("api-version", "v1")
         .auth(AuthSource::header_env("api-key", ["AZURE_OPENAI_API_KEY"]))
         .api(openai_images::api())
-        .build()
-        .expect("azure image provider definition is valid")
+        .build_builtin()
 }
 
 /// Azure OpenAI deployment-based Images provider.
@@ -255,8 +247,7 @@ pub fn azure_for_deployment(
         .query_param("api-version", "v1")
         .auth(AuthSource::header_env("api-key", ["AZURE_OPENAI_API_KEY"]))
         .api(openai_images::api())
-        .build()
-        .expect("azure image provider definition is valid")
+        .build_builtin()
 }
 
 /// Azure OpenAI Images provider with an explicit `base_url`.
@@ -276,10 +267,7 @@ pub fn azure_with_base_url(base_url: impl Into<String>) -> Provider {
     } else {
         builder = builder.base_url(trimmed);
     }
-    builder
-        .api(openai_images::api())
-        .build()
-        .expect("azure image provider definition is valid")
+    builder.api(openai_images::api()).build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -308,8 +296,7 @@ pub fn deepinfra_with_base_url(base_url: impl Into<String>) -> Provider {
             OpenAiImageInput::Edits,
             OpenAiImageField::Image,
         ))
-        .build()
-        .expect("deepinfra image provider definition is valid")
+        .build_builtin()
 }
 
 /// DigitalOcean Images provider (`https://inference.do-ai.run/v1`).
@@ -322,8 +309,7 @@ pub fn digitalocean() -> Provider {
             "DO_INFERENCE_API_KEY",
         ]))
         .api(openai_images::api())
-        .build()
-        .expect("digitalocean image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -377,8 +363,7 @@ fn build_alibaba(image_base: Option<String>, config_error: Option<String>) -> Pr
             "ALIBABA_API_KEY",
         ]))
         .api(image_api)
-        .build()
-        .expect("alibaba image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -437,8 +422,7 @@ fn build_cloudflare(run_base: Result<String>) -> Provider {
             CLOUDFLARE_WORKERS_AI_ENV.iter().copied(),
         ))
         .api(image_api)
-        .build()
-        .expect("cloudflare-workers-ai image provider definition is valid")
+        .build_builtin()
 }
 
 // ---------------------------------------------------------------------------
@@ -451,8 +435,7 @@ pub fn meta() -> Provider {
         .base_url(meta_images::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["META_API_KEY"]))
         .api(meta_images::api())
-        .build()
-        .expect("meta image provider definition is valid")
+        .build_builtin()
 }
 
 /// MiniMax Images provider (`https://api.minimax.io/v1`, `MINIMAX_API_KEY`).
@@ -461,8 +444,7 @@ pub fn minimax() -> Provider {
         .base_url(minimax_images::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
         .api(minimax_images::api())
-        .build()
-        .expect("minimax image provider definition is valid")
+        .build_builtin()
 }
 
 /// Z.ai Images provider (`https://api.z.ai/api/paas/v4`, `ZAI_API_KEY`).
@@ -471,6 +453,5 @@ pub fn zai() -> Provider {
         .base_url(zai_images::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["ZAI_API_KEY"]))
         .api(zai_images::api())
-        .build()
-        .expect("zai image provider definition is valid")
+        .build_builtin()
 }

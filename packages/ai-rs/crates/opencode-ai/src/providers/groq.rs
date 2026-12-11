@@ -170,8 +170,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["GROQ_API_KEY"]))
         .api(api)
-        .build()
-        .expect("groq provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

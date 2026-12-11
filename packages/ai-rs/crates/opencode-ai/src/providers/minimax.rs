@@ -104,17 +104,19 @@ impl LanguageProtocol for MiniMaxChatProtocol {
 pub fn provider() -> Provider {
     Provider::builder("minimax")
         .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
-        .api(anthropic_messages::api_plain(true).with(|o| {
-            o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-            o.compatibility = Compatibility {
-                require_signature: Some(false),
-                ..Compatibility::default()
-            };
-            o.capabilities = Capabilities {
-                explicit_cache: Some(ExplicitCacheCapability::All),
-                ..Capabilities::default()
-            };
-        }))
+        .api(
+            anthropic_messages::api_plain(anthropic_messages::VersionHeader::Send).with(|o| {
+                o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    require_signature: Some(false),
+                    ..Compatibility::default()
+                };
+                o.capabilities = Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    ..Capabilities::default()
+                };
+            }),
+        )
         .api(
             Api::language("chat-completions", Arc::new(MiniMaxChatProtocol)).with(|o| {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
@@ -127,27 +129,35 @@ pub fn provider() -> Provider {
         .api(regional_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
         }))
-        .build()
-        .expect("minimax provider definition is valid")
+        .build_builtin()
 }
 
 /// Build a Messages model on a MiniMax [`Provider`].
 pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("messages"))
-        .expect("minimax serves messages")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("messages"),
+        "minimax serves messages",
+    )
 }
 
 /// Build a Chat Completions model on a MiniMax [`Provider`].
 pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-        .expect("minimax serves chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "minimax serves chat-completions",
+    )
 }
 
 /// Build a Responses model on a MiniMax [`Provider`].
 pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("responses"))
-        .expect("minimax serves responses")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("responses"),
+        "minimax serves responses",
+    )
 }

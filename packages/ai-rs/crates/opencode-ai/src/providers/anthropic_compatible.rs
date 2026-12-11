@@ -29,6 +29,5 @@ pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> P
             std::iter::empty::<String>(),
         ))
         .api(anthropic_messages::api())
-        .build()
-        .expect("anthropic-compatible provider definition is valid")
+        .build_builtin()
 }

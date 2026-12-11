@@ -52,7 +52,5 @@ pub fn provider(config: CloudflareWorkersAiConfig) -> Provider {
     if let Some(url) = ai_v1_base_url(config.account_id.as_deref(), config.base_url.as_deref()) {
         builder = builder.base_url(url);
     }
-    builder
-        .build()
-        .expect("cloudflare-workers-ai provider definition is valid")
+    builder.build_builtin()
 }

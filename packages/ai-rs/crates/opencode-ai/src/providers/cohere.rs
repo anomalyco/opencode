@@ -31,8 +31,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 ..Capabilities::default()
             };
         }))
-        .build()
-        .expect("cohere provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

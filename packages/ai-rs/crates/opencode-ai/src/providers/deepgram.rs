@@ -20,6 +20,5 @@ pub fn provider() -> Provider {
         ))
         .api(deepgram_speech::api())
         .api(deepgram_transcription::api())
-        .build()
-        .expect("deepgram provider definition is valid")
+        .build_builtin()
 }

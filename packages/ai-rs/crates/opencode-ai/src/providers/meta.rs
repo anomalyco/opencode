@@ -149,27 +149,35 @@ pub fn provider() -> Provider {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             o.native_defaults = messages_defaults;
         }))
-        .build()
-        .expect("meta provider definition is valid")
+        .build_builtin()
 }
 
 /// Build a Responses model on a Meta [`Provider`].
 pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("responses"))
-        .expect("meta serves responses")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("responses"),
+        "meta serves responses",
+    )
 }
 
 /// Build a Chat Completions model on a Meta [`Provider`].
 pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-        .expect("meta serves chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "meta serves chat-completions",
+    )
 }
 
 /// Build a Messages model on a Meta [`Provider`].
 pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("messages"))
-        .expect("meta serves messages")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("messages"),
+        "meta serves messages",
+    )
 }

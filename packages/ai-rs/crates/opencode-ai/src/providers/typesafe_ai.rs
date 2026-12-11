@@ -17,6 +17,5 @@ pub fn provider() -> Provider {
             o.headers
                 .insert("typesafe-danger-zone-images".into(), "true".into());
         }))
-        .build()
-        .expect("typesafe-ai provider definition is valid")
+        .build_builtin()
 }

@@ -146,18 +146,20 @@ pub fn provider() -> Provider {
                 };
             }),
         )
-        .api(anthropic_messages::api_plain(false).with(|o| {
-            o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-            o.compatibility = Compatibility {
-                require_signature: Some(false),
-                sanitizer: Some(ToolSchemaSanitizer::Moonshot),
-                ..Compatibility::default()
-            };
-            o.capabilities = Capabilities {
-                explicit_cache: Some(ExplicitCacheCapability::All),
-                ..Capabilities::default()
-            };
-        }))
+        .api(
+            anthropic_messages::api_plain(anthropic_messages::VersionHeader::Omit).with(|o| {
+                o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    require_signature: Some(false),
+                    sanitizer: Some(ToolSchemaSanitizer::Moonshot),
+                    ..Compatibility::default()
+                };
+                o.capabilities = Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    ..Capabilities::default()
+                };
+            }),
+        )
         .api(regional_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             o.compatibility = Compatibility {
@@ -165,27 +167,35 @@ pub fn provider() -> Provider {
                 ..Compatibility::default()
             };
         }))
-        .build()
-        .expect("moonshot provider definition is valid")
+        .build_builtin()
 }
 
 /// Build a Chat Completions model on a Moonshot [`Provider`].
 pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-        .expect("moonshot serves chat-completions")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "moonshot serves chat-completions",
+    )
 }
 
 /// Build a Messages model on a Moonshot [`Provider`].
 pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("messages"))
-        .expect("moonshot serves messages")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("messages"),
+        "moonshot serves messages",
+    )
 }
 
 /// Build a Responses model on a Moonshot [`Provider`].
 pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
-    provider
-        .model_with(model_id, ModelDefinition::api("responses"))
-        .expect("moonshot serves responses")
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("responses"),
+        "moonshot serves responses",
+    )
 }

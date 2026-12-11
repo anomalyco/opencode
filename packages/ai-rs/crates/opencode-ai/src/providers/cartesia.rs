@@ -13,6 +13,5 @@ pub fn provider() -> Provider {
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["CARTESIA_API_KEY"]))
         .api(cartesia_speech::api())
-        .build()
-        .expect("cartesia provider definition is valid")
+        .build_builtin()
 }

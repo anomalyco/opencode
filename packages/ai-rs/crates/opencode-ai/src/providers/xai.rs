@@ -33,8 +33,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .auth(AuthSource::bearer_env(["XAI_API_KEY"]))
         .api(responses_api)
         .api(chat_api)
-        .build()
-        .expect("xai provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

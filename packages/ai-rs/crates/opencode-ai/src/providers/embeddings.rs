@@ -19,8 +19,7 @@ pub fn openai() -> Provider {
         .base_url(openai_embeddings::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["OPENAI_API_KEY"]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("openai embedding provider is valid")
+        .build_builtin()
 }
 
 /// OpenAI-compatible embedding provider targeting `base_url` (reuses [`crate::providers::openai_compatible::provider`]).
@@ -54,8 +53,7 @@ pub fn google() -> Provider {
             ],
         ))
         .api(google_embed_content::api())
-        .build()
-        .expect("google embedding provider is valid")
+        .build_builtin()
 }
 
 /// Cohere embedding provider via Cohere's OpenAI-compatible endpoint (`COHERE_API_KEY`).
@@ -64,8 +62,7 @@ pub fn cohere() -> Provider {
         .base_url("https://api.cohere.ai/compatibility/v1")
         .auth(AuthSource::bearer_env(["COHERE_API_KEY"]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("cohere embedding provider is valid")
+        .build_builtin()
 }
 
 /// OpenRouter embedding provider (`https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`).
@@ -74,8 +71,7 @@ pub fn openrouter() -> Provider {
         .base_url("https://openrouter.ai/api/v1")
         .auth(AuthSource::bearer_env(["OPENROUTER_API_KEY"]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("openrouter embedding provider is valid")
+        .build_builtin()
 }
 
 /// Vercel AI Gateway embedding provider (`https://ai-gateway.vercel.sh/v1`).
@@ -87,8 +83,7 @@ pub fn vercel_ai_gateway() -> Provider {
             "VERCEL_OIDC_TOKEN",
         ]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("vercel-ai-gateway embedding provider is valid")
+        .build_builtin()
 }
 
 /// DeepInfra embedding provider (`https://api.deepinfra.com/v1/openai`, `DEEPINFRA_API_KEY`).
@@ -109,8 +104,7 @@ pub fn deepinfra_with_base_url(base_url: impl Into<String>) -> Provider {
         .base_url(resolved)
         .auth(AuthSource::bearer_env(["DEEPINFRA_API_KEY"]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("deepinfra embedding provider is valid")
+        .build_builtin()
 }
 
 /// Fireworks AI embedding provider (`https://api.fireworks.ai/inference/v1`, `FIREWORKS_API_KEY`).
@@ -119,8 +113,7 @@ pub fn fireworks() -> Provider {
         .base_url("https://api.fireworks.ai/inference/v1")
         .auth(AuthSource::bearer_env(["FIREWORKS_API_KEY"]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("fireworks embedding provider is valid")
+        .build_builtin()
 }
 
 /// DigitalOcean embedding provider (`https://inference.do-ai.run/v1`).
@@ -133,8 +126,7 @@ pub fn digitalocean() -> Provider {
             "DO_INFERENCE_API_KEY",
         ]))
         .api(openai_embeddings::api())
-        .build()
-        .expect("digitalocean embedding provider is valid")
+        .build_builtin()
 }
 
 /// Settings for Alibaba Cloud Model Studio embeddings.

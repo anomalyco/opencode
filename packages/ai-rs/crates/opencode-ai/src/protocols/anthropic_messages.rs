@@ -505,12 +505,16 @@ pub fn api() -> Api {
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
 /// used by compatible hosts (Moonshot, MiniMax).
-pub(crate) fn api_plain(send_version_header: bool) -> Api {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VersionHeader {
+    Send,
+    Omit,
+}
+
+pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     Api::language(
         "messages",
-        Arc::new(PlainAnthropicMessagesProtocol {
-            send_version_header,
-        }),
+        Arc::new(PlainAnthropicMessagesProtocol { version_header }),
     )
     .with(|o| {
         o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
@@ -518,7 +522,7 @@ pub(crate) fn api_plain(send_version_header: bool) -> Api {
 }
 
 struct PlainAnthropicMessagesProtocol {
-    send_version_header: bool,
+    version_header: VersionHeader,
 }
 
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
@@ -535,10 +539,9 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     }
 
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        if self.send_version_header {
-            &[("anthropic-version", ANTHROPIC_VERSION)]
-        } else {
-            &[]
+        match self.version_header {
+            VersionHeader::Send => &[("anthropic-version", ANTHROPIC_VERSION)],
+            VersionHeader::Omit => &[],
         }
     }
 

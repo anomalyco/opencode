@@ -177,7 +177,7 @@ impl Client {
                 ));
             }
         };
-        let (_, compiled) = compile_language_request(request, protocol, true)?;
+        let (_, compiled) = compile_language_request(request, protocol, AuthResolution::Sync)?;
         Ok(compiled)
     }
 
@@ -193,8 +193,11 @@ impl Client {
                 custom(request)
             }
             ApiImpl::Language(protocol) => {
-                let (resolved, mut compiled) =
-                    compile_language_request(&request, protocol.as_ref(), false)?;
+                let (resolved, mut compiled) = compile_language_request(
+                    &request,
+                    protocol.as_ref(),
+                    AuthResolution::Deferred,
+                )?;
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
@@ -736,10 +739,16 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
     apply_cache_policy(resolved)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthResolution {
+    Sync,
+    Deferred,
+}
+
 fn compile_language_request(
     request: &Request,
     protocol: &dyn LanguageProtocol,
-    include_sync_auth: bool,
+    auth_mode: AuthResolution,
 ) -> Result<(Request, CompiledRequest)> {
     let base_url = request.model.base_url().ok_or_else(|| {
         AiError::new(AiErrorReason::ProviderConfiguration {
@@ -804,7 +813,7 @@ fn compile_language_request(
     for (k, v) in resolved.model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    if include_sync_auth
+    if auth_mode == AuthResolution::Sync
         && let Some((auth_header, auth_value)) = resolved
             .model
             .auth()

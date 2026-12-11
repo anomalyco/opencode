@@ -41,6 +41,5 @@ pub fn provider_with_base_url(base_url: Option<&str>) -> Provider {
                 ..Capabilities::default()
             };
         }))
-        .build()
-        .expect("deepinfra provider definition is valid")
+        .build_builtin()
 }

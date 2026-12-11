@@ -630,8 +630,12 @@ impl Provider {
                 def
             })
             .unwrap_or_default();
-        self.model_for_kind(ApiKind::Language, id, definition)
-            .expect("language provider serves at least one language API")
+        self.expect_model_for_kind(
+            ApiKind::Language,
+            id,
+            definition,
+            "language provider serves at least one language API",
+        )
     }
 
     /// Build a language [`Model`] selecting an explicit API name and/or overrides.
@@ -646,8 +650,12 @@ impl Provider {
     /// Build a speech [`Model`] on this provider's default speech API.
     #[cfg(feature = "speech")]
     pub fn speech(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Speech, model_id, ModelDefinition::default())
-            .expect("speech provider serves at least one speech API")
+        self.expect_model_for_kind(
+            ApiKind::Speech,
+            model_id,
+            ModelDefinition::default(),
+            "speech provider serves at least one speech API",
+        )
     }
 
     /// Build a speech [`Model`] selecting an explicit API name and/or overrides.
@@ -663,8 +671,12 @@ impl Provider {
     /// Build a transcription [`Model`] on this provider's default transcription API.
     #[cfg(feature = "transcription")]
     pub fn transcription(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Transcription, model_id, ModelDefinition::default())
-            .expect("transcription provider serves at least one transcription API")
+        self.expect_model_for_kind(
+            ApiKind::Transcription,
+            model_id,
+            ModelDefinition::default(),
+            "transcription provider serves at least one transcription API",
+        )
     }
 
     /// Build a transcription [`Model`] selecting an explicit API name and/or overrides.
@@ -679,8 +691,12 @@ impl Provider {
 
     /// Build an embedding [`Model`] on this provider's default embedding API.
     pub fn embedding(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Embedding, model_id, ModelDefinition::default())
-            .expect("provider serves at least one embedding API")
+        self.expect_model_for_kind(
+            ApiKind::Embedding,
+            model_id,
+            ModelDefinition::default(),
+            "provider serves at least one embedding API",
+        )
     }
 
     /// Build an embedding [`Model`] selecting an explicit API name and/or overrides.
@@ -694,8 +710,12 @@ impl Provider {
 
     /// Build a decision [`Model`] on this provider's default decision API.
     pub fn decision(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Decision, model_id, ModelDefinition::default())
-            .expect("provider serves at least one decision API")
+        self.expect_model_for_kind(
+            ApiKind::Decision,
+            model_id,
+            ModelDefinition::default(),
+            "provider serves at least one decision API",
+        )
     }
 
     /// Build a decision [`Model`] selecting an explicit API name and/or overrides.
@@ -709,8 +729,12 @@ impl Provider {
 
     /// Build an image [`Model`] on this provider's default image API.
     pub fn image(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Image, model_id, ModelDefinition::default())
-            .expect("provider serves a valid image API")
+        self.expect_model_for_kind(
+            ApiKind::Image,
+            model_id,
+            ModelDefinition::default(),
+            "provider serves a valid image API",
+        )
     }
 
     /// Build an image [`Model`] selecting an explicit API name and/or overrides.
@@ -724,8 +748,28 @@ impl Provider {
 
     /// Build a video [`Model`] on this provider's default video API.
     pub fn video(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Video, model_id, ModelDefinition::default())
-            .expect("provider serves a valid video API")
+        self.expect_model_for_kind(
+            ApiKind::Video,
+            model_id,
+            ModelDefinition::default(),
+            "provider serves a valid video API",
+        )
+    }
+
+    /// Resolve a model on a statically-guaranteed modality/API for built-in shorthands.
+    ///
+    /// Single documented `.expect` exception in `opencode-ai`: `Provider` remains a single
+    /// non-generic runtime struct to match `@opencode/ai`, so modality shorthands and built-in
+    /// provider API selectors route through this one helper instead of scattering `.expect` calls.
+    pub(crate) fn expect_model_for_kind(
+        &self,
+        kind: ApiKind,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+        context: &'static str,
+    ) -> Model {
+        self.model_for_kind(kind, model_id, definition)
+            .expect(context)
     }
 
     /// Build a video [`Model`] selecting an explicit API name and/or overrides.
@@ -1029,6 +1073,43 @@ impl ProviderBuilder {
         self
     }
 
+    /// Infallible constructor for statically valid built-in provider definitions.
+    ///
+    /// Debug/test builds verify that no API name is registered twice; user-supplied providers
+    /// should use fallible [`Self::build`].
+    pub(crate) fn build_builtin(self) -> Provider {
+        #[cfg(debug_assertions)]
+        {
+            let mut seen = std::collections::HashSet::new();
+            for apis in self.apis.values() {
+                for api in apis {
+                    debug_assert!(
+                        seen.insert(api.name()),
+                        "{} defines duplicate API name \"{}\"",
+                        self.id,
+                        api.name()
+                    );
+                }
+            }
+        }
+        Provider {
+            id: self.id,
+            default_base_url: self.base_url,
+            base_url_override: None,
+            auth: self.auth,
+            metadata_key: self.metadata_key,
+            apis: self.apis,
+            catalog: self.catalog,
+            headers: self.headers,
+            query: self.query,
+            http: self.http,
+            capabilities: self.capabilities,
+            compatibility: self.compatibility,
+            native_defaults: self.native_defaults,
+            bundled_catalog: self.bundled_catalog,
+        }
+    }
+
     /// Finalize the provider, checking that no API name is registered twice.
     pub fn build(self) -> Result<Provider> {
         let mut seen = std::collections::HashSet::new();
@@ -1046,22 +1127,7 @@ impl ProviderBuilder {
                 }
             }
         }
-        Ok(Provider {
-            id: self.id,
-            default_base_url: self.base_url,
-            base_url_override: None,
-            auth: self.auth,
-            metadata_key: self.metadata_key,
-            apis: self.apis,
-            catalog: self.catalog,
-            headers: self.headers,
-            query: self.query,
-            http: self.http,
-            capabilities: self.capabilities,
-            compatibility: self.compatibility,
-            native_defaults: self.native_defaults,
-            bundled_catalog: self.bundled_catalog,
-        })
+        Ok(self.build_builtin())
     }
 }
 

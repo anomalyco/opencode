@@ -49,9 +49,7 @@ pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> P
     {
         builder = builder.api(crate::protocols::openai_transcription::api());
     }
-    builder
-        .build()
-        .expect("openai-compatible provider definition is valid")
+    builder.build_builtin()
 }
 
 /// Build an OpenAI-compatible image [`Model`] with `response_format: "b64_json"` defaulted
@@ -66,7 +64,10 @@ pub fn image_model(base_url: impl Into<String>, model_id: impl Into<String>) -> 
             serde_json::Value::String("b64_json".into()),
         );
     }
-    provider(base_url)
-        .image_with(id, def)
-        .expect("openai-compatible serves openai-images")
+    provider(base_url).expect_model_for_kind(
+        crate::api::ApiKind::Image,
+        id,
+        def,
+        "openai-compatible serves openai-images",
+    )
 }

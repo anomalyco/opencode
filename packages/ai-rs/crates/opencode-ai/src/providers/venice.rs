@@ -21,8 +21,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .api(open_responses::api().with(|o| {
             o.native_defaults = open_responses::stateless_responses();
         }))
-        .build()
-        .expect("venice provider definition is valid")
+        .build_builtin()
 });
 
 pub fn provider() -> Provider {

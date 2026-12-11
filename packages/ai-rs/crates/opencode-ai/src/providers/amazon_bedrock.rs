@@ -124,9 +124,7 @@ pub fn builder() -> AmazonBedrockBuilder {
 /// Build an Amazon Bedrock [`Provider`] using ambient AWS settings (`AWS_REGION`, `AWS_BEARER_TOKEN_BEDROCK`,
 /// or the AWS default credential chain).
 pub fn provider() -> Provider {
-    builder()
-        .build()
-        .expect("default amazon-bedrock provider configuration is valid")
+    builder().assemble()
 }
 
 /// Hand-written builder for the Amazon Bedrock provider (Converse + Mantle).
@@ -223,6 +221,10 @@ impl AmazonBedrockBuilder {
             }));
         }
 
+        Ok(self.assemble())
+    }
+
+    fn assemble(self) -> Provider {
         // Capture region once when the provider is built so endpoint host and SigV4 scope always match.
         let static_creds = match &self.credentials {
             Some(AwsCredentialSource::Static(c)) => Some(c),
@@ -299,7 +301,7 @@ impl AmazonBedrockBuilder {
             pb = pb.header(k, v);
         }
 
-        pb.build()
+        pb.build_builtin()
     }
 }
 

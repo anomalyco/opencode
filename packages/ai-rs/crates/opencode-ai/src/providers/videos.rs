@@ -14,8 +14,7 @@ pub fn xai() -> Provider {
         .base_url(xai_video::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["XAI_API_KEY"]))
         .api(xai_video::api())
-        .build()
-        .expect("xai video provider definition is valid")
+        .build_builtin()
 }
 
 /// Google Interactions Video provider (`https://generativelanguage.googleapis.com/v1beta`, `x-goog-api-key`).
@@ -31,8 +30,7 @@ pub fn google() -> Provider {
             ],
         ))
         .api(google_interactions_video::api())
-        .build()
-        .expect("google video provider definition is valid")
+        .build_builtin()
 }
 
 /// MiniMax Video (H3 v2) provider (`https://api.minimax.io`, `MINIMAX_API_KEY`).
@@ -41,8 +39,7 @@ pub fn minimax() -> Provider {
         .base_url(minimax_video::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
         .api(minimax_video::api())
-        .build()
-        .expect("minimax video provider definition is valid")
+        .build_builtin()
 }
 
 /// OpenRouter Video provider (`https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`).
@@ -51,8 +48,7 @@ pub fn openrouter() -> Provider {
         .base_url(openrouter_video::DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["OPENROUTER_API_KEY"]))
         .api(openrouter_video::api())
-        .build()
-        .expect("openrouter video provider definition is valid")
+        .build_builtin()
 }
 
 /// Volcengine Ark Seedance Video provider (`https://ark.cn-beijing.volces.com/api/v3`, `ARK_API_KEY`).
@@ -61,8 +57,7 @@ pub fn volcengine() -> Provider {
         .base_url(seedance_video::VOLCENGINE_BASE_URL)
         .auth(AuthSource::bearer_env(["ARK_API_KEY"]))
         .api(seedance_video::api())
-        .build()
-        .expect("volcengine video provider definition is valid")
+        .build_builtin()
 }
 
 /// BytePlus ModelArk Seedance Video provider (`https://ark.ap-southeast.bytepluses.com/api/v3`, `BYTEPLUS_API_KEY`).
@@ -71,6 +66,5 @@ pub fn byteplus() -> Provider {
         .base_url(seedance_video::BYTEPLUS_BASE_URL)
         .auth(AuthSource::bearer_env(["BYTEPLUS_API_KEY"]))
         .api(seedance_video::api())
-        .build()
-        .expect("byteplus video provider definition is valid")
+        .build_builtin()
 }
