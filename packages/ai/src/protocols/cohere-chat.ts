@@ -2,7 +2,8 @@ import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { AIError, StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -290,10 +291,22 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
       return [{ ...state, tools: result.tools }, result.events ?? []] as const
     }
     case "message-end": {
+      const finish = finishDetails(event.delta.finish_reason)
+      if (finish.reason === "error") {
+        const body = ProviderShared.encodeJson(event)
+        return yield* new AIError({
+          reason: new AIError.Provider({
+            message: `Cohere Chat stopped with ${finish.raw}`,
+            body,
+            code: reportedCode(body, undefined),
+            problem: finish.raw === "TIMEOUT" ? "internal" : "unknown",
+          }),
+        })
+      }
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        ...finishDetails(event.delta.finish_reason),
+        ...finish,
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
       return [{ tools: pending.tools, lifecycle, finished: true }, events] as const
