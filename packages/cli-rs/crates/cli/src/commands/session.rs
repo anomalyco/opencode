@@ -117,6 +117,7 @@ fn table(sessions: &[Value], directories: bool) -> String {
                 return row;
             }
             let directory = text(&session["location"]["directory"]).replace(['\r', '\n', '\t'], " ");
+            let directory = opencode_ui::terminal_text(&directory);
             format!("{row}\t{directory}")
         })
         .collect::<Vec<_>>()
@@ -368,6 +369,26 @@ mod tests {
             serde_json::to_string(&summary(&session)).unwrap(),
             r#"{"id":"ses_a","updated":2,"created":1,"projectId":"prj_1","directory":"/w"}"#
         );
+    }
+
+    #[test]
+    fn table_adds_the_directory_only_when_requested() {
+        let session = json!({
+            "id": "ses_a",
+            "title": "Fix\tparser",
+            "time": { "updated": 1_762_268_645_123_u64 },
+            "location": { "directory": "/srv/\u{1b}[31mapp\tone" },
+        });
+
+        let with_directory = table(std::slice::from_ref(&session), true);
+        let fields: Vec<&str> = with_directory.split('\t').collect();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[0], "ses_a");
+        assert_eq!(fields[1], "Fix parser");
+        assert_eq!(fields[3], "/srv/app one");
+
+        let without_directory = table(std::slice::from_ref(&session), false);
+        assert_eq!(without_directory.split('\t').count(), 3);
     }
 
     #[test]

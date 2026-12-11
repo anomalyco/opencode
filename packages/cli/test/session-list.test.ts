@@ -11,8 +11,8 @@ const current = {
   cost: 0,
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   time: { created: 1, updated: 2 },
-  title: "Fix the parser",
-  location: { directory: "/srv/current" },
+  title: "Fix\tparser\u001b[31m",
+  location: { directory: "/srv/\u001b[31mcurrent\tone" },
 }
 
 const other = {
@@ -26,6 +26,11 @@ const other = {
 const status = () =>
   Response.json({ version: OPENCODE_VERSION, pid: process.pid, urls: [], paths: { tmp: "/tmp/opencode" } })
 
+function sessionPage(url: URL, data: readonly unknown[]) {
+  const limit = Number(url.searchParams.get("limit") ?? data.length)
+  return Response.json({ data: data.slice(0, limit), cursor: {} })
+}
+
 function run(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
     cwd,
@@ -36,7 +41,7 @@ function run(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
   return Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
 }
 
-test("session list --all lists every project and shows the directory", async () => {
+test("session list --all skips the project filter and shows the directory", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-session-list-all-"))
   // No location route: --all must not resolve the working directory.
   const cwd = path.join(import.meta.dir, "..")
@@ -48,7 +53,7 @@ test("session list --all lists every project and shows the directory", async () 
       if (url.pathname === "/api/info") return status()
       if (url.pathname === "/api/session") {
         requests.push(url)
-        return Response.json({ data: [current, other], cursor: {} })
+        return sessionPage(url, [current, other])
       }
       return new Response("Not found", { status: 404 })
     },
@@ -64,8 +69,7 @@ test("session list --all lists every project and shows the directory", async () 
     expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 })
     const rows = stdout.trimEnd().split(os.EOL)
     expect(rows.map((row) => row.split("\t"))).toEqual([
-      [current.id, current.title, expect.any(String), current.location.directory],
-      [other.id, other.title, expect.any(String), other.location.directory],
+      [current.id, "Fix parser", expect.any(String), "/srv/current one"],
     ])
     expect(requests).toHaveLength(1)
     expect(requests[0].searchParams.get("limit")).toBe("1")
@@ -87,7 +91,7 @@ test("session list --all --format json keeps the directory", async () => {
       if (url.pathname === "/api/info") return status()
       if (url.pathname === "/api/session") {
         requests.push(url)
-        return Response.json({ data: [current, other], cursor: {} })
+        return sessionPage(url, [current, other])
       }
       return new Response("Not found", { status: 404 })
     },
@@ -144,7 +148,7 @@ test("session list without --all keeps the current project and the existing colu
       }
       if (url.pathname === "/api/session") {
         requests.push(url)
-        return Response.json({ data: [current], cursor: {} })
+        return sessionPage(url, [current])
       }
       return new Response("Not found", { status: 404 })
     },
@@ -160,7 +164,7 @@ test("session list without --all keeps the current project and the existing colu
     expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 })
     const rows = stdout.trimEnd().split(os.EOL)
     expect(rows).toHaveLength(1)
-    expect(rows[0].split("\t")).toEqual([current.id, current.title, expect.any(String)])
+    expect(rows[0].split("\t")).toEqual([current.id, "Fix parser", expect.any(String)])
     expect(requests).toHaveLength(1)
     expect(requests[0].searchParams.get("project")).toBe(current.projectID)
   } finally {
