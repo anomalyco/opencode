@@ -96,6 +96,7 @@ impl TextPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -136,6 +137,7 @@ impl ReasoningPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -182,6 +184,7 @@ impl MediaPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -232,6 +235,7 @@ impl ToolCallPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -298,6 +302,7 @@ impl ToolResultPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -564,6 +569,7 @@ impl UserMessage {
         }
     }
 
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -589,6 +595,7 @@ impl AssistantMessage {
         }
     }
 
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self

@@ -716,11 +716,13 @@ pub struct TestLlmBuilder {
 }
 
 impl TestLlmBuilder {
+    /// Set a fallback response returned whenever the response queue is empty.
     pub fn fallback(mut self, response: TestResponse) -> Self {
         self.options = self.options.fallback(response);
         self
     }
 
+    /// Register a request transform invoked before recording or serving each request.
     pub fn transform_request(
         mut self,
         transform: impl Fn(Request) -> Request + Send + Sync + 'static,
@@ -729,6 +731,7 @@ impl TestLlmBuilder {
         self
     }
 
+    /// Build the configured [`TestLlm`].
     pub fn build(self) -> TestLlm {
         TestLlm::with_options(self.options)
     }

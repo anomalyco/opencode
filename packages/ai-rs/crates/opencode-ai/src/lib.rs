@@ -11,6 +11,7 @@
 //! - **Typed provider options:** per-provider options validate against the target wire protocol,
 //!   with raw JSON wire overrides routed through [`HttpOptions::body`].
 
+#![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod api;
@@ -44,7 +45,7 @@ pub mod transport;
 
 #[cfg(all(test, feature = "anthropic"))]
 mod anthropic_threads_unit_tests;
-#[cfg(fuzzing)]
+#[cfg(all(fuzzing, feature = "all-providers"))]
 #[doc(hidden)]
 pub mod fuzz_support;
 #[cfg(all(

@@ -608,13 +608,16 @@ impl TimeoutConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ClientTls {
-    /// Cert pem.
+    /// PEM-encoded client certificate chain.
     pub cert_pem: String,
+    /// PEM-encoded client private key (redacted in `Debug`).
     pub key_pem: crate::secret::Secret,
+    /// Optional passphrase decrypting `key_pem` (redacted in `Debug`).
     pub passphrase: Option<crate::secret::Secret>,
 }
 
 impl ClientTls {
+    /// Construct a client TLS identity from a PEM certificate and private key.
     pub fn new(cert_pem: impl Into<String>, key_pem: impl Into<crate::secret::Secret>) -> Self {
         Self {
             cert_pem: cert_pem.into(),
@@ -623,6 +626,7 @@ impl ClientTls {
         }
     }
 
+    /// Attach an optional private-key passphrase.
     pub fn passphrase(mut self, passphrase: impl Into<crate::secret::Secret>) -> Self {
         self.passphrase = Some(passphrase.into());
         self

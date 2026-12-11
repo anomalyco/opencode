@@ -200,16 +200,19 @@ impl ToolDefinition {
         self
     }
 
+    /// Attach an output JSON Schema to this tool definition.
     pub fn output_schema(mut self, output_schema: impl Into<Value>) -> Self {
         self.output_schema = Some(output_schema.into());
         self
     }
 
+    /// Configure freeform wire input encoding on this tool definition.
     pub fn freeform(mut self, freeform: Freeform) -> Self {
         self.freeform = Some(freeform);
         self
     }
 
+    /// Mark whether this tool executes asynchronously.
     pub fn is_async(mut self, is_async: bool) -> Self {
         self.is_async = Some(is_async);
         self
@@ -288,6 +291,7 @@ impl ToolChanges {
         Self::default()
     }
 
+    /// Append tools to add mid-conversation.
     #[allow(clippy::should_implement_trait)]
     pub fn add<I, T>(mut self, tools: I) -> Self
     where
@@ -298,6 +302,7 @@ impl ToolChanges {
         self
     }
 
+    /// Append tool names to remove mid-conversation.
     pub fn remove<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -465,6 +470,7 @@ impl ToolChoice {
         }
     }
 
+    /// Control whether parallel tool calls are disabled for this choice.
     pub fn disable_parallel_tool_use(mut self, disable: bool) -> Self {
         match &mut self {
             Self::Auto {
@@ -482,6 +488,7 @@ impl ToolChoice {
         self
     }
 
+    /// Whether parallel tool calls are explicitly disabled on this choice.
     pub fn parallel_tool_use_disabled(&self) -> Option<bool> {
         match self {
             Self::Auto {

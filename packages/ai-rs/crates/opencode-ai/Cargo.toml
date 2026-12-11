@@ -83,7 +83,6 @@ full = [
   "all-media",
   "websocket",
   "experimental",
-  "testing",
 ]
 
 # Opt-in capabilities
