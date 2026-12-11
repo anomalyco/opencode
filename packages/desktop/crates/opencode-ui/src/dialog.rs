@@ -136,14 +136,21 @@ pub fn compact_search_field(edit: &TextEdit, p: &Pal, key: &'static str, placeho
     compact_search_field_colored(edit, p, key, placeholder, p.text.alpha(p.text.a * 0.5))
 }
 
-/// Compact search row: leading icon or back button, single-line input, and optional trailing clear button.
+/// Compact search row: leading icon or back button, single-line input, and optional trailing clear
+/// button (`>= 36 pt` tall under [`crate::style::touch_controls`] so `36×36` clear buttons fit
+/// without overflow).
 pub fn compact_search_row(key: &'static str, m: SearchRowMetrics, leading: El, input: El, trailing: Option<El>) -> El {
-    row().key(key).h(m.h).pl(m.pl).pr(m.pr).gap(m.gap).center_y().child(leading).child(input).children(trailing)
+    let h = if crate::style::touch_controls() { m.h.max(36.0) } else { m.h };
+    row().key(key).h(h).pl(m.pl).pr(m.pr).gap(m.gap).center_y().child(leading).child(input).children(trailing)
 }
 
-/// 20×20 compact icon button (`4 pt` corners, centered glyph, hover overlay).
+/// Compact icon button (`20×20 pt` with `4 pt` corners on desktop; expanded to a `36×36 pt`
+/// touch target under [`crate::style::touch_controls`] while keeping the centered glyph unchanged).
 pub fn compact_icon_button(p: &Pal, key: &'static str, label: &'static str, glyph: El) -> El {
-    el().key(key).role("button").label_static(label).size(20.0, 20.0).radius(4.0).center().hover(p.hover).child(glyph)
+    let touch = crate::style::touch_controls();
+    let side = if touch { 36.0 } else { 20.0 };
+    let radius = if touch { 6.0 } else { 4.0 };
+    el().key(key).role("button").label_static(label).size(side, side).radius(radius).center().hover(p.hover).child(glyph)
 }
 
 /// Compact search-input clear button (`common.clear`, instant hover transition).
@@ -208,7 +215,7 @@ pub fn compact_dialog_card(p: &Pal, card: CompactCard, size: [f32; 2], search: E
         .child(col().key(card.search).w_full().pt(6.0).px(6.0).child(search))
         .child(rune::hairline(p.border).key(card.divider).w_full().mt(6.0).mb(2.0))
         .children(section)
-        .child(scroll)
+        .child(scroll.shrink().min_h(0.0))
 }
 
 /// List-surface dialog card (`DialogKind::List`, `clip_soft(0.0)`), ready for sizing and children.
@@ -216,9 +223,29 @@ pub fn compact_list_surface(p: &Pal, key: &'static str, label: impl Into<String>
     dialog_card(p, DialogKind::List).key(key).label(label).clip_soft(0.0)
 }
 
-/// Instant full-window scrim plus `dialog` positioned horizontally centred at `size.top(win[1])`.
+/// Instant full-window scrim plus `dialog` positioned horizontally centred at `size.top(eff_h)`,
+/// keeping the dialog clear above any open on-screen keyboard (`keyboard_inset()`).
 pub fn compact_modal_layer(scrim_key: &'static str, p: &Pal, size: DialogSize, win: [f32; 2], dialog: El) -> [El; 2] {
     let [win_w, win_h] = win;
-    let scrim = el().key(scrim_key).absolute(0.0, 0.0).w_full().h_full().fill(p.scrim).transition(Transition::none());
-    [scrim, dialog.absolute((win_w - size.width(win_w)) / 2.0, size.top(win_h))]
+    let [top, right, bottom, left] = crate::style::safe_area();
+    let scrim = el().key(scrim_key);
+    let scrim = if top + right + bottom + left > 0.0 {
+        scrim.pin(Some(-left), Some(-top), Some(-right), Some(-bottom))
+    } else {
+        scrim.absolute(0.0, 0.0).w_full().h_full()
+    }
+    .fill(p.scrim)
+    .transition(Transition::none());
+    let kb = crate::style::keyboard_inset();
+    let kb_above_safe = (kb - bottom).max(0.0);
+    let eff_h = if kb_above_safe > 0.0 {
+        match rune::memo::layout_size("zoom") {
+            Some([_, zoom_h]) => win_h.min((zoom_h - top - bottom.max(kb)).max(0.0)),
+            None => (win_h - kb_above_safe).max(0.0),
+        }
+    } else {
+        win_h
+    };
+    let dialog = if kb_above_safe > 0.0 { dialog.max_h(size.height(eff_h)) } else { dialog };
+    [scrim, dialog.absolute((win_w - size.width(win_w)) / 2.0, size.top(eff_h))]
 }

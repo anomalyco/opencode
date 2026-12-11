@@ -31,7 +31,14 @@ pub fn handle(p: &Pal) -> El {
 pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f32, win_h: f32, content: El, dismiss: fn(&mut S, &mut Tx), drag: Option<f32>, handle: El) -> Vec<El> {
     // On a phone the scrim covers the whole screen and the sheet runs under the side and bottom
     // insets to the screen's edge, its content clear of them (the layer sits inside the safe area).
+    // While an on-screen keyboard is open, lift the sheet above it and keep its top clear of the
+    // top safe area (Dynamic Island / status bar).
     let [top, right, bottom, left] = crate::style::safe_area();
+    let kb = crate::style::keyboard_inset();
+    let bleed_bottom = (bottom - kb).max(0.0);
+    let avail_h = (win_h - top - kb).max(0.0);
+    let safe_h = (win_h - top - bottom.max(kb)).max(0.0);
+    let max_h = (safe_h * 0.75 + bleed_bottom).min((avail_h - 16.0).max(0.0));
     let fade = if leaving { Curve::tween(SLIDE_OUT, Easing::cubic(0.42, 0.0, 1.0, 1.0)) } else { Curve::tween(SLIDE_IN, Easing::cubic(0.0, 0.0, 0.58, 1.0)) };
     let mut scrim = el()
         .key(format!("{key}-scrim"))
@@ -44,11 +51,11 @@ pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f3
     let mut panel = col()
         .key(key.to_owned())
         .role("dialog")
-        .pin(Some(-left), None, Some(-right), Some(-bottom))
-        .max_h((win_h * 0.75).min(win_h - 16.0) + bottom)
+        .pin(Some(-left), None, Some(-right), Some(kb - bottom))
+        .max_h(max_h)
         .pl(12.0 + left)
         .pr(12.0 + right)
-        .pb(12.0 + bottom)
+        .pb(12.0 + bleed_bottom)
         .corners([16.0, 16.0, 0.0, 0.0])
         .fill(p.bg_deep)
         .elevate(p.overlay)

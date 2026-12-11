@@ -33,12 +33,12 @@ pub(super) fn diff_note(p: &Pal, added: u32, removed: u32) -> El {
 }
 
 /// A row that only tells (`SessionLocationDetail`): its 16 pt glyph in the muted ink and its
-/// line, 13/440 in the base ink, 28 tall.
+/// line, 13/440 in the base ink, 28 tall (40 tall under `touch_controls()`).
 pub(super) fn detail_row(p: &Pal, look: Look, key: &str, i: &super::menu::Item) -> El {
     row()
         .key(key.to_owned())
         .w_full()
-        .h(look.row_h)
+        .h(look.row_h_for_pointer())
         .pl(look.pad_l)
         .pr(look.pad_r)
         .gap(look.gap)

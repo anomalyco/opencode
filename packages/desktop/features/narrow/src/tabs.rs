@@ -171,13 +171,16 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         )
 }
 
-/// A drawer button: 28 tall, `px-2 gap-2`, 6 pt corners, `glyph` at `size` and `label`.
+/// A drawer button: 28 tall (44 tall under `touch_controls()`, matching `tab_row`),
+/// `px-2 gap-2`, 6 pt corners, `glyph` at `size` and `label`.
 fn button(key: &str, washed: Option<rune::Color>, glyph: &'static rune::Icon, size: f32, label: &str, ink: rune::Color, glyph_ink: rune::Color) -> El {
+    let h = if opencode_ui::style::touch_controls() { 44.0 } else { 28.0 };
     row()
         .key(key.to_owned())
         .role("button")
         .label(label.to_owned())
-        .h(28.0)
+        .min_h(h)
+        .h(h)
         .px(8.0)
         .gap(8.0)
         .center_y()

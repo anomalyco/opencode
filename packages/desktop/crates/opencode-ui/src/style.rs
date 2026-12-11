@@ -173,6 +173,7 @@ thread_local! {
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
+    static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static PERMANENT_CPU_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENDER_TIER: std::cell::Cell<Option<rune::RenderTier>> = const { std::cell::Cell::new(None) };
     static STICKY_TOP: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
@@ -222,6 +223,14 @@ pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
 /// The window keeps its content clear of these and lets its surfaces (the shell's panel, a
 /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.
 pub fn safe_area() -> [f32; 4] { SAFE_AREA.get() }
+/// Sets the on-screen virtual keyboard's bottom occlusion in zoomed points for this frame.
+/// Non-finite and negative values clamp to `0.0`.
+pub fn set_keyboard_inset(v: f32) {
+    KEYBOARD_INSET.set(if v.is_finite() { v.max(0.0) } else { 0.0 });
+}
+/// The on-screen virtual keyboard's bottom occlusion in zoomed points (`0.0` when hidden or on
+/// desktop).
+pub fn keyboard_inset() -> f32 { KEYBOARD_INSET.get() }
 pub fn set_permanent_cpu_canvas(on: bool) { PERMANENT_CPU_CANVAS.set(on); }
 /// Pushes this frame's native accessibility activity (`Cx::a11y_active`) for lower UI crates.
 pub fn set_a11y_active(active: bool) { A11Y_ACTIVE.set(active); }

@@ -13,6 +13,7 @@ use crate::popup::{Item, Menu};
 use std::hash::{Hash, Hasher};
 
 const COPY_SELECTION: &str = "selection-copy";
+const COPY_MESSAGE: &str = "message-copy";
 const QUOTE_SELECTION: &str = "selection-quote";
 const PLUGIN_MSG_PREFIX: &str = "plugin-msg:";
 
@@ -113,16 +114,59 @@ pub(crate) fn run_plugin_message_item(s: &mut App, session: &str, message_id: &s
     crate::plugin_host::commands::run_message_menu_item(s, key, session, message_id, role, &text, tx)
 }
 
+fn touch_copy_message_item() -> Item {
+    Item::new(COPY_MESSAGE, opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY)
+}
+
+fn has_copyable_message_text(s: &App, at: &MenuAt) -> bool {
+    let Some(message) = at.message.as_deref() else { return false };
+    if let Some(sent) = s.unsent.durable(message) {
+        return !sent.draft.text.trim().is_empty();
+    }
+    let Some(session) = at.session.as_deref().or_else(|| s.active_session_id()) else { return false };
+    if let Some(t) = s.transcripts.get(session) {
+        for msg in &t.messages {
+            match msg {
+                opencode_kit::model::Message::User { id, text } if id == message => {
+                    return !text.as_cow().trim().is_empty();
+                }
+                opencode_kit::model::Message::Assistant(a) if a.id == message => {
+                    return a.parts.iter().any(|p| matches!(p, opencode_kit::model::Part::Text { text } if !text.is_blank()));
+                }
+                _ => {}
+            }
+        }
+    }
+    s.inboxes
+        .get(session)
+        .and_then(|i| i.items.iter().find(|i| i.id == message))
+        .is_some_and(|item| !item.text.trim().is_empty())
+}
+
+fn copyable_message_text(s: &App, at: &MenuAt) -> Option<String> {
+    let message = at.message.as_deref()?;
+    if let Some(sent) = s.unsent.durable(message) {
+        return (!sent.draft.text.trim().is_empty()).then(|| sent.draft.text.clone());
+    }
+    let session = at.session.as_deref().or_else(|| s.active_session_id())?;
+    let (_, text) = message_role_and_text(s, session, message)?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// The menu for a right-click on `at`, `None` when nothing there has items.
 pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
     let mut menu = Menu::new(opencode_i18n::t!("ui.message.moreActions")).min_width(160.0);
     let mut any = false;
-    if let Some(selected) = at.message.as_deref().and_then(|m| crate::quote::selected_in(s, m)) {
+    let selected = at.message.as_deref().and_then(|m| crate::quote::selected_in(s, m));
+    if let Some(selected) = selected.as_deref() {
         menu = menu
             .item(Item::new(COPY_SELECTION, opencode_i18n::t!("ui.message.copy")).icon(&ic::OUTLINE_COPY))
-            .item(Item::new(QUOTE_SELECTION, opencode_i18n::t!("rune.message.quote")).icon(&crate::quote::OUTLINE_QUOTE).enabled(crate::quote::can_quote(s, &selected)));
+            .item(Item::new(QUOTE_SELECTION, opencode_i18n::t!("rune.message.quote")).icon(&crate::quote::OUTLINE_QUOTE).enabled(crate::quote::can_quote(s, selected)));
         any = true;
     }
+    let touch_copy = session_view::style::touch_controls()
+        && selected.is_none()
+        && has_copyable_message_text(s, at);
     if at.image.is_some() {
         if any {
             menu = menu.separator();
@@ -133,17 +177,40 @@ pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
     if let (Some(session), Some(message)) = (at.session.as_deref(), at.message.as_deref()) {
         if let Some(sent) = s.unsent.durable(message) {
             use crate::send_failed::State;
+            if touch_copy {
+                if any {
+                    menu = menu.separator();
+                }
+                menu = menu.item(touch_copy_message_item()).separator();
+            }
             return Some(menu.item(Item::new("outbox-retry", opencode_i18n::t!("rune.outbox.retryNow")).enabled(sent.state() != State::Sending))
                 .item(Item::new("outbox-edit", opencode_i18n::t!("rune.outbox.editInComposer")))
                 .item(Item::new("outbox-delete", opencode_i18n::t!("common.delete"))));
         }
         let rest = if any { menu.clone().separator() } else { menu.clone() };
+        // `rewind::message_items` already includes a top-level `"copy"` (`ui.message.copyMessage`)
+        // item for delivered user turns, pending steers, and assistant replies, so avoid duplicating
+        // it when present and fall back to `COPY_MESSAGE` on touch when `message_items` returns None.
         if let Some(full) = crate::rewind::message_items(s, session, message, rest) {
             return Some(append_plugin_message_items(s, session, message, full));
+        }
+        if touch_copy {
+            if any {
+                menu = menu.separator();
+            }
+            menu = menu.item(touch_copy_message_item());
+            any = true;
         }
         let with_plugins = append_plugin_message_items(s, session, message, menu);
         let has_slot = crate::plugin_host::has_slot(s, opencode_plugin_spec::SlotName::SessionMessageMenu);
         return (any || !with_plugins.is_empty() || has_slot).then_some(with_plugins);
+    }
+    if touch_copy {
+        if any {
+            menu = menu.separator();
+        }
+        menu = menu.item(touch_copy_message_item());
+        any = true;
     }
     any.then_some(menu)
 }
@@ -178,6 +245,11 @@ pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut 
             COPY_SELECTION => {
                 if let Some(text) = &selected {
                     tx.copy(text.clone());
+                }
+            }
+            COPY_MESSAGE => {
+                if let Some(text) = copyable_message_text(s, &at) {
+                    tx.copy(text);
                 }
             }
             QUOTE_SELECTION => {

@@ -263,6 +263,28 @@ pub(super) struct Sub {
     pub(super) note: Option<String>,
 }
 
+/// Height ceiling for a drawn menu's scroll viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MaxHeight {
+    /// Unbounded (`f32::MAX`) so `popover::place` (`anchored_fit`) shows every item and clamps to
+    /// viewport bounds.
+    Unbounded,
+    /// Grow up to `rows` rows at the active pointer's `MENU` row height.
+    Rows(f32),
+    /// Fixed ceiling in points (e.g. `SELECT_MAX_H`).
+    Fixed(f32),
+}
+
+impl MaxHeight {
+    pub(super) fn resolve(self) -> f32 {
+        match self {
+            Self::Unbounded => f32::MAX,
+            Self::Rows(rows) => super::menu_max_h(rows),
+            Self::Fixed(h) => h,
+        }
+    }
+}
+
 /// How a drawn menu looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Look {
@@ -300,9 +322,10 @@ pub struct Menu {
     pub(super) min_w: f32,
     /// A fixed width, as a menu with `w-56` has.
     pub(super) width: Option<f32>,
-    /// Optional height cap before rows scroll; `f32::MAX` lets `popover::place` (`anchored_fit`)
-    /// show every item (including separators and optional actions) and clamp to viewport bounds.
-    pub(super) max_h: f32,
+    /// Optional height cap before rows scroll; `MaxHeight::Unbounded` (`f32::MAX`) lets
+    /// `popover::place` (`anchored_fit`) show every item (including separators and optional
+    /// actions) and clamp to viewport bounds.
+    pub(super) max_h: MaxHeight,
     pub(super) look: Look,
     /// Which side of an element it opens on, flipping when it doesn't fit.
     pub(super) side: Side,
@@ -337,7 +360,7 @@ impl Menu {
             align: Align::Start,
             min_w: MIN_W,
             width: None,
-            max_h: f32::MAX,
+            max_h: MaxHeight::Unbounded,
             look: Look::Menu,
             side: Side::Bottom,
             remembers_focus: false,
@@ -407,7 +430,7 @@ impl Menu {
             let on = id == selected;
             Item::new(id, title).checked(on).enabled(enabled)
         });
-        Menu { selected: Some(selected.to_owned()), min_w: SELECT_MIN_W, max_h: SELECT_MAX_H, select: true, align: Align::End, ..Menu::new(label) }.items(items)
+        Menu { selected: Some(selected.to_owned()), min_w: SELECT_MIN_W, max_h: MaxHeight::Fixed(SELECT_MAX_H), select: true, align: Align::End, ..Menu::new(label) }.items(items)
     }
 
     pub fn item(mut self, item: Item) -> Menu {
@@ -443,7 +466,7 @@ impl Menu {
 
     /// Lets the menu grow to `rows` rows before they scroll.
     pub fn rows_before_scroll(mut self, rows: f32) -> Menu {
-        self.max_h = 2.0 * MENU.inset + rows * MENU.row_h;
+        self.max_h = MaxHeight::Rows(rows);
         self
     }
 

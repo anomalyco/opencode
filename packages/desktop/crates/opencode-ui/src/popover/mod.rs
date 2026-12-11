@@ -28,7 +28,7 @@ use rune_theme_opencode::icons as ic;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
 
-pub use list::{List, ViewportWindow};
+pub use list::ViewportWindow;
 pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav_step_tx, nav_tx};
 pub use pin::{MIN_ROOM, pinned, place_pinned};
 pub use slide::jump as jump_highlight;
@@ -54,6 +54,9 @@ pub struct Look {
 /// Desktop's `menu-v2`: a 2 pt inset, 6 pt corners, 28 pt rows with 4 pt corners, 12 pt before
 /// the label and the check at the end.
 pub const MENU: Look = Look { inset: 2.0, row_radius: 4.0, row_h: 28.0, row_gap: 0.0, pad_l: 12.0, pad_r: 6.0, gap: 8.0, head: 16.0 };
+
+/// Touch row height for compact [`MENU`] popovers (`40 pt` under `touch_controls()`).
+pub const TOUCH_MENU_ROW_H: f32 = 40.0;
 
 /// Desktop's model dialog (`select-dialog.css`, #64216): a 6 pt inset, 32 pt rows 2 pt apart
 /// with 6 pt corners, 8 pt before a row's check slot and 3 after its end, and a group's title
@@ -81,6 +84,73 @@ impl Look {
     /// The surface's corners: concentric with a row's highlight.
     pub fn radius(&self) -> f32 {
         self.inset + self.row_radius
+    }
+
+    /// Touch-aware row height: expands compact `MENU`-height (`<= 28 pt`) rows to
+    /// [`TOUCH_MENU_ROW_H`] (`40 pt`) when [`crate::style::touch_controls`] is true, keeping
+    /// desktop `28 pt` rows identical.
+    pub fn row_h_for_pointer(&self) -> f32 {
+        if crate::style::touch_controls() && self.row_h <= MENU.row_h {
+            TOUCH_MENU_ROW_H
+        } else {
+            self.row_h
+        }
+    }
+
+    /// Returns `self` with [`Self::row_h_for_pointer`] applied.
+    pub fn for_pointer(self) -> Look {
+        Look { row_h: self.row_h_for_pointer(), ..self }
+    }
+}
+
+/// Scrollable option list applying [`Look::for_pointer`] so touch-expanded [`MENU`] rows match
+/// their scroll viewport height and sliding highlight geometry.
+pub struct List(list::List);
+
+impl List {
+    pub fn new(key: &str, look: Look) -> List {
+        List(list::List::new(key, look.for_pointer()))
+    }
+    pub fn windowed(self, window: ViewportWindow) -> Self {
+        Self(self.0.windowed(window))
+    }
+    pub fn on_scroll_offset(&mut self, f: impl Fn(rune::ScrollPos) + 'static) {
+        self.0.on_scroll_offset(f);
+    }
+    #[inline]
+    pub fn header(&mut self, p: &Pal, key: impl Into<String>, label: &str) {
+        self.0.header(p, key, label);
+    }
+    #[inline]
+    pub fn custom_header(&mut self, p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
+        self.0.custom_header(p, key, content, content_h);
+    }
+    pub fn stuck_headers(self, p: &Pal) -> Self {
+        Self(self.0.stuck_headers(p))
+    }
+    pub fn row(&mut self, e: El) {
+        self.0.row(e);
+    }
+    pub fn option(&mut self, e: El, lit: bool) {
+        self.0.option(e, lit);
+    }
+    pub fn option_lazy(&mut self, lit: bool, pin: bool, build: impl FnOnce() -> El) {
+        self.0.option_lazy(lit, pin, build);
+    }
+    pub fn slide(&mut self, k: &Knobs, p: &Pal, query: &str) {
+        self.0.slide(k, p, query);
+    }
+    pub fn other(&mut self, e: El, h: f32) {
+        self.0.other(e, h);
+    }
+    pub fn height(&self) -> f32 {
+        self.0.height()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn build(self, key: &str, max_h: f32) -> El {
+        self.0.build(key, max_h)
     }
 }
 
@@ -318,7 +388,7 @@ fn begin_option_row(p: &Pal, look: Look, o: &mut Opt) -> El {
         // Rows come and go with a filter in the keystroke, as Desktop's list does.
         .transition(Transition::none())
         .label(o.label.clone())
-        .h(look.row_h)
+        .h(look.row_h_for_pointer())
         .w_full()
         .pl(look.pad_l)
         .pr(look.pad_r)
@@ -393,17 +463,22 @@ pub fn composer_boundary<S: 'static>(cx: &rune::Cx<S>) -> Option<f32> {
     cx.layout_size("timeline-area").map(|[_, h]| h).filter(|h| *h > 0.0)
 }
 
+fn composer_row_h() -> f32 {
+    if crate::style::touch_controls() { TOUCH_MENU_ROW_H } else { COMPOSER_ROW_H }
+}
+
 /// `composerSuggestionMaxHeight` (`editor.tsx:1412-1423`): whole rows and a peek of the next,
 /// under the top padding and a `search` field, inside what the timeline (`boundary` tall) can
 /// spare. The history list pads both edges and shows only whole rows.
 pub fn composer_max_height(boundary: f32, search: bool, history: bool) -> f32 {
+    let row_h = if history { COMPOSER_ROW_H } else { composer_row_h() };
     let limit = COMPOSER_MAX_H.min(boundary - COMPOSER_RESERVE.min(boundary / 4.0));
     let chrome = COMPOSER_PAD * if history { 2.0 } else { 1.0 } + if search { SEARCH_H } else { 0.0 };
     let peek = if history { 0.0 } else { COMPOSER_PEEK };
-    if limit < chrome + COMPOSER_ROW_H + peek {
+    if limit < chrome + row_h + peek {
         return limit;
     }
-    chrome + ((limit - chrome - peek) / COMPOSER_ROW_H).floor() * COMPOSER_ROW_H + peek
+    chrome + ((limit - chrome - peek) / row_h).floor() * row_h + peek
 }
 
 /// The array under a response's `data`, or the value itself when it is one (the fixture's).
@@ -505,6 +580,7 @@ fn composer_popup_inner<H: 'static>(
     pick: ComposerPopupCb<H>,
 ) -> El {
     let style = spec.style;
+    let row_h = composer_row_h();
     let row_els: Vec<El> = rows
         .into_iter()
         .map(|r| {
@@ -530,7 +606,7 @@ fn composer_popup_inner<H: 'static>(
             };
             row()
                 .key(r.key).role("option").label(r.label).focus_selected(is_active).preserve_focus_on_press(true)
-                .w_full().h(COMPOSER_ROW_H).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill)
+                .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill)
                 .child(words).children(trail)
                 // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
                 .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))
@@ -565,8 +641,15 @@ fn composer_popup_inner<H: 'static>(
     } else {
         // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the height ends.
         let search = if searching { SEARCH_H } else { 0.0 };
-        let h = (search + section_h + count as f32 * COMPOSER_ROW_H + 2.0 * COMPOSER_PAD)
+        let mut h = (search + section_h + count as f32 * row_h + 2.0 * COMPOSER_PAD)
             .min(composer_max_height(spec.boundary.unwrap_or(2.0 * COMPOSER_MAX_H), searching, false));
+        let top_inset = crate::style::safe_area()[0];
+        let kb_inset = crate::style::keyboard_inset();
+        if (top_inset > 0.0 || kb_inset > 0.0)
+            && let Some(room) = rune::memo::window_layout_with("composer", move |r| (r[1] - 8.0 - (top_inset + 8.0)).max(0.0))
+        {
+            h = h.min(room);
+        }
         crate::scroller::scroller(scroll).hidden(col().w_full().h(h).scroll_margin(COMPOSER_PAD), list)
     };
     let frame = match style {

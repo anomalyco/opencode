@@ -195,7 +195,7 @@ fn build<S: PopupHost + 'static>(
     let item_look = menu.item_look();
     for (n, entry) in menu.entries.iter().enumerate() {
         match entry {
-            Entry::Item(i) if i.detail => list.other(detail_row(p, item_look, &row_key(&i.id), i), item_look.row_h),
+            Entry::Item(i) if i.detail => list.other(detail_row(p, item_look, &row_key(&i.id), i), item_look.row_h_for_pointer()),
             Entry::Item(i) => {
                 let o = Opt::new(row_key(&i.id), i.title.clone())
                     .role(if i.radio { "menuitemradio" } else { role })
@@ -349,7 +349,7 @@ fn build<S: PopupHost + 'static>(
         }
         None => surface,
     };
-    let surface = surface.child(list.build(&name("popup-scroll", "popup-sub-scroll"), menu.max_h));
+    let surface = surface.child(list.build(&name("popup-scroll", "popup-sub-scroll"), menu.max_h.resolve()));
     if !nested && let Some(host) = s {
         let extra = host.menu_footer(p, menu);
         if !extra.is_empty() {

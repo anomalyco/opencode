@@ -283,7 +283,7 @@ fn build_detail_layout<H: 'static>(p: &Pal, name: &str, error: &str, buttons: De
                 .grow(1.0)
                 .shrink()
                 .gap(4.0)
-                .child(row().gap(8.0).child(buttons.back).child(text(name.to_owned()).font(TITLE).color(p.text).wrap_anywhere().grow(1.0).shrink()))
+                .child(row().gap(8.0).center_y().child(buttons.back).child(text(name.to_owned()).font(TITLE).color(p.text).wrap_anywhere().grow(1.0).shrink()))
                 .child(text(opencode_i18n::t!("dialog.mcp.error.status")).font(BODY).color(p.muted)),
         )
         .child(buttons.close);

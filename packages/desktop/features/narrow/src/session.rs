@@ -104,14 +104,15 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
 fn tabs<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, shown: &str, chrome: NarrowChrome, all: &[NarrowView]) -> El {
     let more_open = s.narrow_state().more.is_open();
     let picked = if shown == CONVERSATION || all.iter().any(|v| v.kind == Kind::Tab && v.id == shown) { shown } else { "more" };
+    let h = if opencode_ui::style::touch_controls() { 44.0 } else { 36.0 };
     let mut bar = row()
         .key("narrow-view-tabs")
         .role("tablist")
         .focus_group()
         .label_static(t!("session.view.select"))
         .w_full()
-        .h(36.0)
-        .min_h(36.0)
+        .h(h)
+        .min_h(h)
         .child(
             el().key("rule")
                 .pin(Some(0.0), if chrome.bottom { Some(0.0) } else { None }, Some(0.0), if chrome.bottom { None } else { Some(0.0) })
@@ -160,19 +161,23 @@ fn tab<H: NarrowHost + 'static>(p: &Pal, key: &str, label: &str, selected: bool,
         .child(text(label.to_owned()).font(TAB).color(if selected { p.text } else { p.muted }).group_color(p.text).truncate())
 }
 
-/// `session-location-bar`: 36 tall, `px-2`, a 1 px `border-base` rule along its foot, the
-/// session's location (compact for a subagent's).
+/// `session-location-bar`: 36 tall (44 tall with a 44 pt trigger hit box under
+/// `touch_controls()`), `px-2`, a 1 px `border-base` rule along its foot, the session's
+/// location (compact for a subagent's).
 fn location_bar(host: &dyn NarrowHost, p: &Pal, id: &str, hairline: f32) -> El {
+    let touch = opencode_ui::style::touch_controls();
+    let h = if touch { 44.0 } else { 36.0 };
+    let trigger = host.location_trigger(p, id).map(|t| if touch { t.h(44.0) } else { t });
     row()
         .key("narrow-location")
         .w_full()
-        .h(36.0)
-        .min_h(36.0)
+        .h(h)
+        .min_h(h)
         .px(8.0)
         .pb(hairline)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
-        .children(host.location_trigger(p, id))
+        .children(trigger)
 }
 
 /// The picked panel's narrow view, filling the rest of the panel.
@@ -201,7 +206,10 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         // after the panel's view (`mb-2 !justify-start`), then what the panel draws for it.
         let back = s.narrow_state().more.nested().map(|_| {
             let title = all.iter().find(|v| v.id == view).map(|v| v.title.clone()).unwrap_or_default();
-            let button = opencode_ui::widgets::button(title, rune_kit::ButtonVariant::Ghost).icon(&ic::ARROW_LEFT).build(&kit(p));
+            let mut button = opencode_ui::widgets::button(title, rune_kit::ButtonVariant::Ghost).icon(&ic::ARROW_LEFT).build(&kit(p));
+            if opencode_ui::style::touch_controls() {
+                button = button.h(44.0);
+            }
             row().key("narrow-more-back").w_full().mb(8.0).child(
                 button
                     .key("narrow-more-back-button")
