@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+#[cfg(feature = "amazon-bedrock")]
+use serde_json::Map;
+use serde_json::Value;
 use tear_pbt::prelude::*;
 
 use crate::classify::{

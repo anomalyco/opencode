@@ -183,6 +183,7 @@ pub mod extraction;
 pub mod image;
 pub(crate) mod io;
 pub mod job;
+#[cfg(any_media_modality)]
 pub(crate) mod multipart;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod protocol;
@@ -207,6 +208,7 @@ pub(crate) async fn read_executed_body(
 
 #[cfg(feature = "speech")]
 use std::borrow::Cow;
+#[cfg(any_media_http)]
 use std::collections::BTreeMap;
 #[cfg(feature = "speech")]
 use std::collections::VecDeque;
@@ -215,24 +217,32 @@ use std::pin::Pin;
 #[cfg(feature = "speech")]
 use std::task::{Context, Poll};
 
+#[cfg(any_media_http)]
 use bytes::Bytes;
 #[cfg(feature = "speech")]
 use futures_core::Stream;
-#[cfg(any(feature = "speech", feature = "transcription"))]
+#[cfg(any_media_http)]
 use futures_util::StreamExt;
+#[cfg(any_media_http)]
 use serde_json::{Map, Value};
 
+#[cfg(any_media_http)]
 use crate::client::RunOptions;
+#[cfg(any_media_http)]
 use crate::error::{AiError, AiErrorReason, Result};
+#[cfg(any_media_http)]
 use crate::media::multipart::MultipartForm;
+#[cfg(any_media_http)]
 use crate::provider::Model;
+#[cfg(any_media_http)]
 use crate::schema::options::HttpOptions;
+#[cfg(any_media_http)]
 use crate::secret::Secret;
-#[cfg(any(feature = "speech", feature = "transcription"))]
-use crate::transport::TimedBodyStream;
-use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor};
+#[cfg(any_media_http)]
+use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBodyStream};
 
 /// Whether a streaming media protocol was invoked via `generate` or `stream`.
+#[cfg(any_media_http)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MediaMode {
     Generate,
@@ -240,9 +250,11 @@ pub(crate) enum MediaMode {
 }
 
 /// Ordered query parameters supporting repeated keys (`keyterm=a&keyterm=b`).
+#[cfg(any_media_http)]
 pub(crate) type MediaQuery = Vec<(String, String)>;
 
 /// Encoded outbound media body produced by a protocol.
+#[cfg(any_media_http)]
 #[derive(Debug, Clone)]
 pub(crate) enum MediaBody {
     Json {
@@ -257,12 +269,9 @@ pub(crate) enum MediaBody {
         content_type: String,
         query: MediaQuery,
     },
-    #[allow(dead_code)]
-    Empty {
-        query: MediaQuery,
-    },
 }
 
+#[cfg(any_media_http)]
 impl MediaBody {
     pub fn json(value: Map<String, Value>) -> Self {
         Self::Json {
@@ -289,9 +298,7 @@ impl MediaBody {
 
     pub fn query(&self) -> Option<&MediaQuery> {
         match self {
-            Self::Json { query, .. } | Self::Binary { query, .. } | Self::Empty { query } => {
-                Some(query)
-            }
+            Self::Json { query, .. } | Self::Binary { query, .. } => Some(query),
             Self::Multipart { .. } => None,
         }
     }
@@ -306,12 +313,14 @@ impl MediaBody {
 
 /// Lightweight metadata extracted from an encoded [`MediaBody`] before consuming it in transport,
 /// avoiding cloning large JSON or multipart payloads.
+#[cfg(any_media_http)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SentBodyMeta {
     pub response_format: Option<String>,
     pub stream_format: Option<String>,
 }
 
+#[cfg(any_media_http)]
 impl SentBodyMeta {
     pub fn from_body(body: &MediaBody) -> Self {
         let obj = body.json_object();
@@ -362,6 +371,7 @@ pub(crate) fn query_from_map(route: &str, values: &Map<String, Value>) -> Result
 
 /// Join `base_url` and `path` (which may itself contain query params like `?alt=sse` or be an
 /// absolute URL), then apply protocol, model, and request query overlays.
+#[cfg(any_media_http)]
 pub(crate) fn build_media_url(
     base_url: &str,
     path: &str,
@@ -414,6 +424,7 @@ pub(crate) fn build_media_url(
 
 /// Helper passed to queued protocols' `prepare` hook (e.g. AssemblyAI `/v2/upload`).
 #[derive(Clone)]
+#[cfg(any_media_http)]
 pub(crate) struct MediaSender {
     pub(crate) executor: RequestExecutor,
     pub(crate) model: Model,
@@ -423,6 +434,7 @@ pub(crate) struct MediaSender {
     pub(crate) run: RunOptions,
 }
 
+#[cfg(any_media_http)]
 impl MediaSender {
     pub async fn post(&self, path: &str, body: MediaBody) -> Result<ExecutedResponse> {
         let fixed: Vec<(&str, &str)> = self
@@ -447,6 +459,7 @@ impl MediaSender {
 
 /// Build and execute one media HTTP request through [`RequestExecutor`].
 #[allow(clippy::too_many_arguments)]
+#[cfg(any_media_http)]
 pub(crate) async fn execute_media_http(
     executor: &RequestExecutor,
     model: &Model,
@@ -499,7 +512,7 @@ pub(crate) async fn execute_media_http(
     }
 
     match body {
-        None | Some(MediaBody::Empty { .. }) => {}
+        None => {}
         Some(MediaBody::Json { value, .. }) => {
             let bytes = serde_json::to_vec(&value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))

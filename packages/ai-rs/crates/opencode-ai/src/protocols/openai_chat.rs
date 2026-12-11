@@ -2049,6 +2049,7 @@ impl ParserState {
         }
     }
 
+    #[cfg(feature = "venice")]
     pub fn latest_tool_index(&self) -> Option<usize> {
         self.latest_tool_index
     }

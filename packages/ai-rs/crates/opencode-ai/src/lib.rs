@@ -25,6 +25,7 @@ pub mod error;
 #[cfg(feature = "experimental")]
 #[cfg_attr(docsrs, doc(cfg(feature = "experimental")))]
 pub mod experimental;
+#[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod generation;
 pub mod loop_runner;
 pub mod media;
