@@ -317,6 +317,50 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 }
 
 #[tokio::test]
+async fn merges_model_native_defaults_before_protocol_encoding() {
+    let transport = CassetteTransport::load(
+        "opencode/answers-over-chat-completions",
+        ReplayOptions::default(),
+    )
+    .unwrap();
+    let client = Client::builder()
+        .transport(Arc::new(transport))
+        .build()
+        .unwrap();
+
+    let mut defaults = Map::new();
+    defaults.insert("reasoningEffort".into(), json!("medium"));
+    defaults.insert("serviceTier".into(), json!("priority"));
+    defaults.insert("provider_default_extra".into(), json!(42));
+
+    let def = opencode_ai::ModelDefinition {
+        native_defaults: defaults,
+        ..Default::default()
+    };
+    let model = opencode::provider()
+        .api_key("fixture")
+        .model_with("deepseek-v4.1-flash", def)
+        .unwrap();
+
+    // Model-level typed and unknown defaults both reach the encoded body.
+    let compiled_default = client
+        .compile_request(&Request::prompt(model.clone(), "hi"))
+        .unwrap();
+    assert_eq!(compiled_default.body["reasoning_effort"], "medium");
+    assert_eq!(compiled_default.body["service_tier"], "priority");
+    assert_eq!(compiled_default.body["provider_default_extra"], 42);
+    assert!(compiled_default.body.get("reasoningEffort").is_none());
+
+    // Request-level native options override matching defaults while keeping others intact.
+    let compiled_override = client
+        .compile_request(&Request::prompt(model, "hi").native_entry("reasoningEffort", "high"))
+        .unwrap();
+    assert_eq!(compiled_override.body["reasoning_effort"], "high");
+    assert_eq!(compiled_override.body["service_tier"], "priority");
+    assert_eq!(compiled_override.body["provider_default_extra"], 42);
+}
+
+#[tokio::test]
 async fn stream_emits_raw_events_when_include_raw_is_enabled() {
     use futures_util::StreamExt;
     let (client, transport) = client_for(

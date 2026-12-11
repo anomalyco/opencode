@@ -254,14 +254,19 @@ fn compile_language_request(
 
     let url = join_url(base_url, path, &query)?;
 
-    // Merge provider/model default native options under caller-supplied request native options.
-    let mut effective_native = request.model.native_defaults().clone();
-    deep_merge_json(&mut effective_native, request.native.clone());
+    // Merge provider/model default native options under caller-supplied request native options
+    // BEFORE encoding so every protocol sees both typed and unknown defaults (mirrors TS prepareRequest).
+    let mut resolved = request.clone();
+    if !request.model.native_defaults().is_empty() {
+        let mut effective_native = request.model.native_defaults().clone();
+        deep_merge_json(&mut effective_native, request.native.clone());
+        resolved.native = effective_native;
+    }
 
-    let encoded = protocol.encode_request(request)?;
+    let encoded = protocol.encode_request(&resolved)?;
     let mut body = with_native(
         encoded,
-        &effective_native,
+        &resolved.native,
         protocol.native_keys(),
         protocol.native_field(),
     );
