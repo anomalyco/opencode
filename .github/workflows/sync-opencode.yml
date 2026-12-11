@@ -34,9 +34,9 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "Latest OpenCode release has an unexpected tag: $latest"; exit 1 ;;
           esac
-          if git merge-base --is-ancestor "upstream/$latest" HEAD; then
+          if git merge-base --is-ancestor "refs/tags/$latest" HEAD; then
             echo "Already contains OpenCode $latest"
             exit 0
           fi
-          git merge --no-edit "upstream/$latest"
+          git merge --no-edit "refs/tags/$latest"
           git push origin HEAD:dev
