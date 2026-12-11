@@ -384,3 +384,29 @@ it.effect("Venice surfaces HTTP string errors and streaming validation details w
     }
   }),
 )
+
+it.effect("Venice Chat preserves toolChoice.disableParallelToolUse when native.parallelToolCalls is omitted", () =>
+  Effect.gen(function* () {
+    const tools = [{ name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }]
+    const disabled = yield* compileRequest(
+      ai.request({
+        model,
+        prompt: "Hello",
+        tools,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+      }),
+    )
+    expect(disabled.body.parallel_tool_calls).toBe(false)
+
+    const overridden = yield* compileRequest(
+      ai.request({
+        model,
+        prompt: "Hello",
+        tools,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+        native: { parallelToolCalls: true },
+      }),
+    )
+    expect(overridden.body.parallel_tool_calls).toBe(true)
+  }),
+)
