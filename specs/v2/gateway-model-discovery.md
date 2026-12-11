@@ -278,16 +278,21 @@ Precedence for each field: configured model > gateway-reported > models.dev matc
 
 ## Availability and failure
 
-| Situation                                     | Discovered models                                 | Configured models |
-| --------------------------------------------- | ------------------------------------------------- | ----------------- |
-| Success, including an empty list              | Replaced by the response                          | Stay              |
-| Unreachable, timeout, 5xx, malformed body     | Last success for the same cache key, else none    | Stay              |
-| 401 / 403 on a saved credential               | Last success kept; connection marked `needs_auth` | Stay              |
-| Identity signed out, or not defined           | Dropped until sign-in (chat would ask for it)     | Stay              |
-| Identity or header resolution fails otherwise | Last success kept                                 | Stay              |
-| Endpoint, account or identity changes         | Cleared, then the new key's list                  | Stay              |
-| No `baseURL` / invalid `url`                  | None, no request                                  | Stay              |
+| Situation                                     | Discovered models                                      | Configured models |
+| --------------------------------------------- | ------------------------------------------------------ | ----------------- |
+| Success, including an empty list              | Replaced by the response                               | Stay              |
+| Unreachable, timeout, 5xx, malformed body     | Last success for the same cache key, else none         | Stay              |
+| 401 / 403 on a saved credential               | Last success kept; connection marked `needs_auth`      | Stay              |
+| 401 on an identity's token                    | Token renewed and retried once; then last success kept | Stay              |
+| 403 on an identity's token                    | Last success kept                                      | Stay              |
+| Identity signed out, or not defined           | Dropped until sign-in (chat would ask for it)          | Stay              |
+| Identity or header resolution fails otherwise | Last success kept                                      | Stay              |
+| Endpoint, account or identity changes         | Cleared, then the new key's list                       | Stay              |
+| No `baseURL` / invalid `url`                  | None, no request                                       | Stay              |
 
+- A 401 still refused after one renewal shows "sign in to <identity> again" under the provider in `/connect`, but doesn't
+  sign the identity out: its MCP servers and other providers may still accept the token. A 403 asks for nothing, since
+  a new token for the same person wouldn't help. The retry is the 401 retry Identities lists as not yet done.
 - A configured model the gateway doesn't list stays: it was asked for explicitly. Hiding it is `only` (open question).
 - Each failure logs one warning with the provider ID and HTTP status, never the URL's query or headers. The provider's
   entry in `/connect` shows the last discovery error.
