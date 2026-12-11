@@ -53,10 +53,11 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
 /// combines `timeline-area` reuse, O(1) `Tracked::version(&s.composer)` hashing, zero-dirty
 /// `ADD_MENU`/`SUGGEST` guards, and a nested `composer-toolbar-items` `region_with`.
 pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, min_h_zero: bool, with_header: bool) -> El {
-    // The column's width is a thread-local the composer reads too: set every build, even
-    // when the region is reused or held.
+    // The column's width and window render tier are thread-locals lower views read too: set
+    // every build, even when the region is reused or held.
     let content_w = session_view::TimelineHost::content_width(s);
     session_view::style::set_content_w(content_w);
+    let _render_tier = session_view::style::enter_render_tier(s.render_tier());
     // Evaluate `toggle_in_strip` outside the regions so panel-resize mutations to `panels::SIDE`
     // do not invalidate the session page while `toggle_in_strip` and `content_w` are unchanged.
     let toggle_in_strip = with_header && crate::panels::view::toggle_in_strip(s);
@@ -69,7 +70,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let chrome_now = super::chrome::chrome();
     let device_scale = session_view::scroller::device_scale().to_bits();
     let hover_none = session_view::style::hover_none();
-    let permanent_cpu = session_view::style::permanent_cpu_canvas();
+    let settled_software = session_view::style::settled_software();
     let session_surfaces_ver = crate::plugin_host::session_surfaces_version(s);
     let session_tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(
         s,
@@ -139,7 +140,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         locale_id,
         chrome_now,
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
-        (hover_none, permanent_cpu, speech_listening, session_view::timeline::projection_wanted()),
+        (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted()),
         (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
         (s.own_transcript_version(id), shown_stamp, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
@@ -192,7 +193,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                         content_w.to_bits(),
                         with_header,
                         hover_none,
-                        permanent_cpu,
+                        settled_software,
                         session_surfaces_ver,
                         session_tip_ver,
                         shown_stamp,

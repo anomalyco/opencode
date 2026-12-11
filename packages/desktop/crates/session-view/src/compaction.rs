@@ -84,6 +84,10 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, piece: Piece, run: 
     }
 }
 
+fn settled_software<S: TimelineHost>(s: &S) -> bool {
+    crate::style::permanent_cpu_canvas() || s.render_tier().is_some_and(rune::RenderTier::is_software)
+}
+
 /// Allocation-free memo stamp for a settled (`status != Running`) compaction row.
 pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -119,7 +123,7 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
         tokens,
         piece,
         run,
-        ([open, shutting, s.reduced_motion()], async_ver),
+        ([open, shutting, s.reduced_motion(), settled_software(s)], async_ver),
         [
             crate::style::sticky_top().to_bits(),
             crate::disclosure::fold(k).duration.to_bits(),
@@ -447,17 +451,19 @@ fn quiet_label<S: TimelineHost>(s: &S, p: &Pal, running: bool, open: bool, start
     let width = |w: &str| rune::text::measure(w, &[], UI, None).0;
     let ending_w = width(ing).max(width(ed)).ceil();
     let calm = s.reduced_motion();
-    let (shift, blur) = if calm { (0.0, 0.0) } else { (3.0, 2.0) };
+    let software = settled_software(s);
+    let shift = if calm { 0.0 } else { 3.0 };
+    let blur = if calm || software { 0.0 } else { 2.0 };
     let out = Curve::tween(0.2, Easing::cubic(0.4, 0.0, 1.0, 1.0));
     let into = Curve::tween(0.28, Easing::cubic(0.2, 0.8, 0.2, 1.0)).delay(0.08);
     let morph = |t: El, shown: bool, dy: f32, anim: rune::Anim| {
-        t.absolute(0.0, 0.0)
+        let el = t
+            .absolute(0.0, 0.0)
             .opacity(if shown { 1.0 } else { 0.0 })
             .offset(0.0, if shown { 0.0 } else { dy })
-            .blur(if shown { 0.0 } else { blur })
             .opacity_motion(anim)
-            .offset_motion(anim)
-            .blur_motion(anim)
+            .offset_motion(anim);
+        if software { el } else { el.blur(if shown { 0.0 } else { blur }).blur_motion(anim) }
     };
     // The stem and its ending light up as one word, on hover and while open.
     let lit = |t: El| t.font(UI).color(if open { p.muted } else { p.faint }).group_color(p.muted);

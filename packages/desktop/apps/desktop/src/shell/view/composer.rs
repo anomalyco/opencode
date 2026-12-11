@@ -130,7 +130,7 @@ pub(super) fn composer_dock_hash(
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
-        (touch, session_view::style::hover_none(), touch_server_ver),
+        (touch, session_view::style::hover_none(), session_view::style::settled_software(), touch_server_ver),
         (s.narrow(), s.layout.narrow.sm()),
         session_view::scroller::device_scale().to_bits(),
         crate::keymap::overrides::version(),

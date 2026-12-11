@@ -177,7 +177,7 @@ pub(crate) fn count_fold_trigger<H: SettingsHost + 'static>(
 ) -> El {
     const COUNT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0);
     let turn = if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 };
-    let triangle = el().size(20.0, 20.0).center().child(icon(&ic::FILL_TRIANGLE_DOWN, 16.0).color(p.icon_muted).rotate(turn).mirror_in_rtl());
+    let triangle = el().size(20.0, 20.0).center().child(opencode_ui::style::turn_icon(icon(&ic::FILL_TRIANGLE_DOWN, 16.0).color(p.icon_muted), turn).mirror_in_rtl());
     let pill = row().h(16.0).min_w(16.0).px(4.0).center().radius(3.0).fill(p.layer2).child(text(count.to_string()).font(COUNT).color(p.muted));
     let name = row().gap(6.0).center_y().child(text(title).font(crate::pages::NAME).color(p.text)).child(pill);
     row()

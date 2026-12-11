@@ -374,7 +374,7 @@ fn section_header_trigger<H: SettingsHost + 'static>(
             el().size(20.0, 20.0)
                 .center()
                 // `.settings-models-group-chevron` (`provider-group.tsx:100`): default 16 pt `<Icon name="chevron-down" />`.
-                .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()),
+                .child(opencode_ui::style::turn_icon(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted), if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl()),
         )
         .child(label);
     if searching {
@@ -468,6 +468,7 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
         rows_hash,
         super::pal_key(p),
         opencode_i18n::locale().id(),
+        opencode_ui::style::settled_software(),
     );
     rune::memo(key, version, || {
         build_console_provider_card(s, p, provider, models, open, searching, trailing_mb, anchor, menu_open)
@@ -506,10 +507,11 @@ fn build_console_provider_card<H: SettingsHost + PopupHost + 'static>(
         .child(widgets::provider_mark(provider, p.icon))
         .child(text(name).font(NAME).color(p.text).truncate().shrink().min_w(0.0))
         .child(
-            icon(&ic::CHEVRON_DOWN, 14.0)
-                .color(p.icon_muted)
-                .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-                .mirror_in_rtl(),
+            opencode_ui::style::turn_icon(
+                icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted),
+                if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 },
+            )
+            .mirror_in_rtl(),
         );
     let trigger = if searching {
         trigger.disabled(true)
@@ -602,6 +604,7 @@ fn group<H: SettingsHost + PopupHost + 'static>(
         rows_hash,
         super::pal_key(p),
         opencode_i18n::locale().id(),
+        opencode_ui::style::settled_software(),
     );
     rune::memo(key, version, || {
         build_group(s, p, category, models, free, open, searching, anchor, menu_open)

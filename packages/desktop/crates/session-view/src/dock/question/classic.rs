@@ -292,7 +292,7 @@ pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, live: 
 
 fn chevron<S: DockHost>(p: &Pal, minimized: bool, live: bool) -> El {
     let label = if minimized { opencode_i18n::t!("session.question.restore") } else { opencode_i18n::t!("session.question.minimize") };
-    let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).rotate(if minimized { PI } else { 0.0 }).rotate_motion(FOLD);
+    let glyph = crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted), if minimized { PI } else { 0.0 }, FOLD);
     let b = header_icon_btn(p, "q-minimize", label, glyph, live).expanded(!minimized);
     if !live {
         return b;

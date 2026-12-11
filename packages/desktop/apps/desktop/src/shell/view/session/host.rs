@@ -25,6 +25,7 @@ impl session_view::TimelineHost for App {
     fn display_hz(&self) -> Option<f64> {
         self.kernel.slots.untracked(&crate::app::DISPLAY_HZ).0.get()
     }
+    fn render_tier(&self) -> Option<rune::RenderTier> { App::render_tier(self) }
     fn now_ms(&self) -> i64 {
         *self.now_ms
     }

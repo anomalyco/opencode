@@ -167,12 +167,10 @@ pub fn trigger<H: SettingsHost + 'static>(s: &H, p: &Pal, committed_id: &str, co
         })
         .child(theme_swatch::view(p, swatch))
         .child(text(committed_name.to_owned()).font(TRIGGER_TEXT).color(p.text).truncate())
-        .child(
-            icon(&ic::CHEVRON_DOWN, 14.0)
-                .color(p.icon_muted)
-                .ml(-2.0)
-                .rotate(if open { std::f32::consts::PI } else { 0.0 }),
-        );
+        .child(opencode_ui::style::turn_icon(
+            icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted).ml(-2.0),
+            if open { std::f32::consts::PI } else { 0.0 },
+        ));
     if let Some((scrim, placed)) = popover_portals(s, p) {
         btn = btn
             .portal(opencode_ui::portal::POPOVERS, scrim)

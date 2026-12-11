@@ -147,6 +147,11 @@ pub trait TimelineHost: Sized + 'static {
     fn display_hz(&self) -> Option<f64> {
         None
     }
+    /// Window-scoped settled rendering tier (`Cx::render_tier`), or `None` while probing /
+    /// awaiting CPU-first handover or in an unclassified runtime.
+    fn render_tier(&self) -> Option<rune::RenderTier> {
+        None
+    }
     /// Raw wall-clock snapshot, without a reactive subscription. Labels use the coarse clocks.
     fn now_ms(&self) -> i64 {
         0

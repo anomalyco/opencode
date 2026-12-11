@@ -278,7 +278,7 @@ fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
         .center()
         .opacity(if shown { 1.0 } else { 0.0 })
         .opacity_motion(tint_ease())
-        .child(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).rotate(0.0).rotate_motion(FOLD));
+        .child(crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted), 0.0, FOLD));
     if !live {
         return btn.disabled(true).focusable(false);
     }
@@ -300,7 +300,7 @@ fn open_fold_button<S: DockHost>(p: &Pal, live: bool, shown: bool) -> El {
 
 /// Folded restore button beside Dismiss (`session-question-dock-classic.tsx:1019-1035`).
 fn restore_button<S: DockHost>(p: &Pal, live: bool) -> El {
-    let glyph = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).rotate(PI).rotate_motion(FOLD);
+    let glyph = crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted), PI, FOLD);
     let b = header_icon_btn(p, "q-minimize", opencode_i18n::t!("session.question.restore"), glyph, live)
         .expanded(false)
         .opacity(if live { 1.0 } else { 0.5 })

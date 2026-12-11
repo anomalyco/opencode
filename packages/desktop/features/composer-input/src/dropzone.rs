@@ -203,15 +203,6 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .elevate(p.floating)
         .center()
         .child(icon(&ic::ARROW_UP, 20.0).color(p.icon_muted));
-    // Desktop's mask: 0→1 over the outer 25% across and 28% down, the two multiplied.
-    let frost = el()
-        .key("drop-frost")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .clip_fade(0.25 * w, 0.28 * h, 0.25 * w, 0.28 * h)
-        .transition(hold)
-        .child(el().w_full().h_full().backdrop_blur(BLUR));
     let words = col()
         .key("drop-content")
         .gap(20.0)
@@ -232,9 +223,18 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .child(el().absolute(0.0, 0.0).w_full().h_full().fill(p.bg_base.alpha(0.25)).shape(stripes(w, h, p.text.alpha(stripe * 0.6))))
         .center()
         .child(words);
-    if session_view::style::permanent_cpu_canvas() {
+    if session_view::style::settled_software() {
         return layer.child(content);
     }
+    // Desktop's mask: 0→1 over the outer 25% across and 28% down, the two multiplied.
+    let frost = el()
+        .key("drop-frost")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .clip_fade(0.25 * w, 0.28 * h, 0.25 * w, 0.28 * h)
+        .transition(hold)
+        .child(el().w_full().h_full().backdrop_blur(BLUR));
     layer.child(frost).child(content)
 }
 

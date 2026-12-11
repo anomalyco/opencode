@@ -29,6 +29,7 @@ pub(crate) mod move_recovery;
 pub(crate) mod inbox;
 mod narrow;
 mod narrow_story;
+mod palette_sync;
 mod peek_story;
 mod rhythm_stories;
 mod session;
@@ -42,6 +43,7 @@ mod titlebar;
 mod window_slots;
 
 pub(crate) use chrome::*;
+pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 pub(crate) use settings_window::window_title as settings_window_title;
 pub(crate) use tab_strip::tab_strip;
 pub(super) use window_slots::resolve_window_slots;
@@ -62,26 +64,6 @@ pub(crate) use session_view::style::{CODE, DOCK_SIDE, H2, INSTANT, UI, UI_MED, U
 
 /// What a layout switch flies its tabs and controls on (`layouts-design.md`'s GLIDE).
 pub(crate) const GLIDE: Spring = rune::tok::motion::GLIDE;
-
-/// Syncs per-window DPI, active theme, system contrast, and readability thread-locals for `cx`
-/// and returns the active shared palette. Shared between `view::app` and isolated
-/// `RetainedRegion` builders so cross-window UI-thread splices cannot drift.
-pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> std::sync::Arc<Pal> {
-    session_view::scroller::set_device_scale(cx.env().scale);
-    opencode_ui::keycap::set_scale(cx.env().scale);
-    // A system contrast theme paints the app in its colours alone, whatever theme is picked.
-    match cx.system_contrast() {
-        Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
-        None => crate::themes::set_active(s.effective_theme_id()),
-    }
-    // macOS's Increase Contrast keeps the theme and draws its highlights as edges.
-    crate::themes::set_raised_contrast(cx.system_increased_contrast());
-    let dilated = matches!(s.settings.text_renderer.mode(), Some(rune::FontSmoothing::On | rune::FontSmoothing::Windfoil));
-    opencode_ui::readability::set_frame(s.settings.readability(), dilated);
-    opencode_ui::odometer::set_reduced_motion(s.effective_reduced_motion(cx.system_reduced_motion()));
-    opencode_ui::style::set_a11y_active(cx.a11y_active());
-    pal(s.dark(cx))
-}
 
 /// Clamps OS accessibility text scaling (Windows `TextScaleFactor` 1.0..=2.25, GNOME
 /// `text-scaling-factor`) to a safe range where `1.0` is an exact no-op.
@@ -132,6 +114,7 @@ pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
     s.set_active_renderer(cx.renderer_kind());
+    s.set_render_tier(cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
     if let Some(term) = s.kernel.slots.try_untracked(&crate::terminal::TERMINAL) {

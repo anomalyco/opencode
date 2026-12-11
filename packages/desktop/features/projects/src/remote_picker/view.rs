@@ -265,10 +265,11 @@ fn tree_row_shell(p: &Pal, d: &Dir, depth: usize, open: bool, lit: bool, failed:
         .focus_inset(p)
         .hover(p.hover)
         .child(
-            icon(&ic::CHEVRON_DOWN, 14.0)
-                .color(p.icon_muted)
-                .rotate(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 })
-                .mirror_in_rtl(),
+            opencode_ui::style::turn_icon(
+                icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted),
+                if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 },
+            )
+            .mirror_in_rtl(),
         )
         .child(icon(&ic::FOLDER, 14.0).color(p.icon_muted))
         .child(

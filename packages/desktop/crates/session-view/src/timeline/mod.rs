@@ -461,7 +461,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                 move |s: &S, i| {
                     // Rows build after this returns, maybe beside another timeline's.
                     crate::style::set_sticky_top(env_row.sticky);
-                    env_row.row_ctx.table_knobs.apply();
+                    let _render_tier = env_row.row_ctx.table_knobs.apply();
                     let Some(r) = env_row.specs.get(i) else { return col() };
                     if matches!(r.content, RowContent::Gap { .. }) {
                         return s

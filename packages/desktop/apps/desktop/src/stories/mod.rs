@@ -293,6 +293,7 @@ mod enabled {
         w.settings.text_renderer = real.settings.text_renderer;
         w.settings.renderer = real.settings.renderer;
         w.set_active_renderer(real.active_renderer());
+        w.set_render_tier(real.render_tier());
         w.settings.readability = real.settings.readability;
         *w.clock = *real.clock;
         // Relative times read as the fixture has them, however long the app has run.

@@ -360,14 +360,14 @@ fn face_composer_tab(p: &Pal, attached: bool) -> El {
 
 /// `8`: `Frosted circle` — `32×32` opt-in frosted glass circle (`J1`).
 ///
-/// Attaches `.backdrop_blur(14.0)` only while `shown` on a GPU canvas outside forced-colors mode,
-/// so sitting at the tail of a session or running on `CpuCanvas` / High Contrast incurs zero GPU
-/// backdrop-copy overhead.
+/// Attaches `.backdrop_blur(14.0)` only while `shown` on a hardware GPU outside forced-colors
+/// mode, so sitting at the tail of a session or running on settled software / `CpuCanvas` / High
+/// Contrast incurs zero backdrop-blur overhead or nested-layer `NeedsGpu` escalation.
 fn face_frosted_circle(p: &Pal, shown: bool) -> El {
     if p.forced {
         return face_opaque_circle(p);
     }
-    let blur_active = shown && !crate::style::permanent_cpu_canvas();
+    let blur_active = shown && !crate::style::settled_software();
     let tint = surface_fill(p).alpha(if blur_active { if p.dark { 0.80 } else { 0.82 } } else { 0.94 });
     let (rim_top, rim_bot) = if p.dark { (w(0.24), w(0.08)) } else { (b(0.09), b(0.16)) };
     let mut node = attach_button(el(), p, false)

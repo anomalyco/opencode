@@ -75,9 +75,25 @@ pub fn launch_renderer() -> Renderer {
 }
 
 /// Effective renderer driving this launch after applying `RUNE_CPU_FIRST` over [`launch_renderer`].
-#[cfg(any(target_os = "macos", target_arch = "wasm32"))]
 pub fn effective_launch_renderer() -> Renderer {
     env_renderer_override().unwrap_or_else(launch_renderer)
+}
+
+/// Speculative effect-pipeline prewarm for a new window (`App::prewarm_effects`).
+///
+/// Requests `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` unless this launch is explicitly CPU-only
+/// (`Renderer::Cpu` / `CpuFirst::Only`). Under `Auto`, Rune only compiles prewarmed effects once a
+/// window actually commits a GPU renderer, so `SoftwareDeferred` windows do zero speculative
+/// effect prewarming while the first hardware window still prewarms the full pipeline mask with
+/// no cross-window state.
+pub fn launch_prewarm_effects() -> rune::PrewarmEffects {
+    if effective_launch_renderer() == Renderer::Cpu {
+        rune::PrewarmEffects::NONE
+    } else {
+        rune::PrewarmEffects::BACKDROP_BLUR
+            | rune::PrewarmEffects::ISOLATION
+            | rune::PrewarmEffects::LAYER_BLUR
+    }
 }
 
 /// Rune's [`rune::CpuFirst`] startup policy for this launch, derived from [`launch_renderer`].

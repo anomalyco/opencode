@@ -641,6 +641,14 @@ pub fn progress_circle(p: &Pal, percent: u32) -> El {
     };
     let ring = |from: f32, to: f32, color: rune::Color| rune::Shape::new().view_box(SIZE, SIZE).stroke_with(arc(from, to), false, STROKE, rune::LineCap::Butt, color);
     let done = (percent.min(100) as f32) / 100.0;
+    // Settled software renderers paint the exact arc directly without rotated layers (`NeedsGpu::TurnedLayer`).
+    if crate::style::settled_software() {
+        let mut out = el().key("progress-circle").size(SIZE, SIZE).shape(ring(0.0, 1.0, p.q.layer4));
+        if done > 0.0 {
+            out = out.child(el().key("progress-arc").absolute(0.0, 0.0).size(SIZE, SIZE).shape(ring(0.0, done, p.icon)));
+        }
+        return out;
+    }
     let curve = || rune::Curve::tween(0.35, rune::Easing::cubic(0.65, 0.0, 0.35, 1.0));
     // A half turned `turn` of half a circle about the ring's centre, seen through the half at `x`.
     let half = |key: &'static str, x: f32, from: f32, turn: f32| {

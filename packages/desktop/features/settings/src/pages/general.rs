@@ -275,7 +275,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         (crate::rows_wrap(), crate::compact()),
         opencode_i18n::locale().id(),
         opencode_ui::scroller::device_scale().to_bits(),
-        (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none()),
+        (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none(), opencode_ui::style::settled_software()),
     );
     let visible_servers = s.settings().new_navigation_enabled().then(|| super::sidebar_nav::visible_server_count(s));
     let general_inputs = (
