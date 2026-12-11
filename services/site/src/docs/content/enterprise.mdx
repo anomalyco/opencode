@@ -358,6 +358,144 @@ This setup is tested with LiteLLM and Kong below. In the Okta admin console:
 
 Use the app's client ID as `client_id` and `openid profile email offline_access` as `scope`.
 
+### Microsoft Foundry
+
+Azure OpenAI and other Foundry models accept Microsoft Entra ID tokens. Name an identity on the `azure` provider, and
+requests send its token instead of an API key or the Azure CLI's token.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+In the Microsoft Entra admin center:
+
+1. Register an application for your tenant only. Under **Authentication**, add the **Mobile and desktop
+   applications** platform with `http://127.0.0.1:51121/callback` as a redirect URI, and use the same port as
+   `callback_port`.
+2. Under **API permissions**, add the delegated `user_impersonation` permission of **Azure Cognitive Services**, and
+   grant admin consent.
+3. Use the tenant ID in `issuer`, not `common` or `organizations`: OpenCode checks that tokens come from that issuer.
+4. On the Azure resource, give people **Cognitive Services OpenAI User** for Azure OpenAI models, or **Cognitive
+   Services User** for other Foundry models.
+
+To use the Azure CLI's sign-in instead, run `az` as a `command` identity. `--query` turns its output into the
+`token` and `expires_at` OpenCode reads; without it, OpenCode finds no token.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- With an identity, OpenCode doesn't list your deployments. The Azure catalog shows, and each model uses the deployment
+  of the same name; map other deployments under `models` (see [Azure deployments](/providers#deployments)).
+- Tested: OpenCode's tests check that the identity's token reaches Azure OpenAI's Responses and Chat Completions APIs
+  and Claude in Foundry, with no API key, even when an Azure CLI connection is saved.
+- Not tested yet: the Entra app registration and the `az` command above against Azure itself, and whether Claude in
+  Foundry accepts a token for `https://cognitiveservices.azure.com/.default`. The Azure CLI connection asks
+  `https://ai.azure.com/.default` for Claude.
+
+### Vertex AI
+
+Vertex usually needs no identity. It signs in with Google's Application Default Credentials, which already cover
+`gcloud` sign-in, service accounts, and identity federation. Set the project for everyone (see [Vertex](/providers#vertex)):
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+With Workforce Identity Federation, people sign in with your identity provider, such as Okta or Entra ID, through
+`gcloud`. Deliver the login configuration with MDM, then each person runs:
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+To sign in without `gcloud`, name an identity on `google-vertex`; requests send its token instead of Application
+Default Credentials. Vertex takes Google OAuth access tokens, so a Google identity uses `token: "access"`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+In the Google Cloud console:
+
+1. Under **Google Auth Platform**, set the audience to **Internal**, so only your organization signs in and Google
+   doesn't review the app. This needs Google Workspace or Cloud Identity.
+2. Create a client of type **Desktop app**. Google requires its client secret even though it isn't secret in a desktop
+   app.
+3. Give people **Vertex AI User** (`roles/aiplatform.user`) on the project.
+
+OpenCode asks Google for a refresh token, so people sign in again only when Google asks them to. A `gcloud` sign-in
+works as a `command` identity too:
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- Tested: OpenCode's tests check that the identity's token reaches Gemini and Claude on Vertex instead of Application
+  Default Credentials, and that `{identity:<id>}` in an `Authorization` header does too.
+- Not tested yet: the OAuth client, the `gcloud` commands, and Workforce Identity Federation above against Google
+  Cloud itself.
+
 ## AI gateways
 
 Send OpenCode through your company's AI gateway, and let each developer reach it with their own sign-in. OpenCode
