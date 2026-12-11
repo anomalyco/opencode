@@ -170,8 +170,6 @@
     {"command":"model.dialog.provider","keys":["\u0001"],"commands":["model.dialog.provider"]},
     {"command":"model.dialog.favorite","keys":["\u001b[102;5u"],"commands":["model.dialog.favorite"]},
     {"command":"model.dialog.favorite","keys":["\u0006"],"commands":["model.dialog.favorite"]},
-    {"command":"model.dialog.usage","keys":["\u001b[117;5u"],"commands":["model.dialog.usage"]},
-    {"command":"model.dialog.usage","keys":["\u0015"],"commands":["model.dialog.usage"]},
     {"command":"model.list","keys":["\u001b[120;5u","m"],"commands":["model.list"]},
     {"command":"model.list","keys":["\u0018","m"],"commands":["model.list"]},
     {"command":"model.cycle_recent","keys":["\u001bOQ"],"commands":["model.cycle_recent"]},
