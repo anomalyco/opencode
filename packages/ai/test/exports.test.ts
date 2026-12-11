@@ -229,6 +229,26 @@ describe("public exports", () => {
     expect(model("gpt-5.4", { apiKey: "fixture" }).api.name).toBe("responses")
   })
 
+  test("every language provider path and subpath exports model, while media-only provider modules do not", async () => {
+    const providers = await import("@opencode/ai/providers")
+    const providerFns = new Set<unknown>(Object.values(providers).filter((value) => typeof value === "function"))
+    const paths = Object.keys(manifest.exports).filter((path) => path.startsWith("./providers/"))
+    const mismatches = (
+      await Promise.all(
+        paths.map(async (path) => {
+          const mod = (await import(`@opencode/ai${path.slice(1)}`)) as Record<string, unknown>
+          const provider = Object.values(mod).find((value) => providerFns.has(value)) as
+            | ((settings: Record<string, never>) => { readonly apis: Record<string, unknown> })
+            | undefined
+          const expectsModel = provider === undefined || provider({}).apis.language !== undefined
+          const hasModel = typeof mod.model === "function"
+          return hasModel === expectsModel ? [] : [`${path}: expected model=${expectsModel}, got ${hasModel}`]
+        }),
+      )
+    ).flat()
+    expect(mismatches).toEqual([])
+  })
+
   test("provider functions build models on each of their APIs", () => {
     expect(openai({ apiKey: "fixture" }).model("gpt-5.4").api.name).toBe("responses")
     const compatible = openaiCompatible({ apiKey: "fixture", baseURL: "https://compatible.test/v1" })
