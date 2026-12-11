@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit, Formatter, Schema } from "effect"
 import type { DiagnosticKind } from "./codemode.js"
 import { ToolError, toolError } from "./tool-error.js"
+import { jsonValue } from "./tool-json.js"
 import { Host, HostFailure, type Json, type Run } from "psychoscript/effect"
 import {
   decodeInput as decodeToolInput,
@@ -824,13 +825,9 @@ export const globals = <R>(
       }),
     )
 
-  // The same round trip a tool result would take through text: exact JSON.stringify semantics.
   const output = (name: string, tool: Tool<R>, raw: unknown) =>
     Effect.try({
-      try: (): Json | undefined => {
-        const text = JSON.stringify(decodeToolOutput(tool, raw))
-        return text === undefined ? undefined : JSON.parse(text)
-      },
+      try: () => jsonValue(decodeToolOutput(tool, raw)),
       catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
     })
 
@@ -899,10 +896,8 @@ export const globals = <R>(
               Effect.flatMap((raw) =>
                 Effect.try({
                   try: (): Json => {
-                    const text = JSON.stringify(raw)
-                    const normalized: Json = text === undefined ? null : JSON.parse(text)
-                    data = normalized
-                    return normalized
+                    data = jsonValue(raw) ?? null
+                    return data
                   },
                   catch: (cause) =>
                     toolRuntimeError("InvalidToolOutput", `Invalid start data from tool '${name}': ${cause}`),
