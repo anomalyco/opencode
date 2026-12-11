@@ -202,16 +202,14 @@ const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEve
   Stream.suspend(() => {
     let terminal = false
     return events.pipe(
-      Stream.mapArrayEffect((chunk) => {
-        for (const event of chunk) {
-          // Raw events carry provider frames that may trail the terminal event.
-          if (terminal && event.type !== "raw")
-            return Effect.fail(
-              ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
-            )
-          if (event.type === "finish") terminal = true
-        }
-        return Effect.succeed(chunk)
+      Stream.mapEffect((event) => {
+        // Raw events carry provider frames that may trail the terminal event.
+        if (terminal && event.type !== "raw")
+          return Effect.fail(
+            ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
+          )
+        if (event.type === "finish") terminal = true
+        return Effect.succeed(event)
       }),
       Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),
     )

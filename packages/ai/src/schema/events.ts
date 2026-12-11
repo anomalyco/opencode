@@ -332,32 +332,16 @@ const contentBlockID = (value: ContentBlockID | string) => ContentBlockID.make(v
 const toolCallID = (value: ToolCallID | string) => ToolCallID.make(value)
 const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
-const isOptionalNative = (value: unknown): value is NativeMetadata | undefined => {
-  if (value === undefined) return true
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
-  for (const v of Object.values(value)) if (typeof v !== "object" || v === null || Array.isArray(v)) return false
-  return true
-}
-
 export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
   stepStart: StepStart.make,
   textStart: (input: WithID<TextStart, ContentBlockID>) => TextStart.make({ ...input, id: contentBlockID(input.id) }),
-  textDelta: (input: WithID<TextDelta, ContentBlockID>) =>
-    typeof input.id === "string" && typeof input.text === "string" && isOptionalNative(input.native)
-      ? (("native" in input
-          ? { type: "text-delta", id: input.id, text: input.text, native: input.native }
-          : { type: "text-delta", id: input.id, text: input.text }) as ReturnType<typeof TextDelta.make>)
-      : TextDelta.make({ ...input, id: contentBlockID(input.id) }),
+  textDelta: (input: WithID<TextDelta, ContentBlockID>) => TextDelta.make({ ...input, id: contentBlockID(input.id) }),
   textEnd: (input: WithID<TextEnd, ContentBlockID>) => TextEnd.make({ ...input, id: contentBlockID(input.id) }),
   reasoningStart: (input: WithID<ReasoningStart, ContentBlockID>) =>
     ReasoningStart.make({ ...input, id: contentBlockID(input.id) }),
   reasoningDelta: (input: WithID<ReasoningDelta, ContentBlockID>) =>
-    typeof input.id === "string" && typeof input.text === "string" && isOptionalNative(input.native)
-      ? (("native" in input
-          ? { type: "reasoning-delta", id: input.id, text: input.text, native: input.native }
-          : { type: "reasoning-delta", id: input.id, text: input.text }) as ReturnType<typeof ReasoningDelta.make>)
-      : ReasoningDelta.make({ ...input, id: contentBlockID(input.id) }),
+    ReasoningDelta.make({ ...input, id: contentBlockID(input.id) }),
   reasoningEnd: (input: WithID<ReasoningEnd, ContentBlockID>) =>
     ReasoningEnd.make({ ...input, id: contentBlockID(input.id) }),
   toolInputStart: (input: WithID<ToolInputStart, ToolCallID>) =>
