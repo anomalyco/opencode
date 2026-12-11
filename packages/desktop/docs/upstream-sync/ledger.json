@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "809f35bb98",
-  "post_1114_commit_count": 1862,
-  "post_1114_in_ledger": 563,
+  "rune_desktop_head": "d9a73bde3d",
+  "post_1114_commit_count": 1864,
+  "post_1114_in_ledger": 565,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 584,
+  "total_ledger_rows": 586,
   "status_counts": {
-    "have it": 407,
+    "have it": 409,
     "not applicable": 170,
     "differs on purpose": 1,
     "partly": 2,
@@ -16152,6 +16152,69 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3747, #3759"
+    },
+    {
+      "id": "UP-564",
+      "window": "post-1120",
+      "pr": 70010,
+      "sha": "5c46f60e2e",
+      "title": "fix(core): hint at the background service on certificate errors",
+      "merged": "2026-12-11",
+      "packages": [
+        "cli",
+        "core",
+        "desktop"
+      ],
+      "main_files": [
+        "packages/desktop/src/main/service/background-service.ts",
+        "packages/desktop/src/main/service/service-options.ts",
+        "packages/core/src/model-retry.ts",
+        "packages/core/src/session/to-session-error.ts",
+        "packages/cli/src/server-process.ts"
+      ],
+      "summary": "Injects the environment saved via opencode service set env (e.g. NODE_EXTRA_CA_CERTS, HTTPS_PROXY) from <config_dir>/<registration_basename> (stripping XDG_STATE_HOME) into the spawned background service process on desktop, stops retrying permanent TLS certificate validation failures in core, and appends a background-service restart hint to session certificate errors.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/workspace/servers/sidecar/mod.rs",
+        "apps/desktop/src/workspace/servers/sidecar/shell_env.rs"
+      ],
+      "status_evidence": "Ported in #3749 (d9a73bde3d): adds config_dir_with, SavedServiceConfig, saved_service_env, and apply_saved_service_env in apps/desktop/src/workspace/servers/sidecar/shell_env.rs to read the saved service env beside the registration filename (service.json or service-local.json), strip XDG_STATE_HOME (case-insensitively on Windows) and empty keys, preserve loopback NO_PROXY bypasses, and merge into the spawn environment in apps/desktop/src/workspace/servers/sidecar/mod.rs (ensure_service) while logging only env key names. Server/core retry classification and session error hint (packages/core/src/{model-retry,session/to-session-error}.ts, packages/cli/src/server-process.ts) and JS unit tests are N/A on Rune desktop (desktop renders server error messages verbatim).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3749"
+    },
+    {
+      "id": "UP-565",
+      "window": "post-1120",
+      "pr": 70027,
+      "sha": "f2a31d549c",
+      "title": "fix: explain unsupported CPUs instead of a bare Illegal instruction",
+      "merged": "2026-12-11",
+      "packages": [
+        "cli",
+        "cli-rs",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/service-contender.ts",
+        "packages/cli-rs/crates/service/src/contender.rs",
+        "packages/cli/script/postinstall.mjs",
+        "install"
+      ],
+      "summary": "Detects Windows STATUS_ILLEGAL_INSTRUCTION (0xC000001D) and Unix SIGILL when a background service contender exits and appends an unsupported-CPU troubleshooting link instead of a bare exit code or signal, plus CPU feature checks in the CLI install scripts and cli-rs.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/workspace/servers/sidecar/service.rs",
+        "crates/opencode-i18n/locales/rune/en.json"
+      ],
+      "status_evidence": "Ported in #3749 (d9a73bde3d): adds WINDOWS_ILLEGAL_INSTRUCTION (0xC000_001D) and libc::SIGILL detection in contender_failure (apps/desktop/src/workspace/servers/sidecar/service.rs), casting the Windows exit status to u32 and labeling Unix signal 4 as SIGILL, and appends rune.sidecar.unsupportedCpuHint in crates/opencode-i18n/locales/rune/en.json pointing to https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup. CLI shell/npm installers (install, packages/cli/script/postinstall.mjs), standalone cli-rs service crate, and JS/Rust CLI tests are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3749"
     }
   ],
   "browser_security_review": {
