@@ -244,7 +244,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
         let mut fields = Map::new();
         fields.insert(
             "model_id".into(),
-            Value::String(request.model.id().to_owned()),
+            Value::String(request.model.id().as_str().to_owned()),
         );
         if let Some(url) = remote_url {
             fields.insert("source_url".into(), Value::String(url.to_owned()));

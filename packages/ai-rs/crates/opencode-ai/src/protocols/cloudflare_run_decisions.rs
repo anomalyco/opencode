@@ -61,7 +61,10 @@ impl DecisionProtocol for CloudflareRunDecisionsProtocol {
     fn encode_request(&self, request: &DecisionRequest) -> Result<Map<String, Value>> {
         let input = system_one::encode_body(request, SystemOneMediaInput::Root)?;
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("input".into(), Value::Object(input));
         Ok(body)
     }

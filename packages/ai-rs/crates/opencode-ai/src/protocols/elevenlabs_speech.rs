@@ -209,7 +209,7 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
         body.insert("text".into(), Value::String(request.text.clone()));
         body.insert(
             "model_id".into(),
-            Value::String(request.model.id().to_owned()),
+            Value::String(request.model.id().as_str().to_owned()),
         );
         if let Some(language) = &request.language {
             body.insert("language_code".into(), Value::String(language.clone()));

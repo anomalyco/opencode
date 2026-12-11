@@ -440,7 +440,10 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
 
         if self.image_input == OpenAiImageInput::References {
             let mut body = Map::new();
-            body.insert("model".into(), Value::String(request.model.id().to_owned()));
+            body.insert(
+                "model".into(),
+                Value::String(request.model.id().as_str().to_owned()),
+            );
             body.insert("prompt".into(), Value::String(request.prompt.clone()));
             if !request.images.is_empty() {
                 let mut refs = Vec::with_capacity(request.images.len());
@@ -464,7 +467,10 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
         {
             let mut form = MultipartForm::new();
             let mut base = Map::new();
-            base.insert("model".into(), Value::String(request.model.id().to_owned()));
+            base.insert(
+                "model".into(),
+                Value::String(request.model.id().as_str().to_owned()),
+            );
             base.insert("prompt".into(), Value::String(request.prompt.clone()));
             let reserved = ["model", "prompt", "image", "image[]", "images", "mask"];
             form.append_fields(base, Some(&fields), &reserved, None);
@@ -485,7 +491,10 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
         }
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         if !request.images.is_empty() {
             let mut refs = Vec::with_capacity(request.images.len());
@@ -510,7 +519,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
         context: DecodeContext<ImageRequest>,
     ) -> ImageEventStream {
         let http = response.http_context();
-        let provider = context.request.model.provider().to_owned();
+        let provider = context.request.model.provider().as_str().to_owned();
         let is_sse = response
             .header("content-type")
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));

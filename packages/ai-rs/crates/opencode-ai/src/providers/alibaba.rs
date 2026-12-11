@@ -194,7 +194,7 @@ fn hosted_tool(tool_type: &str, description: &str) -> ToolDefinition {
 }
 
 /// Build a Chat Completions model on an Alibaba [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -204,7 +204,10 @@ pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
 }
 
 /// Build a Messages model on an Alibaba [`Provider`].
-pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn messages_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -214,7 +217,10 @@ pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model
 }
 
 /// Build a Responses model on an Alibaba [`Provider`].
-pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn responses_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,

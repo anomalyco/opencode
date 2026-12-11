@@ -1,5 +1,6 @@
 //! HTTP transport abstraction, middleware chain, per-phase timeouts, and SSE/WebSocket seams.
 
+#[cfg(feature = "amazon-bedrock")]
 pub mod aws_eventstream;
 pub mod continuation;
 #[cfg(feature = "reqwest-transport")]

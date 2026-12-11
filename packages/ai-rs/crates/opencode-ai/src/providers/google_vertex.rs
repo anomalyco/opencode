@@ -79,7 +79,7 @@ fn is_tuned_model(model_id: &str) -> bool {
 fn config_error(message: impl Into<String>) -> AiError {
     AiError::new(AiErrorReason::ProviderConfiguration {
         message: message.into(),
-        provider: PROVIDER_ID.to_owned(),
+        provider: PROVIDER_ID.into(),
     })
 }
 
@@ -435,12 +435,16 @@ impl VertexProviderBuilder {
     }
 
     /// Convenience: build and return a default (`generate-content`) Vertex [`Model`].
-    pub fn model(self, model_id: impl Into<String>) -> Model {
+    pub fn model(self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
         self.build().model(model_id)
     }
 
     /// Convenience: build and return a Vertex [`Model`] on a specific API.
-    pub fn model_with(self, model_id: impl Into<String>, def: ModelDefinition) -> Result<Model> {
+    pub fn model_with(
+        self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        def: ModelDefinition,
+    ) -> Result<Model> {
         self.build().model_with(model_id, def)
     }
 }
@@ -767,7 +771,10 @@ impl LanguageProtocol for VertexResponsesProtocol {
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         let definitions = flatten_tools(&request.tools);
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("stream".into(), Value::Bool(true));
         body.insert(
             "store".into(),
@@ -1407,7 +1414,10 @@ impl LanguageProtocol for VertexMistralProtocol {
         }
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("messages".into(), Value::Array(messages));
         body.insert("stream".into(), Value::Bool(true));
 

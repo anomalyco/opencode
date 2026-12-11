@@ -192,14 +192,23 @@ pub(crate) fn step_messages(
 ///
 /// A caller's forced `tool_choice` (`Required` or `Tool`) resets to `Auto` (preserving
 /// `disable_parallel_tool_use`) after the first step.
+#[cfg(test)]
 pub(crate) fn next_request(
     request: &Request,
     response: &TextResponse,
     calls: &[PendingCall],
     results: &[DispatchResult],
 ) -> Request {
-    let mut next = request.clone();
-    next.tool_choice = match &request.tool_choice {
+    advance_request(request.clone(), response, calls, results)
+}
+
+fn advance_request(
+    mut request: Request,
+    response: &TextResponse,
+    calls: &[PendingCall],
+    results: &[DispatchResult],
+) -> Request {
+    request.tool_choice = match request.tool_choice {
         Some(ToolChoice::Required {
             disable_parallel_tool_use,
         })
@@ -207,13 +216,14 @@ pub(crate) fn next_request(
             disable_parallel_tool_use,
             ..
         }) => Some(ToolChoice::Auto {
-            disable_parallel_tool_use: *disable_parallel_tool_use,
+            disable_parallel_tool_use,
         }),
-        other => other.clone(),
+        other => other,
     };
-    next.messages
+    request
+        .messages
         .extend(step_messages(response, calls, results));
-    next
+    request
 }
 
 /// Sum usage across steps. `context_tokens` keeps the latest step's value; costs are `Provider`
@@ -358,18 +368,15 @@ pub(crate) fn runnable_tools(request: &Request, extra: &[Tool]) -> Vec<Tool> {
             fold_tools(&current, &changes.add, &changes.remove)
         });
 
-    let mut qualified_names: BTreeMap<String, ()> =
-        crate::protocols::shared::flatten_tools(&active_entries)
-            .into_iter()
-            .map(|def| (def.name, ()))
-            .collect();
-    collect_qualified_names(&active_entries, None, &mut qualified_names);
+    let mut qualified_names = std::collections::HashSet::new();
+    let mut path = Vec::new();
+    collect_qualified_names(&active_entries, &mut path, &mut qualified_names);
 
     request
         .tool_handlers()
         .iter()
         .chain(extra.iter())
-        .filter(|tool| qualified_names.contains_key(tool.name()))
+        .filter(|tool| qualified_names.contains(tool.name()))
         .fold(BTreeMap::new(), |mut handlers, tool| {
             handlers.insert(tool.name().to_owned(), tool.clone());
             handlers
@@ -378,26 +385,27 @@ pub(crate) fn runnable_tools(request: &Request, extra: &[Tool]) -> Vec<Tool> {
         .collect()
 }
 
-fn collect_qualified_names(
-    entries: &[ToolEntry],
-    prefix: Option<&str>,
-    out: &mut BTreeMap<String, ()>,
+fn collect_qualified_names<'a>(
+    entries: &'a [ToolEntry],
+    path: &mut Vec<&'a str>,
+    out: &mut std::collections::HashSet<String>,
 ) {
     for entry in entries {
         match entry {
             ToolEntry::Tool(def) => {
-                let name = match prefix {
-                    Some(p) => format!("{p}.{}", def.name),
-                    None => def.name.clone(),
-                };
-                out.insert(name, ());
+                if path.is_empty() {
+                    out.insert(def.name.clone());
+                } else {
+                    let prefix_dot = path.join(".");
+                    let prefix_underscore = path.join("_");
+                    out.insert(format!("{prefix_dot}.{}", def.name));
+                    out.insert(format!("{prefix_underscore}_{}", def.name));
+                }
             }
             ToolEntry::Namespace(ns) => {
-                let next = match prefix {
-                    Some(p) => format!("{p}.{}", ns.name),
-                    None => ns.name.clone(),
-                };
-                collect_qualified_names(&ns.tools, Some(&next), out);
+                path.push(&ns.name);
+                collect_qualified_names(&ns.tools, path, out);
+                path.pop();
             }
         }
     }
@@ -718,13 +726,21 @@ pub(crate) fn single_step_stream(raw_stream: EventStream) -> EventStream {
     EventStream::new(stream)
 }
 
+enum StepStreamPhase {
+    AwaitingFirstEvent,
+    Emitting,
+    Finished {
+        step_started: bool,
+        finish: Box<FinishEvent>,
+    },
+}
+
 /// Explicit lifecycle state machine for `Client::loop_stream`.
 struct ActiveStep {
     request: Request,
     stream: EventStream,
     fold: ResponseFold,
-    step_started: bool,
-    finish: Option<FinishEvent>,
+    phase: StepStreamPhase,
 }
 
 struct RunToolsStep {
@@ -786,7 +802,7 @@ pub(crate) fn drive_loop(
                 LoopPhase::StartStep(request) => {
                     match drv
                         .client
-                        .raw_stream_with((*request).clone(), drv.run_options.clone())
+                        .raw_stream_with(&request, drv.run_options.clone())
                         .await
                     {
                         Ok(stream) => {
@@ -794,8 +810,7 @@ pub(crate) fn drive_loop(
                                 request: *request,
                                 stream,
                                 fold: ResponseFold::new(),
-                                step_started: false,
-                                finish: None,
+                                phase: StepStreamPhase::AwaitingFirstEvent,
                             }));
                         }
                         Err(err) => {
@@ -809,17 +824,40 @@ pub(crate) fn drive_loop(
                     match step.stream.next().await {
                         Some(Ok(StreamEvent::Finish(f))) => {
                             step.fold.push(StreamEvent::Finish(f.clone()));
-                            step.finish = Some(f);
+                            let step_started = matches!(
+                                step.phase,
+                                StepStreamPhase::Emitting
+                                    | StepStreamPhase::Finished {
+                                        step_started: true,
+                                        ..
+                                    }
+                            );
+                            step.phase = StepStreamPhase::Finished {
+                                step_started,
+                                finish: Box::new(f),
+                            };
                             drv.phase = LoopPhase::StreamingStep(step);
                         }
                         Some(Ok(event)) => {
                             step.fold.push_ref(&event);
-                            if !step.step_started {
-                                step.step_started = true;
-                                drv.pending
-                                    .push_back(StreamEvent::StepStart(StepStartEvent {
-                                        index: step_index,
-                                    }));
+                            match &mut step.phase {
+                                StepStreamPhase::AwaitingFirstEvent => {
+                                    step.phase = StepStreamPhase::Emitting;
+                                    drv.pending
+                                        .push_back(StreamEvent::StepStart(StepStartEvent {
+                                            index: step_index,
+                                        }));
+                                }
+                                StepStreamPhase::Finished { step_started, .. }
+                                    if !*step_started =>
+                                {
+                                    *step_started = true;
+                                    drv.pending
+                                        .push_back(StreamEvent::StepStart(StepStartEvent {
+                                            index: step_index,
+                                        }));
+                                }
+                                StepStreamPhase::Emitting | StepStreamPhase::Finished { .. } => {}
                             }
                             drv.pending.push_back(event);
                             drv.phase = LoopPhase::StreamingStep(step);
@@ -832,7 +870,14 @@ pub(crate) fn drive_loop(
                         None => {
                             let partial = step.fold.partial();
                             let (response, invalid) = step.fold.into_parts();
-                            let (Some(response), Some(finish_ev)) = (response, step.finish) else {
+                            let (
+                                Some(response),
+                                StepStreamPhase::Finished {
+                                    step_started,
+                                    finish,
+                                },
+                            ) = (response, step.phase)
+                            else {
                                 drv.phase = LoopPhase::Done;
                                 return Some((
                                     Err(incomplete_stream_error(
@@ -842,9 +887,10 @@ pub(crate) fn drive_loop(
                                     drv,
                                 ));
                             };
+                            let finish_ev = *finish;
                             let request = step.request;
 
-                            if !step.step_started {
+                            if !step_started {
                                 drv.pending
                                     .push_back(StreamEvent::StepStart(StepStartEvent {
                                         index: step_index,
@@ -893,17 +939,18 @@ pub(crate) fn drive_loop(
                     }
                 }
                 LoopPhase::RunTools(step) => {
-                    let results = match ToolRuntime::run_tools(&drv.tools, &step.calls).await {
+                    let mut results = match ToolRuntime::run_tools(&drv.tools, &step.calls).await {
                         Ok(r) => r,
                         Err(err) => {
                             drv.phase = LoopPhase::Done;
                             return Some((Err(err), drv));
                         }
                     };
-                    drv.pending
-                        .extend(results.iter().flat_map(|res| res.events.iter().cloned()));
-                    drv.phase = LoopPhase::StartStep(Box::new(next_request(
-                        &step.request,
+                    for res in &mut results {
+                        drv.pending.extend(res.events.drain(..));
+                    }
+                    drv.phase = LoopPhase::StartStep(Box::new(advance_request(
+                        step.request,
                         &step.response,
                         &step.calls,
                         &results,

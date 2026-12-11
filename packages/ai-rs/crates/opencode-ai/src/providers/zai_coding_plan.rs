@@ -2,7 +2,7 @@
 //!
 //! Port of `packages/ai/src/providers/zai-coding-plan.ts`.
 
-use crate::protocols::{regional_responses, zai_chat, zai_messages};
+use crate::protocols::{open_responses, zai_chat, zai_messages};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::Compatibility;
 
@@ -28,14 +28,14 @@ pub fn provider() -> Provider {
                 ..Compatibility::default()
             };
         }))
-        .api(regional_responses::api().with(|o| {
+        .api(open_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_RESPONSES_BASE_URL.to_owned());
         }))
         .build_builtin()
 }
 
 /// Build a Chat Completions model on a Z.AI Coding Plan [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -45,7 +45,10 @@ pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
 }
 
 /// Build a Messages model on a Z.AI Coding Plan [`Provider`].
-pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn messages_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,
@@ -55,7 +58,10 @@ pub fn messages_model(provider: &Provider, model_id: impl Into<String>) -> Model
 }
 
 /// Build a Responses model on a Z.AI Coding Plan [`Provider`].
-pub fn responses_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn responses_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,

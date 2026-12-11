@@ -5,6 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::schema::finish::{FinishDetails, PartialResponse};
+use crate::schema::ids::ProviderId;
 
 /// HTTP diagnostics captured for a provider response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,12 +249,15 @@ pub enum AiErrorReason {
     Unsupported {
         message: String,
         operation: String,
-        provider: Option<String>,
+        provider: Option<ProviderId>,
         route: Option<String>,
     },
     /// Missing, conflicting, or unsupported provider configuration.
     #[error("{message}")]
-    ProviderConfiguration { message: String, provider: String },
+    ProviderConfiguration {
+        message: String,
+        provider: ProviderId,
+    },
     /// A single-value call (`ai::text`, `ai::object`) finished with a reason other than `stop`.
     #[error("{message}")]
     Incomplete {
@@ -527,7 +531,7 @@ impl AiError {
     #[cfg(any(feature = "speech", feature = "transcription"))]
     pub(crate) fn unsupported_for(
         operation: impl Into<String>,
-        provider: impl Into<String>,
+        provider: impl Into<ProviderId>,
         route: impl Into<String>,
         message: impl Into<String>,
     ) -> Self {

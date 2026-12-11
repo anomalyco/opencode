@@ -892,7 +892,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let mut body = Map::new();
     body.insert(
         "modelId".into(),
-        Value::String(request.model.id().to_owned()),
+        Value::String(request.model.id().as_str().to_owned()),
     );
     body.insert("messages".into(), Value::Array(messages));
     if let Some(sys) = system {

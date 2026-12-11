@@ -1919,7 +1919,10 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
     input.extend(conversation);
 
     let mut body = Map::new();
-    body.insert("model".into(), Value::String(request.model.id().to_owned()));
+    body.insert(
+        "model".into(),
+        Value::String(request.model.id().as_str().to_owned()),
+    );
     body.insert("input".into(), Value::Array(input));
     insert_generation_fields(&mut body, &updated_req, &options, true, true);
     apply_openai_request_ttl(
@@ -1977,7 +1980,7 @@ struct PendingTool {
 }
 
 pub(crate) struct ResponsesParser {
-    provider: String,
+    provider: crate::schema::ids::ProviderId,
     adapter_id: &'static str,
     adapter_name: &'static str,
     metadata_key: String,

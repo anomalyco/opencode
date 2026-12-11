@@ -1,6 +1,7 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -9,6 +10,7 @@ use serde_json::{Map, Number, Value};
 use crate::api::LanguageProtocol;
 use crate::error::{AiError, Result};
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
+#[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemPart, ToolCallPart,
@@ -850,6 +852,7 @@ pub(crate) fn wrapped_system_update(
 }
 
 /// Cap an explicit thinking budget at half the output limit while preserving smaller/sentinel values.
+#[cfg(any(feature = "cohere", feature = "google", feature = "openrouter"))]
 pub(crate) fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum: i64) -> i64 {
     let Some(max) = max_tokens else {
         return budget;
@@ -913,6 +916,7 @@ pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
 
 /// Convert a [`crate::schema::tools::ToolResultContentPart::File`] into a [`MediaAsset`],
 /// preserving `gs://` video URIs as Google provider references and honoring declared MIME types.
+#[cfg(feature = "google")]
 pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> MediaAsset {
     if let Some(b64) = data {
         return MediaAsset::base64(b64, mime);
@@ -933,6 +937,7 @@ pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str)
 }
 
 /// Finish reasons for which Gemini / Interactions stop output on safety or policy grounds.
+#[cfg(feature = "google")]
 pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
     matches!(
         reason,
@@ -949,9 +954,11 @@ pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
     )
 }
 
+#[cfg(feature = "google")]
 static TOOL_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Generate a globally unique fallback tool-call ID (`tool_<hex>`) matching TS `/^tool_[0-9a-zA-Z]+$/`.
+#[cfg(feature = "google")]
 pub(crate) fn generate_tool_call_id() -> String {
     let seq = TOOL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut h1 = std::collections::hash_map::RandomState::new().build_hasher();
@@ -1043,6 +1050,7 @@ impl CacheControlBudget {
 }
 
 /// Inline cache markers accepted by a gateway model, keyed by the upstream its ID names.
+#[cfg(any(feature = "openrouter", feature = "vercel-ai-gateway"))]
 pub(crate) fn gateway_cache(
     model_id: &str,
 ) -> Option<crate::schema::options::ExplicitCacheCapability> {

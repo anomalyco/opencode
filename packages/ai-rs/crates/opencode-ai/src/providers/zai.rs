@@ -20,7 +20,7 @@ pub fn provider() -> Provider {
 }
 
 /// Build a Chat Completions model on a Z.AI [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<String>) -> Model {
+pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
     provider.expect_model_for_kind(
         crate::api::ApiKind::Language,
         model_id,

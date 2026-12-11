@@ -179,7 +179,10 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         }
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("content".into(), Value::Array(content));
         if let Some(dur) = request.duration
             && let Some(num) = json_number_f64(dur)
@@ -342,7 +345,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             }
 
             let mut native = NativeMetadata::new();
-            native.insert(context.model.provider().to_owned(), meta);
+            native.insert(context.model.provider().as_str().to_owned(), meta);
 
             Ok(VideoResponse {
                 videos: vec![video],

@@ -288,21 +288,30 @@ fn missing_azure_key(message: impl Into<String>) -> AiError {
 }
 
 /// Build an Azure OpenAI Responses [`Model`] directly from an [`AzureBuilder`].
-pub fn responses_model(builder: AzureBuilder, model_id: impl Into<String>) -> Result<Model> {
+pub fn responses_model(
+    builder: AzureBuilder,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Result<Model> {
     builder
         .build()?
         .model_with(model_id, ModelDefinition::api("responses"))
 }
 
 /// Build an Azure Chat Completions [`Model`] directly from an [`AzureBuilder`].
-pub fn chat_model(builder: AzureBuilder, model_id: impl Into<String>) -> Result<Model> {
+pub fn chat_model(
+    builder: AzureBuilder,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Result<Model> {
     builder
         .build()?
         .model_with(model_id, ModelDefinition::api("chat-completions"))
 }
 
 /// Build an Azure Foundry Anthropic Messages [`Model`] directly from an [`AzureBuilder`].
-pub fn messages_model(builder: AzureBuilder, model_id: impl Into<String>) -> Result<Model> {
+pub fn messages_model(
+    builder: AzureBuilder,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Result<Model> {
     builder
         .build()?
         .model_with(model_id, ModelDefinition::api("messages"))

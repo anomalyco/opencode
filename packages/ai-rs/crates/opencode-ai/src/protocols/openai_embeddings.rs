@@ -105,7 +105,10 @@ impl EmbeddingProtocol for OpenAiEmbeddingsProtocol {
             base.insert(k.clone(), v.clone());
         }
         let mut body = merge_json_records(&base, request.http.body.as_ref());
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("input".into(), Value::Array(texts));
         if let Some(dimensions) = request.dimensions {
             body.insert("dimensions".into(), Value::from(dimensions));

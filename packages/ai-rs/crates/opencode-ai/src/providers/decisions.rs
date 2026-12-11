@@ -110,7 +110,10 @@ pub fn openai_compatible(base_url: impl Into<String>) -> Provider {
 
 /// OpenAI-compatible System One decision provider with an explicit provider ID.
 #[cfg(feature = "openai-compatible")]
-pub fn openai_compatible_with_id(id: impl Into<String>, base_url: impl Into<String>) -> Provider {
+pub fn openai_compatible_with_id(
+    id: impl Into<crate::schema::ids::ProviderId>,
+    base_url: impl Into<String>,
+) -> Provider {
     crate::providers::openai_compatible::provider_with_id(id, base_url)
 }
 
@@ -298,7 +301,7 @@ fn derive_cloudflare_run_url(
         (None, _) => {
             return Err(AiError::new(AiErrorReason::ProviderConfiguration {
                 message: format!("{name}.configure requires accountId unless baseURL is supplied"),
-                provider: provider_id.to_owned(),
+                provider: provider_id.into(),
             }));
         }
     };
@@ -307,7 +310,7 @@ fn derive_cloudflare_run_url(
             message: format!(
                 "{name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base"
             ),
-            provider: provider_id.to_owned(),
+            provider: provider_id.into(),
         }));
     };
     Ok(format!("{prefix}/ai/run"))

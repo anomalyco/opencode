@@ -258,7 +258,10 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
         let sizing = resolve_sizing(request)?;
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         if !references.is_empty() {
             body.insert("subject_reference".into(), Value::Array(references));

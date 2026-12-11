@@ -189,7 +189,10 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
                 query_map.insert(k.clone(), v.clone());
             }
         }
-        query_map.insert("model".into(), Value::String(request.model.id().to_owned()));
+        query_map.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         let (encoding, container_opt) = resolved_audio_format(request);
         if let Some(enc) = encoding {
             query_map.insert("encoding".into(), Value::String(enc));

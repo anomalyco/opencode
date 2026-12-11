@@ -139,7 +139,10 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         deep_merge_json(&mut parameters, native_params);
 
         let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
+        body.insert(
+            "model".into(),
+            Value::String(request.model.id().as_str().to_owned()),
+        );
         body.insert(
             "input".into(),
             json!({ "messages": [{ "role": "user", "content": content }] }),

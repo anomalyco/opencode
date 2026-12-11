@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::schema::ids::ProviderId;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{CacheHint, NativeMetadata, ReasoningEffort};
 use crate::schema::tools::{ToolChanges, ToolResultValue};
@@ -305,7 +306,7 @@ where
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CompactionPart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
+    pub provider: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Anthropic compaction text: `Some(Some(summary))` on success, `Some(None)` on failed compaction (`null`).
@@ -326,7 +327,7 @@ pub struct CompactionPart {
 impl CompactionPart {
     /// Construct an encrypted compaction checkpoint (e.g. OpenAI Responses `/compact` or trigger).
     pub fn encrypted(
-        provider: impl Into<String>,
+        provider: impl Into<ProviderId>,
         id: Option<String>,
         encrypted: impl Into<String>,
     ) -> Self {
@@ -342,7 +343,7 @@ impl CompactionPart {
 
     /// Construct a summary-text compaction checkpoint.
     pub fn summary(
-        provider: impl Into<String>,
+        provider: impl Into<ProviderId>,
         id: Option<String>,
         summary: Option<String>,
     ) -> Self {
