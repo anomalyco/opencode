@@ -1223,6 +1223,7 @@ impl State {
                 status: tag::Completed,
                 reason: data.reason.clone(),
                 model: data.model.clone(),
+                credential_id: data.credential_id.clone(),
                 native: provider_window(data.native.as_ref()),
                 summary: data.text.clone(),
                 cost: data.cost,
