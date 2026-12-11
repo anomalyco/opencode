@@ -53,6 +53,14 @@ pub trait LanguageProtocol: Send + Sync {
     /// Default endpoint path appended to `base_url` (e.g. `"/chat/completions"`).
     fn path(&self) -> &'static str;
 
+    /// Compute the endpoint path for a specific encoded request body.
+    ///
+    /// Protocols whose path embeds request fields (such as Bedrock Converse's
+    /// `/model/{modelId}/converse-stream`) override this; all other protocols inherit [`Self::path`].
+    fn request_path(&self, request: &Request, _body: &Map<String, Value>) -> String {
+        self.path_for(request).into_owned()
+    }
+
     /// Typed `native` keys this protocol maps or consumes; every other key in `request.native`
     /// is merged unchanged into the wire JSON body (`with_native`).
     fn native_keys(&self) -> &'static [&'static str];
@@ -237,6 +245,9 @@ pub(crate) enum ApiImpl {
     Extraction(Arc<dyn ExtractionProtocol>),
 }
 
+/// Dynamic per-model native defaults resolver attached to an [`Api`] (e.g. GPT-5 defaults on Azure/Mantle).
+pub(crate) type NativeDefaultsResolver = Arc<dyn Fn(&str) -> NativeOptions + Send + Sync>;
+
 /// Host-bound overrides attached to an [`Api`] via [`Api::with`].
 #[derive(Clone, Default)]
 pub struct ApiOverrides {
@@ -253,17 +264,17 @@ pub struct ApiOverrides {
     pub capabilities: Capabilities,
     pub compatibility: Compatibility,
     pub native_defaults: NativeOptions,
+    pub native_defaults_fn: Option<NativeDefaultsResolver>,
+    pub default_top_p: Option<f64>,
 }
 
 impl fmt::Debug for ApiOverrides {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApiOverrides")
             .field("base_url", &self.base_url)
-            .field("base_url_fn", &self.base_url_fn.as_ref().map(|_| "<fn>"))
+            .field("has_base_url_fn", &self.base_url_fn.is_some())
             .field("path", &self.path)
-            .field("path_fn", &self.path_fn.as_ref().map(|_| "<fn>"))
             .field("auth", &self.auth)
-            .field("max_values", &self.max_values.as_ref().map(|_| "<fn>"))
             .field("metadata_key", &self.metadata_key)
             .field("headers", &self.headers)
             .field("query", &self.query)
@@ -271,6 +282,8 @@ impl fmt::Debug for ApiOverrides {
             .field("capabilities", &self.capabilities)
             .field("compatibility", &self.compatibility)
             .field("native_defaults", &self.native_defaults)
+            .field("has_native_defaults_fn", &self.native_defaults_fn.is_some())
+            .field("default_top_p", &self.default_top_p)
             .finish()
     }
 }

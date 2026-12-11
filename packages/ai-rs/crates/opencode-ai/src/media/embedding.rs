@@ -291,6 +291,10 @@ async fn execute_single(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    request
+        .model
+        .auth()
+        .apply_custom(&mut http_request, request.api_key.as_ref())?;
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor

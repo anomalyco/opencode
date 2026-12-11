@@ -315,10 +315,6 @@ fn compile_language_request(
         })
     })?;
 
-    let path = match request.model.api().overrides.path.as_deref() {
-        Some(override_path) => std::borrow::Cow::Borrowed(override_path),
-        None => protocol.path_for(request),
-    };
     let mut query = request.model.query().clone();
     let merged_http = request.model.http().merge(&request.http);
     query.extend(
@@ -328,11 +324,12 @@ fn compile_language_request(
             .map(|(k, v)| (k.clone(), v.clone())),
     );
 
-    let url = join_url(base_url, &path, &query)?;
-
-    // Merge provider/model default native options under caller-supplied request native options
-    // BEFORE encoding so every protocol sees both typed and unknown defaults (mirrors TS prepareRequest).
+    // Merge provider/model defaults and preparation passes BEFORE encoding so every protocol
+    // sees effective options, defaults, tool/effort updates, and cache hints (mirrors TS prepareRequest).
     let mut resolved = request.clone();
+    if resolved.top_p.is_none() {
+        resolved.top_p = request.model.default_top_p();
+    }
     if !request.model.native_defaults().is_empty() {
         let mut effective_native = request.model.native_defaults().clone();
         deep_merge_json(&mut effective_native, request.native.clone());
@@ -366,6 +363,15 @@ fn compile_language_request(
         deep_merge_json(&mut body, overlay);
     }
 
+    let path = request
+        .model
+        .api()
+        .overrides
+        .path
+        .clone()
+        .unwrap_or_else(|| protocol.request_path(&resolved, &body));
+    let url = join_url(base_url, &path, &query)?;
+
     let bytes = serde_json::to_vec(&Value::Object(body.clone())).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
@@ -392,6 +398,10 @@ fn compile_language_request(
         http_request.set_header(k, v);
     }
     http_request.body = Some(Bytes::from(bytes));
+    request
+        .model
+        .auth()
+        .apply_custom(&mut http_request, request.api_key.as_ref())?;
 
     Ok(CompiledRequest {
         api: request.model.api().name().to_owned(),

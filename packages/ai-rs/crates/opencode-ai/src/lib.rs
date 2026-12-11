@@ -10,6 +10,7 @@
 //! - **Open by default:** unknown `native` keys pass through unchanged on every API.
 
 pub mod api;
+pub mod auth;
 pub mod classify;
 pub mod client;
 pub mod error;
@@ -24,9 +25,11 @@ pub mod schema;
 pub mod secret;
 pub mod transport;
 
-/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, ...).
+/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::converse()`, ...).
 pub mod apis {
     pub use crate::protocols::anthropic_messages::api as messages;
+    #[cfg(feature = "amazon-bedrock")]
+    pub use crate::protocols::bedrock_converse::api as converse;
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;

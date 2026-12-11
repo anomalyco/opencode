@@ -4,6 +4,8 @@
 //! (`provider.model(id)` / `provider.model_with(id, definition)`). There is no public `Model::new`.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 use crate::api::{Api, ApiKind};
 use crate::error::{AiError, AiErrorReason, Result};
@@ -11,6 +13,20 @@ use crate::schema::options::{
     Capabilities, Compatibility, HttpOptions, NativeOptions, deep_merge_json,
 };
 use crate::secret::Secret;
+use crate::transport::HttpRequest;
+
+/// Function type for [`CustomAuth`].
+pub type CustomAuthFn = Arc<dyn Fn(&mut HttpRequest, Option<&Secret>) -> Result<()> + Send + Sync>;
+
+/// Custom per-request authentication hook (e.g. AWS SigV4 signing or Azure header rewriting).
+#[derive(Clone)]
+pub struct CustomAuth(pub CustomAuthFn);
+
+impl fmt::Debug for CustomAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CustomAuth(..)")
+    }
+}
 
 /// How a provider authenticates outbound HTTP requests.
 #[derive(Debug, Clone)]
@@ -27,6 +43,8 @@ pub enum AuthSource {
         header: String,
         prefix: Option<String>,
     },
+    /// Custom per-request authenticator run after headers and body are finalized (e.g. SigV4).
+    Custom(CustomAuth),
     /// Send no authentication header (e.g. local Ollama / vLLM).
     None,
 }
@@ -71,6 +89,24 @@ impl AuthSource {
         }
     }
 
+    /// Custom per-request authenticator (e.g. AWS SigV4 signing or Azure header replacement).
+    pub fn custom(
+        f: impl Fn(&mut HttpRequest, Option<&Secret>) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Custom(CustomAuth(Arc::new(f)))
+    }
+
+    /// Apply a custom request authenticator after the request headers and body are finalized.
+    pub fn apply_custom(
+        &self,
+        request: &mut HttpRequest,
+        override_key: Option<&Secret>,
+    ) -> Result<()> {
+        if let Self::Custom(auth) = self {
+            (auth.0)(request, override_key)?;
+        }
+        Ok(())
+    }
     /// Resolve the `(header_name, header_value)` pair to attach to a request, honoring any
     /// per-request `api_key` override.
     pub fn resolve(
@@ -79,6 +115,7 @@ impl AuthSource {
         override_key: Option<&Secret>,
     ) -> Result<Option<(String, String)>> {
         match self {
+            Self::Custom(_) => Ok(None),
             Self::None => match override_key {
                 Some(key) => Ok(Some((
                     "authorization".into(),
@@ -177,6 +214,11 @@ impl ModelDefinition {
         self.http = http;
         self
     }
+
+    pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
+        deep_merge_json(&mut self.native_defaults, defaults);
+        self
+    }
 }
 
 /// Plain model value produced exclusively by a configured [`Provider`].
@@ -194,6 +236,7 @@ pub struct Model {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
+    default_top_p: Option<f64>,
 }
 
 impl Model {
@@ -249,6 +292,10 @@ impl Model {
         &self.native_defaults
     }
 
+    pub fn default_top_p(&self) -> Option<f64> {
+        self.default_top_p
+    }
+
     /// Return a copy of this model with an updated `base_url`.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
@@ -287,6 +334,18 @@ impl Model {
             .max_values
             .as_ref()
             .and_then(|mv| mv(&self.id))
+    }
+
+    /// Return a copy of this model with merged HTTP transport options.
+    pub fn with_http(mut self, http: HttpOptions) -> Self {
+        self.http = self.http.merge(&http);
+        self
+    }
+
+    /// Return a copy of this model with merged native defaults.
+    pub fn with_native_defaults(mut self, defaults: NativeOptions) -> Self {
+        deep_merge_json(&mut self.native_defaults, defaults);
+        self
     }
 }
 
@@ -489,14 +548,18 @@ impl Provider {
             &definition.compatibility,
         );
 
+        let id = model_id.into();
+
         let mut native_defaults = api.overrides.native_defaults.clone();
+        if let Some(resolver) = &api.overrides.native_defaults_fn {
+            deep_merge_json(&mut native_defaults, resolver(&id));
+        }
         deep_merge_json(&mut native_defaults, self.native_defaults.clone());
         deep_merge_json(&mut native_defaults, definition.native_defaults);
 
-        let model_id = model_id.into();
         let base_url = match (&self.base_url, &api.overrides.base_url_fn) {
             (Some(explicit), _) => Some(explicit.clone()),
-            (None, Some(resolver)) => Some(resolver(&model_id)?),
+            (None, Some(resolver)) => Some(resolver(&id)?),
             (None, None) => api.overrides.base_url.clone(),
         };
         let metadata_key = api
@@ -505,8 +568,17 @@ impl Provider {
             .clone()
             .or_else(|| self.metadata_key.clone())
             .unwrap_or_else(|| self.id.clone());
+        let default_top_p = api.overrides.default_top_p;
 
         let auth = match (&api.overrides.auth, &self.auth) {
+            (Some(AuthSource::Custom(custom)), AuthSource::Static { secret, .. }) => {
+                let custom = custom.clone();
+                let fallback = secret.clone();
+                AuthSource::custom(move |req, override_key| {
+                    (custom.0)(req, override_key.or(Some(&fallback)))
+                })
+            }
+            (Some(api_auth @ AuthSource::Custom(_)), _) => api_auth.clone(),
             (Some(api_auth), AuthSource::Static { secret, .. }) => match api_auth {
                 AuthSource::Env { header, prefix, .. }
                 | AuthSource::Static { header, prefix, .. } => AuthSource::Static {
@@ -514,6 +586,7 @@ impl Provider {
                     header: header.clone(),
                     prefix: prefix.clone(),
                 },
+                AuthSource::Custom(_) => api_auth.clone(),
                 AuthSource::None => AuthSource::None,
             },
             (Some(_), AuthSource::None) => AuthSource::None,
@@ -536,13 +609,15 @@ impl Provider {
                     header: header.clone(),
                     prefix: prefix.clone(),
                 },
+                AuthSource::Custom(_) => api_auth.clone(),
                 AuthSource::None => AuthSource::None,
             },
+            (Some(api_auth), AuthSource::Custom(_)) => api_auth.clone(),
             (None, _) => self.auth.clone(),
         };
 
         Ok(Model {
-            id: model_id,
+            id,
             provider: self.id.clone(),
             api,
             base_url,
@@ -554,6 +629,7 @@ impl Provider {
             capabilities,
             compatibility,
             native_defaults,
+            default_top_p,
         })
     }
 }
@@ -709,6 +785,9 @@ fn replace_secret(auth: AuthSource, secret: Secret) -> AuthSource {
                 prefix,
             }
         }
+        AuthSource::Custom(custom) => AuthSource::custom(move |req, override_key| {
+            (custom.0)(req, override_key.or(Some(&secret)))
+        }),
         AuthSource::None => AuthSource::bearer(secret),
     }
 }

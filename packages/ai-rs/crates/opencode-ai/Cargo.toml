@@ -19,8 +19,10 @@ all-features = true
 [features]
 default = [
   "rustls-ring",
+  "amazon-bedrock",
   "anthropic",
   "anthropic-compatible",
+  "azure",
   "openai-compatible",
   "opencode",
   "embedding",
@@ -45,8 +47,10 @@ embedding = []
 experimental = []
 
 # Protocols & Providers (parallel PRs add one feature per provider/protocol)
+amazon-bedrock = ["dep:ring", "anthropic", "openai-compatible"]
 anthropic = []
 anthropic-compatible = []
+azure = ["anthropic", "openai-compatible"]
 baseten = ["openai-compatible", "decision"]
 openai-compatible = []
 opencode = ["anthropic", "openai-compatible"]
