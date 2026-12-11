@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use rune::{El, TextStyle, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
@@ -112,11 +114,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             b
         }
     });
-    let key = if scope.is_empty() {
-        "composer".to_owned()
-    } else {
-        format!("{scope}-composer")
-    };
+    let key = if scope.is_empty() { Cow::Borrowed("composer") } else { Cow::Owned(format!("{scope}-composer")) };
     let face = s.composer_face(p);
     // Track pointer hover explicitly rather than `.hover_group()` so prompt keyboard focus does
     // not reveal the default effort button (`editor.css:87`).
@@ -210,9 +208,12 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                     .then(|| s.composer_ghost_text())
                                     .flatten();
                                 let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
+                                // Rune paints a placeholder only over an empty field, so a filled prompt
+                                // skips the localized `t!` + `String` on every keystroke.
                                 let (placeholder_text, placeholder_color) = match ghost {
                                     Some((gt, kind)) if s.composer_edit().text.is_empty() => (gt.to_owned(), ghost_color(kind)),
-                                    _ => (s.composer_placeholder(), p.faint),
+                                    _ if s.composer_edit().text.is_empty() => (s.composer_placeholder(), p.faint),
+                                    _ => (String::new(), p.faint),
                                 };
                                 let ghost_overlay = ghost.filter(|_| !s.composer_edit().text.is_empty()).map(|(gt, kind)| {
                                     el().key("composer-ghost-text")

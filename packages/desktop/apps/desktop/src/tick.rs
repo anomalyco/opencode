@@ -249,13 +249,14 @@ fn step_cadence(s: &mut App, event: PollCadenceEvent, tx: &mut Tx) -> PollCadenc
 }
 
 fn select_poll_cadence(s: &mut App, now: f64, tx: &mut Tx) -> (PollCadenceDecision, QuietStamp, SlashPollStamp) {
-    let stamp = capture_quiet_stamp(s, tx);
     let (slash_stamp, slash_pending) = capture_slash_stamp(s);
     let throttle = can_throttle(s);
+    let dragging = is_resize_dragging(s);
+    let input_active = tx.input_waiting() || tx.is_app_dragging();
+    // `step_poll_begin` reads `stamp` only in its quiet `Active` arm; every `Full` overwrites it with `post_stamp`.
+    let stamp = if throttle && !dragging && !input_active { capture_quiet_stamp(s, tx) } else { QuietStamp::default() };
     let input = PollCadenceInput {
-        now, throttle, dragging: is_resize_dragging(s),
-        input_active: tx.input_waiting() || tx.is_app_dragging(),
-        activity: capture_idle_activity(s), stamp,
+        now, throttle, dragging, input_active, activity: capture_idle_activity(s), stamp,
     };
     let mut decision = step_cadence(s, PollCadenceEvent::Begin(input), tx);
     let skip_slash = throttle && !slash_pending && ensure_tick_frame(s).slash_stamp.get() == Some(slash_stamp);
@@ -278,8 +279,9 @@ fn finish_poll_cadence(
     s: &mut App, now: f64, mode: PollMode, skipped_mask: u16,
     pre_stamp: QuietStamp, pre_slash: SlashPollStamp, tx: &mut Tx,
 ) {
-    let post_stamp = capture_quiet_stamp(s, tx);
-    let mut post_active_mask = capture_idle_activity(s).active_gate_mask();
+    // `Drag`'s `Finished` arm ignores `post_stamp`, and `post_active_mask` only matters when `skipped_mask` is set.
+    let post_stamp = if mode == PollMode::Drag { pre_stamp } else { capture_quiet_stamp(s, tx) };
+    let mut post_active_mask = if skipped_mask != 0 { capture_idle_activity(s).active_gate_mask() } else { 0 };
     let (post_slash, post_slash_pending) = capture_slash_stamp(s);
     let mut recheck_now = false;
     if (skipped_mask & SKIP_SLASH_IDLE) != 0 {
