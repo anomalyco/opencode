@@ -698,6 +698,31 @@ describe("Transcription", () => {
     ),
   )
 
+  it.effect("sends http.query on AssemblyAI prepare uploads like on submit", () => {
+    const urls: Array<string> = []
+    return Effect.gen(function* () {
+      yield* Transcription.start({
+        model: assemblyai,
+        audio,
+        http: { query: { tenant: "t1" }, headers: { "x-tenant": "t1" } },
+      })
+      expect(urls).toEqual([
+        "POST https://assemblyai.test/v2/upload?tenant=t1",
+        "POST https://assemblyai.test/v2/transcript?tenant=t1",
+      ])
+    }).pipe(
+      Effect.provide(
+        layer((input) => {
+          urls.push(`${input.request.method} ${input.request.url}`)
+          const body = input.request.url.includes("/v2/upload")
+            ? { upload_url: "https://cdn.assemblyai.test/upload/1" }
+            : { id: "tr_1", status: "queued" }
+          return Effect.succeed(input.respond(JSON.stringify(body), { headers: { "content-type": "application/json" } }))
+        }),
+      ),
+    )
+  })
+
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)

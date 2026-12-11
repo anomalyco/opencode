@@ -356,9 +356,19 @@ const makeTransport = <Request extends MediaRequest>(
           ? request
           : yield* protocol.prepare(request, (path, body) =>
               baseURL(path).pipe(
-                Effect.flatMap((url) =>
+                Effect.flatMap((base) =>
                   send(
-                    { method: "POST", url, headers, request: { ...request, http }, body, timeout },
+                    {
+                      method: "POST",
+                      url: Endpoint.applyQuery(
+                        Endpoint.applyQuery(base, body.type === "multipart" ? undefined : body.query),
+                        http?.query,
+                      ),
+                      headers,
+                      request: { ...request, http },
+                      body,
+                      timeout,
+                    },
                     request.http?.fetch,
                     execute,
                   ),
