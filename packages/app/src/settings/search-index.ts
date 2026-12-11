@@ -107,6 +107,7 @@ export function settingsSearchIndex(input: {
     if (entry.available === "mobile" && !input.mobile) return
 
     if (entry.available === "classic-questions" && !input.classicQuestions) return
+
     add(entry, { type: "root", tab: entry.tab, target: entry.target }, "")
   })
   plugins.forEach((item) => {
