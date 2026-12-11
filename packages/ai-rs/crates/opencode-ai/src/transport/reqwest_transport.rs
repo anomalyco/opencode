@@ -28,8 +28,11 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
-    /// Send requests through `client`. Requests with [`RedirectMode::Manual`] go through the crate's default
-    /// client that doesn't follow redirects; use [`Self::with_manual_redirect_client`] to replace it.
+    /// Send requests through `client`. Requests with [`RedirectMode::Manual`] (credentialed media downloads) go
+    /// through the crate's default client that doesn't follow redirects, because `client` would forward their
+    /// credentials to every redirect target. If `client` sets a proxy, root certificates or other options those
+    /// downloads need, pass a matching client built with `redirect(reqwest::redirect::Policy::none())` to
+    /// [`Self::with_manual_redirect_client`].
     pub fn new(client: reqwest::Client) -> Self {
         static MANUAL_REDIRECT_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
             client_builder()

@@ -102,7 +102,8 @@ pub enum RedirectMode {
     /// Follow redirects inside the transport.
     #[default]
     Follow,
-    /// Return `3xx` responses as they are, so the caller decides which headers reach the next hop.
+    /// Return `3xx` responses as they are, so the caller decides which headers reach the next hop. Custom
+    /// [`Transport`]s must honor it: one that follows redirects anyway sends the request's credentials to every hop.
     Manual,
 }
 
