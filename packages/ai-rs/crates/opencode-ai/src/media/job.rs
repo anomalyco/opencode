@@ -77,13 +77,16 @@ impl Clock for SystemClock {
 /// A submitted queued generation. Store `id` with the provider and model ID to read the job later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
+    /// Unique identifier.
     pub id: String,
 }
 
 /// Progress observation emitted while polling a queued generation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgressEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Optional completion progress in `0.0..=1.0`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
 }
@@ -91,35 +94,46 @@ pub struct ProgressEvent {
 /// One status read of a submitted generation.
 #[derive(Debug)]
 pub enum JobStatus {
+    /// Running variant.
     Running {
         /// Normalized 0..1 when the provider reports progress.
         progress: Option<f64>,
     },
+    /// Completed variant.
     Completed,
+    /// Failed variant.
     Failed {
+        /// Error details, when present.
         error: AiError,
     },
+    /// Cancelled variant.
     Cancelled,
+    /// Expired variant.
     Expired,
 }
 
 impl JobStatus {
+    /// Return whether terminal.
     pub fn is_terminal(&self) -> bool {
         !matches!(self, Self::Running { .. })
     }
 
+    /// Return whether running.
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Running { .. })
     }
 
+    /// Return whether completed.
     pub fn is_completed(&self) -> bool {
         matches!(self, Self::Completed)
     }
 
+    /// Return whether failed.
     pub fn is_failed(&self) -> bool {
         matches!(self, Self::Failed { .. })
     }
 
+    /// Return progress.
     pub fn progress(&self) -> Option<f64> {
         match self {
             Self::Running { progress } => *progress,
@@ -127,10 +141,12 @@ impl JobStatus {
         }
     }
 
+    /// Return label.
     pub fn label(&self) -> &'static str {
         self.status_str()
     }
 
+    /// Return status str.
     pub fn status_str(&self) -> &'static str {
         match self {
             Self::Running { .. } => "running",
@@ -152,20 +168,25 @@ pub(crate) struct StartedJob {
 /// Options for job-by-ID calls (`status`, `result`, `cancel`).
 #[derive(Clone, Default)]
 pub struct JobOptions {
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    /// Run.
     pub run: RunOptions,
 }
 
 impl JobOptions {
+    /// Create a new `JobOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set run.
     pub fn run(mut self, run: RunOptions) -> Self {
         self.run = run;
         self
@@ -191,15 +212,18 @@ impl Default for PollConfig {
 }
 
 impl PollConfig {
+    /// Create a new `PollConfig`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set interval.
     pub fn interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
     }
 
+    /// Set timeout.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -209,25 +233,31 @@ impl PollConfig {
 /// Polling and per-call runtime options for `generate_with` / `stream_with` on queued modalities.
 #[derive(Clone, Default)]
 pub struct AwaitOptions {
+    /// Poll.
     pub poll: PollConfig,
+    /// Run.
     pub run: RunOptions,
 }
 
 impl AwaitOptions {
+    /// Create a new `AwaitOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set poll.
     pub fn poll(mut self, poll: PollConfig) -> Self {
         self.poll = poll;
         self
     }
 
+    /// Set run.
     pub fn run(mut self, run: RunOptions) -> Self {
         self.run = run;
         self
     }
 
+    /// Return resolved poll.
     pub fn resolved_poll(&self) -> PollConfig {
         self.poll
     }

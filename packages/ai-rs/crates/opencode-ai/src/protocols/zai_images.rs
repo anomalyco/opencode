@@ -27,12 +27,16 @@ const ROUTE: MediaIdentity = MediaIdentity::new("zai-images", "Z.ai Images", "za
 /// Typed native options for Z.ai Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ZaiImageOptions {
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Quality.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+    /// User ID.
     #[serde(rename = "userID", skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

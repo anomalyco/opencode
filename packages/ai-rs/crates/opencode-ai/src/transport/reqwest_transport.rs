@@ -25,6 +25,7 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
+    /// Create a new `ReqwestTransport`.
     pub fn new(client: reqwest::Client) -> Self {
         Self { client }
     }

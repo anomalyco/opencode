@@ -24,19 +24,27 @@ use crate::transport::ExecutedResponse;
 /// Provider-native voice identifier: a voice name or ID string, or `{ id }` for OpenAI custom voices.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SpeechVoice {
+    /// Name variant.
     Name(String),
-    Id { id: String },
+    /// ID variant.
+    Id {
+        /// Provider-specific custom voice identifier.
+        id: String,
+    },
 }
 
 impl SpeechVoice {
+    /// Name.
     pub fn name(value: impl Into<String>) -> Self {
         Self::Name(value.into())
     }
 
+    /// Return ID.
     pub fn id(value: impl Into<String>) -> Self {
         Self::Id { id: value.into() }
     }
 
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Name(s) | Self::Id { id: s } => s,
@@ -88,9 +96,12 @@ impl<'de> Deserialize<'de> for SpeechVoice {
 /// One alignment timestamp entry (characters on ElevenLabs, words on Cartesia).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeechTimestamp {
+    /// Text content.
     pub text: String,
+    /// Start offset in seconds.
     #[serde(rename = "startSeconds")]
     pub start_seconds: f64,
+    /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
 }
@@ -112,6 +123,7 @@ impl SpeechSpeed {
         Ok(Self(value))
     }
 
+    /// Get.
     pub fn get(self) -> f64 {
         self.0
     }
@@ -135,20 +147,32 @@ impl<'de> Deserialize<'de> for SpeechSpeed {
 /// Normalized speech generation request constructed with [`SpeechRequest::new`].
 #[derive(Debug, Clone)]
 pub struct SpeechRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Text content.
     pub text: String,
+    /// Provider-specific voice identifier.
     pub voice: Option<SpeechVoice>,
+    /// Requested output audio or data format.
     pub format: Option<String>,
+    /// Playback speed multiplier.
     pub speed: Option<SpeechSpeed>,
+    /// BCP-47 or provider language identifier.
     pub language: Option<String>,
+    /// Guidance or style instructions for the model.
     pub instructions: Option<String>,
+    /// Timestamp granularity requested from the provider.
     pub timestamps: Option<bool>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     pub native: NativeOptions,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
 }
 
 impl SpeechRequest {
+    /// Create a new `SpeechRequest`.
     pub fn new(model: Model, text: impl Into<String>) -> Self {
         Self {
             model,
@@ -165,51 +189,61 @@ impl SpeechRequest {
         }
     }
 
+    /// Set voice.
     pub fn voice(mut self, voice: impl Into<SpeechVoice>) -> Self {
         self.voice = Some(voice.into());
         self
     }
 
+    /// Set format.
     pub fn format(mut self, format: impl Into<String>) -> Self {
         self.format = Some(format.into());
         self
     }
 
+    /// Set speed.
     pub fn speed(mut self, speed: SpeechSpeed) -> Self {
         self.speed = Some(speed);
         self
     }
 
+    /// Set language.
     pub fn language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
         self
     }
 
+    /// Set instructions.
     pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
         self.instructions = Some(instructions.into());
         self
     }
 
+    /// Set timestamps.
     pub fn timestamps(mut self, timestamps: bool) -> Self {
         self.timestamps = Some(timestamps);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
         self.native = native.into();
         self
     }
 
+    /// Set native entry.
     pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.native.insert(key.into(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = http;
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -219,11 +253,15 @@ impl SpeechRequest {
 /// Completed speech generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeechResponse {
+    /// Audio asset payload.
     pub audio: MediaAsset,
+    /// Timestamp granularity requested from the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<Vec<SpeechTimestamp>>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -231,9 +269,12 @@ pub struct SpeechResponse {
 /// Terminal speech stream event carrying the assembled audio clip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeechFinishEvent {
+    /// Audio asset payload.
     pub audio: MediaAsset,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -243,14 +284,20 @@ pub struct SpeechFinishEvent {
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum SpeechEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
+    /// Audio delta variant.
     AudioDelta {
+        /// Streamed data chunk.
         #[serde(with = "bytes_as_base64")]
         chunk: Bytes,
     },
+    /// Timestamps variant.
     Timestamps {
+        /// Collection of items.
         items: Vec<SpeechTimestamp>,
     },
+    /// Finish variant.
     Finish(Box<SpeechFinishEvent>),
 }
 
@@ -290,12 +337,14 @@ pub struct SpeechEventStream {
 }
 
 impl SpeechEventStream {
+    /// Create a new `SpeechEventStream`.
     pub fn new(stream: impl Stream<Item = Result<SpeechEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),
         }
     }
 
+    /// Set collect response.
     pub async fn collect_response(mut self) -> Result<SpeechResponse> {
         let mut events = Vec::new();
         while let Some(item) = self.inner.next().await {

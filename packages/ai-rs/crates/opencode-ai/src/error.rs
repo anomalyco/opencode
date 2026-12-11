@@ -10,7 +10,9 @@ use crate::schema::ids::ProviderId;
 /// HTTP diagnostics captured for a provider response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpContext {
+    /// Target URL of the request or resource.
     pub url: String,
+    /// HTTP status code or job state.
     pub status: u16,
     /// Lowercase response header names.
     pub headers: BTreeMap<String, String>,
@@ -19,84 +21,128 @@ pub struct HttpContext {
 /// Parsed provider rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpRateLimitDetails {
+    /// Limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<BTreeMap<String, String>>,
+    /// Remaining.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining: Option<BTreeMap<String, String>>,
+    /// Reset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset: Option<BTreeMap<String, String>>,
 }
 
+/// Transport type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TransportType {
+    /// HTTP variant.
     Http,
+    /// WebSocket variant.
     Websocket,
 }
 
+/// Transport operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TransportOperation {
+    /// Request variant.
     Request,
+    /// Read variant.
     Read,
+    /// Write variant.
     Write,
 }
 
+/// Timeout scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TimeoutScope {
+    /// Headers variant.
     Headers,
+    /// Chunk variant.
     Chunk,
+    /// Total variant.
     Total,
+    /// Poll variant.
     Poll,
 }
 
+/// Network phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetworkPhase {
+    /// Prepare variant.
     Prepare,
+    /// Queue variant.
     Queue,
+    /// Connect variant.
     Connect,
+    /// Send variant.
     Send,
+    /// Receive variant.
     Receive,
+    /// Decode variant.
     Decode,
+    /// Complete variant.
     Complete,
+    /// Fallback variant.
     Fallback,
+    /// Close variant.
     Close,
 }
 
+/// Network delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetworkDelivery {
+    /// Not sent variant.
     NotSent,
+    /// Rejected variant.
     Rejected,
+    /// Ambiguous variant.
     Ambiguous,
+    /// Accepted variant.
     Accepted,
 }
 
+/// Network recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetworkRecovery {
+    /// Retry connect variant.
     RetryConnect,
+    /// Retry full variant.
     RetryFull,
+    /// Rotate and retry full variant.
     RotateAndRetryFull,
+    /// Fallback HTTP variant.
     FallbackHttp,
+    /// Fail variant.
     Fail,
 }
 
+/// Provider problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderProblem {
+    /// Internal variant.
     Internal,
+    /// Incomplete stream variant.
     IncompleteStream,
+    /// Unknown variant.
     Unknown,
 }
 
+/// Job incomplete state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JobIncompleteState {
+    /// Running variant.
     Running,
+    /// Cancelled variant.
     Cancelled,
+    /// Expired variant.
     Expired,
 }
 
@@ -107,152 +153,235 @@ pub enum AiErrorReason {
     /// Throttled; send again later, after `retry_after_ms` when supplied.
     #[error("{message}")]
     RateLimit {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
+        /// Suggested retry delay in milliseconds, when supplied by the provider.
         retry_after_ms: Option<u64>,
+        /// Parsed rate-limit headers from the HTTP response, when available.
         rate_limit: Option<HttpRateLimitDetails>,
     },
     /// Out of credits or plan limits; waiting rarely helps.
     #[error("{message}")]
     QuotaExceeded {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
+        /// Suggested retry delay in milliseconds, when supplied by the provider.
         retry_after_ms: Option<u64>,
     },
     /// The request exceeds the model's context window.
     #[error("{message}")]
     ContextOverflow {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
     },
     /// The request body exceeds the provider's byte size limit.
     #[error("{message}")]
     PayloadTooLarge {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
     },
     /// The request carries more images, PDFs, audio, or video attachments than allowed.
     #[error("{message}")]
     MediaLimit {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
     },
     /// The provider rejected replayed reasoning state such as a thinking signature.
     #[error("{message}")]
     InvalidReasoning {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
     },
     /// The request was rejected as sent (unknown model, bad parameter, or pre-send validation).
     #[error("{message}")]
     InvalidRequest {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
+        /// Offending request parameter name, when reported by the provider.
         parameter: Option<String>,
     },
     /// Missing, invalid, or unauthorized credentials.
     #[error("{message}")]
     Authentication {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
     },
     /// Blocked by the provider's content policy.
     #[error("{message}")]
     ContentFilter {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
     },
     /// Provider-side failure (`internal`, `incomplete-stream`, or unrecognized `unknown`).
     #[error("{message}")]
     Provider {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
+        /// Sub-classification of the provider-side failure.
         problem: ProviderProblem,
+        /// Suggested retry delay in milliseconds, when supplied by the provider.
         retry_after_ms: Option<u64>,
     },
     /// The provider returned output that could not be decoded.
     #[error("{message}")]
     InvalidOutput {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
+        /// Route or protocol identifier where the failure occurred.
         route: Option<String>,
     },
     /// A request, chunk, header, or job poll deadline elapsed.
     #[error("{message}")]
     Timeout {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Timeout phase that elapsed (`headers`, `chunk`, `total`, or `poll`).
         scope: Option<TimeoutScope>,
+        /// Configured timeout duration in milliseconds, when known.
         timeout_ms: Option<u64>,
+        /// Operation or transport action being performed.
         operation: Option<TransportOperation>,
+        /// Target URL of the request or resource.
         url: Option<String>,
     },
     /// A transport connection failed.
     #[error("{message}")]
     Network {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Provider or transport error code, when reported.
         code: Option<String>,
+        /// Underlying network transport kind.
         transport: TransportType,
+        /// Operation or transport action being performed.
         operation: TransportOperation,
+        /// Target URL of the request or resource.
         url: Option<String>,
+        /// Network lifecycle phase where the failure occurred.
         phase: Option<NetworkPhase>,
+        /// Whether the request payload may have been delivered to the server.
         delivery: Option<NetworkDelivery>,
+        /// Whether retrying the operation is considered safe.
         recovery: Option<NetworkRecovery>,
     },
     /// Caller requested an operation the selected route does not support.
     #[error("{message}")]
     Unsupported {
+        /// Human-readable message.
         message: String,
+        /// Operation or transport action being performed.
         operation: String,
+        /// Canonical provider identifier.
         provider: Option<ProviderId>,
+        /// Route or protocol identifier where the failure occurred.
         route: Option<String>,
     },
     /// Missing, conflicting, or unsupported provider configuration.
     #[error("{message}")]
     ProviderConfiguration {
+        /// Human-readable message.
         message: String,
+        /// Canonical provider identifier.
         provider: ProviderId,
     },
     /// A single-value call (`ai::text`, `ai::object`) finished with a reason other than `stop`.
     #[error("{message}")]
     Incomplete {
+        /// Human-readable message.
         message: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
+        /// Finish reason and provider-reported stop details.
         finish: FinishDetails,
     },
     /// A queued media job was still running, cancelled, or expired when `result()` was called.
     #[error("{message}")]
     JobIncomplete {
+        /// Human-readable message.
         message: String,
+        /// Current non-completed job state.
         state: JobIncompleteState,
+        /// Provider-assigned asynchronous job identifier.
         job_id: String,
+        /// Raw response or request body payload, when available.
         body: Option<String>,
+        /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
         http: Option<HttpContext>,
     },
 }
@@ -270,6 +399,7 @@ fn retry_hint(http: Option<&HttpContext>) -> Option<bool> {
 }
 
 impl AiErrorReason {
+    /// Return message.
     pub fn message(&self) -> &str {
         match self {
             Self::RateLimit { message, .. }
@@ -292,6 +422,7 @@ impl AiErrorReason {
         }
     }
 
+    /// Return HTTP.
     pub fn http(&self) -> Option<&HttpContext> {
         match self {
             Self::RateLimit { http, .. }
@@ -313,6 +444,7 @@ impl AiErrorReason {
         }
     }
 
+    /// Return body.
     pub fn body(&self) -> Option<&str> {
         match self {
             Self::RateLimit { body, .. }
@@ -334,6 +466,7 @@ impl AiErrorReason {
         }
     }
 
+    /// Return code.
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::RateLimit { code, .. }
@@ -356,6 +489,7 @@ impl AiErrorReason {
         }
     }
 
+    /// Return retry after milliseconds.
     pub fn retry_after_ms(&self) -> Option<u64> {
         match self {
             Self::RateLimit { retry_after_ms, .. }
@@ -411,6 +545,7 @@ struct AiErrorInner {
 pub struct AiError(Box<AiErrorInner>);
 
 impl AiError {
+    /// Create a new `AiError`.
     pub fn new(reason: AiErrorReason) -> Self {
         Self(Box::new(AiErrorInner {
             reason,
@@ -419,6 +554,7 @@ impl AiError {
         }))
     }
 
+    /// Return a copy with updated partial.
     pub fn with_partial(mut self, partial: Option<PartialResponse>) -> Self {
         if partial.is_some() {
             self.0.partial = partial;
@@ -426,6 +562,7 @@ impl AiError {
         self
     }
 
+    /// Return a copy with updated source.
     pub fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
         self.0.source = Some(Box::new(source));
         self
@@ -475,6 +612,7 @@ impl AiError {
         self.0.partial.as_ref()
     }
 
+    /// Invalid request.
     pub fn invalid_request(message: impl Into<String>) -> Self {
         Self::new(AiErrorReason::InvalidRequest {
             message: message.into(),
@@ -485,6 +623,7 @@ impl AiError {
         })
     }
 
+    /// Invalid output.
     pub fn invalid_output(
         route: impl Into<String>,
         message: impl Into<String>,
@@ -500,6 +639,7 @@ impl AiError {
         })
     }
 
+    /// Unsupported.
     pub fn unsupported(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(AiErrorReason::Unsupported {
             message: message.into(),
@@ -565,6 +705,7 @@ impl AiError {
         self
     }
 
+    /// Return message.
     pub fn message(&self) -> &str {
         self.0.reason.message()
     }

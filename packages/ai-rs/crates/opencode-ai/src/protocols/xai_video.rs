@@ -45,12 +45,16 @@ const FAILURES: &[(&str, FailureKind)] = &[
 /// Typed native options for xAI Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct XaiVideoOptions {
+    /// Mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Video.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<Value>,
+    /// Reference audios.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_audios: Option<Vec<Value>>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

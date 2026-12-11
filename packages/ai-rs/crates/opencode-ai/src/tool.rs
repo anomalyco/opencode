@@ -29,11 +29,14 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Returned to the model as a `ToolResultValue::Error` so it can adjust or recover.
 #[derive(Debug)]
 pub struct ToolFailure {
+    /// Human-readable message.
     pub message: String,
+    /// Cause.
     pub cause: Option<Box<dyn StdError + Send + Sync + 'static>>,
 }
 
 impl ToolFailure {
+    /// Create a new `ToolFailure`.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -41,6 +44,7 @@ impl ToolFailure {
         }
     }
 
+    /// Return a copy with updated cause.
     pub fn with_cause(
         message: impl Into<String>,
         cause: impl StdError + Send + Sync + 'static,
@@ -81,16 +85,22 @@ impl From<String> for ToolFailure {
 /// Execution context passed to a tool's `execute` handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolExecuteContext {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     pub namespace: Option<String>,
 }
 
 /// Input passed to a typed tool's `to_model_output` projection.
 #[derive(Debug, Clone)]
 pub struct ToolModelOutputInput<I, O> {
+    /// Unique identifier.
     pub id: String,
+    /// Input payload or arguments.
     pub input: I,
+    /// Output payload.
     pub output: O,
 }
 
@@ -343,18 +353,22 @@ impl Tool {
         self
     }
 
+    /// Return name.
     pub fn name(&self) -> &str {
         &self.definition.name
     }
 
+    /// Return description.
     pub fn description(&self) -> &str {
         &self.definition.description
     }
 
+    /// Return definition.
     pub fn definition(&self) -> &ToolDefinition {
         &self.definition
     }
 
+    /// Return whether executable.
     pub fn is_executable(&self) -> bool {
         self.executor.is_some()
     }
@@ -423,6 +437,7 @@ where
     I: DeserializeOwned + JsonSchema + Clone + Send + 'static,
     O: Serialize + JsonSchema + Send + 'static,
 {
+    /// Set execute.
     pub fn execute<F, Fut>(mut self, execute: F) -> Self
     where
         F: Fn(I, ToolExecuteContext) -> Fut + Send + Sync + 'static,
@@ -432,6 +447,7 @@ where
         self
     }
 
+    /// Set output validator.
     pub fn output_validator(
         mut self,
         validator: impl Fn(&O) -> Result<()> + Send + Sync + 'static,
@@ -440,6 +456,7 @@ where
         self
     }
 
+    /// Set to model output.
     pub fn to_model_output(
         mut self,
         project: impl Fn(ToolModelOutputInput<I, O>) -> Vec<ToolResultContentPart>
@@ -451,16 +468,19 @@ where
         self
     }
 
+    /// Set freeform.
     pub fn freeform(mut self, freeform: Freeform) -> Self {
         self.definition.freeform = Some(freeform);
         self
     }
 
+    /// Return whether async.
     pub fn is_async(mut self, is_async: bool) -> Self {
         self.definition.is_async = Some(is_async);
         self
     }
 
+    /// Return build.
     pub fn build(self) -> Result<Tool> {
         if let Some(ff) = &self.definition.freeform {
             validate_freeform(&self.definition.input_schema, ff)?;
@@ -536,6 +556,7 @@ where
 /// Conversion into a wire [`ToolEntry`] plus an optional executable [`Tool`] handler, enabling
 /// `Request::tools([...])` to accept `Tool`, `&Tool`, `ToolDefinition`, `ToolNamespace`, or `ToolEntry`.
 pub trait IntoRequestTool {
+    /// Into request tool.
     fn into_request_tool(self) -> (ToolEntry, Option<Tool>);
 }
 

@@ -18,13 +18,18 @@ use crate::transport::HttpRequest;
 /// AWS credentials for SigV4 signing.
 #[derive(Debug, Clone)]
 pub struct AwsCredentials {
+    /// Region.
     pub region: String,
+    /// Access key ID.
     pub access_key_id: String,
+    /// Secret access key.
     pub secret_access_key: Secret,
+    /// Session token.
     pub session_token: Option<Secret>,
 }
 
 impl AwsCredentials {
+    /// Create a new `AwsCredentials`.
     pub fn new(
         region: impl Into<String>,
         access_key_id: impl Into<String>,
@@ -38,6 +43,7 @@ impl AwsCredentials {
         }
     }
 
+    /// Set session token.
     pub fn session_token(mut self, token: impl Into<Secret>) -> Self {
         self.session_token = Some(token.into());
         self
@@ -62,11 +68,16 @@ pub type AwsCredentialProvider = Arc<dyn Fn() -> Result<AwsCredentials> + Send +
 /// Where SigV4 credentials come from on each request.
 #[derive(Clone)]
 pub enum AwsCredentialSource {
+    /// Static variant.
     Static(AwsCredentials),
+    /// Default chain variant.
     DefaultChain {
+        /// Region.
         region: String,
+        /// Profile.
         profile: Option<String>,
     },
+    /// Provider variant.
     Provider(AwsCredentialProvider),
 }
 

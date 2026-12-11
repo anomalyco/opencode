@@ -30,29 +30,40 @@ pub const UPLOAD_PATH: &str = "/v2/upload";
 /// Typed provider-native options for AssemblyAI Transcription; unknown keys pass through unchanged.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AssemblyAiTranscriptionOptions {
+    /// Keyterms prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyterms_prompt: Option<Vec<String>>,
+    /// Punctuate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub punctuate: Option<bool>,
+    /// Format text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format_text: Option<bool>,
+    /// Disfluencies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disfluencies: Option<bool>,
+    /// Filter profanity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter_profanity: Option<bool>,
+    /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Speaker options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker_options: Option<Value>,
+    /// Language detection options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language_detection_options: Option<Value>,
+    /// Speech models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_models: Option<Vec<String>>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl AssemblyAiTranscriptionOptions {
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

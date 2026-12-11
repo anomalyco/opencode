@@ -25,16 +25,22 @@ const ROUTE: MediaIdentity = MediaIdentity::new("meta-images", "Meta Images", "m
 /// Typed native options for Meta Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MetaImageOptions {
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// Reasoning strength.
     #[serde(rename = "reasoningStrength", skip_serializing_if = "Option::is_none")]
     pub reasoning_strength: Option<String>,
+    /// Tool enablement.
     #[serde(rename = "toolEnablement", skip_serializing_if = "Option::is_none")]
     pub tool_enablement: Option<Map<String, Value>>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

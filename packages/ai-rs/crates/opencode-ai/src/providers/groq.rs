@@ -45,34 +45,44 @@ const GROQ_NATIVE_KEYS: &[&str] = &[
 /// Typed native options helper for Groq requests.
 #[derive(Debug, Clone, Default)]
 pub struct GroqOptions {
+    /// Include reasoning.
     pub include_reasoning: Option<bool>,
+    /// Reasoning effort.
     pub reasoning_effort: Option<String>,
+    /// Parallel tool calls.
     pub parallel_tool_calls: Option<bool>,
+    /// Service tier.
     pub service_tier: Option<String>,
+    /// User.
     pub user: Option<String>,
 }
 
 impl GroqOptions {
+    /// Set include reasoning.
     pub fn include_reasoning(mut self, value: bool) -> Self {
         self.include_reasoning = Some(value);
         self
     }
 
+    /// Set reasoning effort.
     pub fn reasoning_effort(mut self, effort: impl Into<String>) -> Self {
         self.reasoning_effort = Some(effort.into());
         self
     }
 
+    /// Set parallel tool calls.
     pub fn parallel_tool_calls(mut self, enabled: bool) -> Self {
         self.parallel_tool_calls = Some(enabled);
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set user.
     pub fn user(mut self, user: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self

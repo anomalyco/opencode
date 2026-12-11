@@ -33,19 +33,28 @@ use crate::secret::Secret;
 /// Normalized image generation or editing request.
 #[derive(Debug, Clone)]
 pub struct ImageRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Text prompt describing the requested generation.
     pub prompt: String,
     /// Edit sources or style/subject references, in order.
     pub images: Vec<MediaAsset>,
+    /// Number of outputs to generate.
     pub n: Option<NonZeroU32>,
+    /// Requested aspect ratio (for example `16:9` or `1:1`).
     pub aspect: Option<String>,
+    /// Requested resolution tier (for example `1K`, `2K`, `720p`).
     pub resolution: Option<String>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     pub native: NativeOptions,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
 }
 
 impl ImageRequest {
+    /// Create a new `ImageRequest`.
     pub fn new(model: Model, prompt: impl Into<String>) -> Self {
         Self {
             model,
@@ -60,11 +69,13 @@ impl ImageRequest {
         }
     }
 
+    /// Set image.
     pub fn image(mut self, asset: MediaAsset) -> Self {
         self.images.push(asset);
         self
     }
 
+    /// Set images.
     pub fn images(mut self, assets: impl IntoIterator<Item = MediaAsset>) -> Self {
         self.images.extend(assets);
         self
@@ -95,31 +106,37 @@ impl ImageRequest {
         Ok(self)
     }
 
+    /// Set aspect.
     pub fn aspect(mut self, aspect: impl Into<String>) -> Self {
         self.aspect = Some(aspect.into());
         self
     }
 
+    /// Set resolution.
     pub fn resolution(mut self, resolution: impl Into<String>) -> Self {
         self.resolution = Some(resolution.into());
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
         self.native = native.into();
         self
     }
 
+    /// Set native entry.
     pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.native.insert(key.into(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = http;
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -129,11 +146,15 @@ impl ImageRequest {
 /// Completed image generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageResponse {
+    /// Generated or input image assets.
     pub images: Vec<MediaAsset>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+    /// Warnings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
 }
@@ -141,10 +162,13 @@ pub struct ImageResponse {
 /// Terminal metadata carried by [`ImageEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageFinishEvent {
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+    /// Warnings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
 }
@@ -153,13 +177,28 @@ pub struct ImageFinishEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ImageEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
-    ImagePartial { index: usize, image: MediaAsset },
-    Image { index: usize, image: MediaAsset },
+    /// Image partial variant.
+    ImagePartial {
+        /// Zero-based index of the image being streamed.
+        index: usize,
+        /// Partial preview image asset.
+        image: MediaAsset,
+    },
+    /// Image variant.
+    Image {
+        /// Zero-based index of the completed image.
+        index: usize,
+        /// Completed image asset.
+        image: MediaAsset,
+    },
+    /// Finish variant.
     Finish(Box<ImageFinishEvent>),
 }
 
 impl ImageEvent {
+    /// Return event type.
     pub fn event_type(&self) -> &'static str {
         match self {
             Self::GenerationProgress(_) => "generation-progress",
@@ -176,6 +215,7 @@ pub struct ImageEventStream {
 }
 
 impl ImageEventStream {
+    /// Create a new `ImageEventStream`.
     pub fn new(stream: impl Stream<Item = Result<ImageEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),

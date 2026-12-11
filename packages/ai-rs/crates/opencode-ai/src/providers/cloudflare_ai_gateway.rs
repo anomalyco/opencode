@@ -21,18 +21,28 @@ use crate::secret::Secret;
 /// Configuration for Cloudflare AI Gateway.
 #[derive(Debug, Clone, Default)]
 pub struct CloudflareAiGatewayConfig {
+    /// Account ID.
     pub account_id: Option<String>,
+    /// Base URL override for outbound requests.
     pub base_url: Option<String>,
+    /// Gateway ID.
     pub gateway_id: Option<String>,
+    /// Gateway API key.
     pub gateway_api_key: Option<Secret>,
+    /// Metadata.
     pub metadata: Option<Value>,
+    /// Cache TTL.
     pub cache_ttl: Option<u64>,
+    /// Cache key.
     pub cache_key: Option<String>,
+    /// Skip cache.
     pub skip_cache: Option<bool>,
+    /// Collect log.
     pub collect_log: Option<bool>,
 }
 
 impl CloudflareAiGatewayConfig {
+    /// Account.
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: Some(account_id.into()),
@@ -40,6 +50,7 @@ impl CloudflareAiGatewayConfig {
         }
     }
 
+    /// Base URL.
     pub fn base_url(base_url: impl Into<String>) -> Self {
         Self {
             base_url: Some(base_url.into()),
@@ -47,36 +58,43 @@ impl CloudflareAiGatewayConfig {
         }
     }
 
+    /// Set gateway ID.
     pub fn gateway_id(mut self, gateway_id: impl Into<String>) -> Self {
         self.gateway_id = Some(gateway_id.into());
         self
     }
 
+    /// Set gateway API key.
     pub fn gateway_api_key(mut self, key: impl Into<Secret>) -> Self {
         self.gateway_api_key = Some(key.into());
         self
     }
 
+    /// Set metadata.
     pub fn metadata(mut self, metadata: Value) -> Self {
         self.metadata = Some(metadata);
         self
     }
 
+    /// Set cache TTL.
     pub fn cache_ttl(mut self, ttl: u64) -> Self {
         self.cache_ttl = Some(ttl);
         self
     }
 
+    /// Set cache key.
     pub fn cache_key(mut self, key: impl Into<String>) -> Self {
         self.cache_key = Some(key.into());
         self
     }
 
+    /// Set skip cache.
     pub fn skip_cache(mut self, skip: bool) -> Self {
         self.skip_cache = Some(skip);
         self
     }
 
+    /// Set collect log.
     pub fn collect_log(mut self, collect: bool) -> Self {
         self.collect_log = Some(collect);
         self
@@ -116,40 +134,48 @@ impl CloudflareAiGateway {
         }
     }
 
+    /// Set ID.
     pub fn id(&self) -> &crate::schema::ids::ProviderId {
         self.inner.id()
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.inner = self.inner.api_key(key);
         self
     }
 
+    /// Set no auth.
     pub fn no_auth(mut self) -> Self {
         self.inner = self.inner.no_auth();
         self
     }
 
+    /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
         self.inner = self.inner.auth(auth);
         self
     }
 
+    /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.inner = self.inner.base_url(base_url);
         self.native_passthrough = false;
         self
     }
 
+    /// Set header.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.inner = self.inner.header(name, value);
         self
     }
 
+    /// Return as provider.
     pub fn as_provider(&self) -> &Provider {
         &self.inner
     }
 
+    /// Into provider.
     pub fn into_provider(self) -> Provider {
         self.inner
     }

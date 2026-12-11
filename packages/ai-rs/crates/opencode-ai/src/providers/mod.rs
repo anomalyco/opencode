@@ -1,7 +1,7 @@
 //! Built-in AI providers, each behind its own Cargo feature flag and standalone file.
 //!
-//! Each built-in provider exposes a typed handle (for example [`OpenAi`], [`Anthropic`],
-//! [`Google`], [`ElevenLabs`]) with `from_env()` / `builder()` constructors and **only** the
+//! Each built-in provider exposes a typed handle (for example `OpenAi`, `Anthropic`,
+//! `Google`, `ElevenLabs`) with `from_env()` / `builder()` constructors and **only** the
 //! modality and wire-API model selectors that provider actually serves — calling an unsupported
 //! modality is a compile-time error rather than a runtime panic.
 
@@ -22,6 +22,7 @@ macro_rules! define_provider_handle {
                 Self { inner }
             }
 
+            /// Return ID.
             pub fn id(&self) -> &crate::schema::ids::ProviderId {
                 self.inner.id()
             }

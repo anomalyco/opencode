@@ -29,6 +29,7 @@ use crate::transport::HttpMiddleware;
 
 /// State passed to [`LoopOptions::until`] after each step that produced tool calls.
 pub struct LoopState<'a> {
+    /// Completed step responses in execution order.
     pub steps: &'a [TextResponse],
 }
 
@@ -43,6 +44,7 @@ pub struct LoopOptions {
 }
 
 impl LoopOptions {
+    /// Create a new `LoopOptions`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -95,6 +97,7 @@ pub struct Collected {
     /// Usage from the terminal `finish`, summed across steps for a loop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Finish reason and provider-reported stop details.
     pub finish: FinishDetails,
 }
 
