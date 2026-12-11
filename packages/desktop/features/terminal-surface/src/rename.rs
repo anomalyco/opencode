@@ -189,10 +189,12 @@ fn close(host: &mut dyn TerminalSurfaceHost, id: &str, tx: &mut Tx) {
     }
 }
 
-/// What the rename field draws from, for a view that redraws only when it changes: the tab and
-/// its field.
+/// What the rename field and mobile touch-bar latch draw from, for a view that redraws only
+/// when they change.
 pub fn stamp(host: &dyn TerminalSurfaceHost, h: &mut impl Hasher) {
-    host.terminal().renaming.field().map(|r| (&r.id, &r.field)).hash(h);
+    let pane = host.terminal();
+    pane.renaming.field().map(|r| (&r.id, &r.field)).hash(h);
+    pane.ctrl_latch.visual_tag().hash(h);
 }
 
 fn on_submit(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {

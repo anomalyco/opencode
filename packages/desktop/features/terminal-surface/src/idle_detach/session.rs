@@ -11,21 +11,36 @@ use terminal::{
 
 /// Cap on bytes buffered for a detached tab waiting for immediate re-attach (64 KiB).
 const MAX_DETACHED_INPUT_BYTES: usize = 64 * 1024;
+/// Cap on queued key inputs buffered for a detached tab waiting for immediate re-attach.
+const MAX_DETACHED_KEYS: usize = 256;
+
+/// One ordered input entry buffered while a detached server-backed PTY re-attaches.
+#[derive(Clone, Debug)]
+pub enum DetachedInput {
+    Bytes(Vec<u8>),
+    Key(KeyInput),
+}
 
 /// Explicit re-attach demand state for a [`DetachedSession`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub enum DetachedDemand {
     #[default]
     Idle,
-    /// Immediate re-attach requested (e.g., narrow tab pick or write/paste to a detached tab);
-    /// `input` holds bounded raw bytes to flush right after the replacement `TerminalSession` spawns.
-    Pending { input: Vec<u8> },
+    /// Immediate re-attach requested (e.g., narrow tab pick or key/write/paste to a detached tab);
+    /// `input` holds bounded raw bytes and [`KeyInput`]s to replay in order once the replacement
+    /// `TerminalSession` spawns so non-text keys encode through its live `VtCore::encode_key`.
+    Pending {
+        input: Vec<DetachedInput>,
+        bytes: usize,
+        keys: usize,
+    },
 }
 
 #[derive(Debug)]
 pub enum DemandEvent<'a> {
     Request,
     QueueBytes(&'a [u8]),
+    QueueKey(KeyInput),
     Take,
 }
 
@@ -37,41 +52,77 @@ impl DetachedDemand {
     pub fn queued_bytes(&self) -> usize {
         match self {
             Self::Idle => 0,
-            Self::Pending { input } => input.capacity(),
+            Self::Pending { input, .. } => input
+                .capacity()
+                .saturating_mul(std::mem::size_of::<DetachedInput>())
+                .saturating_add(
+                    input
+                        .iter()
+                        .map(|item| match item {
+                            DetachedInput::Bytes(b) => b.capacity(),
+                            DetachedInput::Key(k) => k.text.as_ref().map_or(0, String::capacity),
+                        })
+                        .fold(0usize, usize::saturating_add),
+                ),
         }
     }
 
-    pub fn step(&mut self, event: DemandEvent<'_>) -> Option<Vec<u8>> {
+    pub fn step(&mut self, event: DemandEvent<'_>) -> Vec<DetachedInput> {
         match (std::mem::take(self), event) {
             (Self::Idle, DemandEvent::Request) => {
-                *self = Self::Pending { input: Vec::new() };
-                None
+                *self = Self::Pending { input: Vec::new(), bytes: 0, keys: 0 };
+                Vec::new()
             }
-            (Self::Pending { input }, DemandEvent::Request) => {
-                *self = Self::Pending { input };
-                None
+            (pending @ Self::Pending { .. }, DemandEvent::Request) => {
+                *self = pending;
+                Vec::new()
             }
-            (Self::Idle, DemandEvent::QueueBytes(bytes)) => {
-                let take = bytes.len().min(MAX_DETACHED_INPUT_BYTES);
-                *self = Self::Pending { input: bytes[..take].to_vec() };
-                None
+            (Self::Idle, DemandEvent::QueueBytes(slice)) => {
+                let take = slice.len().min(MAX_DETACHED_INPUT_BYTES);
+                let input = if take > 0 { vec![DetachedInput::Bytes(slice[..take].to_vec())] } else { Vec::new() };
+                *self = Self::Pending { input, bytes: take, keys: 0 };
+                Vec::new()
             }
-            (Self::Pending { mut input }, DemandEvent::QueueBytes(bytes)) => {
-                let room = MAX_DETACHED_INPUT_BYTES.saturating_sub(input.len());
-                let take = bytes.len().min(room);
+            (Self::Pending { mut input, mut bytes, keys }, DemandEvent::QueueBytes(slice)) => {
+                let room = MAX_DETACHED_INPUT_BYTES.saturating_sub(bytes);
+                let take = slice.len().min(room);
                 if take > 0 {
-                    input.extend_from_slice(&bytes[..take]);
+                    match input.last_mut() {
+                        Some(DetachedInput::Bytes(buf)) => buf.extend_from_slice(&slice[..take]),
+                        _ => input.push(DetachedInput::Bytes(slice[..take].to_vec())),
+                    }
+                    bytes = bytes.saturating_add(take);
                 }
-                *self = Self::Pending { input };
-                None
+                *self = Self::Pending { input, bytes, keys };
+                Vec::new()
             }
-            (Self::Pending { input }, DemandEvent::Take) => {
+            (Self::Idle, DemandEvent::QueueKey(key)) => {
+                let key_bytes = key.text.as_ref().map_or(0, String::len);
+                let (input, bytes, keys) = if key_bytes <= MAX_DETACHED_INPUT_BYTES {
+                    (vec![DetachedInput::Key(key)], key_bytes, 1)
+                } else {
+                    (Vec::new(), 0, 0)
+                };
+                *self = Self::Pending { input, bytes, keys };
+                Vec::new()
+            }
+            (Self::Pending { mut input, mut bytes, mut keys }, DemandEvent::QueueKey(key)) => {
+                let key_bytes = key.text.as_ref().map_or(0, String::len);
+                if keys < MAX_DETACHED_KEYS && bytes.saturating_add(key_bytes) <= MAX_DETACHED_INPUT_BYTES {
+                    input.push(DetachedInput::Key(key));
+                    bytes = bytes.saturating_add(key_bytes);
+                    keys += 1;
+                }
+                *self = Self::Pending { input, bytes, keys };
+                Vec::new()
+            }
+            (Self::Pending { input, .. }, DemandEvent::Take) => {
                 *self = Self::Idle;
-                (!input.is_empty()).then_some(input)
+                input
             }
             (Self::Idle, DemandEvent::Take) => {
                 *self = Self::Idle;
-                None
+                Vec::new()
             }
         }
     }
@@ -141,14 +192,17 @@ impl TabSession {
         true
     }
 
-    /// Replaces the slot with a freshly spawned `TerminalSession` and flushes any queued input.
+    /// Replaces the slot with a freshly spawned `TerminalSession` and replays any queued input.
     pub fn reattach(&mut self, session: TerminalSession) {
         let queued = match self {
             Self::Detached(d) => d.demand.borrow_mut().step(DemandEvent::Take),
-            Self::Attached(_) => None,
+            Self::Attached(_) => Vec::new(),
         };
-        if let Some(bytes) = queued {
-            session.write_bytes(bytes);
+        for item in queued {
+            match item {
+                DetachedInput::Bytes(bytes) => session.write_bytes(bytes),
+                DetachedInput::Key(key) => session.send_key(key),
+            }
         }
         *self = Self::Attached(session);
     }
@@ -284,11 +338,7 @@ impl TabSession {
         match self {
             Self::Attached(s) => s.send_key(key),
             Self::Detached(d) => {
-                if let Some(txt) = key.text.as_deref().filter(|t| !t.is_empty()) {
-                    drop(d.demand.borrow_mut().step(DemandEvent::QueueBytes(txt.as_bytes())));
-                } else {
-                    drop(d.demand.borrow_mut().step(DemandEvent::Request));
-                }
+                drop(d.demand.borrow_mut().step(DemandEvent::QueueKey(key)));
             }
         }
     }

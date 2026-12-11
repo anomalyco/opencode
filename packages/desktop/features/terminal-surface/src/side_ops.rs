@@ -12,7 +12,7 @@ use terminal::ScrollOp;
 
 use crate::{
     PaneTarget, TAB_UI, TerminalKeyIntercept, TerminalSurfaceHost, calls, find, grid, input, ops,
-    panel_key, persist, poll, rename,
+    panel_key, persist, poll, rename, touch_keys,
 };
 
 /// Every terminal tab's key starts so: `terminal:{pty id}`.
@@ -88,6 +88,7 @@ pub fn on_focus(host: &mut dyn TerminalSurfaceHost, session_id: &str, tab_id: &s
         changed = true;
     }
     if changed {
+        let _ = touch_keys::reset_ctrl_latch(host);
         persist::queue_terminal_save(host);
     }
     if !restored {
@@ -143,19 +144,34 @@ pub fn dispatch_terminal_leader_chrome(
 }
 
 pub fn key_terminal(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    key_terminal_in(host, None, ev, tx)
+}
+
+pub(crate) fn key_terminal_in(
+    host: &mut dyn TerminalSurfaceHost,
+    target: Option<(&str, &str)>,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
     // The terminal has the keys only while keyboard focus is on its viewport (which a click, a
     // toggle or Tab puts there): anywhere else, Tab, F6 and typing are that control's, so the
     // keyboard is never trapped in the shell.
     if tx.focused() != Some(grid::SCREEN_KEY) {
         return false;
     }
+    let _ = host.terminal_untracked().sync_screen_focus(true);
     let force_send = match host.intercept_terminal_key(ev, tx) {
         TerminalKeyIntercept::Pass => false,
         TerminalKeyIntercept::Consumed => return true,
         TerminalKeyIntercept::SendToTerminal => true,
         TerminalKeyIntercept::SkipTerminal => return false,
     };
-    let Some((wk, id)) = terminal_focus(host) else { return false };
+    let Some((wk, id)) = target
+        .map(|(w, i)| (w.to_owned(), i.to_owned()))
+        .or_else(|| terminal_focus(host))
+    else {
+        return false;
+    };
     host.speech_terminal_key(&wk, &id);
 
     let leader_active = host.terminal_leader_key().is_some();
@@ -190,6 +206,12 @@ pub fn key_terminal(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut 
 
     let option_meta = host.terminal_option_meta();
     let plugin_takes_chord = host.plugin_takes_chord(ev, tx);
+    let ctrl_latched = if touch_keys::is_bar_active(host) {
+        host.terminal().ctrl_latch.is_active()
+    } else {
+        let _ = touch_keys::reset_ctrl_latch(host);
+        false
+    };
     let blink = {
         let Some(ws) = host.terminal().workspaces.get(&wk) else { return false };
         let Some(tab) = ws.tabs.iter().find(|t| t.id == id) else { return false };
@@ -203,6 +225,7 @@ pub fn key_terminal(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut 
                 option_meta,
                 plugin_takes_chord,
                 mode,
+                ctrl_latched,
             },
             tx,
         )
@@ -223,10 +246,20 @@ pub fn key_terminal(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut 
             host.terminal_mut().reset_blink(now);
             true
         }
+        input::KeyOutcome::ConsumedCtrlLatch => {
+            let now = host.clock();
+            let pane = host.terminal_mut();
+            drop(pane.ctrl_latch.step(touch_keys::CtrlEvent::Consume));
+            pane.reset_blink(now);
+            true
+        }
     }
 }
 
 pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {
+    if !host.terminal_untracked().is_screen_focused() {
+        return false;
+    }
     let Some((wk, id)) = terminal_focus(host) else { return false };
     let has_preedit = host
         .terminal()
@@ -244,25 +277,48 @@ pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {
         return false;
     }
     host.speech_terminal_key(&wk, &id);
+    let ctrl_latched = if touch_keys::is_bar_active(host) {
+        host.terminal().ctrl_latch.is_active()
+    } else {
+        let _ = touch_keys::reset_ctrl_latch(host);
+        false
+    };
     let now = host.clock();
     let Some(tab) = ops::terminal_tab_mut(host, &wk, &id) else { return false };
-    let consumed = input::dispatch_ime(tab, ime);
-    if consumed {
-        host.terminal_mut().reset_blink(now);
+    match input::dispatch_ime(tab, ime, ctrl_latched) {
+        input::ImeOutcome::Ignored => false,
+        input::ImeOutcome::Consumed => {
+            host.terminal_mut().reset_blink(now);
+            true
+        }
+        input::ImeOutcome::ConsumedCtrlLatch => {
+            let pane = host.terminal_mut();
+            drop(pane.ctrl_latch.step(touch_keys::CtrlEvent::Consume));
+            pane.reset_blink(now);
+            true
+        }
     }
-    consumed
 }
 
-/// The terminal that has the keyboard: the one the focused pane shows, while that pane is on
-/// screen and the composer isn't focused.
+/// The terminal that has the keyboard: the one the focused pane shows (or the active narrow
+/// mobile terminal while the narrow Terminal view is live), while on screen and the composer
+/// isn't focused.
 pub fn terminal_focus(host: &dyn TerminalSurfaceHost) -> Option<(String, String)> {
     if !host.is_side_focused() || host.is_composer_focused() {
         return None;
     }
     let sid = host.active_session_id()?;
-    let key = host.focused_pane_shown_tab()?;
-    let id = key.strip_prefix(PLUGIN)?.strip_prefix(':')?;
-    Some((ops::terminal_workspace_key_for_session(host, sid), id.to_owned()))
+    let wk = ops::terminal_workspace_key_for_session(host, sid);
+    if let Some(key) = host.focused_pane_shown_tab() {
+        let id = key.strip_prefix(PLUGIN)?.strip_prefix(':')?;
+        return Some((wk, id.to_owned()));
+    }
+    if !host.narrow_terminal_active() {
+        return None;
+    }
+    let ws = host.terminal_untracked().workspaces.get(&wk)?;
+    let id = ws.active.as_deref().or_else(|| ws.tabs.first().map(|t| t.id.as_str()))?;
+    Some((wk, id.to_owned()))
 }
 
 /// A terminal asked for (a toggle, a new tab, a plugin's open) before the server listed its
@@ -475,6 +531,7 @@ pub(crate) fn remove_exited_pty(host: &mut dyn TerminalSurfaceHost, pty_id: &str
 
     // An exited terminal's tab leaves the strip with the panel's listing (it's transient).
     if removed {
+        let _ = touch_keys::reset_ctrl_latch(host);
         crate::grid::evict_tab_rows(pty_id);
         persist::queue_terminal_save(host);
     }

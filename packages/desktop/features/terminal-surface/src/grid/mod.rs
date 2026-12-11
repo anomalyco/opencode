@@ -263,12 +263,18 @@ struct ScrollbarIslandCfg {
     body_h: f32,
 }
 
-fn screen_a11y_attrs(target: El, tab: &TerminalTab) -> El {
+fn screen_a11y_attrs<H: TerminalSurfaceHost + 'static>(target: El, tab: &TerminalTab) -> El {
     target
         .key(SCREEN_KEY)
         .focusable(true)
         // The caret shows focus, never a ring (`packages/gui-plugins/src/terminal/terminal.tsx`: `outline-none`).
         .no_focus_ring()
+        .on_focus_change(|s: &mut H, focused: bool, _tx: &mut rune::Tx| {
+            let _ = s.terminal_untracked().sync_screen_focus(focused);
+            if !focused {
+                let _ = crate::touch_keys::reset_ctrl_latch(s);
+            }
+        })
         // A name that holds while a command runs: a shell retitles its window per command, and
         // each change of the focused element's name is said again. The tab shows the shell's.
         .label(opencode_i18n::t!(
@@ -424,7 +430,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         // Screen reader active: mount focusable `SCREEN_KEY` directly on `rune::grid` outside
         // `RetainedRegion` so AccessKit exposes terminal text runs and caret on the focused node.
         populate_screen_layer(canvas_base, s, p, tab, (snap_gen, snap), &screen_cfg, |grid_el| {
-            text_drag(screen_a11y_attrs(grid_el, tab))
+            text_drag(screen_a11y_attrs::<H>(grid_el, tab))
         })
     } else {
         let screen_island = el()
@@ -437,7 +443,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         // `SCREEN_KEY` sits as the focusable parent of `terminal-screen-region` (never inside it),
         // preserving Tab stop, keyboard/speech routing, and pointer drag while letting Rune splice
         // `terminal-screen-region` via `CommitKind::Retained` without hitting `FocusOrIme`.
-        let rows_host = text_drag(screen_a11y_attrs(el().w(clip_w).h(avail_h), tab)).child(screen_island);
+        let rows_host = text_drag(screen_a11y_attrs::<H>(el().w(clip_w).h(avail_h), tab)).child(screen_island);
         canvas_base.child(rows_host)
     };
 

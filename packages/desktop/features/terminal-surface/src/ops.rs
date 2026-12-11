@@ -186,6 +186,9 @@ pub fn select_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab
         ws.active = Some(tab_id.to_owned());
         changed = true;
     }
+    if changed {
+        let _ = crate::touch_keys::reset_ctrl_latch(host);
+    }
     focus_terminal_surface(host);
     if changed {
         persist::queue_terminal_save(host);
@@ -245,6 +248,7 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
         host.spawn_job(TerminalJob::Remove { pty_id: tab_id.to_owned() });
     }
 
+    let _ = crate::touch_keys::reset_ctrl_latch(host);
     grid::evict_tab_rows(tab_id);
     tx.instant();
     persist::queue_terminal_save(host);
@@ -259,6 +263,7 @@ pub fn new_terminal_in(host: &mut dyn TerminalSurfaceHost, ws_key: &str, after: 
     if waits_for_folder(host, &session_id) {
         return None;
     }
+    let _ = crate::touch_keys::reset_ctrl_latch(host);
     let num = {
         let pane = host.terminal_mut();
         pane.touch_lru(ws_key);

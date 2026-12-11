@@ -16,7 +16,7 @@ use rune::Tx;
 use rune::machine::Effects;
 use terminal::SessionStatus;
 
-pub use self::session::{DemandEvent, DetachedDemand, DetachedSession, TabSession};
+pub use self::session::{DemandEvent, DetachedDemand, DetachedInput, DetachedSession, TabSession};
 use crate::{
     HoverLink, TabBackend, TerminalPane, TerminalSurfaceHost, TerminalTab, calls, grid, mount, ops,
     panel_key, persist, side_ops,

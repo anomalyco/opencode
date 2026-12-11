@@ -251,6 +251,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
         let _ = (session_id, bottom);
     }
 
+    /// Whether a narrow mobile panel view (not Conversation, and uncovered by narrow drawers or
+    /// Settings) is currently active and eligible to receive IME input.
+    fn narrow_panel_ime_active(&self) -> bool {
+        false
+    }
     /// Forwards an IME event to the active native panel surface.
     fn handle_panel_ime(&mut self, ime: &Ime) -> bool {
         let _ = ime;

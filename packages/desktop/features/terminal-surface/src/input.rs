@@ -1,7 +1,7 @@
 //! Keyboard and IME translation from Rune events into `terminal::KeyInput`, copy/paste, and scroll.
 
 use opencode_ui::keymap::{Bind, logo_held, takes_from_pane};
-use rune::{Ime, Key, KeyEvent, Tx};
+use rune::{Ime, Key, KeyEvent, Mods, Tx};
 use terminal::{GhosttyKey, GhosttyKey as G, KeyAction, KeyInput, ScrollOp, SelectionOp, StreamHandle};
 
 use crate::{TabSession, TerminalSurfaceHost, TerminalTab, dir_name};
@@ -11,10 +11,20 @@ pub enum KeyOutcome {
     Ignored,
     Consumed,
     ConsumedResetBlink,
+    /// Dispatched with the mobile touch-bar `Ctrl` latch applied; caller consumes `OneShot` and resets blink.
+    ConsumedCtrlLatch,
     /// Open the terminal's find bar.
     OpenFind,
     /// Read the system clipboard and paste into the active terminal.
     Paste,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImeOutcome {
+    Ignored,
+    Consumed,
+    /// Committed soft-keyboard character dispatched with the mobile touch-bar `Ctrl` latch applied.
+    ConsumedCtrlLatch,
 }
 
 /// How terminal key dispatch treats app/chrome shortcuts relative to the PTY.
@@ -37,6 +47,7 @@ pub struct DispatchCtx {
     pub option_meta: bool,
     pub plugin_takes_chord: bool,
     pub mode: DispatchMode,
+    pub ctrl_latched: bool,
 }
 
 pub fn dispatch_key(
@@ -46,11 +57,24 @@ pub fn dispatch_key(
     ctx: DispatchCtx,
     tx: &mut Tx,
 ) -> KeyOutcome {
-    let DispatchCtx { viewport_rows, option_meta, plugin_takes_chord, mode } = ctx;
+    let DispatchCtx { viewport_rows, option_meta, plugin_takes_chord, mode, ctrl_latched } = ctx;
     // macOS Option as Meta (a setting): the chord is the key it's on, unmodified, with Alt, which
     // the key encoder sends as Esc and the key. A key that types no single character keeps Option.
     let meta = meta_key(ev, option_meta, tx);
     let ev = meta.as_ref().unwrap_or(ev);
+
+    // Mobile touch-bar `Ctrl` latch (`OneShot` / `Locked`): dispatch valid control characters
+    // and navigation keys straight to the PTY with `Mods::CTRL` (bypassing desktop shortcuts),
+    // while non-control text passes through unmodified and still consumes `OneShot`.
+    if ctrl_latched && let Some(action) = classify_ctrl_latch(ev) {
+        let out = match action {
+            CtrlLatchKey::Send(latched) => send_to_terminal(session, fixture, &latched),
+            CtrlLatchKey::PassThroughConsume => send_to_terminal(session, fixture, ev),
+        };
+        if out == KeyOutcome::ConsumedResetBlink {
+            return KeyOutcome::ConsumedCtrlLatch;
+        }
+    }
 
     if mode == DispatchMode::ForceTerminal {
         return send_to_terminal(session, fixture, ev);
@@ -219,8 +243,72 @@ fn send_to_terminal(session: &TabSession, fixture: Option<(&StreamHandle, &str)>
     KeyOutcome::ConsumedResetBlink
 }
 
+enum CtrlLatchKey {
+    /// Send this modified/plain `KeyEvent` directly to the PTY and consume `OneShot`.
+    Send(KeyEvent),
+    /// Non-control text (emoji, CJK, accented letters, `.`, `,`, `!`, `+`, `=`, or multi-char
+    /// swipes): send unmodified as normal text and still consume `OneShot`.
+    PassThroughConsume,
+}
+
+/// Returns the modifier set for a single character with a valid terminal `Ctrl` encoding, or
+/// `None` for characters that must pass through as normal text instead of a 0-byte key.
+fn ctrl_latched_char_mods(ch: char, base: Mods) -> Option<Mods> {
+    match ch {
+        // Normalize away mobile auto-capitalize Shift on ASCII letters so Kitty-protocol TUIs
+        // receive clean `Ctrl+C`, `Ctrl+L`, etc. rather than `Ctrl+Shift+C`.
+        'a'..='z' | 'A'..='Z' => Some(Mods { shift: false, ..base | Mods::CTRL }),
+        // Preserve Shift on shifted control punctuation (`Ctrl+?` -> `0x7f`, `Ctrl+_` -> `0x1f`,
+        // `Ctrl+@` -> `0x00`, `Ctrl+^` -> `0x1e`) even when IME delivers `Mods::NONE`.
+        '@' | '^' | '_' | '?' => Some(base | Mods::CTRL | Mods::SHIFT),
+        '[' | '\\' | ']' | ' ' | '/' | '-' | '2'..='8' => {
+            Some(Mods { shift: false, ..base | Mods::CTRL })
+        }
+        _ => None,
+    }
+}
+
+/// Classifies a soft-keyboard key event while the mobile `Ctrl` latch is active.
+fn classify_ctrl_latch(ev: &KeyEvent) -> Option<CtrlLatchKey> {
+    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
+        return None;
+    }
+    match &ev.key {
+        Key::Escape if ev.mods == Mods::NONE => {
+            Some(CtrlLatchKey::Send(KeyEvent { key: Key::Escape, mods: Mods::NONE }))
+        }
+        Key::Text(s) if !s.is_empty() => {
+            let mut chars = s.chars();
+            let first = chars.next()?;
+            if chars.next().is_none()
+                && let Some(mods) = ctrl_latched_char_mods(first, ev.mods)
+            {
+                Some(CtrlLatchKey::Send(KeyEvent { key: ev.key.clone(), mods }))
+            } else {
+                Some(CtrlLatchKey::PassThroughConsume)
+            }
+        }
+        Key::Tab
+        | Key::Enter
+        | Key::Backspace
+        | Key::Delete
+        | Key::Up
+        | Key::Down
+        | Key::Left
+        | Key::Right
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown
+        | Key::Function(1..=12) => {
+            Some(CtrlLatchKey::Send(KeyEvent { key: ev.key.clone(), mods: ev.mods | Mods::CTRL }))
+        }
+        _ => None,
+    }
+}
+
 /// Clears the selection and returns to the live screen before input reaches the shell.
-fn reset_view(session: &TabSession) {
+pub(crate) fn reset_view(session: &TabSession) {
     session.select(SelectionOp::Clear);
     if !session.snapshot().scrollbar.at_bottom {
         session.scroll(ScrollOp::Bottom);
@@ -259,18 +347,29 @@ pub struct Preedit {
 /// The input method's events for the terminal that has the keyboard: a composition shows at the
 /// cursor; committed text goes to the shell, a multi-line commit (dictation, clipboard history)
 /// as a paste so a shell that asked for bracketed paste doesn't run it line by line.
-pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime) -> bool {
+pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> ImeOutcome {
     match ime {
         Ime::Preedit(text, cursor, ..) => {
             let next = (!text.is_empty()).then(|| Preedit { text: text.clone(), cursor: *cursor });
             let changed = tab.preedit != next;
             tab.preedit = next;
-            changed || !text.is_empty()
+            if changed || !text.is_empty() { ImeOutcome::Consumed } else { ImeOutcome::Ignored }
         }
         Ime::Commit(text) if !text.is_empty() => {
             tab.preedit = None;
             let session = &tab.session;
             reset_view(session);
+            if ctrl_latched {
+                let mut chars = text.chars();
+                if let Some(ch) = chars.next()
+                    && chars.next().is_none()
+                    && let Some(mods) = ctrl_latched_char_mods(ch, Mods::NONE)
+                    && let Some(ki) = map_key_event(&KeyEvent { key: Key::Text(text.clone()), mods })
+                {
+                    session.send_key(ki);
+                    return ImeOutcome::ConsumedCtrlLatch;
+                }
+            }
             if text.contains(['\n', '\r']) {
                 session.paste(text.clone());
             } else {
@@ -279,13 +378,13 @@ pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime) -> bool {
             if let Some(st) = tab.backend.fixture_stream() {
                 st.feed(text.as_bytes());
             }
-            true
+            if ctrl_latched { ImeOutcome::ConsumedCtrlLatch } else { ImeOutcome::Consumed }
         }
         Ime::Disabled => {
             tab.preedit = None;
-            false
+            ImeOutcome::Ignored
         }
-        _ => false,
+        _ => ImeOutcome::Ignored,
     }
 }
 

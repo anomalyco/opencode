@@ -92,6 +92,11 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
     fn narrow_width(&self) -> f32 {
         390.0
     }
+    /// Whether the narrow mobile view is currently showing the Terminal panel (`terminal:*`)
+    /// with no narrow drawer or Settings overlay covering it.
+    fn narrow_terminal_active(&self) -> bool {
+        false
+    }
 
     /// Live look-and-feel knobs (`TERM_FONT`, `TERM_SIZE`).
     fn knobs(&self) -> &Knobs;

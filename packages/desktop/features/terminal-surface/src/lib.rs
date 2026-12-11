@@ -27,6 +27,7 @@ pub mod rename;
 pub mod retained;
 pub mod side_ops;
 pub mod streams;
+pub mod touch_keys;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -45,7 +46,7 @@ pub use host::{TerminalKeyIntercept, TerminalSurfaceHost};
 pub use idle_detach::{DetachedSession, IDLE_DETACH_SECS, MAX_MOUNTED_BG_WORKSPACES, TabSession};
 pub use machines::{
     BLINK_IDLE_SECS, Bell, BellEffect, BellEvent, BlinkEffect, BlinkEvent, CursorBlink, FocusClaim,
-    FocusClaimEffect, FocusClaimEvent, StoryStage, StoryStageEvent,
+    FocusClaimEffect, FocusClaimEvent, ScreenFocus, ScreenFocusEvent, StoryStage, StoryStageEvent,
 };
 pub use retained::{OuterShellStamp, outer_shell_stamp};
 pub use ops::{
@@ -63,6 +64,7 @@ pub use side_ops::{
     PLUGIN, apply_pty_event, create_terminal_tab, dispatch_terminal_leader_chrome, ime_terminal,
     key_terminal, on_focus, poll_panel, surface, tab_label, terminal_focus, toggle_terminal,
 };
+pub use touch_keys::{CTRL_DOUBLE_TAP_WINDOW, CtrlEffect, CtrlEvent, CtrlLatch};
 
 use persist::StoredWorkspace;
 
@@ -346,6 +348,10 @@ pub struct TerminalPane {
     pub(crate) grid_trim: memory::GridTrim,
     /// Explicit idle-detach scheduler for cold background `PersistentPty` workspaces.
     pub(crate) idle_detach: idle_detach::IdleDetach,
+    /// Explicit mobile extra-key bar `Ctrl` modifier latch (`touch_keys`).
+    pub ctrl_latch: touch_keys::CtrlLatch,
+    /// Interior-mutable keyboard focus state for `grid::SCREEN_KEY` (`ScreenFocus`).
+    pub(crate) screen_focus: Cell<ScreenFocus>,
 }
 
 impl TerminalPane {
@@ -355,6 +361,19 @@ impl TerminalPane {
 
     pub fn blink_state(&self) -> CursorBlink {
         self.blink.get()
+    }
+
+    #[inline]
+    pub(crate) fn is_screen_focused(&self) -> bool {
+        self.screen_focus.get().is_focused()
+    }
+
+    #[inline]
+    pub(crate) fn sync_screen_focus(&self, focused: bool) -> bool {
+        let mut st = self.screen_focus.get();
+        let changed = st.step(ScreenFocusEvent::Changed { focused });
+        self.screen_focus.set(st);
+        changed
     }
 
     pub fn reset_blink(&mut self, clock: f64) {

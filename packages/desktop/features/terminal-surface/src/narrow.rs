@@ -10,7 +10,7 @@ use opencode_ui::palette::Pal;
 use opencode_ui::style::{INSTANT, UI};
 use opencode_ui::tab::TabExt;
 
-use crate::{TerminalSurfaceHost, grid, ops, side_ops};
+use crate::{TerminalSurfaceHost, grid, ops, side_ops, touch_keys};
 
 fn pick_tab(host: &mut dyn TerminalSurfaceHost, wk: &str, id: &str, tx: &mut Tx) {
     tx.instant();
@@ -73,7 +73,10 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
             .center()
             .child(text(t!("plugin.terminal.loading")).font(UI).color(p.muted)),
     };
-    frame_shell(p, bar_shell(p, tabs, add), body)
+    let touch_bar = (opencode_ui::style::touch_controls() && ws.is_none_or(|w| w.failure.is_none()))
+        .then(|| active.as_deref().map(|id| touch_keys::bar::<H>(s, p, &wk, id)))
+        .flatten();
+    frame_shell(p, bar_shell(p, tabs, add), body, touch_bar)
 }
 
 fn tab_shell(p: &Pal, id: &str, title: String, on: bool, close_btn: El) -> El {
@@ -137,7 +140,7 @@ fn bar_shell(p: &Pal, tabs: El, add: El) -> El {
         .child(add)
 }
 
-fn frame_shell(p: &Pal, bar: El, body: El) -> El {
+fn frame_shell(p: &Pal, bar: El, body: El, touch_bar: Option<El>) -> El {
     col()
         .key("narrow-terminal")
         .w_full()
@@ -146,4 +149,5 @@ fn frame_shell(p: &Pal, bar: El, body: El) -> El {
         .fill(p.bg_base)
         .child(bar)
         .child(el().key("narrow-terminal-body").w_full().grow(1.0).min_h(0.0).child(body))
+        .children(touch_bar)
 }

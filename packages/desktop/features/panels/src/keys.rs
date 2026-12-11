@@ -211,8 +211,8 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
 }
 
 pub fn panels_ime(host: &mut dyn PanelsHost, ime: &Ime) -> bool {
-    let any_open = side_open(host) || bottom_open(host);
-    if !any_open || host.composer_focused() {
+    let any_open = side_open(host) || bottom_open(host) || host.narrow_panel_ime_active();
+    if !any_open || host.composer_focused() || host.popup_holds_focus() {
         return false;
     }
     host.handle_panel_ime(ime)

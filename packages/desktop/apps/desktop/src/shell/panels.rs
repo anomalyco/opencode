@@ -133,6 +133,27 @@ impl PanelsHost for App {
         rune::Tracked::untracked(&self.composer).focused
     }
 
+    fn narrow_panel_ime_active(&self) -> bool {
+        if self.fixture_run.stage.is_some()
+            || self
+                .kernel
+                .slots
+                .try_untracked(&crate::settings::SETTINGS_SCREEN)
+                .is_some_and(|screen| screen.is_open())
+        {
+            return false;
+        }
+        let narrow = &rune::Tracked::untracked(&self.layout).narrow;
+        if !narrow.is_narrow() || narrow.tabs.is_open() || narrow.more.is_open() {
+            return false;
+        }
+        let sid = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } => Some(id.as_str()),
+            _ => None,
+        };
+        narrow.view.shown(sid) != crate::narrow::CONVERSATION
+    }
+
     fn popup_holds_focus(&self) -> bool {
         self.popup.holds_focus()
     }

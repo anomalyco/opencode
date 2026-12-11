@@ -218,3 +218,35 @@ impl FocusClaim {
         }
     }
 }
+
+/// Explicit keyboard-focus state for `grid::SCREEN_KEY` (driven by `on_focus_change` and
+/// synced with `tx.focused()` during `poll_terminal`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenFocus {
+    #[default]
+    Unfocused,
+    Focused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenFocusEvent {
+    Changed { focused: bool },
+}
+
+impl ScreenFocus {
+    #[inline]
+    pub const fn is_focused(self) -> bool {
+        matches!(self, Self::Focused)
+    }
+
+    #[inline]
+    pub fn step(&mut self, event: ScreenFocusEvent) -> bool {
+        let next = match event {
+            ScreenFocusEvent::Changed { focused: true } => Self::Focused,
+            ScreenFocusEvent::Changed { focused: false } => Self::Unfocused,
+        };
+        let changed = *self != next;
+        *self = next;
+        changed
+    }
+}

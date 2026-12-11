@@ -186,7 +186,9 @@ fn tab_is_focused(
     if host.is_window_blurred() {
         return false;
     }
-    if has_cached_rows && grid::is_tab_narrow_shown(&tab.id) {
+    if (host.narrow_terminal_active() && active_workspace_key_untracked(host) == Some(wk))
+        || (has_cached_rows && grid::is_tab_narrow_shown(&tab.id))
+    {
         return !host.is_composer_focused() && ws_active_id(ws) == Some(tab.id.as_str());
     }
     focus_matches(host, side_focus, wk, &tab.id)
@@ -342,6 +344,9 @@ fn try_route_retained_updates(
 /// mutations, route through mounted `RetainedRegion` handles via `Tx::invalidate_region`, and return
 /// `false` so Rune splices only the terminal islands without running root `App::view()`.
 pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    let screen_focused = tx.focused() == Some(grid::SCREEN_KEY);
+    let screen_focus_lost =
+        host.terminal_untracked().sync_screen_focus(screen_focused) && !screen_focused;
     let mut claim_ran = false;
     if host.terminal_untracked().focus_claim.is_pending() {
         claim_ran = true;
@@ -366,7 +371,13 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     let now = host.clock();
     let pty_peek = host.terminal_untracked().dirty_flag.load(Ordering::Acquire);
     let bell_ringing = !matches!(host.terminal_untracked().bell, Bell::Quiet);
-    let sampled_focus = match try_skip_quiescent_poll(host, now, claim_ran, pty_peek, bell_ringing)
+    let sampled_focus = match try_skip_quiescent_poll(
+        host,
+        now,
+        claim_ran || (screen_focus_lost && host.terminal_untracked().ctrl_latch.is_active()),
+        pty_peek,
+        bell_ringing,
+    )
     {
         ProbeOutcome::Skip => return false,
         ProbeOutcome::Run(focus) => focus,
@@ -512,6 +523,24 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     {
         host.terminal_untracked().reset_blink_untracked(now);
         needs_root_rebuild = true;
+    }
+
+    if host.terminal_untracked().ctrl_latch.is_active() {
+        let active_bar_mounted = crate::touch_keys::is_bar_active(host)
+            && active_workspace_key_untracked(host).is_some_and(|wk| {
+                host.terminal_untracked()
+                    .workspaces
+                    .get(wk)
+                    .is_some_and(|ws| ws.failure.is_none() && !ws.tabs.is_empty())
+            });
+        if !active_bar_mounted
+            || host.is_window_blurred()
+            || host.is_composer_focused()
+            || focus_lost
+            || screen_focus_lost
+        {
+            needs_root_rebuild |= crate::touch_keys::reset_ctrl_latch(host);
+        }
     }
 
     if host.terminal_untracked().bell.expired(now) {
