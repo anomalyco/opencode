@@ -1286,7 +1286,8 @@ export const make = Effect.gen(function* () {
               if (input.subagent !== undefined) cached.subagent = input.subagent
               if (cached.runtime === input.runtime && cached.modeKey === input.modeKey) return cached
               if (cached.modeKey === input.modeKey && entryBusy(cached)) {
-                // Defer runtime swap while another cell is actively running on this interpreter.
+                // Defer runtime swap while another cell is actively running on this interpreter; the cell still
+                // brings its own runtime's tools.
                 return cached
               }
               if (cached.modeKey === input.modeKey) {
@@ -1417,7 +1418,7 @@ export const make = Effect.gen(function* () {
           const typedSession = entry.session as unknown as CodeMode.Session<R>
           return {
             entry,
-            cell: typedSession.program(input.code, input.bindings, { runId: input.runID }),
+            cell: typedSession.program(input.code, input.bindings, { runId: input.runID, tools: input.runtime }),
           }
         }),
     })

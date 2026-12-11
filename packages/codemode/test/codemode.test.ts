@@ -1593,3 +1593,103 @@ describe("CodeMode public contract", () => {
     }
   })
 })
+
+describe("CodeMode session cell tools", () => {
+  const named = (name: string, value = name) =>
+    Tool.make({
+      description: `The ${name} tool`,
+      input: Schema.Struct({}),
+      output: Schema.String,
+      execute: () => Effect.succeed(value),
+    })
+  // What a cell reaches: its own tool's result, the other cell's tool's error, `Object.keys(tools)` and search.
+  const probe = (own: string, other: string) =>
+    `[await tools.${own}({}), await tools.${other}({}).catch((error) => error.message), Object.keys(tools), (await search("")).items.map((item) => item.path)]`
+
+  test("cells that start together each reach only the tools they brought", async () => {
+    const alpha = CodeMode.make({ tools: { alpha: named("alpha") } })
+    const beta = CodeMode.make({ tools: { beta: named("beta") } })
+    const session = CodeMode.make({ tools: { base: named("base") } }).experimental.session()
+    const [first, second] = await Effect.runPromise(
+      Effect.all(
+        [
+          session.program(probe("alpha", "beta"), undefined, { tools: alpha }).run(),
+          session.program(probe("beta", "alpha"), undefined, { tools: beta }).run(),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    )
+    expect(first).toMatchObject({
+      ok: true,
+      value: ["alpha", expect.stringContaining("Unknown tool 'beta'"), ["alpha"], ["tools.alpha"]],
+    })
+    expect(second).toMatchObject({
+      ok: true,
+      value: ["beta", expect.stringContaining("Unknown tool 'alpha'"), ["beta"], ["tools.beta"]],
+    })
+    // A cell that brings nothing has the session's own tools, and the bindings are gone with their cells.
+    expect(await Effect.runPromise(session.eval(probe("base", "alpha")))).toMatchObject({
+      ok: true,
+      value: ["base", expect.stringContaining("Unknown tool 'alpha'"), ["base"], ["tools.base"]],
+    })
+  })
+
+  test("a cell keeps its tools after an await while another cell runs with other ones", async () => {
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<string>()
+    const alpha = CodeMode.make({
+      tools: {
+        alpha: named("alpha"),
+        hold: Tool.make({
+          description: "Waits for the test",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: () => Effect.promise(() => (started.resolve(), gate.promise)),
+        }),
+      },
+    })
+    const beta = CodeMode.make({ tools: { beta: named("beta") } })
+    const session = CodeMode.make().experimental.session()
+    const held = Effect.runPromise(
+      session.program(`await tools.hold({}); ${probe("alpha", "beta")}`, undefined, { tools: alpha }).run(),
+    )
+    await started.promise
+    expect(await Effect.runPromise(session.eval(probe("beta", "alpha"), undefined, { tools: beta }))).toMatchObject({
+      ok: true,
+      value: ["beta", expect.stringContaining("Unknown tool 'alpha'"), ["beta"], ["tools.beta"]],
+    })
+    gate.resolve("done")
+    expect(await held).toMatchObject({
+      ok: true,
+      value: [
+        "alpha",
+        expect.stringContaining("Unknown tool 'beta'"),
+        ["alpha", "hold"],
+        ["tools.alpha", "tools.hold"],
+      ],
+    })
+  })
+
+  test("cells whose tools share a name each run their own", async () => {
+    const one = CodeMode.make({ tools: { pick: named("pick", "one") } })
+    const two = CodeMode.make({ tools: { pick: named("pick", "two") } })
+    const session = one.experimental.session()
+    expect(
+      await Effect.runPromise(
+        Effect.all(
+          [
+            session.eval("await tools.pick({})", undefined, { tools: one }),
+            session.eval("await tools.pick({})", undefined, { tools: two }),
+            session.eval("await tools.pick({})", undefined, { tools: one }),
+          ],
+          { concurrency: "unbounded" },
+        ),
+      ),
+    ).toMatchObject([
+      { ok: true, value: "one" },
+      { ok: true, value: "two" },
+      { ok: true, value: "one" },
+    ])
+    await expect(Effect.runPromise(session.eval("1", undefined, { tools: { ...two } }))).rejects.toThrow(TypeError)
+  })
+})
