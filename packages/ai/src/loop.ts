@@ -163,9 +163,7 @@ export interface Collected {
 }
 
 /** Run a stream from `stream` or `loop` to the end and fold its events into the final result. */
-export const collect = <E, R>(
-  events: Stream.Stream<StreamEvent, E, R>,
-): Effect.Effect<Collected, E | AIError, R> => {
+export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.Effect<Collected, E | AIError, R> => {
   return Effect.suspend(() => {
     const steps: TextResponse[] = []
     const messages: Message[] = []
@@ -180,7 +178,7 @@ export const collect = <E, R>(
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
       steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
       assistant = messages.push(step.message) - 1
-      invalid = step.events.filter((event) => event.type === "tool-input-error").map(invalidCall)
+      invalid = step.invalid.map(invalidCall)
       step = ResponseFold.empty()
     }
     return Stream.runForEach(events, (event) =>
