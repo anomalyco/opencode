@@ -1796,7 +1796,7 @@ describe("Automation", () => {
         })
         expect(yield* bad("// @input: x <<'EOF'\ncat <<EOF\nEOF\necho done\nEOF\nreturn")).toMatchObject({
           reason:
-            "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6",
+            "SyntaxError: Unexpected identifier 'done'. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6\n\n  3 | \n> 4 | echo done\n    |      ^",
         })
         // A tool call that would need approval, as text in a block: only running the program is asked for, once, and
         // the body never runs.
