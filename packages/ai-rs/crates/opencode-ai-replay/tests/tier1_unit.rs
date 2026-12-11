@@ -28,7 +28,7 @@ use opencode_ai::{
     MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
     ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig, ToolCallPart,
     ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue,
-    Transport, TransportError, UserContentPart,
+    Transport, TransportError, UsageCostSource, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -1251,6 +1251,76 @@ async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error()
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. }));
+}
+
+#[tokio::test]
+async fn openrouter_reports_the_upstream_charge_of_a_byok_reply() {
+    let model = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model("anthropic/claude-sonnet-5.5");
+    let cost = |billed: Value| {
+        let model = model.clone();
+        async move {
+            let mut usage = json!({ "prompt_tokens": 5, "completion_tokens": 2 });
+            usage
+                .as_object_mut()
+                .unwrap()
+                .extend(billed.as_object().unwrap().clone());
+            let (mock, _) = MockTransport::fixed_sse(
+                vec![
+                    chat_frame(json!({ "content": "Hello" }), Some("stop")),
+                    json!({ "id": "chatcmpl_fixture", "choices": [], "usage": usage }),
+                ],
+                true,
+            );
+            let res = mock.generate(Request::prompt(model, "Hi")).await.unwrap();
+            res.usage.unwrap().cost.map(|c| {
+                assert_eq!(c.source, UsageCostSource::Provider);
+                c.usd
+            })
+        }
+    };
+    let upstream = |value: Value| json!({ "cost_details": { "upstream_inference_cost": value } });
+    let with = |mut base: Value, extra: Value| {
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        base
+    };
+
+    // OpenRouter bills no fee, so the provider's charge is the whole cost.
+    let byok = with(
+        json!({ "cost": 0, "is_byok": true }),
+        upstream(json!(0.000104)),
+    );
+    assert_eq!(cost(byok).await, Some(0.000104));
+    // The fee OpenRouter does charge is added to the provider's charge.
+    let fee = with(
+        json!({ "cost": 0.00001, "is_byok": true }),
+        upstream(json!(0.000104)),
+    );
+    assert!((cost(fee).await.unwrap() - 0.000114).abs() < 1e-12);
+    // A reply that is not BYOK already includes the upstream charge in `cost`.
+    let not_byok = with(
+        json!({ "cost": 0, "is_byok": false }),
+        upstream(json!(0.000104)),
+    );
+    assert_eq!(cost(not_byok).await, Some(0.0));
+    assert_eq!(
+        cost(with(json!({ "cost": 0.5 }), upstream(json!(0.5)))).await,
+        Some(0.5)
+    );
+    // A BYOK reply with no usable upstream charge keeps the plain `cost`.
+    for malformed in [json!(null), json!(-0.000104), json!("0.000104")] {
+        let byok = with(json!({ "cost": 0, "is_byok": true }), upstream(malformed));
+        assert_eq!(cost(byok).await, Some(0.0));
+    }
+    assert_eq!(cost(json!({ "cost": 0, "is_byok": true })).await, Some(0.0));
+    let stringy = with(
+        json!({ "cost": 0, "is_byok": "true" }),
+        upstream(json!(0.000104)),
+    );
+    assert_eq!(cost(stringy).await, Some(0.0));
 }
 
 // =============================================================================

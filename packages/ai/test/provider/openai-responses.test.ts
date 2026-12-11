@@ -2758,6 +2758,47 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("reports the provider's upstream charge for an OpenRouter BYOK reply", () =>
+    Effect.gen(function* () {
+      const cost = (billed: object) =>
+        ai.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.output_item.added", item: { type: "message", id: "msg_1" } },
+                { type: "response.output_text.delta", item_id: "msg_1", delta: "Hello" },
+                {
+                  type: "response.completed",
+                  response: { id: "resp_1", usage: { input_tokens: 5, output_tokens: 2, ...billed } },
+                },
+              ),
+            ),
+          ),
+          Effect.map((response) => response.usage?.cost),
+        )
+
+      expect(
+        yield* cost({
+          cost: 0,
+          is_byok: true,
+          cost_details: {
+            upstream_inference_cost: 0.000104,
+            upstream_inference_input_cost: 0.000024,
+            upstream_inference_output_cost: 0.00008,
+          },
+        }),
+      ).toEqual({ usd: 0.000104, source: "provider" })
+      expect(yield* cost({ cost: 0, is_byok: false, cost_details: { upstream_inference_cost: 0.000104 } })).toEqual({
+        usd: 0,
+        source: "provider",
+      })
+      expect(yield* cost({ cost: 0, is_byok: true, cost_details: { upstream_inference_cost: null } })).toEqual({
+        usd: 0,
+        source: "provider",
+      })
+    }),
+  )
+
   it.effect("keeps standard refusal content as assistant text and finishes it as content-filter", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(request).pipe(

@@ -890,6 +890,49 @@ async fn copilot_changing_item_ids_content_filters_and_billing() {
     assert!((cost.usd - 0.05).abs() < 1e-9);
 }
 
+#[tokio::test]
+async fn reports_the_upstream_charge_of_an_openrouter_byok_reply() {
+    let cost = |billed: Value| async move {
+        let mut usage = json!({ "input_tokens": 5, "output_tokens": 2 });
+        usage
+            .as_object_mut()
+            .unwrap()
+            .extend(billed.as_object().unwrap().clone());
+        let client = client_sse(vec![
+            json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "message", "id": "msg_1" } }),
+            json!({ "type": "response.output_text.delta", "output_index": 0, "item_id": "msg_1", "delta": "Hello" }),
+            json!({ "type": "response.completed", "response": { "id": "resp_1", "usage": usage } }),
+        ]);
+        let res = client
+            .generate(Request::prompt(
+                open_responses_model("openrouter", "gpt-5"),
+                "hi",
+            ))
+            .await
+            .unwrap();
+        res.usage.unwrap().cost.map(|c| {
+            assert_eq!(c.source, UsageCostSource::Provider);
+            c.usd
+        })
+    };
+
+    let byok = json!({
+        "cost": 0,
+        "is_byok": true,
+        "cost_details": {
+            "upstream_inference_cost": 0.000104,
+            "upstream_inference_input_cost": 0.000024,
+            "upstream_inference_output_cost": 0.00008
+        }
+    });
+    assert_eq!(cost(byok).await, Some(0.000104));
+    let not_byok = json!({ "cost": 0, "is_byok": false, "cost_details": { "upstream_inference_cost": 0.000104 } });
+    assert_eq!(cost(not_byok).await, Some(0.0));
+    let no_upstream =
+        json!({ "cost": 0, "is_byok": true, "cost_details": { "upstream_inference_cost": null } });
+    assert_eq!(cost(no_upstream).await, Some(0.0));
+}
+
 // =============================================================================
 // openai-freeform.test.ts (custom tools, grammars, `// @options:` header round-trip)
 // =============================================================================

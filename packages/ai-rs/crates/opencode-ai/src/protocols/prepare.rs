@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use crate::api::LanguageProtocol;
+#[cfg(any(test, proto_anthropic_messages))]
+use crate::protocols::shared::byok_billing;
 use crate::protocols::shared::flatten_tools;
 #[cfg(any(test, proto_anthropic_messages))]
 use crate::schema::events::{UsageCost, UsageCostSource};
@@ -688,9 +690,13 @@ pub fn wrap_system_update(parts: &[SystemPart]) -> String {
     format!("<system-update>\n{escaped}\n</system-update>")
 }
 
-/// Extract provider-reported USD billing from `usage.cost` or `copilot_usage.total_nano_aiu`.
+/// Extract provider-reported USD billing from `usage.cost` (plus the upstream charge of an OpenRouter
+/// BYOK reply) or `copilot_usage.total_nano_aiu`.
 #[cfg(any(test, proto_anthropic_messages))]
 pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCost> {
+    if let Some(byok) = usage.as_object().and_then(byok_billing) {
+        return Some(byok);
+    }
     if let Some(cost) = usage
         .as_object()
         .and_then(|o| o.get("cost"))

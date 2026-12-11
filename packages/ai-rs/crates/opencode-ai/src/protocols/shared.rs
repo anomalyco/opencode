@@ -1108,12 +1108,47 @@ pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
     openai_responses_default_options_for(model_id, None)
 }
 
-/// Extract provider-reported USD billing from `usage.cost` or `frame.copilot_usage.total_nano_aiu`.
+/// OpenRouter's reply for a bring-your-own-key request: `cost` is only OpenRouter's own fee, often 0,
+/// and the provider's charge is `cost_details.upstream_inference_cost`. Anything else, such as a non-BYOK
+/// reply or a missing or malformed upstream cost, is `None`, so the plain `cost` applies.
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_openai_chat,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
+pub(crate) fn byok_billing(usage: &Map<String, Value>) -> Option<crate::schema::events::UsageCost> {
+    let amount = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
+    if usage.get("is_byok") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let upstream = amount(
+        usage
+            .get("cost_details")
+            .and_then(Value::as_object)
+            .and_then(|details| details.get("upstream_inference_cost")),
+    )?;
+    Some(crate::schema::events::UsageCost {
+        usd: amount(usage.get("cost")).unwrap_or(0.0) + upstream,
+        source: crate::schema::events::UsageCostSource::Provider,
+    })
+}
+
+/// Extract provider-reported USD billing from `usage.cost` (plus the upstream charge of an OpenRouter
+/// BYOK reply) or `frame.copilot_usage.total_nano_aiu`.
 #[cfg(any(test, proto_open_responses, feature = "openai-responses"))]
 pub(crate) fn reported_billing(
     usage: &Map<String, Value>,
     frames: &[&Value],
 ) -> Option<crate::schema::events::UsageCost> {
+    if let Some(byok) = byok_billing(usage) {
+        return Some(byok);
+    }
     if let Some(cost) = usage
         .get("cost")
         .and_then(Value::as_f64)

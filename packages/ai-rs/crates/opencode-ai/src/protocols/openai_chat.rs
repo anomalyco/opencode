@@ -22,9 +22,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, byok_billing, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -2760,13 +2760,15 @@ fn map_usage(obj: Map<String, Value>, metadata_key: &str, copilot_nano_aiu: Opti
     };
     let non_cached = subtract_tokens(input, sum_tokens(cached, cache_write));
     let total = reported_total.or_else(|| sum_tokens(input, output));
-    let cost = obj
-        .get("cost")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|usd| UsageCost {
-            usd,
-            source: UsageCostSource::Provider,
+    let cost = byok_billing(&obj)
+        .or_else(|| {
+            obj.get("cost")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|usd| UsageCost {
+                    usd,
+                    source: UsageCostSource::Provider,
+                })
         })
         .or_else(|| {
             copilot_nano_aiu
