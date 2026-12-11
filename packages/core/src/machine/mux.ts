@@ -33,6 +33,8 @@ export const RELAYED_BULK_CREDIT = 256 * 1024
 export const RELAYED_PER_CHANNEL_BULK_CREDIT = 128 * 1024
 export const RELAYED_BULK_PAYLOAD = 16 * 1024
 export const MIN_CHANNEL_WINDOW = 64 * 1024
+/** Each `forward` channel's receive window, like the worker's: fixed per channel, never drawn from the bulk budget. */
+export const FORWARD_WINDOW = 256 * 1024
 export const MAX_CONCURRENT_CHANNELS = 256
 export const RESET_TOMBSTONE_CAP = 512
 export const MAX_WINDOW = 0xffff_ffff
@@ -494,19 +496,22 @@ export const open = <In, Out>(
     let localGoAway = false
     let closed = false
 
+    // `forward` channels have no shared pool: idle forwarded connections would otherwise hold the bulk budget and stall
+    // every transfer. Each is bounded by `FORWARD_WINDOW` instead, and their number by `MAX_CONCURRENT_CHANNELS`.
     const availableBudget = {
       pty: budgets.pty,
       mcp: budgets.mcp,
       bulk: budgets.bulk,
+      forward: Number.POSITIVE_INFINITY,
     }
     const budgetWaiters: Record<keyof typeof availableBudget, Array<Deferred.Deferred<void, ChannelError>>> = {
       pty: [],
       mcp: [],
       bulk: [],
+      forward: [],
     }
 
-    const budgetKey = (channelClass: ChannelClass): keyof typeof availableBudget =>
-      channelClass === "forward" ? "bulk" : channelClass
+    const budgetKey = (channelClass: ChannelClass): keyof typeof availableBudget => channelClass
 
     const wakeBudgetWaiters = (key: keyof typeof availableBudget) => {
       for (const waiter of budgetWaiters[key].splice(0)) Deferred.doneUnsafe(waiter, Effect.void)
@@ -833,14 +838,16 @@ export const open = <In, Out>(
     )
 
     const perChannelCapFor = (channelClass: ChannelClass, requested: number) =>
-      channelClass === "bulk" || channelClass === "forward"
-        ? Math.min(
-            requested,
-            relayed
-              ? RELAYED_PER_CHANNEL_BULK_CREDIT
-              : Math.min(PER_CHANNEL_BULK_CREDIT, Math.max(MIN_CHANNEL_WINDOW, Math.floor(budgets.bulk / 2))),
-          )
-        : requested
+      channelClass === "forward"
+        ? Math.min(requested, FORWARD_WINDOW)
+        : channelClass === "bulk"
+          ? Math.min(
+              requested,
+              relayed
+                ? RELAYED_PER_CHANNEL_BULK_CREDIT
+                : Math.min(PER_CHANNEL_BULK_CREDIT, Math.max(MIN_CHANNEL_WINDOW, Math.floor(budgets.bulk / 2))),
+            )
+          : requested
 
     const reserveBudget = (key: keyof typeof availableBudget, requested: number, minRequired: number) =>
       Effect.gen(function* () {

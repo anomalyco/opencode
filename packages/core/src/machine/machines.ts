@@ -8,6 +8,7 @@ import { Cause, Clock, Context, Effect, Exit, Fiber, Layer, Option, Schema, Scop
 import { Database } from "../database/database.js"
 import { isUniqueViolation } from "../database/errors.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { EnvironmentHost } from "../environment/host.js"
 import { Environment } from "../environment/index.js"
 import { NotFound } from "../environment/path.js"
 import { KV } from "../kv.js"
@@ -111,7 +112,19 @@ export const relayPolicy = (relayed: boolean, mode: RelayMode): RelayPolicy => {
 
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
-export type ForwardError = PeerError | Machine.ForwardUnsupported | LocalForward.ListenFailed
+/** This server already has `MAX_LOCAL_FORWARDS` forwards of its own. */
+export class TooManyForwards extends Schema.TaggedError<TooManyForwards>()("Machines.TooManyForwards", {}) {
+  override get message() {
+    return `This server already forwards ${MAX_LOCAL_FORWARDS} ports; end one with machine.unforward first.`
+  }
+}
+
+export type ForwardError =
+  | PeerError
+  | Machine.ForwardUnsupported
+  | Machine.ChannelsUnannounced
+  | LocalForward.ListenFailed
+  | TooManyForwards
 
 export type UpdateError =
   | NotFound
@@ -172,8 +185,8 @@ export interface Interface {
   readonly copy: (from: File, to: File) => Effect.Effect<void, PeerError>
   /**
    * Maps `from`'s loopback port to `to`'s, returning the forward's id: over the two machines' peer link, or, when `from`
-   * is this server (`Environment.localID`), from a listener on this server's `127.0.0.1` over `to`'s link, until `to`
-   * goes offline or is removed.
+   * is this server (`Environment.localID`), from a listener on this server's loopback over `to`'s link, until `to` goes
+   * offline, is removed, or reconnects with a worker that cannot take forwards.
    */
   readonly forward: (from: Port, to: Port) => Effect.Effect<string, ForwardError>
   /** Ends a forward. False when there was no such forward. */
@@ -194,6 +207,8 @@ const SECRET_BYTES = 32
 const KEY_BYTES = 32
 /** How long a printed join string stays good. */
 export const INVITE_TTL = 5 * 60 * 1000
+/** The most forwards this server listens for at once. */
+export const MAX_LOCAL_FORWARDS = 32
 /** How long removing a machine waits for the machine that stays to close their link: the removal is already done. */
 const PEER_CLOSE_WAIT = "5 seconds"
 /** Where a pending join string waits in KV, one entry per machine: `machine.invite:<id>`. */
@@ -241,6 +256,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
+    const host = yield* EnvironmentHost.Service
     const identity = yield* Identity.Service
     const kv = yield* KV.Service
     // The work under each name's lock is uninterruptible, so an interruption, such as a dropped connection mid-join,
@@ -293,6 +309,7 @@ const layer = Layer.effect(
       | { readonly from: Machine.Interface; readonly to: Machine.Interface; readonly token: string }
       | { readonly to: Machine.Interface; readonly close: Effect.Effect<void> }
     >()
+    let localForwards = 0
     const scope = yield* Effect.scope
 
     const isRelayed = (id: Environment.ID) => {
@@ -399,15 +416,27 @@ const layer = Layer.effect(
       ])
 
     // Listens on this server for the life of a scope of its own, which `machine.unforward` closes, or the machine's going
-    // offline (lost or removed) does. Each connection opens its channel on the machine's connection at the time, so the
-    // listener outlives a link replaced by another.
+    // offline (lost or removed) does, or its connection being replaced by one that cannot take forwards. Each connection
+    // opens its channel on the machine's connection at the time, so the listener outlives a link replaced by another.
     const forwardLocal = (port: number, to: Port) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          if (!host.available || !Number.isInteger(port) || port < 1 || port > 65_535)
+            return yield* new LocalForward.ListenFailed({
+              host: LocalForward.HOSTS[0],
+              port,
+              reason: host.available ? "ports run from 1 to 65535" : "this server has no local network",
+            })
           const machine = instances.get(to.machine)
           if (!machine) return yield* new NotFound({ machine: to.machine })
-          yield* machine.forwardable
+          yield* restore(machine.forwardable)
+          if (localForwards >= MAX_LOCAL_FORWARDS) return yield* new TooManyForwards()
+          localForwards++
           const own = yield* Scope.fork(scope)
+          yield* Scope.addFinalizer(
+            own,
+            Effect.sync(() => localForwards--),
+          )
           const open = () =>
             machine
               .forward(to.port)
@@ -423,8 +452,11 @@ const layer = Layer.effect(
             Effect.onError(() => Scope.close(own, Exit.void)),
           )
           const id = crypto.randomUUID()
+          // Each time the connection changes, the new one must still take forwards; an offline machine, or one now
+          // served by an older worker, ends the forward.
           const offline = yield* Effect.forkIn(
-            machine.offline.pipe(
+            Effect.forever(machine.detached.pipe(Effect.andThen(machine.forwardable))).pipe(
+              Effect.ignore,
               Effect.andThen(Effect.sync(() => forwards.delete(id))),
               Effect.andThen(Scope.close(own, Exit.void)),
             ),
@@ -774,4 +806,8 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Identity.node, KV.node] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [Database.node, EnvironmentHost.node, Identity.node, KV.node],
+})

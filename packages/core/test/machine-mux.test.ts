@@ -6,6 +6,7 @@ import { networkInterfaces } from "node:os"
 import path from "node:path"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment } from "@opencode/core/environment/index"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
@@ -17,7 +18,8 @@ import { Machines } from "@opencode/core/machine/machines"
 import { Mux } from "@opencode/core/machine/mux"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, Schema, type Scope, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Logger, Option, Queue, Result, Schema, type Scope, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import vectors from "./fixture/mux-v1-vectors.json"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -25,8 +27,9 @@ import { it } from "./lib/effect"
 const fromHex = (value: string) => new Uint8Array(Buffer.from(value, "hex"))
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
 
-const layers = (directory: string) =>
+const layers = (directory: string, overrides: LayerNode.Replacements) =>
   AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
+    ...overrides,
     Global.node.replace(
       Global.layerWith({
         data: directory,
@@ -42,7 +45,11 @@ const layers = (directory: string) =>
     Database.node.replace(Database.configured({ path: path.join(directory, "opencode.db") })),
   ])
 
-const home = <A, E>(body: Effect.Effect<A, E, Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
+const home = <A, E>(
+  body: Effect.Effect<A, E, Machines.Service | Identity.Service | Scope.Scope>,
+  seed?: Uint8Array,
+  overrides: LayerNode.Replacements = [],
+) =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     if (seed)
@@ -50,7 +57,7 @@ const home = <A, E>(body: Effect.Effect<A, E, Machines.Service | Identity.Servic
         await mkdir(path.join(tmp.path, "machine"), { recursive: true })
         await writeFile(path.join(tmp.path, "machine", "home-key"), seed, { mode: 0o600 })
       })
-    return yield* Effect.scoped(body).pipe(Effect.provide(layers(tmp.path), { local: true }))
+    return yield* Effect.scoped(body).pipe(Effect.provide(layers(tmp.path, overrides), { local: true }))
   })
 
 const wires = (options?: { readonly onHomeSend?: (bytes: Uint8Array) => void }) =>
@@ -714,18 +721,34 @@ it.effect("delivers >512 KiB multi-frame control message cleanly after queued co
   ),
 )
 
-/** A TCP server on `127.0.0.1` for the test, closed with the scope; `serve` runs per connection. */
-const tcpServer = (serve: (socket: Socket) => void) =>
-  Effect.acquireRelease(
+/**
+ * A TCP server on `host` for the test, closed with the scope along with the connections it still holds; `serve` runs
+ * per connection.
+ */
+const tcpServer = (serve: (socket: Socket) => void, host = "127.0.0.1") => {
+  const sockets = new Set<Socket>()
+  return Effect.acquireRelease(
     Effect.promise(
       () =>
         new Promise<Server>((resolve) => {
-          const server = createServer({ allowHalfOpen: true }, serve)
-          server.listen(0, "127.0.0.1", () => resolve(server))
+          const server = createServer({ allowHalfOpen: true }, (socket) => {
+            sockets.add(socket)
+            socket.on("error", () => {})
+            serve(socket)
+          })
+          server.listen(0, host, () => resolve(server))
         }),
     ),
-    (server) => Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
+    (server) =>
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve())
+            for (const socket of sockets) socket.destroy()
+          }),
+      ),
   ).pipe(Effect.map((server) => (server.address() as AddressInfo).port))
+}
 
 /** A port nothing listens on, at least for now. */
 const freePort = Effect.scoped(tcpServer(() => {}))
@@ -775,10 +798,17 @@ const forwardHandler = (incoming: Mux.IncomingChannel) =>
     )
   })
 
-/** A protocol 4 machine served by an in-process worker that answers `forward` opens, and says so unless told not to. */
-const forwardMachine = (name: string, channels = ["bulk-read", "bulk-write", "forward"]) =>
+/**
+ * A protocol 4 machine served by an in-process worker that answers `forward` and bulk opens from `files`, and lists
+ * `forward` in its SETTINGS unless told not to.
+ */
+const forwardMachine = (
+  name: string,
+  options: { readonly channels?: ReadonlyArray<string>; readonly onOpen?: Mux.OpenOptions["onOpen"] } = {},
+) =>
   Effect.gen(function* () {
     const paired = yield* enrol(name)
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const carrier = yield* wires()
     const serving = yield* Effect.forkChild(Link.serve(carrier.home), { startImmediately: true })
     const worker = yield* Link.connectMux(carrier.worker, {
@@ -786,15 +816,18 @@ const forwardMachine = (name: string, channels = ["bulk-read", "bulk-write", "fo
       identity: paired.worker,
       secret: paired.secret,
       hello: HELLO_V4,
-      supportedChannels: channels,
-      onOpen: forwardHandler,
+      supportedChannels: options.channels ?? ["bulk-read", "bulk-write", "forward"],
+      onOpen:
+        options.onOpen ??
+        ((incoming) =>
+          incoming.open.kind === "forward" ? forwardHandler(incoming) : makeBulkHandler(files)(incoming)),
     })
     const accepted = yield* Fiber.join(serving)
     yield* Effect.forkChild(paired.machines.connect(accepted.machine, accepted.connection), {
       startImmediately: true,
     })
     yield* paired.machines.ready(paired.id)
-    return { ...paired, carrier, worker }
+    return { ...paired, carrier, worker, files, homeMux: accepted.connection.mux! }
   })
 
 const pattern = (length: number, seed: number) => {
@@ -835,7 +868,7 @@ it.live("forwards a port on this server to a machine both ways past the window, 
   ),
 )
 
-it.live("closes a forwarded connection the machine cannot open, and listens on 127.0.0.1 only", () =>
+it.live("closes a forwarded connection the machine cannot open, and listens on loopback only", () =>
   home(
     Effect.gen(function* () {
       const gpu = yield* forwardMachine("refuse-box")
@@ -846,12 +879,9 @@ it.live("closes a forwarded connection the machine cannot open, and listens on 1
       const client = yield* dial(port)
       expect(yield* receive(client)).toEqual({ bytes: Buffer.alloc(0), ended: false })
 
-      const others = [
-        "::1",
-        ...Object.values(networkInterfaces())
-          .flat()
-          .flatMap((entry) => (entry && !entry.internal && entry.family === "IPv4" ? [entry.address] : [])),
-      ]
+      const others = Object.values(networkInterfaces())
+        .flat()
+        .flatMap((entry) => (entry && !entry.internal ? [entry.address] : []))
       // An address off loopback refuses the connection or, on some interfaces, never answers; neither may connect.
       const reached = yield* Effect.forEach(
         others,
@@ -948,7 +978,7 @@ it.live("refuses a forward from this server to a worker without forward channels
       expect(Exit.isFailure(yield* Effect.exit(dial(port)))).toBe(true)
 
       // A protocol 4 worker that predates `forward` does not list it in its SETTINGS, and would not decode its OPEN.
-      const early = yield* forwardMachine("early-mux-box", ["bulk-read", "bulk-write"])
+      const early = yield* forwardMachine("early-mux-box", { channels: ["bulk-read", "bulk-write"] })
       const unlisted = yield* early.machines
         .forward({ machine: Environment.localID, port }, { machine: early.id, port: 5173 })
         .pipe(Effect.flip)
@@ -976,6 +1006,258 @@ it.live("rejects a forward channel a worker opens toward the home", () =>
       expect(refused.code).toBe(Mux.ResetCode.Unsupported)
       // The link survives: the machine still answers.
       yield* gpu.machines.ready(gpu.id)
+    }),
+  ),
+)
+
+/**
+ * How the socket ended: a FIN from the peer (`ended`), or a close with the socket's error code. Watches from the call
+ * on, so an end that comes before the effect runs is not missed.
+ */
+const ending = (socket: Socket) => {
+  const ended = new Promise<{ readonly ended: boolean; readonly error?: string }>((resolve) => {
+    let error: string | undefined
+    socket.on("data", () => {})
+    socket.once("end", () => resolve({ ended: true }))
+    socket.on("error", (cause: NodeJS.ErrnoException) => (error ??= cause.code))
+    socket.once("close", () => resolve({ ended: false, ...(error === undefined ? {} : { error }) }))
+  })
+  return Effect.promise(() => ended)
+}
+
+/** Waits, in real time, for `check` to hold. */
+const until = (check: () => boolean) =>
+  Effect.gen(function* () {
+    while (!check()) yield* Effect.sleep("10 millis")
+  }).pipe(Effect.timeout("5 seconds"))
+
+/** The messages logged at warning level while `body` runs. */
+const warnings = <A, E, R>(body: (logged: string[]) => Effect.Effect<A, E, R>) => {
+  const logged: string[] = []
+  return body(logged).pipe(
+    Effect.provide(
+      Logger.layer([
+        Logger.make((options) => {
+          if (options.logLevel === "Warn") logged.push(String([options.message].flat()[0]))
+        }),
+      ]),
+    ),
+  )
+}
+
+it.live("keeps bulk transfers flowing while forwarded connections sit idle", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("idle-box")
+      const bytes = pattern(400 * 1024, 7)
+      yield* gpu.files.write("/home/worker/big.bin", bytes)
+      const target = yield* tcpServer(() => {})
+      const port = yield* freePort
+      yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: target })
+      // More than the bulk budget's worth of forward windows (4 MiB / 256 KiB).
+      yield* Effect.forEach(Array.from({ length: 20 }), () => dial(port), { concurrency: "unbounded" })
+      yield* until(() => gpu.homeMux.openChannels() >= 20)
+
+      const env = yield* gpu.machines.get(gpu.id)
+      const read = yield* env.files.read("/home/worker/big.bin").pipe(Effect.timeout("5 seconds"))
+      expect(Buffer.compare(read.bytes, bytes)).toBe(0)
+    }),
+  ),
+)
+
+it.effect("resets a forwarded connection, and its channel, when the worker never answers its open", () =>
+  home(
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>()
+      const gpu = yield* forwardMachine("silent-box", { onOpen: () => Deferred.succeed(asked, undefined) })
+      const port = yield* freePort
+      yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: 5173 })
+      const outcome = ending(yield* dial(port))
+      yield* Deferred.await(asked)
+      expect(gpu.homeMux.openChannels()).toBe(1)
+
+      yield* TestClock.adjust("45 seconds")
+      expect(yield* outcome.pipe(Effect.timeout("3 seconds"), TestClock.withLive)).toEqual({
+        ended: false,
+        error: "ECONNRESET",
+      })
+      expect(gpu.homeMux.openChannels()).toBe(0)
+    }),
+  ),
+)
+
+it.live("resets connections past 64 on one forward, warning once per burst", () =>
+  warnings((logged) =>
+    home(
+      Effect.gen(function* () {
+        const gpu = yield* forwardMachine("crowd-box")
+        const target = yield* tcpServer(() => {})
+        const port = yield* freePort
+        yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: target })
+        const held = yield* Effect.forEach(Array.from({ length: LocalForward.MAX_CONNECTIONS }), () => dial(port), {
+          concurrency: "unbounded",
+        })
+        yield* until(() => gpu.homeMux.openChannels() >= LocalForward.MAX_CONNECTIONS)
+
+        const extra = yield* Effect.forEach(
+          Array.from({ length: 3 }),
+          () =>
+            dial(port).pipe(
+              Effect.flatMap(ending),
+              Effect.orElseSucceed(() => ({ ended: false })),
+            ),
+          { concurrency: "unbounded" },
+        )
+        for (const outcome of extra) expect(outcome.ended).toBe(false)
+        expect(gpu.homeMux.openChannels()).toBe(LocalForward.MAX_CONNECTIONS)
+        expect(logged.filter((message) => message.includes("resetting new connections"))).toHaveLength(1)
+
+        // A connection that closes makes room for the next. A reset, since a FIN only half-closes it.
+        held[0].resetAndDestroy()
+        yield* until(() => gpu.homeMux.openChannels() < LocalForward.MAX_CONNECTIONS)
+        yield* dial(port)
+        yield* until(() => gpu.homeMux.openChannels() === LocalForward.MAX_CONNECTIONS)
+      }),
+    ),
+  ),
+)
+
+it.live("refuses more than 32 forwards from this server", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("many-box")
+      const forward = (port: number) =>
+        gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: 5173 })
+      const ids = yield* Effect.forEach(Array.from({ length: Machines.MAX_LOCAL_FORWARDS }), () =>
+        freePort.pipe(Effect.flatMap(forward)),
+      )
+      const port = yield* freePort
+      const refused = yield* forward(port).pipe(Effect.flip)
+      expect(refused._tag).toBe("Machines.TooManyForwards")
+      expect(refused.message).toContain("machine.unforward")
+      expect(Exit.isFailure(yield* Effect.exit(dial(port)))).toBe(true)
+
+      yield* gpu.machines.unforward(ids[0])
+      yield* forward(port)
+    }),
+  ),
+)
+
+it.effect("fails a forward to a worker that never announces its channels, and stays interruptible", () =>
+  home(
+    Effect.gen(function* () {
+      const paired = yield* enrol("mute-box")
+      const mute: NonNullable<Machine.Connection["mux"]> = {
+        send: () => {},
+        messages: Stream.never,
+        open: () => Effect.never,
+        goAway: () => {},
+        snapshot: () => undefined,
+        openChannels: () => 0,
+        onChannelsChange: () => () => {},
+        bulkBudget: () => Mux.DEFAULT_BUDGETS.bulk,
+        peerChannels: Effect.never,
+      }
+      yield* Effect.forkChild(
+        paired.machines.connect(paired.id, { hello: HELLO_V4, send: () => {}, messages: Stream.never, mux: mute }),
+        { startImmediately: true },
+      )
+      yield* paired.machines.ready(paired.id)
+      const forward = paired.machines.forward(
+        { machine: Environment.localID, port: 5173 },
+        { machine: paired.id, port: 22 },
+      )
+
+      const timed = yield* Effect.forkChild(forward, { startImmediately: true })
+      yield* TestClock.adjust("10 seconds")
+      const exit = yield* Fiber.await(timed).pipe(Effect.timeout("2 seconds"), TestClock.withLive)
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+        message: "mute-box's worker did not announce its channels",
+      })
+
+      const waiting = yield* Effect.forkChild(forward, { startImmediately: true })
+      expect(
+        Exit.isSuccess(
+          yield* Effect.exit(Fiber.interrupt(waiting).pipe(Effect.timeout("2 seconds"), TestClock.withLive)),
+        ),
+      ).toBe(true)
+    }),
+  ),
+)
+
+it.live("listens on both 127.0.0.1 and ::1, and releases both when either is taken", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("dual-box")
+      const target = yield* tcpServer((socket) => socket.end("hi"))
+      const port = yield* freePort
+      yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: target })
+      for (const host of LocalForward.HOSTS)
+        expect(yield* receive(yield* dial(port, host))).toEqual({ bytes: Buffer.from("hi"), ended: true })
+
+      const taken = yield* tcpServer(() => {}, "::1")
+      const busy = yield* gpu.machines
+        .forward({ machine: Environment.localID, port: taken }, { machine: gpu.id, port: target })
+        .pipe(Effect.flip)
+      expect(busy.message).toBe(`This server cannot listen on [::1]:${taken}: the port is already in use`)
+      expect(Exit.isFailure(yield* Effect.exit(dial(taken)))).toBe(true)
+    }),
+  ),
+)
+
+it.live("validates the port, and that this server has a network, before listening", () =>
+  Effect.gen(function* () {
+    yield* home(
+      Effect.gen(function* () {
+        const gpu = yield* forwardMachine("port-box")
+        for (const port of [0, -1, 70_000, 1.5]) {
+          const refused = yield* gpu.machines
+            .forward({ machine: Environment.localID, port }, { machine: gpu.id, port: 5173 })
+            .pipe(Effect.flip)
+          expect(refused.message).toContain("ports run from 1 to 65535")
+        }
+      }),
+    )
+    yield* home(
+      Effect.gen(function* () {
+        const gpu = yield* forwardMachine("bare-box")
+        const port = yield* freePort
+        const refused = yield* gpu.machines
+          .forward({ machine: Environment.localID, port }, { machine: gpu.id, port: 5173 })
+          .pipe(Effect.flip)
+        expect(refused.message).toContain("this server has no local network")
+        expect(Exit.isFailure(yield* Effect.exit(dial(port)))).toBe(true)
+      }),
+      undefined,
+      [EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer)],
+    )
+  }),
+)
+
+it.live("ends a forward from this server when the machine reconnects with a worker that cannot take forwards", () =>
+  home(
+    Effect.gen(function* () {
+      const gpu = yield* forwardMachine("downgrade-box")
+      const target = yield* tcpServer(() => {})
+      const port = yield* freePort
+      const id = yield* gpu.machines.forward({ machine: Environment.localID, port }, { machine: gpu.id, port: target })
+      const client = yield* dial(port)
+      yield* until(() => gpu.homeMux.openChannels() === 1)
+
+      yield* Effect.forkChild(
+        gpu.machines.connect(gpu.id, { hello: { ...HELLO_V4, protocol: 3 }, send: () => {}, messages: Stream.never }),
+        { startImmediately: true },
+      )
+      expect(yield* ending(client)).toMatchObject({ ended: false })
+      yield* Effect.gen(function* () {
+        while (
+          Exit.isSuccess(
+            yield* Effect.exit(dial(port).pipe(Effect.tap((socket) => Effect.sync(() => socket.destroy())))),
+          )
+        )
+          yield* Effect.sleep("10 millis")
+      }).pipe(Effect.timeout("3 seconds"))
+      expect(yield* gpu.machines.unforward(id)).toBe(false)
     }),
   ),
 )

@@ -226,7 +226,7 @@ export const Plugin = {
         editor.add({
           name: "forward",
           description:
-            'Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to`, directly between the two machines, until `machine.unforward` or either machine disconnects. `from` may also be this server (`{ machine: "local", port }`): it listens on 127.0.0.1 only and each connection goes through its link to `to`, until `machine.unforward` or `to` disconnects. Returns the forward\'s id.',
+            'Map a loopback port on one machine to a loopback port on another: each connection to `from` reaches `to`, directly between the two machines, until `machine.unforward` or either machine disconnects. `from` may also be this server (`{ machine: "local", port }`): it listens on loopback only (127.0.0.1 and ::1) and each connection goes through its link to `to`, until `machine.unforward` or `to` disconnects. Returns the forward\'s id.',
           input: ForwardInput,
           output: ForwardOutput,
           options: { namespace: "machine", codemode: true },
