@@ -1,7 +1,8 @@
 export * as CodeModeRepl from "./repl.js"
 
 import { createHash } from "node:crypto"
-import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib"
+import { promisify } from "node:util"
+import { constants, zstdCompress, zstdCompressSync, zstdDecompress, zstdDecompressSync } from "node:zlib"
 import { CodeMode, type Extension } from "@opencode/codemode"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { and, eq, inArray, notExists, sql } from "drizzle-orm"
@@ -46,6 +47,11 @@ function currentBuildId(): string {
 export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
 const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
 const decompress = (bytes: Uint8Array) => zstdDecompressSync(bytes)
+// Off the main thread (libuv threadpool): large snapshots would otherwise stall every session on the server.
+const zstdCompressAsync = promisify(zstdCompress)
+const zstdDecompressAsync = promisify(zstdDecompress)
+const compressAsync = (bytes: Uint8Array) => Effect.promise(() => zstdCompressAsync(bytes, zstdOptions))
+const decompressAsync = (bytes: Uint8Array) => zstdDecompressAsync(bytes)
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const locationKey = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
 
@@ -81,7 +87,8 @@ export function isSuspendedSession(bytes: Uint8Array): boolean {
 
 interface PendingBlob {
   readonly bytes: number
-  readonly data: Buffer
+  /** Uncompressed; compressed off the main thread when it is flushed. */
+  readonly raw: Uint8Array
 }
 
 interface TrackedStore {
@@ -282,13 +289,14 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
       put: (bytes) => {
         const hash = sha256(bytes)
         if (!pending.has(hash) && !tracked.committedRefs?.has(hash)) {
-          pending.set(hash, { bytes: bytes.byteLength, data: compress(bytes) })
+          // Copy: the caller may reuse its buffer before the blob is flushed.
+          pending.set(hash, { bytes: bytes.byteLength, raw: bytes.slice() })
         }
         return hash
       },
       get: (hash) => {
         const staged = pending.get(hash)
-        if (staged !== undefined) return decompress(staged.data)
+        if (staged !== undefined) return staged.raw.slice()
         return Effect.runPromise(
           Effect.suspend(() =>
             db
@@ -300,11 +308,9 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
         ).then(
           (row) => {
             if (row === undefined) throw new CodeMode.SnapshotError(`Missing REPL blob ${hash}.`)
-            try {
-              return decompress(row.data)
-            } catch {
+            return decompressAsync(row.data).catch(() => {
               throw new CodeMode.SnapshotError(`Unreadable REPL blob ${hash}.`)
-            }
+            })
           },
           (error) => {
             tracked.readError = error
@@ -390,6 +396,11 @@ const unloadCold = (sessionID: SessionSchema.ID, entry: WarmEntry) =>
     })
   })
 
+const stageBlobs = (blobs: ReadonlyArray<readonly [string, PendingBlob]>) =>
+  Effect.forEach(blobs, ([hash, blob]) =>
+    compressAsync(blob.raw).pipe(Effect.map((data) => ({ hash, bytes: blob.bytes, data }))),
+  )
+
 const saveRow = Effect.fnUntraced(function* (
   db: DB,
   input: {
@@ -402,15 +413,17 @@ const saveRow = Effect.fnUntraced(function* (
     readonly keys: ReadonlyArray<string>
     readonly store: TrackedStore
     readonly now: number
+    /** Re-checked after compressing: a forget, release or revert meanwhile means this snapshot must not be written. */
+    readonly isCurrent: () => boolean
   },
 ) {
-  const compressed = compress(input.raw)
   const metadata = { mode: input.modeKey, build: input.build }
   const nextKeys = new Set(input.keys)
-  const stagedBlobs: Array<{ readonly hash: string; readonly bytes: number; readonly data: Buffer }> = []
-  for (const [hash, blob] of input.store.pending) {
-    if (nextKeys.has(hash)) stagedBlobs.push({ hash, bytes: blob.bytes, data: blob.data })
-  }
+  // Only drop what this save saw: a blob staged while compressing below belongs to the next save.
+  const seen = [...input.store.pending]
+  const compressed = yield* compressAsync(input.raw)
+  const stagedBlobs = yield* stageBlobs(seen.filter(([hash]) => nextKeys.has(hash)))
+  if (!input.isCurrent()) return undefined
   yield* db
     .transaction(
       Effect.fnUntraced(function* (tx) {
@@ -478,7 +491,7 @@ const saveRow = Effect.fnUntraced(function* (
       }),
     )
     .pipe(Effect.orDie)
-  input.store.pending.clear()
+  for (const [hash] of seen) input.store.pending.delete(hash)
   input.store.committedRefs = nextKeys
   return WARM_SESSION_OVERHEAD_BYTES + input.raw.byteLength
 })
@@ -493,14 +506,13 @@ const flushPendingBlobs = Effect.fnUntraced(function* (
   // A snapshot that lists no keys keeps every staged blob; the next commit reconciles the extra refs.
   const keys = suspended.header.session?.storeKeys
   const liveKeys = keys === undefined ? undefined : new Set(keys)
-  const staged: Array<{ readonly hash: string; readonly bytes: number; readonly data: Buffer }> = []
-  for (const [hash, blob] of entry.store.pending) {
-    if (liveKeys === undefined || liveKeys.has(hash)) staged.push({ hash, bytes: blob.bytes, data: blob.data })
-  }
-  if (staged.length === 0) {
+  const seen = [...entry.store.pending]
+  const live = seen.filter(([hash]) => liveKeys === undefined || liveKeys.has(hash))
+  if (live.length === 0) {
     entry.store.pending.clear()
     return
   }
+  const staged = yield* stageBlobs(live)
   yield* db
     .transaction(
       Effect.fnUntraced(function* (tx) {
@@ -518,7 +530,7 @@ const flushPendingBlobs = Effect.fnUntraced(function* (
       }),
     )
     .pipe(Effect.orDie)
-  entry.store.pending.clear()
+  for (const [hash] of seen) entry.store.pending.delete(hash)
   // Mark cache unknown so the next commit reconciles refs after a handoff or discarded suspend.
   entry.store.committedRefs = undefined
 })
@@ -822,7 +834,9 @@ export const make = Effect.gen(function* () {
         keys,
         store: entry.store,
         now: nowMs(),
+        isCurrent,
       })
+      if (bytes === undefined) return undefined
       return { bytes, visibleSeq }
     }).pipe(Effect.exit)
     if (Exit.isSuccess(persisted)) {
@@ -1346,7 +1360,7 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.orDie)
               if (row !== undefined) {
                 const tracked = makeStore(input.db, undefined)
-                const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
+                const raw = yield* Effect.tryPromise(() => decompressAsync(row.root_blob)).pipe(Effect.option)
                 const current = row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
                 const restored =
                   raw._tag === "Some" && current

@@ -1442,4 +1442,51 @@ describe("CodeModeRepl", () => {
       expect(yield* fx.repl.isEmpty(fx.db, broken, "full:plain")).toBe(true)
     }).pipe(Effect.scoped),
   )
+
+  // About 4 MiB of poorly compressible text, so compressing the save takes a while off the main thread.
+  const randomCode = (name: string) =>
+    `const ${name} = []; for (let i = 0; i < 4; i++) { const parts = []; for (let j = 0; j < 1024 * 128; j++) parts.push(Math.random().toString(36).slice(2, 10).padEnd(8, "0")); ${name}.push(parts.join("")) }`
+
+  it.live("does not write a snapshot when the session is released while its save is compressing", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_release_mid_save")
+      yield* fx.insertSession(sid)
+      const fiber = yield* fx.prog(sid, "big", randomCode("big")).run().pipe(Effect.forkChild)
+      while (fx.repl.activeRuns(sid).length === 0) yield* Effect.sleep(1)
+      // The cell has finished once its run is gone; its commit is now in flight.
+      while (fx.repl.activeRuns(sid).length > 0) yield* Effect.yieldNow
+      yield* fx.repl.releaseSession(fx.db, sid)
+      expect(yield* Fiber.join(fiber)).toMatchObject({ ok: true })
+      const rows = yield* fx.db
+        .select()
+        .from(CodeModeReplSessionTable)
+        .where(eq(CodeModeReplSessionTable.session_id, sid))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(true)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("commits queued saves for one session in order", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_ordered_saves")
+      yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "a", randomCode("a")).run()
+      const first = fx.prog(sid, "b", "let n = 1").run()
+      const second = fx.prog(sid, "c", "n = 2; const big2 = a.map((s) => s.toUpperCase())").run()
+      expect(yield* Effect.all([first, second], { concurrency: "unbounded" })).toMatchObject([
+        { ok: true },
+        { ok: true },
+      ])
+      fx.repl.forget(sid)
+      expect(yield* fx.prog(sid, "after", "[n, a.length, big2.length]").run()).toMatchObject({
+        ok: true,
+        value: [2, 4, 4],
+      })
+    }).pipe(Effect.scoped),
+  )
 })
