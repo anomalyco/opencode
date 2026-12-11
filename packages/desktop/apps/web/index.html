@@ -2,11 +2,14 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
+<link rel="modulepreload" href="boot.js">
+<link rel="modulepreload" href="app.js">
+<!-- modulepreload -->
 <!-- Every URL here is relative to the page, so it runs wherever it's mounted (`/rune/` behind a
      proxy that strips it). Under strict CSP (no inline scripts), subpath servers perform an HTTP
      redirect for bare mount paths (`/rune` -> `/rune/`) before serving HTML; `slash.js` handles
-     trailing-slash normalization when loaded via a resolvable path. -->
-<script src="slash.js"></script>
+     trailing-slash normalization when loaded via a resolvable path without blocking HTML parsing. -->
+<script defer src="slash.js"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <!-- On a phone's Home Screen: the app's icon and name, opened without the browser's bars, its
@@ -22,7 +25,6 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="OpenCode">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="modulepreload" href="app.js">
 <title>OpenCode</title>
 <style>
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; }

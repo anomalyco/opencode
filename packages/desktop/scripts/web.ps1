@@ -124,14 +124,6 @@ if (-not $NoBuild) {
   # Every locale's messages but English, which the module carries; the page fetches the one it shows.
   & $js (Join-Path $PSScriptRoot 'web-i18n.mjs') (Join-Path $next 'i18n')
   if ($LASTEXITCODE) { throw "web-i18n failed ($LASTEXITCODE)" }
-  # A release ships the module and the fonts Brotli-compressed beside themselves, as a static host
-  # serves them (`web-serve.ts` sends them to a browser that takes br): the module's 35 MB on the
-  # wire becomes about 10, the terminal's 4.8 MB face about 2.
-  if (-not $Dev) {
-    $packed = @(Join-Path $next 'app_bg.wasm') + @(Get-ChildItem (Join-Path $next 'fonts'), (Join-Path $next 'i18n'), (Join-Path $next 'spell') -File | ForEach-Object FullName)
-    & $js -e "const z = require('node:zlib'); const fs = require('node:fs'); for (const f of process.argv.slice(1)) { const b = fs.readFileSync(f); fs.writeFileSync(f + '.br', z.brotliCompressSync(b, { params: { [z.constants.BROTLI_PARAM_QUALITY]: 11, [z.constants.BROTLI_PARAM_SIZE_HINT]: b.length } })); }" @packed
-    if ($LASTEXITCODE) { throw "brotli failed ($LASTEXITCODE)" }
-  }
   # The sound effects the page plays when they're asked for (apps/desktop/src/workspace/system/sounds.rs).
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
   # What a phone's Home Screen reads: the web app manifest and the app's icons (`apps/web/pwa`).
@@ -141,6 +133,32 @@ if (-not $NoBuild) {
   if ($Playground) { $pageArgs += '--playground' }
   & $js (Join-Path $PSScriptRoot 'web-page.mjs') @pageArgs
   if ($LASTEXITCODE) { throw "web-page failed ($LASTEXITCODE)" }
+  # A release ships every compressible emitted asset (Wasm, JS bundles + snippets, HTML, manifest,
+  # locales, fonts, and dictionaries) Brotli-11 precompressed beside itself after final page
+  # generation, as a static host serves them (`web-serve.ts` sends `.br` with `Vary: Accept-Encoding`).
+  if (-not $Dev) {
+    $brotliScript = @'
+const z = require('node:zlib'), fs = require('node:fs'), p = require('node:path');
+const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff']);
+const text = new Set(['.js', '.html', '.json', '.webmanifest', '.dic', '.aff']);
+const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(p.join(d, e.name)) : [p.join(d, e.name)]);
+let count = 0, raw = 0, packed = 0;
+for (const f of walk(process.argv[1]).sort()) {
+  const ext = p.extname(f).toLowerCase();
+  if (!exts.has(ext)) continue;
+  const b = fs.readFileSync(f);
+  const mode = text.has(ext) ? z.constants.BROTLI_MODE_TEXT : z.constants.BROTLI_MODE_GENERIC;
+  const out = z.brotliCompressSync(b, { params: { [z.constants.BROTLI_PARAM_MODE]: mode, [z.constants.BROTLI_PARAM_QUALITY]: 11, [z.constants.BROTLI_PARAM_SIZE_HINT]: b.length } });
+  if (out.length < b.length) {
+    fs.writeFileSync(f + '.br', out);
+    count++; raw += b.length; packed += out.length;
+  }
+}
+console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
+'@
+    & $js -e $brotliScript $next
+    if ($LASTEXITCODE) { throw "brotli failed ($LASTEXITCODE)" }
+  }
   Remove-Item -Recurse -Force $Out -ErrorAction SilentlyContinue
   Move-Item $next $Out
   $size = (Get-Item (Join-Path $Out 'app_bg.wasm')).Length

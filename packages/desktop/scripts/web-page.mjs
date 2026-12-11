@@ -19,6 +19,7 @@ const root = fileURLToPath(new URL("..", import.meta.url))
 const locales = join(root, "crates", "opencode-i18n", "locales")
 const SHARED = ["common.connect", "common.ok"]
 const PAGE_MARKER = '<script id="page" type="application/json">{}</script>'
+const PRELOAD_MARKER = "<!-- modulepreload -->"
 const BODY_MARKER = "/* bounded-response-reader */"
 
 // Verify the packaged wasm bindings match the requested mode so -SkipCargo cannot mix
@@ -32,13 +33,29 @@ if (!playground && hasPlaygroundExport) {
   throw new Error("built wasm includes the `playground` feature; rebuild default opencode-web without -Playground (without -SkipCargo)")
 }
 
+const files = (dir) =>
+  existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true })
+        .flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+        .sort()
+    : []
+const rel = (file) => relative(out, file).split(sep).join("/")
+const snippets = files(join(out, "snippets"))
+  .map(rel)
+  .filter((f) => f.endsWith(".js"))
+  .sort()
+
 const wasm = readFileSync(join(out, "app_bg.wasm"))
 const htmlTemplate = readFileSync(join(root, "apps", "web", "index.html"), "utf8")
 if (!htmlTemplate.includes(PAGE_MARKER)) {
   throw new Error("apps/web/index.html is missing the page JSON placeholder")
 }
+if (!htmlTemplate.includes(PRELOAD_MARKER)) {
+  throw new Error("apps/web/index.html is missing the modulepreload placeholder")
+}
 const slashJs = readFileSync(join(root, "apps", "web", "slash.js"), "utf8")
 const warmJs = readFileSync(join(root, "apps", "web", "warm.js"), "utf8")
+const swTemplate = readFileSync(join(root, "apps", "web", "sw.js"), "utf8")
 const bootTemplate = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
 if (!bootTemplate.includes(BODY_MARKER)) {
   throw new Error("apps/web/boot.js is missing the bounded-response-reader placeholder")
@@ -46,14 +63,30 @@ if (!bootTemplate.includes(BODY_MARKER)) {
 const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), "utf8")
 const bootJs = bootTemplate.replace(BODY_MARKER, () => bodyJs)
 
-const build = createHash("sha256")
+// Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
+// `boot.js`, and the shell templates so service-worker cache versions stay atomic with Wasm.
+const hasher = createHash("sha256")
   .update(wasm)
+  .update("\0app.js\0")
+  .update(appJs)
+  .update("\0index.html\0")
   .update(htmlTemplate)
+  .update("\0slash.js\0")
   .update(slashJs)
+  .update("\0boot.js\0")
   .update(bootJs)
+  .update("\0warm.js\0")
   .update(warmJs)
-  .digest("hex")
-  .slice(0, 12)
+  .update("\0sw.js\0")
+  .update(swTemplate)
+for (const snippet of snippets) {
+  hasher.update(`\0${snippet}\0`).update(readFileSync(join(out, snippet)))
+}
+for (const asset of ["manifest.webmanifest", "check.js"]) {
+  const file = join(out, asset)
+  if (existsSync(file)) hasher.update(`\0${asset}\0`).update(readFileSync(file))
+}
+const build = hasher.digest("hex").slice(0, 12)
 
 const english = {}
 for (const layer of JSON.parse(readFileSync(join(locales, "locales.json"), "utf8")).layers) {
@@ -72,27 +105,30 @@ const page = {
 }
 // `</` can't end the script element early: JSON never needs it raw.
 const json = JSON.stringify(page).replaceAll("</", "<\\/")
-const html = htmlTemplate.replace(PAGE_MARKER, `<script id="page" type="application/json">${json}</script>`)
+const preloads = snippets
+  .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`)
+  .join("\n")
+const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : htmlTemplate.replace(/\r?\n<!-- modulepreload -->/, ""))
+  .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`)
 writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "slash.js"), slashJs)
 writeFileSync(join(out, "boot.js"), bootJs)
 writeFileSync(join(out, "warm.js"), warmJs)
 
-const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
-const rel = (file) => relative(out, file).split(sep).join("/")
+// Keep install precache minimal: only the lightweight boot shell. Heavy assets (`app_bg.wasm`,
+// `check.js`, `icons/*`, `fonts/*`, `i18n/*`, `spell/*`, `sounds/*`) stay lazy-cached on demand
+// by `sw.js` (and `app_bg.wasm` stays on the browser's HTTP cache online to preserve compiled code).
 const shell = [
   "",
   "slash.js",
   "boot.js",
   "warm.js",
   "app.js",
-  "check.js",
-  "app_bg.wasm",
   "manifest.webmanifest",
-  ...files(join(out, "snippets")).map(rel).filter((f) => f.endsWith(".js")),
-  ...files(join(out, "icons")).map(rel),
-  ...files(join(out, "fonts")).map(rel).filter((f) => /CommitMono-.*\.otf$/.test(f)),
+  ...snippets,
 ]
-const worker = readFileSync(join(root, "apps", "web", "sw.js"), "utf8").replace("'__BUILD__'", JSON.stringify(build)).replace("__SHELL__", JSON.stringify(shell))
+const worker = swTemplate
+  .replace("'__BUILD__'", () => JSON.stringify(build))
+  .replace("__SHELL__", () => JSON.stringify(shell))
 writeFileSync(join(out, "sw.js"), worker)
-console.log(`web page: build ${build}, ${Object.keys(english).length} messages, ${shell.length} files in the shell`)
+console.log(`web page: build ${build}, ${Object.keys(english).length} messages, ${snippets.length} preloaded snippets, ${shell.length} files in the shell`)
