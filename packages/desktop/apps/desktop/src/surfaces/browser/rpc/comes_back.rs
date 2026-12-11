@@ -313,18 +313,21 @@ pub(super) fn prune_offscreen(app: &mut App, server_key: &ServerKey) {
         visible.insert(id.clone());
         visible.insert(session_root_on(app, server_key, id));
     }
-    let drop_keys: Vec<Key> = app
-        .kernel
-        .slots
-        .untracked(&BROWSER_RPC)
+    let active_srv = crate::servers::runtime::active(app);
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let drop_keys: Vec<Key> = st
         .sessions
         .iter()
         .filter(|((k, sid), att)| {
             let root = session_root_on(app, server_key, sid);
+            let busy = super::reconcile::session_busy_on(app, server_key, sid)
+                || (k != active_srv && super::reconcile::parked_session_busy(app, k, sid));
             k == server_key
                 && !visible.contains(sid.as_str())
                 && !visible.contains(&root)
-                && !session_running_on(app, server_key, sid)
+                && !busy
+                && !st.start_waiters.iter().any(|w| w.matches(k, sid))
+                && !st.tunnels.owns_session(k, sid, att.attach.connection_id())
                 && !has_attachment_pin(app, att)
                 && !has_active_engine_browser_tab(app, sid)
         })
@@ -353,11 +356,19 @@ pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &s
         .sessions
         .iter()
         .filter(|((k, sid), att)| {
+            let busy = if active_on_server {
+                app.family_busy(sid)
+            } else {
+                session_running_on(app, server_key, sid)
+                    || super::reconcile::parked_session_busy(app, server_key, sid)
+            };
             k == server_key
                 && opencode_servers::home::same_directory_key(&att.location.directory) == dir_key
                 && routed != Some(sid.as_str())
-                && !(active_on_server && app.family_busy(sid))
+                && !busy
                 && !has_active_work(att)
+                && !has_attachment_pin(app, att)
+                && !has_active_engine_browser_tab(app, sid)
         })
         .map(|(k, _)| k.clone())
         .collect();

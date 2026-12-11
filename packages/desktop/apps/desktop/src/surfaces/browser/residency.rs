@@ -38,6 +38,7 @@ fn has_common_tab_blockers(browser: &super::BrowserPane, t: &browser_pane::Brows
 fn has_idle_tab_blockers(browser: &super::BrowserPane, t: &browser_pane::BrowserTab, tab_id: u64) -> bool {
     let host = &browser.host;
     host.visible_tabs().contains(&tab_id)
+        || browser.visibility.occluded_pane_tabs.contains(&tab_id)
         || t.audible
         || t.inspecting
         || browser.overlay.active_for(tab_id)

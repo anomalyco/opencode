@@ -117,6 +117,7 @@ impl WindowVisState {
             (_, WindowVisEvent::Placement { minimized: true }) => Self::Minimized,
             (Self::Minimized, WindowVisEvent::Placement { minimized: false }) => Self::Visible,
             (state, WindowVisEvent::Placement { minimized: false }) => state,
+            (Self::Minimized, WindowVisEvent::OsVisibility { shown: false }) => Self::Minimized,
             (_, WindowVisEvent::OsVisibility { shown: false }) => Self::Occluded,
             (_, WindowVisEvent::OsVisibility { shown: true }) => Self::Visible,
         };
@@ -333,6 +334,9 @@ pub struct BrowserVisibilityState {
     pub window: WindowVisState,
     pub slide: CloseSlide,
     pub(super) track: PaneTrack,
+    /// Active visible-pane browser tabs preserved against CDP freeze during temporary Cmd+Tab
+    /// window occlusion (`WindowVisState::Occluded` only; cleared on `Visible`/`Minimized`/hide).
+    pub(super) occluded_pane_tabs: Vec<u64>,
     /// Armed wake deadline for browser poll timers (`Cell` so reading/updating avoids `Tracked` writes).
     pub poll_wake: std::cell::Cell<BrowserPollWake>,
     /// Last laid-out `(width_pt, height_pt, scale)` observed per `SessionPane` for pre-resizing
@@ -389,7 +393,7 @@ impl App {
     /// (including third-party plugin tabs rendering `ui.browserSurface` and `pane_active`
     /// fallbacks; empty when on Home, Settings, narrow layout, hidden/minimized window, or
     /// covered by New Tab).
-    fn visible_browser_tabs_with_pane(&self) -> Vec<(Option<SessionPane>, u64)> {
+    fn visible_browser_tabs_with_pane(&self, ignore_occlusion: bool) -> Vec<(Option<SessionPane>, u64)> {
         if self.workspace_panes.browser.host.tabs().is_empty() {
             return Vec::new();
         }
@@ -399,7 +403,7 @@ impl App {
                 .filter(|&id| self.workspace_panes.browser.host.tab(id).is_some())
                 .map(|id| (None, id))
                 .collect();
-        if self.is_browser_hard_hidden() {
+        if if ignore_occlusion { self.window.hidden || self.settings_open() || self.narrow() } else { self.is_browser_hard_hidden() } {
             return visible;
         }
         let (side_is_open, bottom_is_open) = (self.side_open(), self.bottom_open());
@@ -492,6 +496,21 @@ impl App {
         } else { None };
         let (side_open, bottom_open) = (self.side_open(), self.bottom_open());
         let panes = OpenPanes::from_open(side_open, bottom_open);
+        let occluded_only = !self.window.hidden
+            && rune::Tracked::untracked(&self.workspace_panes.browser).visibility.window == WindowVisState::Occluded
+            && !self.settings_open()
+            && !self.narrow();
+        let (occluded_cacheable, next_occluded): (bool, Vec<u64>) = if occluded_only && (side_open || bottom_open) && !rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty() {
+            if embeds_empty
+                && let Some(f) = super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open)
+            {
+                (f.cacheable, f.iter().map(|(_, id)| id).collect())
+            } else {
+                (false, self.visible_browser_tabs_with_pane(true).into_iter().map(|(_, id)| id).collect())
+            }
+        } else {
+            (true, Vec::new())
+        };
         let fast = if embeds_empty {
             let no_tabs = rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty();
             if no_tabs || hard_hidden || (!side_open && !bottom_open) {
@@ -501,15 +520,15 @@ impl App {
             }
         } else { None };
         let (cacheable, current_with_pane) = if let Some(f) = fast {
-            let can_cache = f.as_ref().is_none_or(|v| v.cacheable);
-            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter)) {
+            let can_cache = occluded_cacheable && f.as_ref().is_none_or(|v| v.cacheable);
+            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter)) {
                 rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.vis_stamp.set(if can_cache { stamp } else { None });
                 return;
             }
             (can_cache, f.map_or_else(Vec::new, super::poll_fast::FastVisibleTabs::into_vec))
         } else {
-            let vec = self.visible_browser_tabs_with_pane();
-            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, vec.iter().copied()) {
+            let vec = self.visible_browser_tabs_with_pane(false);
+            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, vec.iter().copied()) {
                 rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.vis_stamp.set(None);
                 return;
             }
@@ -538,6 +557,7 @@ impl App {
                     }
                 }
             }
+            vis.occluded_pane_tabs = next_occluded;
             vis.track = PaneTrack::Observed {
                 session_id,
                 panes,

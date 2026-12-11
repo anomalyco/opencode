@@ -18,6 +18,8 @@ pub(super) use poll::{
 
 /// Bit in [`ReconcileStamp::flags`] tracking `app.stops.active_sync.synced()`.
 const FLAG_ACTIVE_SYNC: u8 = 1 << 4;
+/// Bit in [`ReconcileStamp::flags`] tracking `TabLayout::Inbox`.
+const FLAG_INBOX_LAYOUT: u8 = 1 << 5;
 
 #[inline]
 fn cell<T>(t: &Tracked<T>) -> (u64, u64) {
@@ -308,7 +310,12 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         | (u8::from(host.engine_remote_proxy()) << 1)
         | (u8::from(host.message_waker().is_some()) << 2)
         | (u8::from(app.persists()) << 3)
-        | if Tracked::untracked(&app.stops).active_sync.synced() { FLAG_ACTIVE_SYNC } else { 0 };
+        | if Tracked::untracked(&app.stops).active_sync.synced() { FLAG_ACTIVE_SYNC } else { 0 }
+        | if Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox {
+            FLAG_INBOX_LAYOUT
+        } else {
+            0
+        };
     ReconcileStamp {
         rpc_ver,
         source: cell(&app.source),

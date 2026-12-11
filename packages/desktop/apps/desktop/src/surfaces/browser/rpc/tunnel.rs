@@ -17,20 +17,41 @@
 //!   `BrowserHost::set_partition_proxy(server_id, None)` and `proxy.close()` run immediately.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use browser_pane::RemoteProxyConfig;
 use opencode_kit::browser_rpc::{AttachState, LocationRef, PROXY_REALM, TunnelProxy, TunnelTarget};
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
+use rune::time::Instant;
 
 use super::{BROWSER_RPC, WorkerMsg};
 use crate::App;
+
+/// Short grace window before suspending a live remote `TunnelProxy` on transient `/api/event`
+/// SSE disconnect (`on_sse_disconnected`), preventing brief SSE blips from killing active
+/// HTTP/WebSocket tunnels while keeping CEF strictly pinned to the loopback proxy (zero bypass).
+const SSE_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
+
+/// Explicit suspension lifecycle for one live loopback `TunnelProxy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TunnelSuspension {
+    /// Forwarding traffic normally through the remote server.
+    Active,
+    /// Transient SSE disconnect observed; keeping live sockets open until `suspend_at` while
+    /// CEF stays pinned to the loopback proxy (never bypassing to local/direct network).
+    Grace { suspend_at: Instant },
+    /// Grace elapsed or attachment reconnecting: loopback proxy returns `503 Service Unavailable`
+    /// (zero egress) while CEF retains `SetPartitionProxy(Some(cfg))` so traffic never bypasses
+    /// the proxy and live tabs preserve session permissions and unsaved page state.
+    Suspended,
+}
 
 pub(super) struct ActiveTunnel {
     pub session_id: String,
     pub connection_id: String,
     pub proxy: TunnelProxy,
-    pub suspended: bool,
+    pub suspension: TunnelSuspension,
 }
 
 #[derive(Default)]
@@ -48,6 +69,17 @@ impl RemoteTunnelManager {
         self.tunnels.get(key).is_some_and(|t| {
             t.session_id == sid || conn_id.is_some_and(|c| t.connection_id == c)
         })
+    }
+
+    /// Earliest SSE-disconnect grace deadline across active remote tunnels, if any.
+    pub(super) fn next_wake(&self) -> Option<Instant> {
+        self.tunnels
+            .values()
+            .filter_map(|t| match t.suspension {
+                TunnelSuspension::Grace { suspend_at } => Some(suspend_at),
+                TunnelSuspension::Active | TunnelSuspension::Suspended => None,
+            })
+            .min()
     }
 }
 
@@ -103,35 +135,40 @@ fn parse_http_url_target(raw: &str) -> Option<TunnelTarget> {
     TunnelTarget::parse(host, port)
 }
 
-/// Immediately suspends any active remote [`TunnelProxy`] for `server_key` when `/api/event`
-/// drops (`on_sse_disconnected`), shutting down all tracked sockets (including upgraded
-/// WebSockets) in 0 ms and clearing the engine partition proxy.
+/// Arms a short [`SSE_DISCONNECT_GRACE`] window on `server_key`'s active remote [`TunnelProxy`]
+/// when `/api/event` drops (`on_sse_disconnected`). Keeps live sockets open during transient SSE
+/// blips and NEVER clears `BrowserHost::set_partition_proxy(server_key, None)` on transient
+/// reconnects: CEF stays strictly pinned to the loopback proxy (zero direct/local bypass) while
+/// preserving session site permissions and open page state. Once grace elapses without SSE
+/// recovery (or if the attachment itself drops), `sync_remote_tunnels` suspends the proxy
+/// (`503 Service Unavailable`, zero egress); permanent detach/sign-out/removal clears the proxy.
 pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
     if !app.kernel.slots.untracked(&BROWSER_RPC).tunnels.has_server(server_key) {
         return;
     }
     let persists = app.persists();
+    let now = Instant::now();
     let mut mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
-    if let Some(cur) = mgr.tunnels.get_mut(server_key) {
-        cur.proxy.set_suspended(true);
-        cur.suspended = true;
-        app.workspace_panes
-            .browser
-            .host
-            .set_partition_proxy(server_key.as_str(), None);
+    if let Some(cur) = mgr.tunnels.get_mut(server_key)
+        && cur.suspension == TunnelSuspension::Active
+    {
+        cur.suspension = TunnelSuspension::Grace { suspend_at: now + SSE_DISCONNECT_GRACE };
         super::diag_log::log_tunnel_lifecycle(
             persists,
             "warn",
-            "tunnel suspended on sse disconnect",
+            "tunnel entering sse disconnect grace",
             server_key.as_str(),
-            serde_json::json!({ "port": cur.proxy.port }),
+            serde_json::json!({
+                "port": cur.proxy.port,
+                "graceMs": SSE_DISCONNECT_GRACE.as_millis() as u64,
+            }),
         );
     }
     app.kernel.slots.get_mut(&BROWSER_RPC).tunnels = mgr;
 }
 
 /// Reconciles active [`TunnelProxy`] instances against currently attached remote-server sessions
-/// and updates `BrowserHost::set_partition_proxy` on every start, rotation, or stop.
+/// and updates `BrowserHost::set_partition_proxy` on every start, rotation, or permanent stop.
 pub(super) fn sync_remote_tunnels(app: &mut App) {
     {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
@@ -141,11 +178,13 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
             return;
         }
     }
+    let now = Instant::now();
     let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
     let engine_known = host.engine_caps_known();
     let engine_remote_ok = !engine_known || host.engine_remote_proxy();
 
     let mut desired: BTreeMap<ServerKey, DesiredTunnel> = BTreeMap::new();
+    let mut sse_grace_ok: BTreeSet<ServerKey> = BTreeSet::new();
     let mut reconnecting: BTreeSet<ServerKey> = BTreeSet::new();
     if engine_remote_ok {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
@@ -160,14 +199,37 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                 && let Some(attempt) = att.attach.attempt()
                 && att.attach.is_attached()
             {
-                desired.entry(key.clone()).or_insert_with(|| DesiredTunnel {
+                let is_current_owner = st
+                    .tunnels
+                    .tunnels
+                    .get(key)
+                    .is_some_and(|cur| cur.session_id == *sid && cur.connection_id == conn_id);
+                let make_desired = || DesiredTunnel {
                     server: att.server.clone(),
                     location: att.location.clone(),
                     session_id: sid.clone(),
                     attempt,
                     connection_id: conn_id.to_owned(),
                     capabilities: att.attach.capabilities().to_vec(),
-                });
+                };
+                if is_current_owner {
+                    desired.insert(key.clone(), make_desired());
+                } else {
+                    desired.entry(key.clone()).or_insert_with(make_desired);
+                }
+            } else if !sse_up
+                && att.attach.is_attached()
+                && let Some(conn_id) = att.attach.connection_id()
+            {
+                if st
+                    .tunnels
+                    .tunnels
+                    .get(key)
+                    .is_some_and(|cur| cur.session_id == *sid && cur.connection_id == conn_id)
+                {
+                    sse_grace_ok.insert(key.clone());
+                }
+                reconnecting.insert(key.clone());
             } else if !sse_up
                 || matches!(
                     att.attach.state,
@@ -183,12 +245,16 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
         let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
         let existing_ok = st.tunnels.tunnels.iter().all(|(key, cur)| {
-            desired.contains_key(key) || (reconnecting.contains(key) && cur.suspended)
+            desired.contains_key(key)
+                || (reconnecting.contains(key)
+                    && (cur.suspension == TunnelSuspension::Suspended
+                        || (sse_grace_ok.contains(key)
+                            && matches!(cur.suspension, TunnelSuspension::Grace { suspend_at } if now < suspend_at))))
         });
         let desired_ok = desired.iter().all(|(key, want)| {
             st.tunnels.tunnels.get(key).is_some_and(|cur| {
                 cur.connection_id == want.connection_id
-                    && !cur.suspended
+                    && cur.suspension == TunnelSuspension::Active
                     && host.remote_proxy(key.as_str()).is_some()
             })
         });
@@ -206,6 +272,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                 .or_else(|| st.waker.clone()),
         )
     };
+    let persists = app.persists();
     let mut mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
 
     let mut stale: Vec<ServerKey> = Vec::new();
@@ -214,13 +281,25 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
             continue;
         }
         if reconnecting.contains(key) {
-            cur.proxy.set_suspended(true);
-            cur.suspended = true;
+            let in_active_grace = sse_grace_ok.contains(key)
+                && matches!(cur.suspension, TunnelSuspension::Grace { suspend_at } if now < suspend_at);
+            if !in_active_grace && cur.suspension != TunnelSuspension::Suspended {
+                // Fail-closed zero-egress suspension (`503 Service Unavailable`) while keeping
+                // `SetPartitionProxy(Some(cfg))` intact so traffic never bypasses the proxy.
+                cur.proxy.set_suspended(true);
+                cur.suspension = TunnelSuspension::Suspended;
+                super::diag_log::log_tunnel_lifecycle(
+                    persists,
+                    "warn",
+                    "tunnel suspended during reconnect",
+                    key.as_str(),
+                    serde_json::json!({ "port": cur.proxy.port }),
+                );
+            }
         } else {
             stale.push(key.clone());
         }
     }
-    let persists = app.persists();
     for key in stale {
         if let Some(mut old) = mgr.tunnels.remove(&key) {
             super::diag_log::log_tunnel_lifecycle(
@@ -239,8 +318,10 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
         if let Some(cur) = mgr.tunnels.get_mut(&key)
             && cur.connection_id == want.connection_id
         {
-            cur.proxy.set_suspended(false);
-            cur.suspended = false;
+            if cur.suspension == TunnelSuspension::Suspended {
+                cur.proxy.set_suspended(false);
+            }
+            cur.suspension = TunnelSuspension::Active;
             if app.workspace_panes.browser.host.remote_proxy(key.as_str()).is_none() {
                 let cfg = RemoteProxyConfig {
                     host: "127.0.0.1".to_owned(),
@@ -326,7 +407,7 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                         session_id: want.session_id,
                         connection_id: want.connection_id,
                         proxy,
-                        suspended: false,
+                        suspension: TunnelSuspension::Active,
                     },
                 ) {
                     prev.proxy.close();

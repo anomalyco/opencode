@@ -59,6 +59,7 @@ pub(in super::super) fn refresh_viewports_and_match_track<I>(
     app: &App,
     panes: poll::OpenPanes,
     side_closing: bool,
+    occluded_pane_tabs: &[u64],
     current: I,
 ) -> bool
 where
@@ -108,6 +109,7 @@ where
     matches!(vis.slide, poll::CloseSlide::Idle)
         && !side_closing
         && same_track
+        && vis.occluded_pane_tabs == occluded_pane_tabs
         && host_vis.iter().copied().eq(current.map(|(_, id)| id))
 }
 

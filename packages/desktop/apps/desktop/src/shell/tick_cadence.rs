@@ -722,7 +722,7 @@ const fn skip_mask_for(mode: PollMode, idle_mask: u32) -> u32 {
 /// (`80 ms`) on `PollMode::Quiet` scroll/inertia frames.
 pub(crate) fn system_skip_flags(name: &'static str) -> u32 {
     match name {
-        "windows.persist" | "tab_hibernate.poll" | "annotations.poll_saved"
+        "windows.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
         | "free_limit.poll" | "servers.health" | "projects.home" | "launch.trace"
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"

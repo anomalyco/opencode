@@ -305,6 +305,23 @@ pub(in super::super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, 
             if !dir.is_empty() {
                 open_dirs.insert(key, dir);
             }
+        } else if key.0 != *active_srv
+            && open_dirs.keys().any(|(srv, _)| *srv == key.0)
+            && let Some(att) = st.sessions.get(&key)
+            && !att.location.directory.is_empty()
+        {
+            // Parked server's vault can be transiently checked out by another window or not yet
+            // hydrated during cross-server switches: keep the live subagent attachment instead of
+            // disposing it while its parent chain cannot be resolved.
+            let known_in_parked = crate::servers::runtime::with_parked_session_data(
+                app,
+                &key.0,
+                |sessions, _| sessions.iter().any(|s| s.id == key.1),
+            )
+            .unwrap_or(false);
+            if !known_in_parked {
+                open_dirs.insert(key, att.location.directory.clone());
+            }
         }
     }
 }

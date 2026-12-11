@@ -1,6 +1,7 @@
 pub mod background_notice;
 pub mod idle;
 pub mod jobs;
+pub mod keep_awake;
 pub mod launch;
 pub mod new_session;
 pub mod new_worktree;

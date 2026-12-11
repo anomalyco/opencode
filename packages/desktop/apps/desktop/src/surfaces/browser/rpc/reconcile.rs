@@ -16,6 +16,7 @@ use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::time::Instant;
+use rustc_hash::FxHashSet;
 
 use super::session::SessionAttachment;
 use super::start_gate::{drain_start_waiters, release_start_waiters};
@@ -125,9 +126,89 @@ pub(super) fn session_root_on(app: &App, server_key: &ServerKey, sid: &str) -> S
         }
         cur.to_owned()
     });
+    let inbox_layout = Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox;
     match root {
-        Some(r) if r != sid && has_tab(&r) => r,
+        Some(r) if r != sid && (has_tab(&r) || inbox_layout) => r,
         _ => sid.to_owned(),
+    }
+}
+
+/// Whether `sid` on a parked (non-active) `server_key` currently has active execution, queued
+/// steering/compaction work, pending permissions/questions, or in-flight requests.
+pub(super) fn parked_session_busy(app: &App, server_key: &ServerKey, sid: &str) -> bool {
+    if Tracked::untracked(&app.queue.starts).has(sid) {
+        return true;
+    }
+    crate::servers::runtime::with_parked_browser_rpc_data(
+        app,
+        server_key,
+        |_, running, inboxes, pending, requests| {
+            running.contains(sid)
+                || inboxes.get(sid).is_some_and(comes_back::inbox_has_work)
+                || pending.iter().any(|p| p.session() == sid)
+                || requests.iter().any(|(s, _)| s == sid)
+        },
+    )
+    .unwrap_or(false)
+}
+
+/// Whether any live `BROWSER_RPC` attachment currently has in-flight commands, fetches, outbound
+/// results, queued previews, active profiling, or an active attach/load handshake (used by
+/// `keep_awake` to hold a system-only keep-awake / App Nap assertion until work settles to idle).
+pub(crate) fn has_active_rpc_work(app: &App) -> bool {
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    st.sessions.values().any(|att| {
+        matches!(att.attach.state, AttachState::Connecting { .. } | AttachState::Loading { .. })
+            || !att.active_commands.is_empty()
+            || !att.fetch_aborts.is_empty()
+            || !att.pending_close_tabs.is_empty()
+            || att.pending_previews.has_queued()
+            || att.has_pending_outbound()
+            || att.trace_recording.as_ref().is_some_and(|r| r.auto_stopped.is_none())
+            || att.cpu_started.values().any(|r| r.auto_stopped.is_none())
+            || !att.heap_chunks.is_empty()
+    })
+}
+
+/// Preserves live attachments across cross-server tab switches and non-tabbed layouts (e.g.
+/// `TabLayout::Inbox`) when the session owns active-engine browser tabs, has an attachment pin,
+/// owns a remote server's active tunnel, or is busy on a parked server. Signed-out, unlisted, or
+/// removed servers still dispose cleanly once `resolve_server` returns `None`.
+fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTreeMap<Key, String>) {
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    if st.sessions.is_empty() {
+        return;
+    }
+    let browser = Tracked::untracked(&app.workspace_panes.browser);
+    let mut remote_servers_with_tabs: FxHashSet<&str> = FxHashSet::default();
+    for t in browser.host.tabs() {
+        if let browser_pane::ContextKind::RemoteServer { server_id, .. } = &t.context
+            && t.has_engine_tab()
+            && !t.residency().is_hibernated()
+        {
+            remote_servers_with_tabs.insert(server_id.as_str());
+        }
+    }
+    let inbox_layout = Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox;
+    let starts = Tracked::untracked(&app.queue.starts);
+    for (key, att) in &st.sessions {
+        if open_dirs.contains_key(key) || att.location.directory.is_empty() {
+            continue;
+        }
+        if starts.has(&key.1) && !st.created_starts.contains(key) {
+            continue;
+        }
+        let owns_remote_tunnel = remote_servers_with_tabs.contains(key.0.as_str())
+            && st.tunnels.owns_session(&key.0, &key.1, att.attach.connection_id());
+        let parked_busy = key.0 != *active_srv && parked_session_busy(app, &key.0, &key.1);
+        let keep = comes_back::has_active_engine_browser_tab(app, &key.1)
+            || comes_back::has_attachment_pin(app, att)
+            || owns_remote_tunnel
+            || parked_busy
+            || (inbox_layout && st.routed_sessions.contains(key));
+        if keep {
+            open_dirs.insert(key.clone(), att.location.directory.clone());
+        }
     }
 }
 
@@ -234,6 +315,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     }
 
     comes_back::keep_subagents(app, &mut open_dirs);
+    preserve_live_sessions(app, active_srv, &mut open_dirs);
     if routed_now.is_none()
         && !defer_routed
         && let Route::Session { server: rk, id } = &*app.route

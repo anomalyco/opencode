@@ -1,18 +1,18 @@
 //! Every event stream this process reads, so a network change or a wake from sleep can check
-//! them all at once ([`verify`]). After either, no stream that looks up can be trusted: a
-//! connection that died while the machine slept, or whose route went with the old network, just
-//! goes quiet, and its read would wait out the idle limit before anyone knew. So each is
-//! suspect: its server is asked once, on a fresh connection with a 1 s bound, whether it answers,
-//! and the stream is replaced unless it has spoken since. A server that doesn't answer is said to
-//! be unreachable at once (`Incoming::Unanswered`, typed). Nothing polls: it runs when the OS
-//! says the network changed or the machine woke.
+//! them all at once ([`verify`]). Each stream's server is asked once, on a fresh connection with
+//! a 1 s bound, whether it answers. A server that doesn't answer is reported unreachable at once
+//! (`Incoming::Unanswered`, typed) and its stream is replaced. When the server answers healthy,
+//! a stream that heard wire bytes (events or 15 s heartbeats) recently on both monotonic and wall
+//! clocks is kept alive instead of falsely torn down on focus regain or noisy OS network ticks,
+//! while silent, stale, or post-sleep streams (where macOS monotonic `Instant` pauses during sleep
+//! but wall-clock `SystemTime` advances) are replaced cleanly.
 //!
 //! Advancing a stream's epoch immediately wakes the shared `opencode-events-rune` poller so the
 //! superseded socket FD is deregistered and closed at once with zero lingering reader threads.
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rune_core::Waker;
 use rune_core::time::Instant;
@@ -23,21 +23,31 @@ use crate::wire_error::{WireError, transport};
 /// How long a verifying request may take: past it, the server counts as not answering.
 const CHECK: Duration = Duration::from_secs(1);
 
+/// Maximum silence age (15 s server heartbeat + 5 s jitter margin) under which a healthy stream
+/// whose server answered `/api/info` is kept alive rather than replaced.
+const RECENT_HEARD: Duration = Duration::from_secs(20);
+
 /// Ownership and wire activity of a tracked event stream:
 /// - `Silent { epoch }`: no line has been read yet; `epoch` speaks for the stream.
-/// - `Active { epoch, last_heard }`: at least one line (including heartbeats) arrived at
-///   `last_heard`; `epoch` speaks for the stream.
+/// - `Active { epoch, last_heard, last_heard_wall }`: at least one line (including heartbeats)
+///   arrived at `last_heard` / `last_heard_wall`; `epoch` speaks for the stream.
 /// - `Closed`: the owning hub/inbox closed; no epoch speaks for the stream and `verify` skips it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Track {
     Silent { epoch: u64 },
-    Active { epoch: u64, last_heard: Instant },
+    Active { epoch: u64, last_heard: Instant, last_heard_wall: SystemTime },
     Closed,
 }
 
 enum TrackEvent {
-    LineRead { epoch: u64, at: Instant },
-    VerifyChecked { started_at: Instant },
+    LineRead { epoch: u64, at: Instant, wall: SystemTime },
+    VerifyChecked {
+        expected_epoch: u64,
+        started_at: Instant,
+        wall: SystemTime,
+        answered: bool,
+        quiet_threshold: Duration,
+    },
     Close,
 }
 
@@ -58,13 +68,30 @@ impl Track {
                 TrackEffect::Keep
             }
             (Self::Closed, _) => TrackEffect::Keep,
-            (Self::Silent { epoch } | Self::Active { epoch, .. }, TrackEvent::LineRead { epoch: ev_epoch, at }) => {
+            (
+                Self::Silent { epoch } | Self::Active { epoch, .. },
+                TrackEvent::LineRead { epoch: ev_epoch, at, wall },
+            ) => {
                 if ev_epoch == epoch {
-                    *self = Self::Active { epoch, last_heard: at };
+                    *self = Self::Active { epoch, last_heard: at, last_heard_wall: wall };
                 }
                 TrackEffect::Keep
             }
-            (Self::Active { last_heard, .. }, TrackEvent::VerifyChecked { started_at }) if last_heard > started_at => {
+            (
+                Self::Silent { epoch } | Self::Active { epoch, .. },
+                TrackEvent::VerifyChecked { expected_epoch, .. },
+            ) if epoch != expected_epoch => TrackEffect::Keep,
+            (Self::Active { last_heard, .. }, TrackEvent::VerifyChecked { started_at, .. })
+                if last_heard > started_at =>
+            {
+                TrackEffect::Keep
+            }
+            (
+                Self::Active { last_heard, last_heard_wall, .. },
+                TrackEvent::VerifyChecked { started_at, wall, answered: true, quiet_threshold, .. },
+            ) if started_at.saturating_duration_since(last_heard) <= quiet_threshold
+                && wall.duration_since(last_heard_wall).is_ok_and(|d| d <= quiet_threshold) =>
+            {
                 TrackEffect::Keep
             }
             (Self::Silent { epoch }, TrackEvent::VerifyChecked { .. }) => {
@@ -72,9 +99,9 @@ impl Track {
                 *self = Self::Silent { epoch: next };
                 TrackEffect::Replace { epoch: next }
             }
-            (Self::Active { epoch, last_heard }, TrackEvent::VerifyChecked { .. }) => {
+            (Self::Active { epoch, last_heard, last_heard_wall }, TrackEvent::VerifyChecked { .. }) => {
                 let next = epoch + 1;
-                *self = Self::Active { epoch: next, last_heard };
+                *self = Self::Active { epoch: next, last_heard, last_heard_wall };
                 TrackEffect::Replace { epoch: next }
             }
         }
@@ -115,42 +142,63 @@ impl Stream {
         matches!(*self.track.lock().unwrap_or_else(|e| e.into_inner()), Track::Closed)
     }
 
+    fn current_epoch(&self) -> Option<u64> {
+        match *self.track.lock().unwrap_or_else(|e| e.into_inner()) {
+            Track::Silent { epoch } | Track::Active { epoch, .. } => Some(epoch),
+            Track::Closed => None,
+        }
+    }
+
     pub fn close(&self) {
         self.track.lock().unwrap_or_else(|e| e.into_inner()).step(TrackEvent::Close);
     }
 
     pub fn heard(&self, epoch: u64, at: Instant) {
-        self.track.lock().unwrap_or_else(|e| e.into_inner()).step(TrackEvent::LineRead { epoch, at });
+        self.track
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .step(TrackEvent::LineRead { epoch, at, wall: SystemTime::now() });
     }
 }
 
-/// After a network change or a wake: each stream's server is asked once whether it answers, and
-/// each stream that hasn't spoken since is replaced by a fresh one (one whose server didn't
-/// answer says so first). Returns at once; the checks run on Rune's shared task pool.
+/// After a network change or a wake: each stream's server is asked once whether it answers. A
+/// stream whose server didn't answer reports `Incoming::Unanswered` and is replaced; a stream
+/// whose server answered healthy is kept if it heard wire bytes recently on both monotonic and
+/// wall clocks, and replaced otherwise. Each probe pins the epoch it observed so a slower
+/// overlapping probe cannot replace a fresh reader started by a faster probe.
 pub fn verify() {
     let at = Instant::now();
-    let all: Vec<Arc<Stream>> = STREAMS
+    let wall = SystemTime::now();
+    let streams: Vec<Arc<Stream>> = STREAMS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter_map(Weak::upgrade)
-        .filter(|s| !s.is_closed())
         .collect();
-    for s in all {
-        rune_core::task::spawn("opencode-verify", move || check(&s, at)).ok();
+    for s in streams {
+        let Some(expected_epoch) = s.current_epoch() else { continue };
+        rune_core::task::spawn("opencode-verify", move || check(&s, expected_epoch, at, wall)).ok();
     }
 }
 
-fn check(s: &Arc<Stream>, at: Instant) {
-    if s.is_closed() {
+fn check(s: &Arc<Stream>, expected_epoch: u64, at: Instant, wall: SystemTime) {
+    if !s.live(expected_epoch) {
         return;
     }
     let answer = answers(&s.server);
+    let healthy = matches!(answer, Ok(true));
+    let quiet_threshold = RECENT_HEARD.min(s.idle / 2);
     let TrackEffect::Replace { epoch } = s
         .track
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .step(TrackEvent::VerifyChecked { started_at: at })
+        .step(TrackEvent::VerifyChecked {
+            expected_epoch,
+            started_at: at,
+            wall,
+            answered: healthy,
+            quiet_threshold,
+        })
     else {
         return;
     };
@@ -168,9 +216,10 @@ fn check(s: &Arc<Stream>, at: Instant) {
     sse_reactor::start_epoch(Arc::clone(s), epoch, true);
 }
 
-/// Whether `server` answers at all, on a connection of its own (a pooled one may be the dead
-/// one): any HTTP answer counts, a refusal or silence past [`CHECK`] doesn't.
-fn answers(server: &Server) -> Result<(), WireError> {
+/// Probes `server` on a fresh connection (a pooled one may be dead): returns `Ok(true)` only for
+/// HTTP `2xx` responses, `Ok(false)` for non-`2xx` HTTP errors (e.g. `401`/`503`, which must not
+/// be treated as healthy), and `Err(WireError)` on transport refusal or silence past [`CHECK`].
+fn answers(server: &Server) -> Result<bool, WireError> {
     let config = net_trust::agent_config_for(&server.base)
         .timeout_global(Some(CHECK))
         .http_status_as_error(false)
@@ -181,5 +230,7 @@ fn answers(server: &Server) -> Result<(), WireError> {
     if let Some(a) = &server.auth {
         req = req.header("Authorization", a);
     }
-    req.call().map(drop).map_err(|e| WireError::new("GET", "/api/info", transport(e)))
+    req.call()
+        .map(|resp| (200..300).contains(&resp.status().as_u16()))
+        .map_err(|e| WireError::new("GET", "/api/info", transport(e)))
 }

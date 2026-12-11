@@ -275,6 +275,7 @@ pub(in super::super) fn is_dormant_poll(app: &mut App) -> bool {
             || st.held_worker_msg.is_some()
             || st.wake.get() != RpcWake::Idle
             || st.idle_sweep.get() != IdleSweepState::Idle
+            || st.tunnels.next_wake().is_some()
         {
             return false;
         }

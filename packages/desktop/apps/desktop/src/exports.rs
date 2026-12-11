@@ -50,7 +50,7 @@ pub(crate) use crate::session::{
 #[allow(unused_imports)]
 pub(crate) use crate::workspace::{
     lifecycle::{
-        background_notice, idle, jobs, launch, new_session, new_worktree, page_sign_in, reconnect, restore, rune_mcp, start_location,
+        background_notice, idle, jobs, keep_awake, launch, new_session, new_worktree, page_sign_in, reconnect, restore, rune_mcp, start_location,
         served, storage, tips,
     },
     projects,

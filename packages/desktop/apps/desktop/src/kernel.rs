@@ -398,9 +398,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
     b.register_slot(&WORKING_STAMP);
+    b.register_slot(&crate::keep_awake::KEEP_AWAKE);
     b.add_visibility("perf.visibility", |s, shown, tx| crate::shell::perf::on_visibility(s, shown, tx));
     b.add_close("perf.closing", |s| crate::shell::perf::on_close(s));
     b.add_close("diag_capture.closing", |s| crate::diag_capture::on_close(s));
+    b.add_close("keep_awake.closing", crate::keep_awake::on_close);
     b.add_visibility("status_toast.visibility", |s, shown, tx| crate::status_toast::visibility(s, shown, tx));
     b.add_visibility("tab_hints.visibility", |s, shown, tx| {
         if !shown {
@@ -627,6 +629,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     })
     .after("restore.persist");
     b.schedule(stage::PERSIST_FLUSH, "tab_hibernate.poll", crate::shell::tab_hibernate::poll)
+        .after("windows.persist");
+    b.schedule(stage::PERSIST_FLUSH, "keep_awake.poll", |s, _, _| crate::keep_awake::poll(s))
         .after("windows.persist");
 }
 

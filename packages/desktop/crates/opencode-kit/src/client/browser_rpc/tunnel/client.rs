@@ -240,7 +240,13 @@ fn classify_ws_handshake_error(err: WsError) -> TunnelUpgradeError {
     match err {
         WsError::Http(resp) => {
             let status = resp.status().as_u16();
-            if status == 401 || status == 403 {
+            if status == 400 {
+                TunnelUpgradeError::with_status(
+                    TunnelUpgradeFailureKind::Ticket,
+                    "Browser stream tunnel ticket or attachment was rejected (HTTP 400); re-attaching.",
+                    status,
+                )
+            } else if status == 401 || status == 403 {
                 TunnelUpgradeError::with_status(
                     TunnelUpgradeFailureKind::Auth,
                     format!(
