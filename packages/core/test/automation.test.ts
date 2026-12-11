@@ -2414,7 +2414,8 @@ describe("Automation", () => {
         const automations = yield* setup()
         const sessions = yield* Session.Service
         agentRules = [...agentRules, { action: "subagent", resource: "helper", effect: "ask" }]
-        const nested = yield* sessions.create({ parentID: sessionID })
+        const middle = yield* sessions.create({ parentID: sessionID })
+        const nested = yield* sessions.create({ parentID: middle.id })
         const targets: Schema.Json[] = [
           { session: otherID },
           { subagent: "internal" },
@@ -2471,7 +2472,7 @@ describe("Automation", () => {
             runCount: 1,
             state: "before",
           })
-        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (1)")
+        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (2)")
         expect((yield* automations.get(blocked.id)).lastOutput).toBe(
           "Cannot start subagent helper: Permission denied: subagent",
         )
@@ -2488,7 +2489,7 @@ describe("Automation", () => {
         expect(wakes.toSorted()).toEqual(
           [sessionID, sessionID, sessionID, sessionID, sessionID, nested.id, denied.id].toSorted(),
         )
-        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([nested.id])
+        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([middle.id])
         expect((yield* sessions.list({ parentID: nested.id })).data).toEqual([])
         expect((yield* sessions.list({ parentID: denied.id })).data).toEqual([])
       }),
