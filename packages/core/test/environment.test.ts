@@ -495,6 +495,123 @@ describe("execSpawnToFile", () => {
     return execSpawnToFile(spawner, path.posix)
   }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
 
+  // The copier relies on GNU coreutils, as the rest of the exec fallback does.
+  const gnuTest = process.platform === "linux" ? it.live : it.live.skip
+  const capped = (limit: number) =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      return execSpawnToFile(spawner, path.posix, { limit, files: Environment.localFiles })
+    }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
+  // The wrapper creates the file once it starts, after the spawn returns.
+  const readFile = (file: string) => Effect.promise(() => fs.readFile(file, "utf8").catch(() => ""))
+
+  gnuTest("stops the output file at its limit and keeps the output's end beside it while the command runs on", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "capped.out")
+      const proc = yield* (yield* capped(8))({
+        command: "sh",
+        // Far more than one segment past the limit, then proof the command was not stopped by it.
+        args: ["-c", 'printf "a\\nb\\nc\\nd\\ne\\n"; yes | head -c 4000000; echo done > finished; echo last'],
+        cwd: tmp.path,
+        env: {},
+        outputFile,
+      })
+      expect(yield* proc.exit).toEqual({ code: 0 })
+      expect(yield* readFile(outputFile)).toBe("a\nb\nc\nd\n")
+      expect(yield* readFile(path.join(tmp.path, "finished"))).toBe("done\n")
+      const tail = yield* proc.tail!.read(8)
+      expect(tail?.size).toBe(10 + 4_000_000 + 5)
+      expect(tail?.bytes).toHaveLength(50 * 1024)
+      expect(tail?.bytes.toString("utf8")).toEndWith("y\ny\nlast\n")
+      // The first segment and the last two remain, and the pipe is gone.
+      expect((yield* Effect.promise(() => fs.readdir(tmp.path))).toSorted()).toEqual([
+        "capped.out",
+        "capped.out.tail-2097160.out",
+        "capped.out.tail-3145736.out",
+        "capped.out.tail-8.out",
+        "finished",
+      ])
+      yield* proc.tail!.remove
+      expect((yield* Effect.promise(() => fs.readdir(tmp.path))).toSorted()).toEqual(["capped.out", "finished"])
+    }),
+  )
+
+  gnuTest("writes output to the file as it comes, before the command exits", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "live.out")
+      const release = path.join(tmp.path, "release")
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", 'printf ready; while [ ! -e "$1" ]; do sleep 0.05; done; echo " done"', "sh", release],
+        cwd: tmp.path,
+        env: {},
+        outputFile,
+      })
+      const deadline = Date.now() + 10_000
+      while ((yield* readFile(outputFile)) !== "ready") {
+        expect(Date.now()).toBeLessThan(deadline)
+        yield* Effect.sleep("20 millis")
+      }
+      yield* Effect.promise(() => fs.writeFile(release, ""))
+      expect(yield* proc.exit).toEqual({ code: 0 })
+      expect(yield* readFile(outputFile)).toBe("ready done\n")
+    }),
+  )
+
+  gnuTest(
+    "keeps the end of output past the limit when the command is killed or leaves a child holding its output",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const run = Effect.fnUntraced(function* (name: string, script: string) {
+          const outputFile = path.join(tmp.path, name)
+          const proc = yield* (yield* capped(8))({
+            command: "sh",
+            args: ["-c", script],
+            cwd: tmp.path,
+            env: {},
+            outputFile,
+          })
+          const exit = yield* proc.exit
+          const tail = yield* proc.tail!.read(8)
+          return {
+            exit,
+            file: yield* readFile(outputFile),
+            tail: tail && { ...tail, bytes: tail.bytes.toString("utf8") },
+          }
+        })
+        expect(yield* run("killed.out", "printf 123456789FINAL; kill -TERM $$")).toEqual({
+          exit: { code: null, signal: "SIGTERM" },
+          file: "12345678",
+          tail: { size: 14, bytes: "9FINAL" },
+        })
+        expect(yield* run("child.out", "printf 123456789FINAL; sleep 2 &")).toEqual({
+          exit: { code: 0 },
+          file: "12345678",
+          tail: { size: 14, bytes: "9FINAL" },
+        })
+      }),
+  )
+
+  posixTest("writes output that fits its limit whole and keeps no segments", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const exact = path.join(tmp.path, "exact.out")
+      const fits = yield* (yield* capped(8))({
+        command: "printf",
+        args: ["1234567\n"],
+        cwd: tmp.path,
+        env: {},
+        outputFile: exact,
+      })
+      expect(yield* fits.exit).toEqual({ code: 0 })
+      expect(yield* readFile(exact)).toBe("1234567\n")
+      expect(yield* fits.tail!.read(8)).toBeUndefined()
+      expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual(["exact.out"])
+    }),
+  )
   posixTest("writes merged output to a 0600 file, creating parent directories and passing the env", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()

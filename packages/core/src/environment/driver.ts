@@ -31,6 +31,12 @@ export interface SpawnedFileProcess {
   readonly pid: number
   readonly exit: Effect.Effect<SpawnedFileExit, PlatformError.PlatformError>
   readonly kill: (options?: ChildProcess.KillOptions) => Effect.Effect<void, PlatformError.PlatformError>
+  /** Where the backend keeps the output's end apart from the file once the file stops at its limit. */
+  readonly tail?: {
+    /** The output's whole length and last bytes, when it outgrew the file, which holds `fileSize` bytes now. */
+    readonly read: (fileSize: number) => Effect.Effect<{ readonly size: number; readonly bytes: Buffer } | undefined>
+    readonly remove: Effect.Effect<void>
+  }
 }
 
 /**
@@ -80,7 +86,7 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   const spawnToFile: NonNullable<Driver["spawnToFile"]> = (input) =>
     Effect.flatMap(acquireForSpawn, (driver) => {
       const paths = driver.options?.path ?? config.options?.path ?? path.posix
-      return (driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths))(input)
+      return (driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths, { files: overrides }))(input)
     })
   const withFiles = <A, E>(path: string, use: (files: Files) => Effect.Effect<A, E>): Effect.Effect<A, E | Failed> =>
     Effect.scoped(

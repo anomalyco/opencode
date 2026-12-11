@@ -600,16 +600,26 @@ export const daemonNode = makeGlobalNode({
       const wrapPipe = (info: PersistentPty.PipeInfo): CommandProcess => {
         let lines: number | undefined = info.lifecycle.status === "running" ? undefined : info.outputLines
         let err: string | undefined = info.lifecycle.status === "running" ? undefined : info.outputError
+        const output = ShellCapture.createFileStore({
+          files: Environment.localFiles,
+          storagePath: info.outputPath,
+          retry: false,
+          newlines: () => lines,
+          writeError: () => err,
+          // The daemon keeps the output's end in memory. It outlasts the file only once the file reached its limit,
+          // not after a failed write. Older daemons keep none.
+          tail: (fileSize) =>
+            fileSize < Environment.MAX_OUTPUT_FILE_BYTES
+              ? Effect.succeed(undefined)
+              : pty.pipeTail(info.id).pipe(
+                  Effect.map((tail) => (tail.bytes.length > 0 ? tail : undefined)),
+                  Effect.orElseSucceed(() => undefined),
+                ),
+        })
         return {
           pid: info.pid,
           startedAt: info.startedAt,
-          output: ShellCapture.createFileStore({
-            files: Environment.localFiles,
-            storagePath: info.outputPath,
-            retry: false,
-            newlines: () => lines,
-            writeError: () => err,
-          }),
+          output,
           store: (metadata) => pty.setPipeMetadata(info.id, metadata),
           wait: () =>
             pty.waitPipe(info.id).pipe(
@@ -763,26 +773,86 @@ const layer = () =>
         withRun(id, (run) => Deferred.await(run.done).pipe(Effect.tap(annotate))),
       )
 
+      // Output past a file that stopped at its limit continues in the end its writer kept, as long as that lasts.
+      // Positions stay those of the whole output, so a follower at the file's end goes on there; between the file's end
+      // and the kept end, if the kept end is shorter than what followed the file, nothing is left.
+      const followKept = Effect.fnUntraced(function* (
+        run: Run,
+        kept: ShellCapture.OutputTail,
+        fileSize: number,
+        cursor: number,
+        limit: number,
+      ) {
+        const running = run.info.status === "running"
+        const total = kept.size
+        const base = total - kept.bytes.length
+        const redactor = (yield* flags.enabled("env_secrets"))
+          ? yield* envSecrets.redactor(location.project.id)
+          : undefined
+        const overlap = redactor?.active ? redactor.maxNeedleLength : 0
+        // Past a gap, start after a character or secret the gap cuts into.
+        const floor = base > fileSize ? base + overlap : base
+        const skipped = cursor < floor
+        if (Math.max(cursor, floor) >= total) return { output: "", cursor: total, size: total, truncated: true }
+        const at = Math.max(cursor, floor) - base
+        const first = skipped ? characterStart(kept.bytes, at) : (splitCharacter(kept.bytes, at, running)?.end ?? at)
+        // A running command can still complete a character or secret at its end; leave it out until it does.
+        const to = Math.min(first + limit, running ? Math.max(first, kept.bytes.length - overlap) : kept.bytes.length)
+        const split = splitCharacter(kept.bytes, to, running)
+        const end = split && split.start === first && split.end !== undefined ? split.end : (split?.start ?? to)
+        const body = kept.bytes.toString("utf8", first, end)
+        const page = { cursor: base + end, size: total, truncated: true }
+        if (!redactor?.active || body.length === 0) return { output: body, ...page }
+        const prefixFrom = Math.max(0, base + first - overlap)
+        const fromFile =
+          base <= fileSize && prefixFrom < base
+            ? yield* run.process.output.read(prefixFrom, base - prefixFrom)
+            : undefined
+        const prefix = Buffer.concat([
+          fromFile ?? Buffer.alloc(0),
+          kept.bytes.subarray(Math.max(0, prefixFrom - base), first),
+        ])
+        return {
+          output: redactor.window(prefix.toString("utf8"), body, kept.bytes.toString("utf8", end, end + overlap), {
+            emitLeading: false,
+          }),
+          ...page,
+        }
+      })
+
+      // The end kept past a file that stopped at its limit, once there is one.
+      const overflow = (run: Run, fileSize: number) =>
+        run.process.output.tail
+          ? run.process.output
+              .tail(fileSize)
+              .pipe(Effect.map((kept) => (kept && kept.size > fileSize ? kept : undefined)))
+          : Effect.succeed(undefined)
+
       const output = Effect.fnUntraced(function* (id: Shell.ID, input?: Shell.OutputInput) {
         const run = (yield* locateRun(id)).run
         const cursor = input?.cursor ?? 0
         const limit = input?.limit ?? 65536
         const running = run.info.status === "running"
         const known = run.process.output.knownSize?.()
-        if (known !== undefined && cursor >= known) return { output: "", cursor: known, size: known, truncated: false }
+        if (known !== undefined && cursor >= known && limit > 0) {
+          const kept = yield* overflow(run, known)
+          if (kept) return yield* followKept(run, kept, known, cursor, limit)
+          return { output: "", cursor: known, size: known, truncated: false }
+        }
         const start = Math.max(0, cursor)
         if (limit <= 0) {
-          if (known !== undefined) return { output: "", cursor: start, size: known, truncated: false }
-          const sliced = yield* run.process.output.slice(0, 0)
-          if (sliced.unreadable) {
+          const sliced = known === undefined ? yield* run.process.output.slice(0, 0) : { size: known }
+          if ("unreadable" in sliced && sliced.unreadable) {
             const end = start >= Number.MAX_SAFE_INTEGER ? sliced.size : start
             return { output: "", cursor: end, size: end, truncated: false }
           }
+          const fileSize = sliced.size
+          const size = (yield* overflow(run, fileSize))?.size ?? fileSize
           return {
             output: "",
-            cursor: cursor >= sliced.size ? sliced.size : start,
-            size: sliced.size,
-            truncated: false,
+            cursor: cursor >= size ? size : start,
+            size,
+            truncated: size > fileSize,
           }
         }
         // A UTF-8 character can straddle either edge by up to three bytes.
@@ -798,20 +868,27 @@ const layer = () =>
           return { output: "", cursor: end, size: end, truncated: false }
         }
         const size = sliced.size
+        // A file that stopped at its limit ends at a cut, like a running command's: a character or secret it cuts into
+        // is left out. The page that reaches what's left out skips to the file's end, where the kept end goes on.
+        const kept = yield* overflow(run, size)
+        if (kept && cursor >= size) return yield* followKept(run, kept, size, cursor, limit)
         if (cursor >= size) return { output: "", cursor: size, size, truncated: false }
+        const capped = kept !== undefined
+        const total = kept?.size ?? size
+        const cut = running || capped
         const bytes = sliced.bytes
         const from = start - offset
         const to = Math.min(bytes.length, from + limit)
         const first = splitCharacter(bytes, from, running)?.end ?? from
-        const last = splitCharacter(bytes, to, running)
-        const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
-        const nextCursor = offset + Math.max(first, end)
+        const split = splitCharacter(bytes, to, cut)
+        const end = split && split.start === first && split.end !== undefined ? split.end : (split?.start ?? to)
+        const nextCursor = capped && offset + to >= size ? size : offset + Math.max(first, end)
         if (!(yield* flags.enabled("env_secrets"))) {
           return {
             output: bytes.toString("utf8", first, end),
             cursor: nextCursor,
-            size,
-            truncated: false,
+            size: total,
+            truncated: capped,
           }
         }
         const redactor = yield* envSecrets.redactor(location.project.id)
@@ -819,23 +896,24 @@ const layer = () =>
           return {
             output: bytes.toString("utf8", first, end),
             cursor: nextCursor,
-            size,
-            truncated: false,
+            size: total,
+            truncated: capped,
           }
         }
         // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
         // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
         const overlap = redactor.maxNeedleLength
-        const safeByteLimit = running ? Math.max(start, size - overlap) : size
+        const safeByteLimit = cut ? Math.max(start, size - overlap) : size
         const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
-        const safeCursor = offset + Math.max(first, safeEnd)
+        const skip = capped && offset + to >= size - overlap
+        const safeCursor = skip ? size : offset + Math.max(first, safeEnd)
         const body = bytes.toString("utf8", first, safeEnd)
         if (body.length === 0) {
           return {
             output: "",
-            cursor: start,
-            size,
-            truncated: false,
+            cursor: skip ? size : start,
+            size: total,
+            truncated: capped,
           }
         }
         const absStart = offset + first
@@ -851,8 +929,8 @@ const layer = () =>
             emitLeading: false,
           }),
           cursor: safeCursor,
-          size,
-          truncated: false,
+          size: total,
+          truncated: capped,
         }
       })
 
@@ -880,14 +958,33 @@ const layer = () =>
           const maxBytes = Math.min(limits?.max_bytes ?? ToolOutput.MAX_BYTES, ShellCapture.MAX_RESULT_BYTES)
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
-          const written = yield* store.size()
+          const fileSize = yield* store.size()
+          // Output past the file's limit ends in memory: the file holds its start, `overflow` its last bytes, from
+          // `tailBase` on. Nothing is left of what lies between the two.
+          const kept = store.tail ? yield* store.tail(fileSize) : undefined
+          const overflow = kept && kept.size > fileSize ? kept : undefined
+          const written = overflow?.size ?? fileSize
+          const tailBase = overflow ? overflow.size - overflow.bytes.length : written
+          const reachable = tailBase > fileSize ? tailBase : 0
+          const read = (start: number, length: number) => {
+            if (!overflow || start + length <= fileSize) return store.read(start, length)
+            const end = start + length - tailBase
+            if (start >= tailBase) return Effect.succeed(overflow.bytes.subarray(start - tailBase, end))
+            return store
+              .read(start, fileSize - start)
+              .pipe(
+                Effect.map((file) =>
+                  reachable === 0 ? Buffer.concat([file, overflow.bytes.subarray(fileSize - tailBase, end)]) : file,
+                ),
+              )
+          }
           // Output within the byte limit is read once; longer output only at its two ends.
-          const all = written <= maxBytes + 3 ? yield* store.read(0, written) : undefined
+          const all = written <= maxBytes + 3 && reachable === 0 ? yield* read(0, written) : undefined
           // A running command can stop mid-character; the rest of it is still to come, so leave it out.
           const running = run.info.status === "running"
           const size = running
             ? yield* Effect.gen(function* () {
-                const ending = all ?? (yield* store.read(Math.max(0, written - 4), Math.min(written, 4)))
+                const ending = all ?? (yield* read(Math.max(0, written - 4), Math.min(written, 4)))
                 return written - ending.length + (splitCharacter(ending, ending.length, true)?.start ?? ending.length)
               })
             : written
@@ -896,7 +993,8 @@ const layer = () =>
             ? yield* envSecrets.redactor(location.project.id)
             : undefined
           const formatStoppedEarly = () => {
-            const outputError = store.error()
+            // Output past the file is known before a writer that reports only at exit says why.
+            const outputError = store.error() ?? (overflow ? `output reached the ${fileSize} byte limit` : undefined)
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
           }
           const killed = run.killed ? { killed: run.killed } : {}
@@ -908,19 +1006,32 @@ const layer = () =>
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
+          const newlines =
+            store.newlines() ?? (whole ? newlinesIn(whole) : overflow ? undefined : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
-          const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
+          const tailFrom = Math.max(reachable, size - Math.floor(maxBytes / 2) - 3)
           const endsRead = whole
             ? [whole, whole.subarray(tailFrom)]
             : yield* Effect.all(
-                [store.read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)), store.read(tailFrom, size - tailFrom)],
+                [read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)), read(tailFrom, size - tailFrom)],
                 { concurrency: "unbounded" },
               )
-          const head = endsRead[0]!
-          const tail = endsRead[1]!
+          // Where a file that stopped at its limit and the tail kept apart from it cut into the output, leave out a
+          // character or secret the cut falls inside: nothing is left on the other side to complete it.
+          const guard = redactor?.active ? redactor.maxNeedleLength : 0
+          const fileEnd = Math.max(0, fileSize - guard)
+          const head =
+            reachable > 0 && endsRead[0]!.length >= fileEnd
+              ? endsRead[0]!.subarray(0, splitCharacter(endsRead[0]!, fileEnd, true)?.start ?? fileEnd)
+              : endsRead[0]!
+          const ending = endsRead[1]!
+          const shift =
+            reachable > 0 && tailFrom <= reachable + guard
+              ? characterStart(ending, Math.min(ending.length, reachable + guard - tailFrom))
+              : 0
+          const tail = ending.subarray(shift)
           const stoppedEarly = formatStoppedEarly()
-          const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
+          const ends = keepEnds(head, tail, tailFrom + shift, size, maxBytes, maxLines)
           const total =
             newlines === undefined || (size > 0 && tail.length === 0)
               ? undefined
@@ -931,12 +1042,12 @@ const layer = () =>
             const overlap = redactor.maxNeedleLength
             const startSuffixLen = Math.min(size - ends.start.length, overlap)
             const endAbsStart = size - ends.end.length
-            const endPrefixStart = Math.max(0, endAbsStart - overlap)
+            const endPrefixStart = Math.max(reachable, endAbsStart - overlap)
             const [startSuffix, endPrefix] = yield* Effect.all(
               [
-                startSuffixLen > 0 ? store.read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
+                startSuffixLen > 0 ? read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
                 endAbsStart > endPrefixStart
-                  ? store.read(endPrefixStart, endAbsStart - endPrefixStart)
+                  ? read(endPrefixStart, endAbsStart - endPrefixStart)
                   : Effect.succeed(Buffer.alloc(0)),
               ],
               { concurrency: "unbounded" },
@@ -946,7 +1057,7 @@ const layer = () =>
           }
           return {
             output:
-              [startText, cutNote(ends, total, info.file), endText]
+              [startText, cutNote(ends, total, info.file, overflow ? fileSize : undefined), endText]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -1209,17 +1320,22 @@ const spawnProcess = (
       let finalBytes: number | undefined
       let finalLines: number | undefined
       let finalError: string | undefined
+      const output = ShellCapture.createFileStore({
+        files: input.target.files,
+        storagePath: input.outputPath,
+        retry: true,
+        knownSize: () => finalBytes,
+        hasExited,
+        newlines: () => finalLines,
+        writeError: () => finalError,
+        ...(fileBacked.tail ? { tail: fileBacked.tail.read } : {}),
+      })
       return {
         pid: fileBacked.pid,
-        output: ShellCapture.createFileStore({
-          files: input.target.files,
-          storagePath: input.outputPath,
-          retry: true,
-          knownSize: () => finalBytes,
-          hasExited,
-          newlines: () => finalLines,
-          writeError: () => finalError,
-        }),
+        output: {
+          ...output,
+          removeFile: () => output.removeFile().pipe(Effect.andThen(fileBacked.tail?.remove ?? Effect.void)),
+        },
         exit: fileBacked.exit.pipe(
           Effect.map((exit) => {
             finalBytes = exit.bytes
@@ -1245,6 +1361,11 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   }
   return count
 })
+
+// The first offset from `from` on that doesn't fall inside a character, which has at most three continuation bytes.
+function characterStart(bytes: Buffer, from: number) {
+  return from + ([0, 1, 2].find((index) => ((bytes[from + index] ?? 0) & 0xc0) !== 0x80) ?? 3)
+}
 
 // Find a character crossing this byte offset. A valid prefix at a live EOF has no end yet.
 function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
@@ -1300,15 +1421,19 @@ function keepEnds(head: Buffer, tail: Buffer, tailFrom: number, size: number, ma
 
 // "[lines 1001-2000 of 3000 cut (10 KB); …]", "part of …" when a cut falls inside a line, or only the size when the
 // line count is unknown.
-function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string) {
+function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string, saved?: number) {
   const size = formatSize(ends.cut)
-  if (total === undefined) return `[${size} cut; full output saved to ${file}]`
+  const where =
+    saved === undefined
+      ? `full output saved to ${file}`
+      : `only the first ${formatSize(saved)} of the output saved to ${file}`
+  if (total === undefined) return `[${size} cut; ${where}]`
   const first = newlinesIn(ends.start) + 1
   const endLines = newlinesIn(ends.end) + (ends.end.length > 0 && ends.end.at(-1) !== 10 ? 1 : 0)
   const last = total - endLines + (ends.endCutsLine ? 1 : 0)
   const partly = (ends.start.length > 0 && ends.start.at(-1) !== 10) || ends.endCutsLine
   const range = first === last ? `line ${first}` : `lines ${first}-${last}`
-  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); full output saved to ${file}]`
+  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); ${where}]`
 }
 
 // Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start

@@ -1,9 +1,10 @@
 import { collectStream } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
-import { Effect, PlatformError, Result, Stream } from "effect"
+import { Effect, Fiber, Option, PlatformError, Result, Stream } from "effect"
 import path from "node:path"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+import { ToolOutput } from "../tool-output.js"
 import type { Driver } from "./driver.js"
 import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, NotFound, WrongKind } from "./files.js"
 
@@ -16,6 +17,11 @@ import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, NotFo
  * Malformed output from these scripts is our own bug and dies as a defect.
  */
 
+/**
+ * The most one command's output file keeps. Nothing removes the file until it is a week old, so a runaway command
+ * would otherwise fill the disk. Past it the command keeps running and only the file stops growing.
+ */
+export const MAX_OUTPUT_FILE_BYTES = 128 * 1024 * 1024
 const MAX_DATA_BYTES = 64 * 1024 * 1024
 const MAX_ERROR_BYTES = 64 * 1024
 const NOT_FOUND = 44
@@ -137,26 +143,59 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
   }
 }
 
-// Runs the command with fd 1 and fd 2 both on the output file, so the file grows without any output frames crossing
-// the link. Only a failed mkdir or redirection reaches the dedicated stderr pipe.
+// Runs the command with fd 1 and fd 2 both on a pipe that a background copier reads, so the output file grows without
+// any output frames crossing the link. The copier writes the first `$limit` bytes to the file as they come (unbuffered
+// through GNU `stdbuf` where it exists) and keeps reading the rest, so the command keeps running. Past the limit it
+// writes the output in 1 MiB segment files beside it, named for the offset they start at: it keeps the first, which
+// says the output passed the limit, and the last two, which the process's `tail` reads the output's end from. Only a
+// failed mkdir, redirection or file write reaches the dedicated stderr pipe, which the copier holds until it has read
+// everything.
 const spawnToFileScript = `
 out=$1
-shift
+limit=$2
+shift 2
 (umask 077 && command -p mkdir -p -- "$(command -p dirname -- "$out")") || exit 1
 mask=$(umask); umask 077; set -C
-exec >"$out" 2>&1
-set +C; umask "$mask"
-exec "$@"
+exec 3>"$out" || exit 1
+command -p mkfifo -- "$out.pipe" || exit 1
+set +C
+(
+  copy="command -p head -c"
+  head=$(command -p -v head) && command -p stdbuf -o0 "$head" -c 0 </dev/null 2>/dev/null &&
+    copy="command -p stdbuf -o0 $head -c"
+  $copy "$limit" >&3
+  exec 3>&-
+  at=$limit
+  while $copy 1048576 >"$out.tail-$at.out" && [ -s "$out.tail-$at.out" ]; do
+    [ "$((at - 2097152))" -gt "$limit" ] && command -p rm -f -- "$out.tail-$((at - 2097152)).out"
+    at=$((at + 1048576))
+  done
+  command -p rm -f -- "$out.tail-$at.out"
+  command -p cat >/dev/null
+) <"$out.pipe" &
+umask "$mask"
+exec 3>&- 4>"$out.pipe"
+command -p rm -f -- "$out.pipe"
+exec "$@" >&4 2>&4 4>&-
 `
+
+// How long the copier is still awaited after the command exits; a descendant can keep its pipe open.
+const DRAIN_AFTER_EXIT = "1 second"
 
 /**
  * The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file.
- * `paths` is the target's path rules, which say whether its process starts detached.
+ * `paths` is the target's path rules, which say whether its process starts detached, and `files` its files, which
+ * the output's end past the file's limit is read from.
  */
 export const execSpawnToFile =
-  (spawner: ChildProcessSpawner["Service"], paths: path.PlatformPath): NonNullable<Driver["spawnToFile"]> =>
+  (
+    spawner: ChildProcessSpawner["Service"],
+    paths: path.PlatformPath,
+    options: { readonly files?: FilesImpl; readonly limit?: number } = {},
+  ): NonNullable<Driver["spawnToFile"]> =>
   (input) =>
     Effect.gen(function* () {
+      const files = options.files ?? execDefaults(spawner)
       // The wrapper hands the command to `exec`, which reads a name starting with "-" as an option, so it never runs.
       if (input.command.startsWith("-"))
         return yield* PlatformError.badArgument({
@@ -165,42 +204,106 @@ export const execSpawnToFile =
           description: `${JSON.stringify(input.command)} is not a command: it starts with "-"`,
         })
       const handle = yield* spawner.spawn(
-        ChildProcess.make("sh", ["-c", spawnToFileScript, "sh", input.outputFile, input.command, ...input.args], {
-          cwd: input.cwd,
-          env: input.env,
-          extendEnv: true,
-          stdin: "ignore",
-          stdout: "ignore",
-          detached: paths.sep !== "\\",
-          forceKillAfter: input.forceKillAfter,
-        }),
+        ChildProcess.make(
+          "sh",
+          [
+            "-c",
+            spawnToFileScript,
+            "sh",
+            input.outputFile,
+            String(options.limit ?? MAX_OUTPUT_FILE_BYTES),
+            input.command,
+            ...input.args,
+          ],
+          {
+            cwd: input.cwd,
+            env: input.env,
+            extendEnv: true,
+            stdin: "ignore",
+            stdout: "ignore",
+            detached: paths.sep !== "\\",
+            forceKillAfter: input.forceKillAfter,
+          },
+        ),
       )
       return {
         pid: handle.pid,
         exit: Effect.gen(function* () {
-          const [exitResult, stderr] = yield* Effect.all(
-            [
-              Effect.result(handle.exitCode),
-              collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
-                Effect.orElseSucceed(() => ({ buffer: new Uint8Array(0), truncated: false })),
-              ),
-            ],
-            { concurrency: "unbounded" },
+          const stderr = yield* collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
+            Effect.map((collected) => utf8.decode(collected.buffer).trim()),
+            Effect.orElseSucceed(() => ""),
+            Effect.forkChild({ startImmediately: true }),
           )
-          if (Result.isFailure(exitResult)) {
-            if (exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal)
-              return { code: null, signal: exitResult.failure.cause.signal }
-            return yield* exitResult.failure
-          }
-          const outputError = utf8.decode(stderr.buffer).trim()
+          const exitResult = yield* Effect.result(handle.exitCode)
+          const killed =
+            Result.isFailure(exitResult) && exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal
+              ? exitResult.failure.cause
+              : undefined
+          if (Result.isFailure(exitResult) && !killed) return yield* exitResult.failure
+          // The copier is done once it closes stderr, so the files hold all the output; a descendant still holding the
+          // pipe only delays this by the drain.
+          const outputError = yield* Fiber.join(stderr).pipe(
+            Effect.timeoutOption(DRAIN_AFTER_EXIT),
+            Effect.map(Option.getOrElse(() => "")),
+          )
           return {
-            code: exitResult.success,
-            ...(exitResult.success !== 0 && outputError ? { outputError } : {}),
+            ...(killed
+              ? { code: null, signal: killed.signal }
+              : { code: Result.isSuccess(exitResult) ? exitResult.success : null }),
+            ...(outputError ? { outputError } : {}),
           }
         }),
         kill: handle.kill,
+        tail: {
+          read: (fileSize) => readSegments(files, paths, input.outputFile, fileSize),
+          remove: listSegments(files, paths, input.outputFile).pipe(
+            Effect.flatMap((segments) =>
+              Effect.forEach(segments, (segment) => files.remove(segment.path).pipe(Effect.ignore)),
+            ),
+            Effect.ignore,
+          ),
+        },
       }
     })
+
+// The output's end past the file's limit, from the wrapper's segment files. The first starts where the file stopped, so
+// output that never reached the limit costs one `stat`.
+const readSegments = (files: FilesImpl, paths: path.PlatformPath, outputFile: string, fileSize: number) =>
+  Effect.gen(function* () {
+    const first = yield* files.stat(`${outputFile}.tail-${fileSize}.out`).pipe(Effect.option)
+    if (Option.isNone(first)) return undefined
+    const [latest, previous] = yield* listSegments(files, paths, outputFile)
+    if (!latest) return undefined
+    const read = (segment: string, keep: number) =>
+      Effect.gen(function* () {
+        const size = (yield* files.stat(segment)).size
+        const start = Math.max(0, size - keep)
+        return { size, bytes: (yield* files.read(segment, { offset: start, length: size - start })).bytes }
+      })
+    const last = yield* read(latest.path, ToolOutput.MAX_BYTES)
+    const before =
+      previous && last.bytes.length < ToolOutput.MAX_BYTES
+        ? (yield* read(previous.path, ToolOutput.MAX_BYTES - last.bytes.length)).bytes
+        : new Uint8Array(0)
+    return { size: latest.at + last.size, bytes: Buffer.concat([before, last.bytes]) }
+  }).pipe(Effect.orElseSucceed(() => undefined))
+
+// Newest first.
+const listSegments = (files: FilesImpl, paths: path.PlatformPath, outputFile: string) => {
+  const directory = paths.dirname(outputFile)
+  const prefix = `${paths.basename(outputFile)}.tail-`
+  return files.list(directory).pipe(
+    Effect.map((entries) =>
+      entries
+        .flatMap((entry) => {
+          if (entry.type !== "file" || !entry.name.startsWith(prefix) || !entry.name.endsWith(".out")) return []
+          const at = Number(entry.name.slice(prefix.length, -".out".length))
+          return Number.isSafeInteger(at) ? [{ at, path: paths.join(directory, entry.name) }] : []
+        })
+        .toSorted((a, b) => b.at - a.at),
+    ),
+  )
+}
 
 /** `classify` for scripts whose protocol never reports WrongKind. */
 const classifyPlain = <A>(

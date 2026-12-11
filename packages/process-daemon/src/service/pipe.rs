@@ -5,8 +5,9 @@
 //! child at exit. The actor keeps its record available for late waiters.
 //!
 //! - The reader writes every byte to the output file before handing it to the
-//!   actor, which keeps no replay buffer: the file is the only copy of the
-//!   output.
+//!   actor, up to [`MAX_OUTPUT_FILE_BYTES`]. The actor's replay buffer keeps
+//!   only the last [`TAIL_BYTES`], so the end of the output stays readable
+//!   after the file stops.
 //! - A descendant can keep the pipe open after the child exits (`cmd &`, build
 //!   servers). The reader stops [`DRAIN_AFTER_EXIT`] after the exit instead of
 //!   waiting for an EOF that may never come.
@@ -44,11 +45,23 @@ pub(in crate::service) use windows::Process;
 /// How long output is still read after the child exits.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
+/// The most one command's output file keeps. Nothing removes the file until it
+/// is a week old, so a runaway command would otherwise fill the disk. Past it
+/// the command keeps running and subscribers still get every byte.
+const MAX_OUTPUT_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// How much of the output's end the actor keeps for `replay`: as much as the
+/// default tool output preview shows (`ToolOutput.MAX_BYTES` in core), so a
+/// preview of output past the file's limit still ends with its real last lines.
+const TAIL_BYTES: usize = 50 * 1024;
+
 /// The output file and the actor queue, in the order every byte goes through
 /// them: the file first, so it always holds at least what subscribers have
 /// seen, even when the actor is backpressured.
 struct OutputSink {
     file: Option<File>,
+    written: u64,
+    limit: u64,
     actor: Sender<ActorMessage>,
 }
 
@@ -56,6 +69,8 @@ impl OutputSink {
     fn new(file: File, actor: Sender<ActorMessage>) -> Self {
         Self {
             file: Some(file),
+            written: 0,
+            limit: MAX_OUTPUT_FILE_BYTES,
             actor,
         }
     }
@@ -63,21 +78,39 @@ impl OutputSink {
     /// Returns false once the actor is gone.
     fn write(&mut self, bytes: &[u8]) -> bool {
         let mut newlines = 0;
-        if let Some(file) = &mut self.file
-            && let Err(error) = write_counting(file, bytes, &mut newlines)
-        {
+        let mut counted = 0;
+        if let Some(file) = &mut self.file {
+            let room = usize::try_from(self.limit - self.written).unwrap_or(usize::MAX);
+            let kept = &bytes[..bytes.len().min(room)];
+            let failure = match write_counting(file, kept, &mut newlines) {
+                Err(error) => Some(format!("failed to write output file: {error}")),
+                Ok(()) => {
+                    self.written += kept.len() as u64;
+                    counted = kept.len();
+                    (counted < bytes.len())
+                        .then(|| format!("output reached the {} byte limit", self.limit))
+                }
+            };
             // Ordered before this chunk's output, so the error is visible no
             // later than the bytes the file lacks.
-            self.file = None;
-            if self
-                .actor
-                .send(ActorMessage::OutputFileFailed(format!(
-                    "failed to write output file: {error}"
-                )))
-                .is_err()
-            {
-                return false;
+            if let Some(message) = failure {
+                self.file = None;
+                if self
+                    .actor
+                    .send(ActorMessage::OutputFileFailed(message))
+                    .is_err()
+                {
+                    return false;
+                }
             }
+        }
+        // Only a file that reached its limit stays complete up to it, so the
+        // line count keeps following the output, as the actor's offsets do.
+        if self.written == self.limit {
+            newlines += bytes[counted..]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count() as u64;
         }
         self.actor
             .send(ActorMessage::Output {
@@ -168,8 +201,7 @@ fn start_pipe(
         ActorMaster::pipe(),
         writes,
         &info,
-        // The output file is the only buffer.
-        0,
+        TAIL_BYTES,
         (0, 0),
     ) {
         Ok(actor) => actor,
@@ -305,6 +337,51 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn the_output_file_stops_at_its_limit_while_output_still_streams() {
+        let path = std::env::temp_dir().join(format!(
+            "opencode-pipe-limit-{}-{:x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let (actor, messages) = crossbeam_channel::unbounded();
+        let mut sink = OutputSink {
+            limit: 8,
+            ..OutputSink::new(File::create(&path).unwrap(), actor)
+        };
+        assert!(sink.write(b"a\nb\n"));
+        assert!(sink.write(b"c\nd"));
+        assert!(sink.write(b"\ne\nf\n"));
+        assert!(sink.write(b"g\n"));
+        sink.eof();
+        let saved = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(saved, b"a\nb\nc\nd\n");
+
+        let received = messages
+            .try_iter()
+            .map(|message| match message {
+                ActorMessage::Output { bytes, newlines } => {
+                    format!("{:?} {newlines}", String::from_utf8(bytes).unwrap())
+                }
+                ActorMessage::OutputFileFailed(error) => error,
+                ActorMessage::ReaderEof => "eof".into(),
+                _ => "other".into(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            received,
+            [
+                r#""a\nb\n" 2"#,
+                r#""c\nd" 1"#,
+                "output reached the 8 byte limit",
+                r#""\ne\nf\n" 3"#,
+                r#""g\n" 1"#,
+                "eof",
+            ]
+        );
     }
 
     #[test]

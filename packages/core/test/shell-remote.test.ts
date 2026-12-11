@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { stat } from "node:fs/promises"
 import path from "node:path"
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, PlatformError, Tracer } from "effect"
+import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
@@ -10,6 +11,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment, EnvironmentDriver, makeMemoryDriver } from "@opencode/core/environment/index"
 import { EnvironmentPath } from "@opencode/core/environment/path"
+import { EnvSecret } from "@opencode/core/env-secret"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
@@ -19,6 +21,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Shell } from "@opencode/core/shell"
 import { ShellCapture } from "@opencode/core/shell/capture"
 import { Workspace } from "@opencode/core/workspace"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -1216,6 +1219,244 @@ describe("Shell worker-owned remote output files", () => {
 
       yield* capture.removeFile()
       expect((yield* Environment.localFiles.stat(storagePath).pipe(Effect.flip))._tag).toBe("Environment.NotFound")
+    }),
+  )
+
+  // The fallback wrapper's copier relies on GNU coreutils.
+  const gnuTest = process.platform === "linux" ? it.live : it.live.skip
+
+  gnuTest("previews the real end of output past the output file's limit", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const env = yield* Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        return {
+          id: Environment.ID.make("capped"),
+          local: false,
+          available: true,
+          path: path.posix,
+          shell: "sh",
+          home: Effect.succeed(tmp.path),
+          files: Environment.localFiles,
+          spawner,
+          spawnToFile: Environment.execSpawnToFile(spawner, path.posix, { limit: 64, files: Environment.localFiles }),
+        } satisfies Environment.Interface
+      }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({
+          command: "seq 1 20000; echo FINAL ERROR",
+          cwd: tmp.path,
+          timeout: 0,
+          environment: env,
+        })
+        const output = (yield* shell.result(info)).capture?.output
+        expect(output).toStartWith("1\n2\n3\n")
+        expect(output).toEndWith(
+          `19999\n20000\nFINAL ERROR\n\n[output file ${info.file} stopped early: output reached the 64 byte limit]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  // A remote target whose wrapper stopped the file at `limit` bytes of `output` and kept the rest from `keptFrom` on.
+  const cappedEnv = (output: Buffer, limit: number, keptFrom: number) => {
+    const memory = makeMemoryDriver()
+    const files = Environment.makeFiles(memory)
+    const spawnToFile: NonNullable<Environment.Driver["spawnToFile"]> = (input) =>
+      Effect.gen(function* () {
+        yield* files.write(input.outputFile, output.subarray(0, limit)).pipe(Effect.orDie)
+        return {
+          pid: 1,
+          exit: Effect.succeed({ code: 1 }),
+          kill: () => Effect.void,
+          tail: {
+            read: (fileSize) =>
+              Effect.succeed(
+                fileSize === limit ? { size: output.length, bytes: output.subarray(keptFrom) } : undefined,
+              ),
+            remove: Effect.void,
+          },
+        }
+      })
+    return {
+      id: Environment.ID.make("segments"),
+      local: false,
+      available: true,
+      path: path.posix,
+      shell: "sh",
+      home: Effect.succeed("/home/worker"),
+      files,
+      spawner: memory.spawner,
+      spawnToFile,
+    } satisfies Environment.Interface
+  }
+  const toolOutputConfig = (maxBytes: number) =>
+    Config.node.replace(
+      Config.testLayer([
+        new Document({
+          type: "document",
+          info: new Info({ tool_output: new ConfigToolOutput.Info({ max_bytes: maxBytes, max_lines: 1_000_000 }) }),
+        }),
+      ]),
+    )
+  // A Shell that redacts the secret `CAP_SECRET`.
+  const withSecret = <A, E>(secret: string, maxBytes: number, body: (shell: Shell.Interface) => Effect.Effect<A, E>) =>
+    Effect.gen(function* () {
+      const secrets = yield* EnvSecret.Service
+      yield* secrets.set({ name: EnvSecret.Name.make("CAP_SECRET"), value: secret, scope: "global" })
+      return yield* body(yield* Shell.Service)
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(LayerNode.group([Shell.node, Environment.node, Location.node, EnvSecret.node]), [
+          Location.node.replace(tempLocationLayer),
+          Global.node.replace(tempGlobalLayer),
+          PersistentPty.node.replace(disabledPersistentPtyLayer),
+          toolOutputConfig(maxBytes),
+        ]),
+      ),
+      Effect.provideService(Flag.Overrides, "env_secrets"),
+    )
+  const secret = "cap_secret_Q7v2Lm9Xw4Tz8Kp3Rb6N"
+
+  it.live("starts a kept end at a whole character after a cut inside one, and says how much was saved", () =>
+    Effect.gen(function* () {
+      const encode = (text: string) => Buffer.from(text, "utf8")
+      // The file stops inside the first "é"; past it only the last 50 KiB are kept.
+      const output = Buffer.concat([encode("start é\n"), encode("é".repeat(60_000)), encode("\nend é!\n")])
+      const tailStart = output.length - 50 * 1024
+      expect(output[tailStart]! & 0xc0).toBe(0x80)
+      const env = cappedEnv(output, 7, tailStart)
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "flood", cwd: "/work", timeout: 0, environment: env })
+        const result = yield* shell.result(info)
+        const text = result.capture?.output ?? ""
+        expect(text).not.toContain("\uFFFD")
+        expect(text).toStartWith("start \n\n[")
+        expect(text).toContain(`; only the first 7 bytes of the output saved to ${info.file}]\n\néé`)
+        expect(text).toEndWith(
+          `éé\nend é!\n\n[output file ${info.file} stopped early: output reached the 7 byte limit]`,
+        )
+        // Paging the file leaves out the character it cuts into; following on from its end reads the kept end.
+        expect(yield* shell.output(info.id)).toEqual({
+          output: "start ",
+          cursor: 7,
+          size: output.length,
+          truncated: true,
+        })
+        const kept = yield* shell.output(info.id, { cursor: 7, limit: 100_000 })
+        expect(kept).toMatchObject({ cursor: output.length, size: output.length, truncated: true })
+        expect(kept.output).not.toContain("\uFFFD")
+        expect(kept.output).toEndWith("éé\nend é!\n")
+      }).pipe(Effect.provide(shellLayer([toolOutputConfig(200_000)])))
+    }),
+  )
+
+  it.live("pages a capped file without the part of a secret its limit cuts into", () =>
+    Effect.gen(function* () {
+      const output = Buffer.from(`${"before\n".repeat(20)}${secret} after\nFINAL\n`)
+      // The file keeps all but the secret's last character.
+      const limit = output.indexOf(secret) + secret.length - 1
+      yield* withSecret(secret, 50 * 1024, (shell) =>
+        Effect.gen(function* () {
+          const info = yield* shell.create({
+            command: "leak",
+            cwd: "/work",
+            timeout: 0,
+            environment: cappedEnv(output, limit, limit),
+          })
+          yield* shell.wait(info.id)
+          const whole = yield* shell.output(info.id)
+          expect(whole).toMatchObject({ cursor: limit, size: output.length, truncated: true })
+          let cursor = 0
+          let paged = ""
+          while (cursor < limit) {
+            const page = yield* shell.output(info.id, { cursor, limit: 16 })
+            expect(page.cursor).toBeGreaterThan(cursor)
+            paged += page.output
+            cursor = page.cursor
+          }
+          for (const text of [whole.output, paged]) {
+            expect(text).toStartWith("before\n")
+            expect(text).not.toContain(secret.slice(0, 8))
+          }
+          // Following on from the file's end, the kept end doesn't give away the secret's last character either.
+          const rest = yield* shell.output(info.id, { cursor })
+          expect(rest).toEqual({
+            output: expect.stringMatching(/ after\nFINAL\n$/),
+            cursor: output.length,
+            size: output.length,
+            truncated: true,
+          })
+          expect(rest.output).not.toContain(`${secret.at(-1)} after`)
+        }),
+      )
+    }),
+  )
+
+  it.live("previews a kept end without the part of a secret its start cuts into, whatever the preview width", () =>
+    Effect.gen(function* () {
+      const kept = 50 * 1024
+      const filler = (bytes: number) => "f".repeat(bytes - 1) + "\n"
+      // The secret starts one byte before the kept end does, on a line too long to start the preview's end at.
+      const end = `${secret.slice(1)}${filler(30_001)}${filler(kept - (secret.length - 1) - 30_001 - 6)}FINAL\n`
+      const output = Buffer.from(`${filler(100_000)}${secret.slice(0, 1)}${end}`)
+      const keptFrom = output.length - kept
+      expect(output.subarray(keptFrom).toString().startsWith(secret.slice(1))).toBe(true)
+      for (const maxBytes of [102_392, 200_000]) {
+        yield* withSecret(secret, maxBytes, (shell) =>
+          Effect.gen(function* () {
+            const info = yield* shell.create({
+              command: "leak",
+              cwd: "/work",
+              timeout: 0,
+              environment: cappedEnv(output, 64, keptFrom),
+            })
+            const text = (yield* shell.result(info)).capture?.output ?? ""
+            expect(text).toEndWith(
+              `FINAL\n\n[output file ${info.file} stopped early: output reached the 64 byte limit]`,
+            )
+            expect(text).not.toContain(secret.slice(-12))
+          }),
+        )
+      }
+    }),
+  )
+  it.live("keeps the last bytes of local capture in a ring across many small writes", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const capture = yield* ShellCapture.createLocalCapture(path.join(tmp.path, "sh_ring.out"), 1000)
+      const chunks = Array.from({ length: 20_000 }, (_, index) => Buffer.from(`${index}\n`))
+      yield* Effect.forEach(chunks, (chunk) => capture.write(chunk), { discard: true })
+      yield* capture.dispose()
+      const output = Buffer.concat(chunks)
+      const tail = yield* capture.tail!(1000)
+      expect(tail?.size).toBe(output.length)
+      expect(tail?.bytes.equals(output.subarray(output.length - 50 * 1024))).toBe(true)
+      expect(capture.newlines()).toBe(20_000)
+    }),
+  )
+  it.live("stops local capture at the file limit and keeps the output's counts and end past it", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const storagePath = path.join(tmp.path, "sh_capped.out")
+      const capture = yield* ShellCapture.createLocalCapture(storagePath, 8)
+      const encoder = new TextEncoder()
+      yield* capture.write(encoder.encode("a\nb\n"))
+      expect(capture.error()).toBeUndefined()
+      yield* capture.write(encoder.encode("c\nd\ne\nf\n"))
+      yield* capture.write(encoder.encode("g\n"))
+      yield* capture.dispose()
+
+      expect(capture.error()).toBe("output reached the 8 byte limit")
+      expect(capture.knownSize?.()).toBe(8)
+      expect(capture.newlines()).toBe(7)
+      const tail = yield* capture.tail!(8)
+      expect(tail?.size).toBe(14)
+      expect(tail?.bytes.toString("utf8")).toBe("a\nb\nc\nd\ne\nf\ng\n")
+      expect((yield* capture.slice(0, 64)).bytes.toString("utf8")).toBe("a\nb\nc\nd\n")
+      expect((yield* Environment.localFiles.stat(storagePath)).size).toBe(8)
     }),
   )
 })
