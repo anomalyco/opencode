@@ -17,6 +17,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - GET /api/experimental/automation (experimental): List automations
 - POST /api/experimental/automation (experimental): Create automation
 - GET /api/experimental/automation/{automationID} (experimental): Get automation
+- PATCH /api/experimental/automation/{automationID} (experimental): Update automation
 - DELETE /api/experimental/automation/{automationID} (experimental): Delete automation
 - POST /api/experimental/automation/{automationID}/pause (experimental): Pause automation
 - POST /api/experimental/automation/{automationID}/resume (experimental): Resume automation

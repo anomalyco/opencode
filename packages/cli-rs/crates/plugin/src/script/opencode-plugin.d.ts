@@ -1490,6 +1490,7 @@ declare module "opencode:plugin" {
       project_overlay?: boolean
       opencode_api?: boolean
       compaction_jobs?: boolean
+      session_tools?: boolean
       sqlite_fts?: boolean
       litellm?: boolean
       portkey?: boolean
@@ -4935,6 +4936,7 @@ declare module "opencode:plugin" {
           action: AutomationActionInput
           expires?: string
           timeout?: string
+          state?: unknown
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string
@@ -4954,6 +4956,15 @@ declare module "opencode:plugin" {
         }) => Promise<AutomationInfo>
         run: (input: {
           automationID: string
+        }) => Promise<AutomationInfo>
+        update: (input: {
+          automationID: string
+          name?: string
+          trigger?: AutomationTrigger
+          action?: AutomationActionInput
+          expires?: string | false
+          timeout?: string | false
+          state?: unknown
         }) => Promise<AutomationInfo>
       }
       blob: {
