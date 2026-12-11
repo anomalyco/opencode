@@ -247,9 +247,14 @@ for (const module of envModules) {
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
   // Parsed rather than searched, so strings, templates and comments naming `Bun.write` aren't counted as uses.
   const bunGlobals = new Set<string>()
+  const isBun = (node: ts.Expression): boolean =>
+    (ts.isIdentifier(node) && node.text === "Bun") ||
+    (ts.isPropertyAccessExpression(node) &&
+      node.name.text === "Bun" &&
+      ts.isIdentifier(node.expression) &&
+      ["globalThis", "self", "global"].includes(node.expression.text))
   const visit = (node: ts.Node): void => {
-    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Bun")
-      bunGlobals.add(`Bun.${node.name.text}`)
+    if (ts.isPropertyAccessExpression(node) && isBun(node.expression)) bunGlobals.add(`Bun.${node.name.text}`)
     ts.forEachChild(node, visit)
   }
   visit(ts.createSourceFile("worker.js", bundled, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS))
