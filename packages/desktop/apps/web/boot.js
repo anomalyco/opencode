@@ -483,6 +483,7 @@ function startWasmLoad() {
     compiled: null,
     ready: null,
     failed: false,
+    error: null,
     offlineFailure: false,
     moduleFailed: false,
   };
@@ -520,8 +521,9 @@ function startWasmLoad() {
   });
   // Attach a rejection handler now so early failures (e.g. while `#connect` is open) never raise
   // `unhandledrejection`; record failure metadata so `boot()` starts a fresh load when back online.
-  ready.catch(() => {
+  ready.catch(err => {
     load.failed = true;
+    load.error = err;
     if (!navigator.onLine) load.offlineFailure = true;
     if (load.moduleFailed && load.offlineFailure) modulePoisoned = true;
   });
@@ -837,12 +839,220 @@ function watchServiceWorkerRegistration(reg) {
     });
   }
 }
+const WASM_MISMATCH_RELOAD_KEY = 'opencode-rune.wasm-mismatch-reload';
+const WASM_MISMATCH_UPDATE_TIMEOUT_MS = 3000;
+const WASM_MISMATCH_ACTIVATE_TIMEOUT_MS = 2000;
+const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
+let wasmMismatchRecovering = false;
+
+function isWasmMismatchError(error) {
+  if (typeof WebAssembly === 'object' && typeof WebAssembly.LinkError === 'function' && error instanceof WebAssembly.LinkError) {
+    return true;
+  }
+  if (error && typeof error === 'object' && error.name === 'LinkError') {
+    return true;
+  }
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return /import function .* must be callable|function import requires a callable|WebAssembly\.instantiate(?:Streaming)?\(\): Import #|incompatible import type|import object field .* is not a function/i.test(text);
+}
+
+function isScopedOrLegacySwCache(name, scopeUrl = expectedSwScope) {
+  if (typeof name !== 'string') return false;
+  const scopePath = new URL(scopeUrl).pathname;
+  const prefix = `rune-v2:${encodeURIComponent(scopePath)}:`;
+  return name.startsWith(prefix) || LEGACY_SW_CACHE_RE.test(name);
+}
+
+function canAttemptWasmMismatchReload() {
+  try {
+    return sessionStorage.getItem(WASM_MISMATCH_RELOAD_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
+function recordWasmMismatchReload() {
+  try {
+    sessionStorage.setItem(WASM_MISMATCH_RELOAD_KEY, '1');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearWasmMismatchReloadGuard() {
+  try { sessionStorage.removeItem(WASM_MISMATCH_RELOAD_KEY); } catch {}
+}
+
+async function getScopedSwRegistration() {
+  const sw = navigator.serviceWorker;
+  if (!sw || typeof sw.getRegistration !== 'function') return null;
+  try {
+    const reg = await sw.getRegistration('./');
+    if (reg && reg.scope === expectedSwScope) return reg;
+  } catch {}
+  return null;
+}
+
+async function ensureServiceWorkerWatched({ update = false } = {}) {
+  if (needsSlash || isPlayground) return null;
+  const reg = await getScopedSwRegistration();
+  if (!reg) return null;
+  watchServiceWorkerRegistration(reg);
+  if (update && navigator.onLine && typeof reg.update === 'function') {
+    reg.update().catch(() => {});
+  }
+  return reg;
+}
+
+async function clearScopedSwCaches(scopeUrl = expectedSwScope) {
+  if (typeof caches === 'undefined' || typeof caches?.keys !== 'function') return 0;
+  let removed = 0;
+  try {
+    const names = await caches.keys();
+    for (const name of names) {
+      if (isScopedOrLegacySwCache(name, scopeUrl)) {
+        if (await caches.delete(name).catch(() => false)) removed++;
+      }
+    }
+  } catch {}
+  return removed;
+}
+
+function waitForWaitingWorker(reg, sw, timeoutMs = WASM_MISMATCH_UPDATE_TIMEOUT_MS) {
+  const initialController = sw.controller ?? null;
+  return new Promise(resolve => {
+    let settled = false;
+    let updateDone = false;
+    const tracked = new Set();
+    const cleanups = [];
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const fn of cleanups) {
+        try { fn(); } catch {}
+      }
+      resolve(result);
+    };
+    const addListener = (target, type, fn) => {
+      if (!target || typeof target.addEventListener !== 'function') return;
+      target.addEventListener(type, fn);
+      cleanups.push(() => target.removeEventListener?.(type, fn));
+    };
+    const maybeDone = () => {
+      if (!updateDone || reg.installing) return;
+      if (reg.waiting) finish({ kind: 'waiting', worker: reg.waiting });
+      else finish({ kind: 'none' });
+    };
+    const watchWorker = (worker) => {
+      if (!worker || tracked.has(worker)) return;
+      tracked.add(worker);
+      const onState = () => {
+        if (worker.state === 'installed') {
+          finish({ kind: 'waiting', worker });
+        } else if (worker.state === 'activated' && sw.controller === worker) {
+          finish({ kind: 'controllerchange' });
+        } else if (worker.state === 'redundant') {
+          maybeDone();
+        }
+      };
+      addListener(worker, 'statechange', onState);
+      onState();
+    };
+    const timer = setTimeout(() => {
+      finish(reg.waiting ? { kind: 'waiting', worker: reg.waiting } : { kind: 'timeout', worker: null });
+    }, timeoutMs);
+    addListener(sw, 'controllerchange', () => {
+      const controller = sw.controller ?? null;
+      if (controller && controller !== initialController && (controller === reg.active || tracked.has(controller))) {
+        finish({ kind: 'controllerchange' });
+      }
+    });
+    addListener(reg, 'updatefound', () => watchWorker(reg.installing));
+    if (reg.installing) watchWorker(reg.installing);
+    Promise.resolve()
+      .then(() => (typeof reg.update === 'function' ? reg.update() : undefined))
+      .catch(() => {})
+      .finally(() => {
+        updateDone = true;
+        if (reg.installing) watchWorker(reg.installing);
+        else maybeDone();
+      });
+  });
+}
+
+function activateWaitingWorker(worker, sw, timeoutMs = WASM_MISMATCH_ACTIVATE_TIMEOUT_MS) {
+  if (!worker) return Promise.resolve(false);
+  if (worker.state === 'activated' && sw.controller === worker) return Promise.resolve(true);
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (activated) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sw.removeEventListener?.('controllerchange', onControllerChange);
+      worker.removeEventListener?.('statechange', onStateChange);
+      resolve(activated);
+    };
+    const onControllerChange = () => {
+      if (sw.controller === worker) finish(true);
+    };
+    const onStateChange = () => {
+      if (worker.state === 'activated' && sw.controller === worker) finish(true);
+      else if (worker.state === 'redundant') finish(false);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    sw.addEventListener?.('controllerchange', onControllerChange);
+    worker.addEventListener?.('statechange', onStateChange);
+    try {
+      worker.postMessage({ type: 'SKIP_WAITING' });
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+// One-shot self-healing recovery when an active Service Worker serves a stale `app.js` paired
+// with a newer `app_bg.wasm` (throwing `WebAssembly.LinkError`). Guarded by a session-scoped
+// `sessionStorage` sentinel cleared only on `runepresent` so a genuinely broken server build
+// never reload-loops.
+async function recoverFromWasmMismatch(error) {
+  if (needsSlash || isPlayground || wasmMismatchRecovering) return false;
+  if (!navigator.onLine || !isWasmMismatchError(error)) return false;
+  const sw = navigator.serviceWorker;
+  if (!sw?.controller) return false;
+  const reg = await getScopedSwRegistration();
+  if (!reg) return false;
+  watchServiceWorkerRegistration(reg);
+  if (!canAttemptWasmMismatchReload()) return false;
+  if (!recordWasmMismatchReload()) return false;
+  wasmMismatchRecovering = true;
+  stage('recover', 'wasm-mismatch');
+  try {
+    const update = await waitForWaitingWorker(reg, sw, WASM_MISMATCH_UPDATE_TIMEOUT_MS);
+    let tookOver = update.kind === 'controllerchange';
+    if (!tookOver && update.kind === 'waiting' && update.worker) {
+      tookOver = await activateWaitingWorker(update.worker, sw, WASM_MISMATCH_ACTIVATE_TIMEOUT_MS);
+    }
+    if (!tookOver) {
+      await clearScopedSwCaches(expectedSwScope);
+    }
+    if (swUpdate.kind !== 'reloading') {
+      swUpdate = { kind: 'reloading' };
+      location.reload();
+    }
+    return true;
+  } catch {
+    wasmMismatchRecovering = false;
+    return false;
+  }
+}
+
 if (!needsSlash && !isPlayground) {
   // Check any already-parked waiting worker for this exact mount scope on load without
   // triggering an extra network fetch or touching a parent `/` service worker.
-  navigator.serviceWorker?.getRegistration?.('./')
-    .then(reg => { if (reg && reg.scope === expectedSwScope) watchServiceWorkerRegistration(reg); })
-    .catch(() => {});
+  ensureServiceWorkerWatched();
 }
 
 // Explicit cold-offline recovery state:
@@ -936,7 +1146,7 @@ async function boot() {
     // then await `localeLoadPromise` right before `app.start()` reads `window.opencodeInitialLocale`.
     if (wasmLoad?.failed) {
       if (wasmLoad.moduleFailed && wasmLoad.offlineFailure) modulePoisoned = true;
-      if (navigator.onLine) {
+      if (navigator.onLine && !isWasmMismatchError(wasmLoad.error)) {
         if (reloadOnceForPoisonedModule()) return;
         wasmLoad = startWasmLoad();
       }
@@ -966,6 +1176,7 @@ async function boot() {
         noFrameTimer = null;
       }
       stopWarming();
+      clearWasmMismatchReloadGuard();
       dispatchOffline({ type: 'clear' });
       offlineBox?.remove();
       setStatus({ kind: 'done' });
@@ -1041,9 +1252,15 @@ async function boot() {
         return;
       }
     }
+    if (!compiled && hasJspi && !isPlayground && navigator.onLine && isWasmMismatchError(error)) {
+      if (await recoverFromWasmMismatch(error)) return;
+    }
     dispatchOffline({ type: 'clear' });
     setStatus({ kind: 'error', text });
-    if (!isPlayground) unstarted('start-error', text);
+    if (!isPlayground) {
+      ensureServiceWorkerWatched({ update: true });
+      unstarted('start-error', text);
+    }
     stage('error', text);
     console.error(error);
   }
