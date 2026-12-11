@@ -978,8 +978,13 @@ describe("EditTool", () => {
     withTempDir((tmp) => {
       const edit = makeEditFixture()
       const target = path.join(tmp.path, "huge.txt")
-      const before = Array.from({ length: 1_500 }, (_, i) => `line ${i}: ${"a".repeat(40)}`).join("\n") + "\n"
-      const after = Array.from({ length: 1_500 }, (_, i) => `line ${i}: ${"b".repeat(40)}`).join("\n") + "\n"
+      const beforeLines = Array.from(
+        { length: 2_000 },
+        (_, i) => `line ${i}: ${i % 10 === 0 ? "before" : "unchanged"} ${"a".repeat(30)}`,
+      )
+      const afterLines = beforeLines.map((line, i) => (i % 10 === 0 ? line.replace("before", "after") : line))
+      const before = beforeLines.join("\n") + "\n"
+      const after = afterLines.join("\n") + "\n"
       return Effect.promise(() => fs.writeFile(target, before)).pipe(
         Effect.andThen(
           withTool(tmp.path, edit, (registry) =>
@@ -1001,12 +1006,14 @@ describe("EditTool", () => {
             expect(files[0]).toMatchObject({
               file: "huge.txt",
               status: "modified",
-              additions: 1_500,
-              deletions: 1_500,
+              additions: 200,
+              deletions: 200,
             })
             expect(Buffer.byteLength(files[0]!.patch, "utf-8")).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
             expect(files[0]!.patch.length).toBeGreaterThan(0)
-            expect(parsePatch(files[0]!.patch)[0]?.hunks.length).toBeGreaterThan(0)
+            const hunks = parsePatch(files[0]!.patch)[0]?.hunks ?? []
+            expect(hunks.length).toBeGreaterThan(0)
+            expect(hunks.every((hunk) => hunk.lines.some((line) => line.startsWith("+")))).toBe(true)
 
             const preview = edit.assertions[0]?.metadata?.files as Array<{ patch: string }> | undefined
             expect(Buffer.byteLength(preview?.[0]?.patch ?? "", "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
@@ -1016,11 +1023,11 @@ describe("EditTool", () => {
     }),
   )
 
-  it.live("returns an empty patch with accurate counts when a single edited line exceeds the diff cap", () =>
+  it.live("returns an empty patch with accurate counts when a replacement line exceeds the diff cap", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
       const target = path.join(tmp.path, "minified.json")
-      const before = `{"data":"${"x".repeat(ToolOutput.MAX_BYTES + 1_024)}"}`
+      const before = "x"
       const after = `{"data":"${"y".repeat(ToolOutput.MAX_BYTES + 1_024)}"}`
       return Effect.promise(() => fs.writeFile(target, before)).pipe(
         Effect.andThen(

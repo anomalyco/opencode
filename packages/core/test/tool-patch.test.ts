@@ -1269,17 +1269,15 @@ describe("PatchTool", () => {
     withTempTool((directory, registry) =>
       Effect.gen(function* () {
         const target = path.join(directory, "huge.txt")
-        const beforeLines = Array.from({ length: 1_500 }, (_, i) => `line ${i}: ${"a".repeat(40)}`)
-        const afterLines = Array.from({ length: 1_500 }, (_, i) => `line ${i}: ${"b".repeat(40)}`)
+        const beforeLines = Array.from(
+          { length: 2_000 },
+          (_, i) => `line ${i}: ${i % 10 === 0 ? "before" : "unchanged"} ${"a".repeat(30)}`,
+        )
         yield* Effect.promise(() => fs.writeFile(target, beforeLines.join("\n") + "\n"))
-        const patchText = [
-          "*** Begin Patch",
-          "*** Update File: huge.txt",
-          "@@",
-          ...beforeLines.map((line) => `-${line}`),
-          ...afterLines.map((line) => `+${line}`),
-          "*** End Patch",
-        ].join("\n")
+        const hunks = beforeLines.flatMap((line, i) =>
+          i % 10 === 0 ? ["@@", `-${line}`, `+${line.replace("before", "after")}`] : [],
+        )
+        const patchText = ["*** Begin Patch", "*** Update File: huge.txt", ...hunks, "*** End Patch"].join("\n")
 
         const settled = yield* executeTool(registry, call(patchText))
         expect(settled.status).toBe("completed")
@@ -1295,12 +1293,14 @@ describe("PatchTool", () => {
         expect(files[0]).toMatchObject({
           file: "huge.txt",
           status: "modified",
-          additions: 1_500,
-          deletions: 1_500,
+          additions: 200,
+          deletions: 200,
         })
         expect(Buffer.byteLength(files[0]!.patch, "utf-8")).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
         expect(files[0]!.patch.length).toBeGreaterThan(0)
-        expect(parsePatch(files[0]!.patch)[0]?.hunks.length).toBeGreaterThan(0)
+        const parsedHunks = parsePatch(files[0]!.patch)[0]?.hunks ?? []
+        expect(parsedHunks.length).toBeGreaterThan(0)
+        expect(parsedHunks.every((hunk) => hunk.lines.some((line) => line.startsWith("+")))).toBe(true)
 
         const preview = assertions[0]?.metadata?.files as Array<{ patch: string }> | undefined
         expect(Buffer.byteLength(preview?.[0]?.patch ?? "", "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)

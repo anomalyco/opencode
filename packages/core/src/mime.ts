@@ -1,5 +1,7 @@
 export * as Mime from "./mime.js"
 
+import path from "path"
+import { extension } from "mime-types"
 import { Media } from "@opencode/ai/effect"
 
 export function detect(bytes: Uint8Array) {
@@ -81,10 +83,21 @@ export const audioVideo = new Set([
   "video/3gpp",
 ])
 
+/** Image and document formats accepted inline by read, MCP tools, and model requests. */
+export const media = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"])
+
 /** Media types models accept inline and that are governed by media/image size limits. */
 export const isInlineMedia = (mime: string) => {
   const bare = essence(mime)
-  return bare.startsWith("image/") || bare === "application/pdf" || audioVideo.has(bare)
+  return media.has(bare) || audioVideo.has(bare)
+}
+
+/** Leading-dot extension from a safe filename suffix, falling back to `mime-types` for `mime`. */
+export function fileExtension(mime: string, name?: string) {
+  const fromName = name ? path.extname(name) : ""
+  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
+  const fromMime = extension(essence(mime))
+  return fromMime ? `.${fromMime}` : ""
 }
 
 export const isTextual = (mime: string) =>

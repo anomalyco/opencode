@@ -48,10 +48,17 @@ const rangeStart = (start: number, count: number) => (count === 0 ? Math.max(0, 
 const hunkHeader = (oldStart: number, oldLines: number, newStart: number, newLines: number, tail: string) =>
   `@@ -${rangeStart(oldStart, oldLines)},${oldLines} +${rangeStart(newStart, newLines)},${newLines} @@${tail}`
 
+const hasMoreAdditions = (lines: ReadonlyArray<string>, from: number) => {
+  for (let i = from; i < lines.length && !lines[i]!.startsWith("@@ "); i++) {
+    if (lines[i]!.startsWith("+")) return true
+  }
+  return false
+}
+
 /**
  * Bounds a unified diff's `patch` to at most `maxBytes` UTF-8 bytes while preserving `file`, `status`, `additions`,
- * and `deletions`. Kept hunks retain valid headers so diff parsers render the leading preview cleanly; if not even one
- * changed line fits, `patch` becomes empty.
+ * and `deletions`. Kept hunks retain valid headers so diff parsers render the leading preview cleanly; a replacement
+ * hunk cut before any `+` line fits is dropped so it never renders as a pure deletion.
  */
 export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes: number): typeof FileDiff.Info.Type {
   if (Buffer.byteLength(diff.patch, "utf-8") <= maxBytes) return diff
@@ -78,7 +85,8 @@ export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes: number)
     let keptLinesBytes = 0
     let keptOld = 0
     let keptNew = 0
-    let hasChange = false
+    let keptAdditions = 0
+    let keptDeletions = 0
     let truncated = false
 
     while (index < rawLines.length && !rawLines[index]!.startsWith("@@ ")) {
@@ -98,11 +106,14 @@ export function boundFileDiff(diff: typeof FileDiff.Info.Type, maxBytes: number)
       keptLinesBytes += unitBytes
       keptOld = nextOld
       keptNew = nextNew
-      if (line.startsWith("+") || line.startsWith("-")) hasChange = true
+      if (line.startsWith("+")) keptAdditions++
+      else if (line.startsWith("-")) keptDeletions++
       index += marker === undefined ? 1 : 2
     }
 
-    if (keptLines.length > 0 && hasChange) {
+    // Drop a truncated replacement hunk whose `+` lines were all cut off so it never renders as a pure deletion.
+    const dropCutReplacement = truncated && keptAdditions === 0 && hasMoreAdditions(rawLines, index)
+    if (keptLines.length > 0 && (keptAdditions > 0 || keptDeletions > 0) && !dropCutReplacement) {
       const hunk = `${hunkHeader(oldStart, keptOld, newStart, keptNew, tail)}\n${keptLines.join("\n")}\n`
       usedBytes += Buffer.byteLength(hunk, "utf-8")
       keptHunks.push(hunk)

@@ -1,7 +1,6 @@
 export * as ToolOutput from "./tool-output.js"
 
 import path from "path"
-import { extension } from "mime-types"
 import type { Tool } from "./tool.js"
 import { Context, Duration, Effect, Layer, Queue } from "effect"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
@@ -127,7 +126,7 @@ const layer = Layer.effect(
         filesTruncated = true
         return Effect.gen(function* () {
           const bytes = Buffer.from(base64, "base64")
-          const file = path.join(directory, fileName() + fileExtension(item.name, item.mime))
+          const file = path.join(directory, fileName() + Mime.fileExtension(item.mime, item.name))
           const failure = yield* persist(file, bytes, "failed to save oversized tool file")
           const label = item.name
             ? `${item.name} (${item.mime}, ${bytes.byteLength} bytes)`
@@ -238,13 +237,6 @@ export const node = makeLocationNode({
   layer,
   deps: [FSUtil.node, Global.node, cleanupNode],
 })
-
-function fileExtension(name: string | undefined, mime: string) {
-  const fromName = name ? path.extname(name) : ""
-  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
-  const fromMime = extension(Mime.essence(mime))
-  return fromMime ? `.${fromMime}` : ""
-}
 
 /** How many lines `text` has, not counting an empty one after a final line break. Counts without splitting. */
 function countLines(text: string) {

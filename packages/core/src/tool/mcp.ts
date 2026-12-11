@@ -6,7 +6,6 @@ import { Context, Effect, Fiber, type JsonSchema, Layer, Option, PubSub, Schema,
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
-import { extension } from "mime-types"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 
@@ -299,8 +298,7 @@ const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, tool
   const label = part.uri ?? "content"
   if (Mime.isTextual(mime))
     return { type: "text" as const, text: `[Resource ${label} (${part.mimeType})]\n${bytes.toString("utf8")}` }
-  const ext = extension(mime)
-  const file = yield* toolOutput.save(bytes, ext ? `.${ext}` : "")
+  const file = yield* toolOutput.save(bytes, Mime.fileExtension(mime))
   return {
     type: "text" as const,
     text: `[Binary resource ${label} (${part.mimeType}, ${bytes.byteLength} bytes) saved to ${file}]`,
