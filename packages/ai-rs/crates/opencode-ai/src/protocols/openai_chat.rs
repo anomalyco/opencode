@@ -1365,7 +1365,90 @@ fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
 // Borrowed Wire Chunk Deserialization (Zero-Copy Fast Path)
 // =============================================================================
 
-const NON_OBJECT_SENTINEL: &str = "__openai_chat_expected_object__";
+/// Generates fallback `Visitor` methods that skip unexpected JSON types and return `$none`.
+macro_rules! ignore_other_json {
+    (@common $none:expr) => {
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+    };
+    (@nums $none:expr) => {
+        fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+    };
+    (@str $none:expr) => {
+        fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+    };
+    (@seq $none:expr) => {
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok($none)
+        }
+    };
+    (@map $none:expr) => {
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok($none)
+        }
+    };
+    (except_str => $none:expr) => {
+        ignore_other_json!(@common $none);
+        ignore_other_json!(@nums $none);
+        ignore_other_json!(@seq $none);
+        ignore_other_json!(@map $none);
+    };
+    (except_int => $none:expr) => {
+        ignore_other_json!(@common $none);
+        fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+            Ok($none)
+        }
+        ignore_other_json!(@str $none);
+        ignore_other_json!(@seq $none);
+        ignore_other_json!(@map $none);
+    };
+    (except_num => $none:expr) => {
+        ignore_other_json!(@common $none);
+        ignore_other_json!(@str $none);
+        ignore_other_json!(@seq $none);
+        ignore_other_json!(@map $none);
+    };
+    (except_seq => $none:expr) => {
+        ignore_other_json!(@common $none);
+        ignore_other_json!(@nums $none);
+        ignore_other_json!(@str $none);
+        ignore_other_json!(@map $none);
+    };
+    (except_map => $none:expr) => {
+        ignore_other_json!(@common $none);
+        ignore_other_json!(@nums $none);
+        ignore_other_json!(@str $none);
+        ignore_other_json!(@seq $none);
+    };
+}
 
 /// Borrows unescaped JSON object keys directly from the input slice (`Cow::deserialize`
 /// in `serde` always allocates `Cow::Owned`).
@@ -1403,9 +1486,6 @@ impl<'de> Deserialize<'de> for LossyStr<'de> {
         struct LossyStrVisitor;
         impl<'de> Visitor<'de> for LossyStrVisitor {
             type Value = LossyStr<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_borrowed_str<E: de::Error>(
                 self,
                 v: &'de str,
@@ -1418,38 +1498,7 @@ impl<'de> Deserialize<'de> for LossyStr<'de> {
             fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Self::Value, E> {
                 Ok(LossyStr(Some(Cow::Owned(v))))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyStr(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyStr(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyStr(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyStr(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyStr(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyStr(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyStr(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(LossyStr(None))
-            }
+            ignore_other_json!(except_str => LossyStr(None));
         }
         deserializer.deserialize_any(LossyStrVisitor)
     }
@@ -1462,44 +1511,13 @@ impl<'de> Deserialize<'de> for LossyUsize {
         struct LossyUsizeVisitor;
         impl<'de> Visitor<'de> for LossyUsizeVisitor {
             type Value = LossyUsize;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
                 Ok(LossyUsize(Some(v as usize)))
             }
             fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
                 Ok(LossyUsize(usize::try_from(v).ok()))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyUsize(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyUsize(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyUsize(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyUsize(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyUsize(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyUsize(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(LossyUsize(None))
-            }
+            ignore_other_json!(except_int => LossyUsize(None));
         }
         deserializer.deserialize_any(LossyUsizeVisitor)
     }
@@ -1512,9 +1530,6 @@ impl<'de> Deserialize<'de> for LossyF64 {
         struct LossyF64Visitor;
         impl<'de> Visitor<'de> for LossyF64Visitor {
             type Value = LossyF64;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Self::Value, E> {
                 Ok(LossyF64(Some(v)))
             }
@@ -1524,32 +1539,7 @@ impl<'de> Deserialize<'de> for LossyF64 {
             fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
                 Ok(LossyF64(Some(v as f64)))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyF64(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyF64(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyF64(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyF64(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyF64(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(LossyF64(None))
-            }
+            ignore_other_json!(except_num => LossyF64(None));
         }
         deserializer.deserialize_any(LossyF64Visitor)
     }
@@ -1574,9 +1564,6 @@ impl<'de> Deserialize<'de> for LossyCopilotNano {
         struct CopilotVisitor;
         impl<'de> Visitor<'de> for CopilotVisitor {
             type Value = LossyCopilotNano;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -1591,34 +1578,7 @@ impl<'de> Deserialize<'de> for LossyCopilotNano {
                 }
                 Ok(LossyCopilotNano(total_nano_aiu))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyCopilotNano(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyCopilotNano(None))
-            }
+            ignore_other_json!(except_map => LossyCopilotNano(None));
         }
         deserializer.deserialize_any(CopilotVisitor)
     }
@@ -1637,9 +1597,6 @@ impl<'de> Deserialize<'de> for LossyToolFunction<'de> {
         struct FnVisitor;
         impl<'de> Visitor<'de> for FnVisitor {
             type Value = LossyToolFunction<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -1656,34 +1613,7 @@ impl<'de> Deserialize<'de> for LossyToolFunction<'de> {
                 }
                 Ok(LossyToolFunction(Some(out)))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolFunction(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyToolFunction(None))
-            }
+            ignore_other_json!(except_map => LossyToolFunction(None));
         }
         deserializer.deserialize_any(FnVisitor)
     }
@@ -1702,9 +1632,6 @@ impl<'de> Deserialize<'de> for LossyToolCustom<'de> {
         struct CustomVisitor;
         impl<'de> Visitor<'de> for CustomVisitor {
             type Value = LossyToolCustom<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -1721,34 +1648,7 @@ impl<'de> Deserialize<'de> for LossyToolCustom<'de> {
                 }
                 Ok(LossyToolCustom(Some(out)))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCustom(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyToolCustom(None))
-            }
+            ignore_other_json!(except_map => LossyToolCustom(None));
         }
         deserializer.deserialize_any(CustomVisitor)
     }
@@ -1770,9 +1670,6 @@ impl<'de> Deserialize<'de> for LossyToolCallItem<'de> {
         struct ItemVisitor;
         impl<'de> Visitor<'de> for ItemVisitor {
             type Value = LossyToolCallItem<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -1797,34 +1694,7 @@ impl<'de> Deserialize<'de> for LossyToolCallItem<'de> {
                 }
                 Ok(LossyToolCallItem(Some(out)))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCallItem(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(LossyToolCallItem(None))
-            }
+            ignore_other_json!(except_map => LossyToolCallItem(None));
         }
         deserializer.deserialize_any(ItemVisitor)
     }
@@ -1837,9 +1707,6 @@ impl<'de> Deserialize<'de> for LossyToolCalls<'de> {
         struct SeqVisitor;
         impl<'de> Visitor<'de> for SeqVisitor {
             type Value = LossyToolCalls<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
@@ -1850,34 +1717,7 @@ impl<'de> Deserialize<'de> for LossyToolCalls<'de> {
                 }
                 Ok(LossyToolCalls(Some(out)))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(LossyToolCalls(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(LossyToolCalls(None))
-            }
+            ignore_other_json!(except_seq => LossyToolCalls(None));
         }
         deserializer.deserialize_any(SeqVisitor)
     }
@@ -1925,9 +1765,6 @@ impl<'de, 'c> DeserializeSeed<'de> for WireDeltaSeed<'c> {
         }
         impl<'de, 'c> Visitor<'de> for DeltaVisitor<'c> {
             type Value = Option<WireDelta<'de>>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -1961,34 +1798,7 @@ impl<'de, 'c> DeserializeSeed<'de> for WireDeltaSeed<'c> {
                 }
                 Ok(Some(out))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
+            ignore_other_json!(except_map => None);
         }
         deserializer.deserialize_any(DeltaVisitor {
             configured: self.configured_reasoning_field,
@@ -2021,9 +1831,6 @@ impl<'de, 'c> DeserializeSeed<'de> for WireChoiceSeed<'c> {
         }
         impl<'de, 'c> Visitor<'de> for ChoiceVisitor<'c> {
             type Value = Option<WireChoice<'de>>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -2048,34 +1855,7 @@ impl<'de, 'c> DeserializeSeed<'de> for WireChoiceSeed<'c> {
                 }
                 Ok(Some(out))
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
+            ignore_other_json!(except_map => None);
         }
         deserializer.deserialize_any(ChoiceVisitor {
             configured: self.configured_reasoning_field,
@@ -2100,9 +1880,6 @@ impl<'de, 'c> DeserializeSeed<'de> for FirstChoiceSeed<'c> {
         }
         impl<'de, 'c> Visitor<'de> for ChoicesVisitor<'c> {
             type Value = Option<WireChoice<'de>>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
@@ -2115,34 +1892,7 @@ impl<'de, 'c> DeserializeSeed<'de> for FirstChoiceSeed<'c> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
                 Ok(first)
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Ok(None)
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(None)
-            }
+            ignore_other_json!(except_seq => None);
         }
         deserializer.deserialize_any(ChoicesVisitor {
             configured: self.configured_reasoning_field,
@@ -2207,36 +1957,8 @@ impl<'de, 'c> DeserializeSeed<'de> for WireChatChunkSeed<'c> {
                 }
                 Ok(out)
             }
-            fn visit_unit<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_none<E: de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
-                Err(E::custom(NON_OBJECT_SENTINEL))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Err(de::Error::custom(NON_OBJECT_SENTINEL))
-            }
         }
-        deserializer.deserialize_any(ChunkVisitor {
+        deserializer.deserialize_map(ChunkVisitor {
             configured: self.configured_reasoning_field,
         })
     }
@@ -2367,6 +2089,23 @@ impl ParserState {
         raw_str: &str,
         out: &mut VecDeque<StreamEvent>,
     ) -> Result<()> {
+        let first_non_ws = raw_str
+            .bytes()
+            .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+        if first_non_ws != Some(b'{') {
+            return match serde_json::from_str::<IgnoredAny>(raw_str) {
+                Ok(_) => Err(AiError::invalid_output(
+                    ADAPTER,
+                    "Failed to decode OpenAI Chat chunk: expected JSON object",
+                    Some(raw_str.to_owned()),
+                )),
+                Err(err) => Err(AiError::invalid_output(
+                    ADAPTER,
+                    format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
+                    Some(raw_str.to_owned()),
+                )),
+            };
+        }
         let configured = self
             .observed_reasoning_field
             .as_deref()
@@ -2381,20 +2120,11 @@ impl ParserState {
             Ok(chunk)
         })
         .map_err(|err| {
-            let msg = err.to_string();
-            if msg.contains(NON_OBJECT_SENTINEL) {
-                AiError::invalid_output(
-                    ADAPTER,
-                    "Failed to decode OpenAI Chat chunk: expected JSON object",
-                    Some(raw_str.to_owned()),
-                )
-            } else {
-                AiError::invalid_output(
-                    ADAPTER,
-                    format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
-                    Some(raw_str.to_owned()),
-                )
-            }
+            AiError::invalid_output(
+                ADAPTER,
+                format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
+                Some(raw_str.to_owned()),
+            )
         })?;
         self.step_chunk(chunk, raw_str, out)
     }
@@ -3088,5 +2818,54 @@ fn map_usage(obj: Map<String, Value>, metadata_key: &str, copilot_nano_aiu: Opti
         cost,
         native: Some(native),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::Provider;
+
+    fn test_state() -> ParserState {
+        let model = Provider::builder("openai")
+            .base_url("https://api.openai.com/v1")
+            .api(api())
+            .build_builtin()
+            .model("gpt-4.1-mini");
+        ParserState::from_request(&Request::prompt(model, "hi"))
+    }
+
+    #[test]
+    fn step_str_distinguishes_non_object_json_from_malformed_json_and_handles_escapes() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+
+        for non_obj in ["[1, 2]", "  42 ", r#""hello""#, "null"] {
+            let err = state.step_str_into(non_obj, &mut out).unwrap_err();
+            assert!(
+                err.message().contains("expected JSON object"),
+                "for {non_obj}: {}",
+                err.message()
+            );
+        }
+
+        for malformed in ["not-json", "{broken", r#" { "choices": [] } trailing"#] {
+            let err = state.step_str_into(malformed, &mut out).unwrap_err();
+            assert!(
+                err.message().contains("Invalid JSON"),
+                "for {malformed}: {}",
+                err.message()
+            );
+        }
+
+        state
+            .step_str_into(
+                r#"  {"choices":[{"delta":{"content":"hi\nthere","tool_calls":123},"finish_reason":null}]} "#,
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
+there"));
     }
 }
