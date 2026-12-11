@@ -57,9 +57,9 @@ impl BrowserHost {
     pub fn start_install(&mut self) {
         // One that stopped answering is ended: its pages open again in a new one.
         let end_hung = self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::EndHung);
-        if let EngineEffect::EndHung { kill_pid, sock, outbox } = end_hung {
-            if let Some(pid) = kill_pid {
-                crate::transport::kill_pid(pid);
+        if let EngineEffect::EndHung { kill_sidecar, sock, outbox } = end_hung {
+            if let Some(sidecar) = kill_sidecar {
+                crate::transport::kill_sidecar(sidecar);
             }
             if let Some(tx) = outbox {
                 tx.send(crate::protocol::HostMsg::Shutdown).ok();
@@ -104,7 +104,7 @@ impl BrowserHost {
                     // Hold `shared` across `remove_file` so a concurrent `open_tab` cannot observe
                     // the disconnected state and connect to the shutting-down engine's socket.
                     let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock } = shared.step(EngineEvent::Unprepare) {
+                    if let EngineEffect::Shutdown { outbox: Some(tx), sock: active_sock, .. } = shared.step(EngineEvent::Unprepare) {
                         if let Some(sock) = active_sock.or(sock) {
                             std::fs::remove_file(sock).ok();
                         }
@@ -216,7 +216,7 @@ impl BrowserHost {
                     link.profile.as_deref(),
                     &format!("gen={generation} attach-existing sock={}", sock.display()),
                 );
-                let _ = wire_stream(stream, mach_service, &link, ConnectOrigin::Reused);
+                let _ = wire_stream(stream, mach_service, &link, ConnectOrigin::Reused, None);
                 return;
             }
             let Some(profile) = profile else {

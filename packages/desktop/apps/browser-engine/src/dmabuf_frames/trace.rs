@@ -83,7 +83,7 @@ pub(super) fn log_pool(pool: u64, slots: usize, size: (u32, u32), layout: (u32, 
     }
     let (stride, offset, modifier) = layout;
     let frame_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-    let fps = crate::input_fps::pane_fps();
+    let fps = crate::input_fps::default_fps();
     eprintln!(
         "browser-dmabuf: pool={pool} slots={slots} size={}x{} frame_bytes={frame_bytes} fps={fps} stride={stride} off={offset} mod={modifier:#018x}{}",
         size.0,
@@ -98,7 +98,7 @@ pub(super) fn log_cpu_pool(pool: u64, slots: usize, mode: &str, size: (u32, u32)
     }
     let (stride, offset, modifier) = layout;
     let frame_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-    let fps = crate::input_fps::pane_fps();
+    let fps = crate::input_fps::default_fps();
     eprintln!(
         "browser-dmabuf: cpu_pool={pool} slots={slots} mode={mode} size={}x{} frame_bytes={frame_bytes} fps={fps} stride={stride} off={offset} mod={modifier:#018x}{}",
         size.0,

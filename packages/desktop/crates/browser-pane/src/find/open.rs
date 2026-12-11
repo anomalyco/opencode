@@ -173,6 +173,10 @@ impl crate::BrowserHost {
         allow_extension_pages: bool,
         ext_open_request_id: Option<u64>,
     ) {
+        let fps = self.display_fps.load(Ordering::Relaxed);
+        if fps != 0 {
+            self.send(HostMsg::SetFrameRate { tab_id: Some(tab_id), fps });
+        }
         let msg = self.build_open_tab_msg(
             tab_id, url, width_pt, height_pt, scale, focused, context, preview, agent_driven,
             allow_extension_pages, ext_open_request_id,

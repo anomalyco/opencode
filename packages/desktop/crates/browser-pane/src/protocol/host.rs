@@ -87,9 +87,14 @@ pub enum HostMsg {
     /// Pages draw in the app's scheme (their `prefers-color-scheme`, scrollbars, blank page), as
     /// Desktop's follow `nativeTheme.themeSource`. An engine from before it ignores the line.
     SetColorScheme { dark: bool },
-    /// The window's display refresh rate in Hz (clamped by the engine to 60..=240). An engine
-    /// from before it ignores the line.
-    SetFrameRate { fps: u32 },
+    /// The window's display refresh rate in Hz (clamped by the engine to 60..=240), scoped to
+    /// `tab_id` so windows on mixed-refresh displays never clobber each other. An engine from
+    /// before it ignores the line.
+    SetFrameRate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_id: Option<u64>,
+        fps: u32,
+    },
     Resize { tab_id: u64, width_pt: f32, height_pt: f32, scale: f32 },
     Emulate { tab_id: u64, device: Option<crate::device::Device>, scale: f32 },
     MouseMove { tab_id: u64, x: f32, y: f32, mods: u8, leave: bool },

@@ -372,6 +372,10 @@ impl BrowserHost {
             surface,
         };
         self.extensions.popup_focus = PopupFocus::Opening { focused: true };
+        let fps = self.display_fps.load(std::sync::atomic::Ordering::Relaxed);
+        if fps != 0 {
+            self.send(HostMsg::SetFrameRate { tab_id: Some(tab_id), fps });
+        }
         self.send(HostMsg::OpenTab {
             tab_id,
             url,

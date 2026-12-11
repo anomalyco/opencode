@@ -76,7 +76,7 @@ impl EngineManager {
                 self.dark = Some(dark);
                 for t in self.tabs.values() { self.send_color_scheme(&t.host, dark); }
             }
-            HostMsg::SetFrameRate { fps } => self.set_frame_rate(fps),
+            HostMsg::SetFrameRate { tab_id, fps } => self.set_frame_rate(tab_id, fps),
             HostMsg::Emulate { tab_id, device, scale } => {
                 if let Some(t) = self.tabs.get(&tab_id)
                     && self.contexts.is_tab_ready(tab_id)
@@ -328,6 +328,7 @@ impl EngineManager {
             }
             HostMsg::Shutdown => {
                 self.permissions.shutdown();
+                crate::input_fps::clear_all();
                 let drained: Vec<_> = self.tabs.drain().collect();
                 for (tab_id, t) in drained {
                     self.teardown_tab_handles(tab_id, &t);

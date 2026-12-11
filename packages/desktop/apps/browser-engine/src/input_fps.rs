@@ -1,15 +1,14 @@
-//! Off-screen frame rate pacing for browser tabs: matches the window's display refresh rate
-//! (60..=240 Hz, queried from the OS primary display at startup and updated via
-//! `HostMsg::SetFrameRate`) so scrolling runs at native high-refresh rates (120/144/165/240 Hz)
-//! instead of a hardcoded 60 FPS cap.
+//! Off-screen frame rate pacing for browser tabs: matches each pane's window display refresh rate
+//! (60..=240 Hz, seeded from the OS primary display and updated per-pane via `HostMsg::SetFrameRate`)
+//! so windows on mixed-refresh displays (e.g. 120 Hz + 60 Hz) never clobber each other's OSR rate.
 //!
 //! While an agent's `Input.*` calls arrive, the tab runs at least at [`AGENT_INPUT_FPS`], and
-//! returns to the display's pane rate [`IDLE_AFTER`] after the last one.
+//! returns to that tab's display-matched pane rate [`IDLE_AFTER`] after the last one.
 //! State lives on the engine's main thread, where every `TypedCdpCall` and `poll_frames` runs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use cef::{BrowserHost, ImplBrowserHost};
@@ -19,10 +18,14 @@ pub const MAX_PANE_FPS: i32 = 240;
 pub const AGENT_INPUT_FPS: i32 = 240;
 const IDLE_AFTER: Duration = Duration::from_secs(1);
 
-/// Current display-matched pane FPS (0 = uninitialized, seeded lazily from the OS display).
-static PANE_FPS: AtomicI32 = AtomicI32::new(0);
+/// Lazy read-only OS display refresh rate fallback for panes without an explicit host rate.
+static OS_DEFAULT_FPS: OnceLock<i32> = OnceLock::new();
 
 thread_local! {
+    /// Per-pane display-matched OSR frame rate keyed by `tab_id` (clamped to `MIN_PANE_FPS..=MAX_PANE_FPS`).
+    static PANE_FPS: RefCell<HashMap<u64, i32>> = RefCell::new(HashMap::new());
+    /// Fallback display rate for legacy hosts that send `HostMsg::SetFrameRate` without `tab_id`.
+    static FALLBACK_FPS: Cell<Option<i32>> = const { Cell::new(None) };
     static BOOSTED: RefCell<HashMap<u64, (Instant, BrowserHost)>> = RefCell::new(HashMap::new());
 }
 
@@ -48,24 +51,42 @@ fn query_default_fps() -> i32 {
     MIN_PANE_FPS
 }
 
-/// Target windowless frame rate for normal browsing tabs (matches the display refresh rate).
-pub fn pane_fps() -> i32 {
-    let cur = PANE_FPS.load(Ordering::Relaxed);
-    if cur != 0 {
-        return cur;
-    }
-    let detected = query_default_fps();
-    match PANE_FPS.compare_exchange(0, detected, Ordering::Relaxed, Ordering::Relaxed) {
-        Ok(_) => detected,
-        Err(existing) => existing,
-    }
+fn clamp_fps(fps: u32) -> i32 {
+    fps.clamp(MIN_PANE_FPS as u32, MAX_PANE_FPS as u32) as i32
 }
 
-/// Updates the pane frame rate from the host app's window display refresh rate. Returns
-/// `Some(fps)` when the clamped target changed.
-pub fn set_pane_fps(fps: u32) -> Option<i32> {
-    let clamped = fps.clamp(MIN_PANE_FPS as u32, MAX_PANE_FPS as u32) as i32;
-    let prev = PANE_FPS.swap(clamped, Ordering::Relaxed);
+/// Default display-matched frame rate when a pane has not yet received a per-pane `SetFrameRate`.
+pub fn default_fps() -> i32 {
+    FALLBACK_FPS.with(|f| f.get()).unwrap_or_else(|| *OS_DEFAULT_FPS.get_or_init(query_default_fps))
+}
+
+/// Target windowless frame rate for tab `tab_id` (its pane's display refresh rate, or [`default_fps`]).
+pub fn pane_fps(tab_id: u64) -> i32 {
+    PANE_FPS.with(|m| m.borrow().get(&tab_id).copied()).unwrap_or_else(default_fps)
+}
+
+/// Whether `tab_id` has an explicit per-pane display refresh rate recorded.
+pub fn has_pane_fps(tab_id: u64) -> bool {
+    PANE_FPS.with(|m| m.borrow().contains_key(&tab_id))
+}
+
+/// Updates the display-matched frame rate for pane `tab_id`. Returns `Some(fps)` when its clamped
+/// target changed.
+pub fn set_pane_fps(tab_id: u64, fps: u32) -> Option<i32> {
+    let clamped = clamp_fps(fps);
+    let fallback = default_fps();
+    PANE_FPS.with(|m| {
+        let mut map = m.borrow_mut();
+        let prev = map.insert(tab_id, clamped).unwrap_or(fallback);
+        (prev != clamped).then_some(clamped)
+    })
+}
+
+/// Updates the legacy process-wide fallback frame rate for hosts that omit `tab_id`.
+pub fn set_default_fps(fps: u32) -> Option<i32> {
+    let clamped = clamp_fps(fps);
+    let prev = default_fps();
+    FALLBACK_FPS.with(|f| f.set(Some(clamped)));
     (prev != clamped).then_some(clamped)
 }
 
@@ -76,7 +97,7 @@ pub fn is_boosted(tab_id: u64) -> bool {
 
 /// An agent's input call for tab `tab_id` arrived.
 pub fn boost(tab_id: u64, host: &BrowserHost) {
-    let target = AGENT_INPUT_FPS.max(pane_fps());
+    let target = AGENT_INPUT_FPS.max(pane_fps(tab_id));
     BOOSTED.with(|b| {
         let mut b = b.borrow_mut();
         if !b.contains_key(&tab_id) {
@@ -86,23 +107,38 @@ pub fn boost(tab_id: u64, host: &BrowserHost) {
     });
 }
 
-/// Drops any pending input-FPS boost for a hidden or closed tab so `relax()` never
-/// restores `pane_fps()` on a throttled hidden tab.
+/// Drops any pending input-FPS boost for a hidden tab while keeping its per-pane display rate so
+/// waking restores the right monitor's FPS and `relax()` never overwrites a throttled hidden tab.
 pub fn clear(tab_id: u64) {
     BOOSTED.with(|b| {
         b.borrow_mut().remove(&tab_id);
     });
 }
 
-/// Returns each tab whose agent input stopped to the pane's display-matched rate.
-pub fn relax(now: Instant) {
-    let target = pane_fps();
+/// Removes all FPS tracking (per-pane target and any pending boost) when a pane closes.
+pub fn remove_pane(tab_id: u64) {
+    PANE_FPS.with(|m| {
+        m.borrow_mut().remove(&tab_id);
+    });
     BOOSTED.with(|b| {
-        b.borrow_mut().retain(|_, (until, host)| {
+        b.borrow_mut().remove(&tab_id);
+    });
+}
+
+/// Clears all per-pane FPS and boost entries on engine shutdown.
+pub fn clear_all() {
+    PANE_FPS.with(|m| m.borrow_mut().clear());
+    BOOSTED.with(|b| b.borrow_mut().clear());
+}
+
+/// Returns each tab whose agent input stopped to its own pane's display-matched rate.
+pub fn relax(now: Instant) {
+    BOOSTED.with(|b| {
+        b.borrow_mut().retain(|&tab_id, (until, host)| {
             if *until > now {
                 return true;
             }
-            host.set_windowless_frame_rate(target);
+            host.set_windowless_frame_rate(pane_fps(tab_id));
             false
         });
     });

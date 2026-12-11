@@ -89,7 +89,7 @@ impl BrowserHost {
                 }
                 let fps = self.display_fps.load(std::sync::atomic::Ordering::Relaxed);
                 if fps != 0 {
-                    self.send(HostMsg::SetFrameRate { fps });
+                    self.send_display_fps(fps);
                 }
 
                 // Tabs opened before it: their size and device emulation again

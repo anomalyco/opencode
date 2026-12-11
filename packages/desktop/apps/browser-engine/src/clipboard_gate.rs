@@ -46,14 +46,14 @@ const MAX_WRITE_TEXT_PAYLOAD_BYTES: usize = 3 * MAX_WRITE_TEXT_JSON_UNITS + 1024
 
 /// Builds `BrowserSettings` for a pane tab, permanently disabling Blink C++
 /// `javascript_access_clipboard` & `javascript_dom_paste` on tabs born preview or agent-driven (N5).
-pub fn browser_settings(background_color: u32, disable_js_clipboard: bool) -> cef::BrowserSettings {
+pub fn browser_settings(tab_id: u64, background_color: u32, disable_js_clipboard: bool) -> cef::BrowserSettings {
     let clip = if disable_js_clipboard {
         cef::sys::cef_state_t::STATE_DISABLED
     } else {
         cef::sys::cef_state_t::STATE_DEFAULT
     };
     cef::BrowserSettings {
-        windowless_frame_rate: crate::input_fps::pane_fps(),
+        windowless_frame_rate: crate::input_fps::pane_fps(tab_id),
         background_color,
         javascript_access_clipboard: clip.into(),
         javascript_dom_paste: clip.into(),

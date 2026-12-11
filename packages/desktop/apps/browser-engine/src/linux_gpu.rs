@@ -2,12 +2,18 @@
 //!
 //! X11 Ozone is preferred whenever an X server answers (including XWayland on a Wayland session):
 //! it is the only Ozone backend whose `OnAcceleratedPaint` hands dmabufs, it keeps ANGLE on
-//! Vulkan enabled, and its BGRA `OnPaint` fallback honours `ScreenInfo::device_scale_factor`
-//! (Wayland Ozone in CEF 156 disables Vulkan and paints BGRA at DIP dimensions instead of device
-//! pixels, breaking fractional/HiDPI scaling under Rune's `surface_unscaled(true)`). When the
-//! app imports dmabufs (`--dmabuf-device`) and the render node's GBM/EGL stack can allocate and
-//! render into linear `ARGB8888` buffers, each frame is copied into dmabufs (`dmabuf_frames`);
-//! otherwise frames come as BGRA paints.
+//! Vulkan enabled when a real hardware Vulkan device is present, and its BGRA `OnPaint` fallback
+//! honours `ScreenInfo::device_scale_factor` (Wayland Ozone in CEF 156 disables Vulkan and paints
+//! BGRA at DIP dimensions instead of device pixels, breaking fractional/HiDPI scaling under Rune's
+//! `surface_unscaled(true)`).
+//!
+//! On Linux VMs, WSLg, and GPUs lacking hardware Vulkan (or software-only Vulkan ICDs such as
+//! lavapipe/llvmpipe/SwiftShader), forcing `--use-angle=vulkan --disable-software-rasterizer`
+//! breaks rendering completely. Before CEF starts, we probe `libvulkan.so.1` for a real hardware
+//! Vulkan GPU (honoring explicit user environment overrides): systems with hardware Vulkan keep
+//! ANGLE Vulkan + dmabuf, while non-Vulkan systems fall back cleanly to ANGLE OpenGL / SwiftShader
+//! software rendering without `--disable-software-rasterizer`.
+use std::ffi::CStr;
 use std::sync::{Arc, OnceLock};
 
 use cef::{CommandLine, ImplCommandLine};
@@ -24,15 +30,223 @@ enum Ozone {
     Headless,
 }
 
+/// Chromium's ANGLE graphics backend on Linux, chosen once before CEF initializes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuBackend {
+    /// Confirmed hardware Vulkan physical device -> ANGLE Vulkan + WebGPU/Vulkan features.
+    AngleVulkan,
+    /// Non-Vulkan GPU, Linux VM, or WSLg -> ANGLE OpenGL with SwiftShader fallback allowed.
+    AngleGl,
+    /// Explicit software rendering or headless ozone -> ANGLE SwiftShader (software rasterizer on).
+    SwiftShader,
+}
+
 static OZONE: OnceLock<Ozone> = OnceLock::new();
 static RENDER_NODE: OnceLock<String> = OnceLock::new();
+static GPU_BACKEND: OnceLock<GpuBackend> = OnceLock::new();
+
+const VULKAN_OVERRIDES: [&str; 5] = [
+    "MESA_VK_DEVICE_SELECT",
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "VK_LOADER_DRIVERS_SELECT",
+    "DRI_PRIME",
+];
 
 fn set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|s| !s.is_empty())
 }
 
+fn env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 fn dmabuf_disabled() -> bool {
     std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|v| v == "1")
+}
+
+/// Honors explicit `OPENCODE_BROWSER_LINUX_GPU` (`vulkan`, `gl`/`opengl`, `swiftshader`/`software`/`cpu`).
+fn explicit_gpu_override() -> Option<GpuBackend> {
+    let raw = std::env::var("OPENCODE_BROWSER_LINUX_GPU").ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vulkan" => Some(GpuBackend::AngleVulkan),
+        "gl" | "opengl" => Some(GpuBackend::AngleGl),
+        "swiftshader" | "software" | "cpu" => Some(GpuBackend::SwiftShader),
+        _ => None,
+    }
+}
+
+fn is_wsl() -> bool {
+    set("WSL_DISTRO_NAME")
+        || set("WSL_INTEROP")
+        || std::fs::read_to_string("/proc/version")
+            .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"))
+}
+
+fn is_hardware_vulkan_device(device_type: i32, name: &str) -> bool {
+    // VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU = 2.
+    // Rejects OTHER (0), VIRTUAL_GPU (3), and CPU (4: lavapipe/llvmpipe/SwiftShader).
+    if device_type != 1 && device_type != 2 {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    !["llvmpipe", "lavapipe", "swiftshader", "softpipe", "microsoft direct3d12", "dozen"]
+        .iter()
+        .any(|sw| lower.contains(sw))
+}
+
+/// Probes `libvulkan.so.1` via `dlopen` for at least one real hardware Vulkan physical device.
+/// Rejects missing loader/ICDs, 0 devices, CPU/software ICDs (lavapipe/llvmpipe/SwiftShader),
+/// and virtual/emulated adapters cleanly without adding any link-time Vulkan dependency.
+#[allow(unsafe_code)]
+fn has_hardware_vulkan() -> bool {
+    const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: i32 = 1;
+    const VK_SUCCESS: i32 = 0;
+    const VK_INCOMPLETE: i32 = 5;
+    const MAX_DEVICES: u32 = 32;
+
+    #[repr(C)]
+    struct VkInstanceCreateInfo {
+        s_type: i32,
+        p_next: *const libc::c_void,
+        flags: u32,
+        p_application_info: *const libc::c_void,
+        enabled_layer_count: u32,
+        pp_enabled_layer_names: *const *const libc::c_char,
+        enabled_extension_count: u32,
+        pp_enabled_extension_names: *const *const libc::c_char,
+    }
+
+    // Exact Vulkan 1.0 `VkPhysicalDeviceProperties` prefix (offsets 0..292) followed by generous
+    // 8-byte-aligned tail padding covering `VkPhysicalDeviceLimits` + `VkPhysicalDeviceSparseProperties`
+    // (total 1320 bytes > 824 bytes on 64-bit Linux).
+    #[repr(C, align(8))]
+    struct VkPhysicalDevicePropertiesBuf {
+        api_version: u32,
+        driver_version: u32,
+        vendor_id: u32,
+        device_id: u32,
+        device_type: i32,
+        device_name: [libc::c_char; 256],
+        pipeline_cache_uuid: [u8; 16],
+        _tail: [u64; 128],
+    }
+
+    type CreateInstanceFn =
+        unsafe extern "system" fn(*const VkInstanceCreateInfo, *const libc::c_void, *mut *mut libc::c_void) -> i32;
+    type DestroyInstanceFn = unsafe extern "system" fn(*mut libc::c_void, *const libc::c_void);
+    type EnumPhysDevicesFn =
+        unsafe extern "system" fn(*mut libc::c_void, *mut u32, *mut *mut libc::c_void) -> i32;
+    type GetPhysPropsFn = unsafe extern "system" fn(*mut libc::c_void, *mut VkPhysicalDevicePropertiesBuf);
+
+    struct InstanceGuard {
+        instance: *mut libc::c_void,
+        destroy: DestroyInstanceFn,
+    }
+
+    impl Drop for InstanceGuard {
+        fn drop(&mut self) {
+            if !self.instance.is_null() {
+                // SAFETY: `self.instance` was created by `vkCreateInstance` from the still-loaded
+                // `libvulkan.so.1` and has not been destroyed yet.
+                unsafe { (self.destroy)(self.instance, std::ptr::null()) };
+            }
+        }
+    }
+
+    // SAFETY: dlopen/dlsym of `libvulkan.so.1`'s stable Vulkan 1.0 C ABI; the library stays open
+    // (Vulkan ICDs register process-lifetime state), and the created `VkInstance` is always
+    // destroyed by `InstanceGuard` before returning.
+    unsafe {
+        let lib = libc::dlopen(c"libvulkan.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return false;
+        }
+        let (create_p, destroy_p, enum_p, props_p) = (
+            libc::dlsym(lib, c"vkCreateInstance".as_ptr()),
+            libc::dlsym(lib, c"vkDestroyInstance".as_ptr()),
+            libc::dlsym(lib, c"vkEnumeratePhysicalDevices".as_ptr()),
+            libc::dlsym(lib, c"vkGetPhysicalDeviceProperties".as_ptr()),
+        );
+        if create_p.is_null() || destroy_p.is_null() || enum_p.is_null() || props_p.is_null() {
+            return false;
+        }
+        let create_instance: CreateInstanceFn = std::mem::transmute(create_p);
+        let destroy_instance: DestroyInstanceFn = std::mem::transmute(destroy_p);
+        let enum_devices: EnumPhysDevicesFn = std::mem::transmute(enum_p);
+        let get_props: GetPhysPropsFn = std::mem::transmute(props_p);
+
+        let info = VkInstanceCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            p_next: std::ptr::null(),
+            flags: 0,
+            p_application_info: std::ptr::null(),
+            enabled_layer_count: 0,
+            pp_enabled_layer_names: std::ptr::null(),
+            enabled_extension_count: 0,
+            pp_enabled_extension_names: std::ptr::null(),
+        };
+        let mut instance: *mut libc::c_void = std::ptr::null_mut();
+        if create_instance(&info, std::ptr::null(), &mut instance) != VK_SUCCESS || instance.is_null() {
+            return false;
+        }
+        let _guard = InstanceGuard { instance, destroy: destroy_instance };
+
+        let mut count = 0u32;
+        if enum_devices(instance, &mut count, std::ptr::null_mut()) != VK_SUCCESS || count == 0 {
+            return false;
+        }
+        let mut count = count.min(MAX_DEVICES);
+        let mut devices = vec![std::ptr::null_mut(); count as usize];
+        let res = enum_devices(instance, &mut count, devices.as_mut_ptr());
+        if res != VK_SUCCESS && res != VK_INCOMPLETE {
+            return false;
+        }
+        for &dev in &devices[..(count as usize).min(devices.len())] {
+            if dev.is_null() {
+                continue;
+            }
+            let mut props: VkPhysicalDevicePropertiesBuf = std::mem::zeroed();
+            get_props(dev, &mut props);
+            let name_bytes: &[u8] =
+                std::slice::from_raw_parts(props.device_name.as_ptr().cast::<u8>(), props.device_name.len());
+            let name = CStr::from_bytes_until_nul(name_bytes)
+                .ok()
+                .and_then(|s| s.to_str().ok())
+                .unwrap_or("");
+            if is_hardware_vulkan_device(props.device_type, name) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn detect_gpu_backend() -> GpuBackend {
+    if let Some(forced) = explicit_gpu_override() {
+        return forced;
+    }
+    if matches!(ozone(), Ozone::Headless) || env_truthy("LIBGL_ALWAYS_SOFTWARE") {
+        return GpuBackend::SwiftShader;
+    }
+    if env_truthy("OPENCODE_BROWSER_DISABLE_VULKAN") {
+        return GpuBackend::AngleGl;
+    }
+    let has_vk_override = VULKAN_OVERRIDES[..4].iter().any(|name| set(name));
+    if is_wsl() && !has_vk_override {
+        return GpuBackend::AngleGl;
+    }
+    if has_hardware_vulkan() {
+        GpuBackend::AngleVulkan
+    } else {
+        GpuBackend::AngleGl
+    }
+}
+
+fn gpu_backend() -> GpuBackend {
+    *GPU_BACKEND.get_or_init(detect_gpu_backend)
 }
 
 /// Reads PCI `(vendor, device)` IDs for a DRM render node (`/dev/dri/renderD128`) from sysfs.
@@ -52,19 +266,20 @@ fn render_node_pci_ids(node: &str) -> Option<(u32, u32)> {
 
 /// Pins Mesa's Vulkan device-selection layer to the PCI device backing `node` so Chromium's
 /// ANGLE Vulkan subprocess uses the same GPU as Rune and `dmabuf_frames` on hybrid-GPU laptops
-/// (unless the user explicitly configured a Vulkan/DRI device override).
+/// (unless the user explicitly configured a Vulkan/DRI device override or disabled Vulkan).
 ///
 /// Must be called while the process is still single-threaded, before spawning worker or CEF threads.
 #[allow(unsafe_code)]
 pub fn pin_vulkan_device(node: &str) {
-    const OVERRIDES: [&str; 5] = [
-        "MESA_VK_DEVICE_SELECT",
-        "VK_ICD_FILENAMES",
-        "VK_DRIVER_FILES",
-        "VK_LOADER_DRIVERS_SELECT",
-        "DRI_PRIME",
-    ];
-    if OVERRIDES.iter().any(|name| set(name)) {
+    let forced = explicit_gpu_override();
+    if matches!(forced, Some(GpuBackend::AngleGl | GpuBackend::SwiftShader))
+        || env_truthy("LIBGL_ALWAYS_SOFTWARE")
+        || env_truthy("OPENCODE_BROWSER_DISABLE_VULKAN")
+        || (forced != Some(GpuBackend::AngleVulkan) && is_wsl())
+    {
+        return;
+    }
+    if VULKAN_OVERRIDES.iter().any(|name| set(name)) {
         return;
     }
     let Some((vendor, device)) = render_node_pci_ids(node) else {
@@ -135,7 +350,10 @@ pub fn plan(node: Option<String>) -> Option<String> {
         },
     };
     let _ = OZONE.set(ozone);
-    if dmabuf_disabled() {
+    if dmabuf_disabled()
+        || matches!(explicit_gpu_override(), Some(GpuBackend::SwiftShader))
+        || env_truthy("LIBGL_ALWAYS_SOFTWARE")
+    {
         return None;
     }
     let chosen = node.filter(|_| matches!(ozone, Ozone::X11 | Ozone::Wayland));
@@ -169,22 +387,23 @@ pub fn uses_host_clipboard() -> bool {
 /// The transport the engine starts with, from its EGL context's start.
 pub fn transport(gpu: Option<Result<Arc<Gpu>, String>>) -> Transport {
     let ozone = ozone();
-    let fps = crate::input_fps::pane_fps();
-    match (ozone, gpu) {
-        (Ozone::X11, Some(Ok(gpu))) => {
-            eprintln!("browser engine: ozone={ozone:?} transport=dmabuf fps={fps} ({})", gpu.node);
+    let backend = gpu_backend();
+    let fps = crate::input_fps::default_fps();
+    match (ozone, backend, gpu) {
+        (Ozone::X11, GpuBackend::AngleVulkan, Some(Ok(gpu))) => {
+            eprintln!("browser engine: ozone={ozone:?} gpu={backend:?} transport=dmabuf fps={fps} ({})", gpu.node);
             Transport::Dmabuf(gpu)
         }
-        (Ozone::Wayland, Some(Ok(gpu))) => {
-            eprintln!("browser engine: ozone={ozone:?} transport=bgra-dmabuf fps={fps} ({})", gpu.node);
+        (Ozone::X11 | Ozone::Wayland, _, Some(Ok(gpu))) => {
+            eprintln!("browser engine: ozone={ozone:?} gpu={backend:?} transport=bgra-dmabuf fps={fps} ({})", gpu.node);
             Transport::BgraDmabuf(gpu)
         }
-        (_, Some(Err(reason))) => {
-            eprintln!("browser engine: ozone={ozone:?} transport=bgra fps={fps} ({reason})");
+        (_, _, Some(Err(reason))) => {
+            eprintln!("browser engine: ozone={ozone:?} gpu={backend:?} transport=bgra fps={fps} ({reason})");
             Transport::Bgra
         }
-        (_, None) | (Ozone::Headless, Some(Ok(_))) => {
-            eprintln!("browser engine: ozone={ozone:?} transport=bgra fps={fps}");
+        (_, _, None) | (Ozone::Headless, _, Some(Ok(_))) => {
+            eprintln!("browser engine: ozone={ozone:?} gpu={backend:?} transport=bgra fps={fps}");
             Transport::Bgra
         }
     }
@@ -198,13 +417,28 @@ pub fn configure(cmd: &mut CommandLine) {
         Ozone::Headless => "headless",
     };
     value("ozone-platform", platform);
-    if let Some(node) = RENDER_NODE.get() {
-        value("render-node-override", node);
+    match gpu_backend() {
+        GpuBackend::AngleVulkan => {
+            if let Some(node) = RENDER_NODE.get() {
+                value("render-node-override", node);
+            }
+            value("use-gl", "angle");
+            value("use-angle", "vulkan");
+            // ANGLE and the compositor share one Vulkan device: with two, X11's WebGL canvases reached
+            // the frame black (WebGPU's were fine); without Vulkan, WebGPU has no adapter.
+            value("enable-features", "Vulkan,WebGPUService,VulkanFromANGLE,DefaultANGLEVulkan");
+            cmd.append_switch(Some(&"disable-software-rasterizer".into()));
+        }
+        GpuBackend::AngleGl => {
+            if let Some(node) = RENDER_NODE.get() {
+                value("render-node-override", node);
+            }
+            value("use-gl", "angle");
+            value("use-angle", "gl");
+        }
+        GpuBackend::SwiftShader => {
+            value("use-gl", "angle");
+            value("use-angle", "swiftshader");
+        }
     }
-    value("use-gl", "angle");
-    value("use-angle", "vulkan");
-    // ANGLE and the compositor share one Vulkan device: with two, X11's WebGL canvases reached
-    // the frame black (WebGPU's were fine); without Vulkan, WebGPU has no adapter.
-    value("enable-features", "Vulkan,WebGPUService,VulkanFromANGLE,DefaultANGLEVulkan");
-    cmd.append_switch(Some(&"disable-software-rasterizer".into()));
 }

@@ -660,6 +660,7 @@ pub fn run_native() {
         })
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));
+            s.workspace_panes.browser.host.shutdown_sidecar();
             plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
             plugin_host::aux_windows::close_all(s);
             plugin_host::native::embeds::close_all(s);

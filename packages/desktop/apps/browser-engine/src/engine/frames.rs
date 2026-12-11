@@ -91,12 +91,26 @@ impl EngineManager {
         self.on_tab_resize_extensions(tab_id, width_pt, height_pt);
     }
 
-    /// Updates the display-matched off-screen frame rate on all live non-boosted tabs.
-    pub(super) fn set_frame_rate(&self, fps: u32) {
-        let Some(clamped) = crate::input_fps::set_pane_fps(fps) else { return };
-        for (&tab_id, t) in &self.tabs {
-            if t.render_mode.is_awake() && !crate::input_fps::is_boosted(tab_id) {
+    /// Updates the display-matched off-screen frame rate for one pane (`tab_id`), or for legacy
+    /// hosts omitting `tab_id`, every awake non-boosted tab without an explicit per-pane rate.
+    pub(super) fn set_frame_rate(&self, tab_id: Option<u64>, fps: u32) {
+        if let Some(tab_id) = tab_id {
+            let Some(clamped) = crate::input_fps::set_pane_fps(tab_id, fps) else { return };
+            if let Some(t) = self.tabs.get(&tab_id)
+                && t.render_mode.is_awake()
+                && !crate::input_fps::is_boosted(tab_id)
+            {
                 t.host.set_windowless_frame_rate(clamped);
+            }
+        } else {
+            let Some(clamped) = crate::input_fps::set_default_fps(fps) else { return };
+            for (&tab_id, t) in &self.tabs {
+                if !crate::input_fps::has_pane_fps(tab_id)
+                    && t.render_mode.is_awake()
+                    && !crate::input_fps::is_boosted(tab_id)
+                {
+                    t.host.set_windowless_frame_rate(clamped);
+                }
             }
         }
     }

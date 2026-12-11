@@ -114,11 +114,11 @@ impl BrowserHost {
 
     pub(crate) fn clear_stale_fault(&self) {
         #[cfg(feature = "engine")]
-        if let EngineEffect::EndHung { kill_pid, sock, outbox } =
+        if let EngineEffect::EndHung { kill_sidecar, sock, outbox } =
             self.lock_shared().step(EngineEvent::ClearStaleFault)
         {
-            if let Some(pid) = kill_pid {
-                crate::transport::kill_pid(pid);
+            if let Some(sidecar) = kill_sidecar {
+                crate::transport::kill_sidecar(sidecar);
             }
             if let Some(tx) = outbox {
                 tx.send(HostMsg::Shutdown).ok();

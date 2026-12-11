@@ -372,9 +372,14 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             if !s.window.is_settings() {
                 crate::plugin_host::on_app_before_quit(Some(s));
                 crate::background_notice::on_quit(s);
-                // Before the state is saved: the engine's download has that long to leave its write.
+                // Before the state is saved: stop any in-flight engine download and shut down any
+                // live browser sidecar (bounded flush) so CEF exits immediately instead of lingering
+                // for `RECONNECT_GRACE`.
                 #[cfg(not(target_arch = "wasm32"))]
-                browser_pane::installer::quit();
+                {
+                    browser_pane::installer::quit();
+                    s.workspace_panes.browser.host.shutdown_sidecar();
+                }
             }
             crate::plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
             crate::plugin_host::aux_windows::close_all(s);
@@ -388,6 +393,10 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             let is_quit = !s.window.is_settings() && (rune::quitting() || (!cfg!(target_os = "macos") && !s.other_windows()));
             if is_quit {
                 crate::plugin_host::on_app_before_quit(Some(s));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if !s.window.is_settings() && (is_quit || !s.other_windows()) {
+                s.workspace_panes.browser.host.shutdown_sidecar();
             }
             crate::plugin_host::dispose_window(
                 s,
