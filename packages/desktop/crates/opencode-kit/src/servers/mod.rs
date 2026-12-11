@@ -10,4 +10,4 @@ pub mod link;
 pub mod probe;
 
 pub use key::{Route, ServerKey, ServerScope, TabKey};
-pub use probe::{HttpBase, ProbeResult, loopback_origin};
+pub use probe::{HttpBase, ProbeResult, loopback_origin, redact_url_userinfo};

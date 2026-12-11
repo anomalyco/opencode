@@ -45,7 +45,7 @@ pub fn list(s: &App) -> Vec<Entry> {
     }
     for x in crate::servers::list() {
         let Some(ServerConn::Http { http, auth_token, label, .. }) = ServerConn::http_server(&x.url) else { continue };
-        let conn = ServerConn::Http { http: HttpBase { url: http.url, password: x.password.clone() }, auth_token, display_name: x.name.clone(), label };
+        let conn = ServerConn::Http { http: HttpBase { url: http.url, username: x.username.clone(), password: x.password.clone() }, auth_token, display_name: x.name.clone(), label };
         out.push(Entry { conn, name: x.label() });
     }
     for c in crate::plugin_host::contributed_servers(s).into_iter().filter(|c| !c.by_address() && c.rec.listed) {
@@ -137,11 +137,7 @@ pub fn server_for(conn: &ServerConn) -> Option<opencode_kit::client::Server> {
         return crate::servers::runtime::own_server();
     }
     let http = conn.http()?;
-    let server = opencode_kit::client::Server::anonymous(&http.url);
-    let server = match http.password.as_deref().filter(|p| !p.is_empty()) {
-        Some(p) => server.with_password(p),
-        None => server,
-    };
+    let server = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url));
     let own = crate::servers::runtime::own_server();
     Some(if conn.local(own.as_ref().map(|o| o.base.as_str())) { server } else { server.with_remote_files() })
 }

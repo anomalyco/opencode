@@ -255,7 +255,7 @@ pub(crate) fn delete_dialog(s: &App, cx: &mut Cx<App>) -> Vec<El> {
         p,
         DialogSize::Normal,
         Fit::Content,
-        dialog_window(cx, *s.zoom),
+        dialog_window(cx, s.effective_zoom()),
         card,
     )
 }

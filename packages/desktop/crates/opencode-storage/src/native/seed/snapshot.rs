@@ -22,8 +22,15 @@ use std::time::{Duration, SystemTime};
 use rusqlite::{Connection, OpenFlags};
 
 /// Size caps on Official Desktop files copied/read during first-run seed.
-pub(super) const MAX_SEED_DB_BYTES: u64 = 128 * 1024 * 1024;
-pub(super) const MAX_SEED_WAL_BYTES: u64 = 64 * 1024 * 1024;
+/// - In-place `immutable=1` reads only queried B-tree pages (never copies or loads full DB into RAM),
+///   so heavy profiles with large attachment `blob` tables migrate cleanly up to 4 GiB.
+/// - In-memory WAL overlay stays RAM-bounded at 128 MiB DB / 64 MiB WAL.
+/// - Disk-backed scratch copy uses a 1 MiB streaming buffer and supports up to 1 GiB DB / 512 MiB WAL.
+pub(super) const MAX_IN_PLACE_DB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub(super) const MAX_IMAGE_DB_BYTES: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_IMAGE_WAL_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_SEED_DB_BYTES: u64 = 1024 * 1024 * 1024;
+pub(super) const MAX_SEED_WAL_BYTES: u64 = 512 * 1024 * 1024;
 pub(super) const MAX_SETTINGS_JSON_BYTES: usize = 256 * 1024;
 pub(super) const MAX_WINDOW_STATE_BYTES: usize = 64 * 1024;
 
@@ -216,16 +223,19 @@ struct Quiet {
     header: [u8; 100],
 }
 
-/// `db` as nobody writing it leaves it; none when a WAL or a rollback journal is beside it, or it
-/// isn't a plain file of at most `MAX_SEED_DB_BYTES`.
+/// `db` as nobody writing it leaves it; none when a non-empty WAL or rollback journal is beside
+/// it, or it isn't a plain file of at most `MAX_IN_PLACE_DB_BYTES`.
+/// A 0-byte `-wal` has no WAL header or frames (fully checkpointed), so main `db` holds the full
+/// committed state; any concurrent write appends frames (`len > 0`) which `held()` detects.
 fn quiet(db: &Path) -> Option<Quiet> {
     let beside = |suffix: &str| PathBuf::from(format!("{}{suffix}", db.display()));
-    // A WAL that exists, even empty, is a database someone has open.
-    if fs::symlink_metadata(beside("-wal")).is_ok() || fs::symlink_metadata(beside("-journal")).is_ok_and(|m| m.len() > 0) {
+    if fs::symlink_metadata(beside("-wal")).is_ok_and(|m| m.len() > 0)
+        || fs::symlink_metadata(beside("-journal")).is_ok_and(|m| m.len() > 0)
+    {
         return None;
     }
     let meta = fs::symlink_metadata(db).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_SEED_DB_BYTES {
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_IN_PLACE_DB_BYTES {
         return None;
     }
     let (len, header) = read_prefix::<100>(db).ok()??;
@@ -337,7 +347,7 @@ pub(super) fn open_snapshot(official_dir: &Path, scratch_parent: &Path) -> Resul
     }
     if meta.len() > MAX_SEED_DB_BYTES {
         return Err(SnapshotErr::retryable(format!(
-            "{}: exceeds {} B cap ({} B)",
+            "{}: exceeds {} B copy cap ({} B) with active WAL",
             db.display(),
             MAX_SEED_DB_BYTES,
             meta.len()

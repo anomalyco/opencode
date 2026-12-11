@@ -255,7 +255,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .spans(vec![Span::new(more_start, more_start + more.len()).color(p.accent)])
         .link(Link::new(more_start..more_start + more.len(), "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover)))
         .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
-    let current_zoom = s.zoom();
+    let current_zoom = s.zoom_level();
     let zoom_pct = st.zoom_percent(current_zoom);
     let mut levels: Vec<(String, String)> = ZOOM_LEVELS
         .iter()

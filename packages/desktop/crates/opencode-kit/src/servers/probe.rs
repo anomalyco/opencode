@@ -2,21 +2,59 @@
 //! `runtime/server/health.ts:97-143`), plus its plain [`HttpBase`] endpoint and [`ProbeResult`]
 //! value types. Blocking, so off the app's thread only.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use rune_core::time::Instant;
 use serde_json::Value;
 
-/// An endpoint and its optional password (`ServerConnection.HttpBase`, `persistence.ts:6-9`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// Masks any `userinfo@` in a `scheme://userinfo@host...` URL as `scheme://[REDACTED]@host...`,
+/// returning the input borrowed unchanged when no scheme or authority userinfo is present.
+pub fn redact_url_userinfo(raw: &str) -> Cow<'_, str> {
+    let Some(scheme_end) = raw.find("://") else {
+        return Cow::Borrowed(raw);
+    };
+    let after_scheme = scheme_end + 3;
+    let rest = &raw[after_scheme..];
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let Some(at) = rest[..authority_end].rfind('@') else {
+        return Cow::Borrowed(raw);
+    };
+    let mut out = String::with_capacity(after_scheme + "[REDACTED]".len() + (rest.len() - at));
+    out.push_str(&raw[..after_scheme]);
+    out.push_str("[REDACTED]");
+    out.push_str(&rest[at..]);
+    Cow::Owned(out)
+}
+
+/// An endpoint and its optional HTTP Basic credentials (`ServerConnection.HttpBase`, `persistence.ts:6-9`).
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct HttpBase {
     pub url: String,
+    pub username: Option<String>,
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for HttpBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpBase")
+            .field("url", &redact_url_userinfo(&self.url))
+            .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl HttpBase {
     pub fn new(url: impl Into<String>) -> HttpBase {
-        HttpBase { url: url.into(), password: None }
+        HttpBase { url: url.into(), username: None, password: None }
+    }
+
+    pub fn with_username(mut self, username: impl Into<String>) -> HttpBase {
+        let u = username.into();
+        let trimmed = u.trim();
+        self.username = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
     }
 
     pub fn with_password(mut self, password: impl Into<String>) -> HttpBase {
@@ -24,10 +62,23 @@ impl HttpBase {
         self
     }
 
-    /// `endpointCredentials` (`runtime/server/machine.ts:92-94`): `<url>\n<password>`, what a
-    /// probe answered for and what a controller is bound to.
+    /// Applies this endpoint's HTTP Basic credentials to `server` when a password is present,
+    /// using `username` (defaulting to `"opencode"` when absent or empty).
+    pub fn apply_auth(&self, server: crate::client::Server) -> crate::client::Server {
+        match self.password.as_deref().filter(|p| !p.trim().is_empty()) {
+            Some(p) => server.with_basic_auth(self.username.as_deref(), p),
+            None => server,
+        }
+    }
+
+    /// `endpointCredentials` (`runtime/server/machine.ts:92-94`): `<url>\n<password>` (or
+    /// `<url>\n<username>\n<password>` when a non-empty username is set), what a probe answered
+    /// for and what a controller is bound to.
     pub fn credentials(&self) -> String {
-        [self.url.as_str(), "\n", self.password.as_deref().unwrap_or("")].concat()
+        match self.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+            Some(u) => [self.url.as_str(), "\n", u, "\n", self.password.as_deref().unwrap_or("")].concat(),
+            None => [self.url.as_str(), "\n", self.password.as_deref().unwrap_or("")].concat(),
+        }
     }
 }
 
@@ -174,11 +225,7 @@ pub fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, RequestErr
 pub(super) fn get_json(http: &HttpBase, path: &str, timeout: Duration) -> Result<Value, RequestError> {
     use crate::wire_error::WireKind;
     let base = http.url.trim_end_matches('/');
-    let server = crate::client::Server::anonymous(base);
-    let server = match http.password.as_deref().filter(|p| !p.is_empty()) {
-        Some(p) => server.with_password(p),
-        None => server,
-    };
+    let server = http.apply_auth(crate::client::Server::anonymous(base));
     server.get_json(path, None, timeout).map(|(v, _)| v).map_err(|e| match e.kind {
         WireKind::TimedOut => RequestError::Timeout,
         WireKind::Status { status, .. } => RequestError::Status(status),

@@ -5,6 +5,7 @@
 
 use opencode_kit::servers::key::ServerKey;
 pub use opencode_kit::servers::probe::ProbeResult;
+use opencode_kit::servers::redact_url_userinfo;
 use rune_core::machine::{Attempt, Effects};
 
 use crate::plugin_server::{PluginStage, PluginStatus};
@@ -56,11 +57,21 @@ impl Input {
 }
 
 /// The endpoint a slot probes, and its credentials string (`Endpoint`, `:38`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub http: HttpBase,
     pub auth: String,
     pub managed: bool,
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("http", &self.http)
+            .field("auth", &if self.auth.is_empty() { "" } else { "[REDACTED]" })
+            .field("managed", &self.managed)
+            .finish()
+    }
 }
 
 /// One server (`ServerHealthSlot`, `:40-58`). `Checking` and `Refreshing` have a probe in
@@ -130,11 +141,21 @@ pub enum Event {
 }
 
 /// An accepted probe answer with the credentials it used (`ServerProbe`, `:71-76`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Probe {
     pub key: ServerKey,
     pub auth: String,
     pub result: ProbeResult,
+}
+
+impl std::fmt::Debug for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Probe")
+            .field("key", &redact_url_userinfo(self.key.as_str()))
+            .field("auth", &if self.auth.is_empty() { "" } else { "[REDACTED]" })
+            .field("result", &self.result)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

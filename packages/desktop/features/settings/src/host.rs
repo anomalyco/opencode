@@ -52,6 +52,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn server_directory(&self) -> Option<&str> {
         None
     }
+    /// Raw user zoom level (without `appearance.fontSize` scale), for Settings › Appearance › Zoom.
+    fn zoom_level(&self) -> f32 {
+        self.zoom()
+    }
     fn set_zoom_level(&mut self, _level: f32) {}
     fn tab_layout(&self) -> TabLayout {
         self.settings().tab_layout

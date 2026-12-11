@@ -145,7 +145,7 @@ fn view_inner(
             {
                 let panel_sc = app.plugins.panel_scale.get();
                 let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
-                let zoom = crate::view::active_zoom(*app.zoom);
+                let zoom = app.effective_zoom();
                 return app
                     .workspace_panes
                     .browser

@@ -6,6 +6,19 @@ use rune::{FontSmoothing, SmoothingSupport};
 
 pub use opencode_runtime::{DockPlacement, NotifyKind, NotifyKinds, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, step_zoom};
 
+/// Default, minimum, and maximum UI font size in px (`settings.v3` -> `appearance.fontSize`).
+pub const FONT_SIZE_DEFAULT: u16 = 14;
+pub const FONT_SIZE_MIN: u16 = 10;
+pub const FONT_SIZE_MAX: u16 = 24;
+
+/// Clamps a finite font size in px to safe bounds (`FONT_SIZE_MIN..=FONT_SIZE_MAX`).
+pub fn clamp_font_size(px: f64) -> u16 {
+    if !px.is_finite() {
+        return FONT_SIZE_DEFAULT;
+    }
+    px.round().clamp(f64::from(FONT_SIZE_MIN), f64::from(FONT_SIZE_MAX)) as u16
+}
+
 use crate::prefs::named_enum;
 
 named_enum! {

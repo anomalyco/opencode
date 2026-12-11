@@ -179,7 +179,7 @@ impl AppEnv for App {
     fn now_ms(&self) -> i64 { *self.now_ms }
     fn now_minute_ms(&self) -> i64 { App::now_minute_ms(self) }
     fn now_second_ms(&self) -> i64 { App::now_second_ms(self) }
-    fn zoom(&self) -> f32 { *self.zoom }
+    fn zoom(&self) -> f32 { self.effective_zoom() }
     fn spellcheck(&self) -> bool { self.settings.spellcheck }
     fn reduced_motion(&self) -> bool { *self.appearance_state.reduced_motion }
     fn is_live(&self) -> bool { self.live() }

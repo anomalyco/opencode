@@ -256,7 +256,7 @@ fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .elevate(p.overlay)
         .modal_tx(true, |s: &mut App, tx: &mut Tx| choose(s, Choice::Quit, tx))
         .child(inner);
-    let card = sized(card, DialogSize::Normal, Fit::Content, dialog_window(cx, *s.zoom));
+    let card = sized(card, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()));
     widgets::modal("background-notice", p, card, None)
 }
 

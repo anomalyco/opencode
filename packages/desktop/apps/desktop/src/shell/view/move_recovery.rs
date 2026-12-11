@@ -373,5 +373,5 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .modal(true, |s: &mut App| keep(s, &mut Tx::default()))
         .child(header)
         .child(body);
-    widgets::sized_modal("move-recovery", p, widgets::DialogSize::Normal, widgets::Fit::Content, widgets::dialog_window(cx, *s.zoom), dialog)
+    widgets::sized_modal("move-recovery", p, widgets::DialogSize::Normal, widgets::Fit::Content, widgets::dialog_window(cx, s.effective_zoom()), dialog)
 }

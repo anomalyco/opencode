@@ -525,7 +525,7 @@ impl App {
         let mut effective = current.clone();
         let pane_vps = rune::Tracked::untracked(&self.workspace_panes.browser).visibility.pane_viewports.get();
         let prev_visible: Vec<u64> = self.workspace_panes.browser.host.visible_tabs().to_vec();
-        let current_scale = (crate::windows::view_scale(self) / crate::view::active_zoom(*self.zoom).clamp(0.25, 4.0)).max(1.0);
+        let current_scale = (crate::windows::view_scale(self) / self.effective_zoom().clamp(0.25, 4.0)).max(1.0);
         {
             let browser = &mut *self.workspace_panes.browser;
             let vis = &mut browser.visibility;

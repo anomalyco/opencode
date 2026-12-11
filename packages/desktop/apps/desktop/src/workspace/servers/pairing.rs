@@ -101,7 +101,7 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     if i != 0 && first_answered == Some(true) {
         let first_url = &link.urls[0];
         let first_ok = token.expose_secret(|pw| {
-            crate::servers::check(first_url, Some(pw), Duration::from_secs(5))
+            crate::servers::check(first_url, None, Some(pw), Duration::from_secs(5))
         }) == crate::servers::Health::Healthy;
         if first_ok {
             return Redeemed::Paired(Pairing { url: first_url.clone(), password: token });

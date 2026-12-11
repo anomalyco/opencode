@@ -187,6 +187,10 @@ impl SettingsHost for App {
         self.layout.narrow.sm()
     }
 
+    fn zoom_level(&self) -> f32 {
+        *self.zoom
+    }
+
     fn live_server_base(&self) -> Option<String> {
         self.live_server_ref().map(|s| s.base.clone())
     }

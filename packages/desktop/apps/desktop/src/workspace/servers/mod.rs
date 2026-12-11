@@ -162,6 +162,7 @@ pub fn sync_local_server_disabled(disabled: bool, persists: bool) -> bool {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Server {
     pub url: String,
+    pub username: Option<String>,
     pub password: Option<String>,
     pub name: Option<String>,
 }
@@ -170,6 +171,7 @@ impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Server")
             .field("url", &self.url)
+            .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("name", &self.name)
             .finish()
@@ -243,7 +245,7 @@ pub(super) fn find_with_health<R>(url: &str, f: impl FnOnce(&Server, Option<Heal
     })
 }
 
-/// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, password}, displayName}`.
+/// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
     let Some(v) = crate::storage::json("opencode.global.dat", "server") else { return Vec::new() };
     v["list"]
@@ -253,7 +255,8 @@ fn load() -> Vec<Server> {
         .filter_map(|s| {
             let url = pairing::normalize(s["http"]["url"].as_str()?)?;
             let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
-            Some(Server { url, password: text(&s["http"]["password"]), name: text(&s["displayName"]) })
+            let username = s["http"]["username"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+            Some(Server { url, username, password: text(&s["http"]["password"]), name: text(&s["displayName"]) })
         })
         .collect()
 }
@@ -263,6 +266,9 @@ fn save(list: &[Server]) {
         .iter()
         .map(|s| {
             let mut http = json!({ "url": s.url });
+            if let Some(u) = s.username.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+                http["username"] = json!(u);
+            }
             if let Some(p) = &s.password {
                 http["password"] = json!(p);
             }
@@ -278,12 +284,16 @@ fn save(list: &[Server]) {
     });
 }
 
-/// `checkServerHealth`: `/api/info` with the password, if any. Healthy only on OpenCode's own
-/// answer: a sign-in page a captive portal redirects to isn't a server. Blocks: off the app's
-/// thread only.
-pub fn check(url: &str, password: Option<&str>, timeout: Duration) -> Health {
+/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
+/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
+/// redirects to isn't a server. Blocks: off the app's thread only.
+pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
     use opencode_kit::servers::probe::{RequestError, info};
-    let mut http = opencode_kit::servers::HttpBase { url: url.to_owned(), password: password.map(str::to_owned) };
+    let mut http = opencode_kit::servers::HttpBase {
+        url: url.to_owned(),
+        username: username.map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
+        password: password.map(str::to_owned),
+    };
     let res = info(&http, timeout);
     if let Some(pw) = http.password.as_mut() {
         machine::wipe_string(pw);
@@ -300,6 +310,7 @@ pub fn add(s: &mut App, server: machine::Saved) {
     let Some(url) = pairing::normalize(&server.http.url) else { return };
     let entry = Server {
         url: url.clone(),
+        username: server.http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
         password: server.http.password.as_ref().map(|pw| pw.expose_secret(str::to_owned)),
         name: server.name,
     };
@@ -364,7 +375,7 @@ pub fn refresh(s: &App) {
     for server in due {
         let deliver = s.deliverer();
         crate::plugin_host::tasks::run(move || {
-            let health = check(&server.url, server.password.as_deref(), Duration::from_secs(30));
+            let health = check(&server.url, server.username.as_deref(), server.password.as_deref(), Duration::from_secs(30));
             deliver(Box::new(move |_: &mut App, tx: &mut Tx| {
                 tx.instant();
                 with(|r| {

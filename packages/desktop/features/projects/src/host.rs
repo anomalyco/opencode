@@ -213,11 +213,7 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     /// HTTP client handle for `conn`, or `None` if `conn` has no reachable endpoint yet.
     fn server_client(&self, conn: &ServerConn) -> Option<Server> {
         let http = conn.http()?;
-        let server = Server::new(&http.url);
-        Some(match &http.password {
-            Some(p) => server.with_password(p),
-            None => server,
-        })
+        Some(http.apply_auth(Server::new(&http.url)))
     }
     /// Whether `key`'s first reads have landed (`launch::Phase::Connected`).
     fn is_server_connected(&self, key: &ServerKey) -> bool {

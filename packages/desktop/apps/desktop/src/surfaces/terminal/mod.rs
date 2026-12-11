@@ -300,7 +300,7 @@ impl TerminalSurfaceHost for App {
         let h = if self.dock_placement() == DockPlacement::Bottom {
             self.bottom_height()
         } else {
-            744.0 / *self.zoom
+            744.0 / self.effective_zoom()
         };
         (w, h)
     }

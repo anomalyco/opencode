@@ -91,7 +91,7 @@ impl App {
         if !self.settings.pinch_zoom {
             return false;
         }
-        let delta = wheel_pixels(&ev, *self.zoom);
+        let delta = wheel_pixels(&ev, self.effective_zoom());
         if let Some(zoom) = self.gestures.zoom_pinch.wheel(*self.zoom, delta, *self.clock) {
             tx.instant();
             self.gestures.zoom_pinch.level.get_or_insert(*self.zoom);

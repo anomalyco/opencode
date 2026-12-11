@@ -47,7 +47,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .child(button("Enable", ButtonVariant::Contrast).on_press(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx)).build(&kit(p)).key("plugin-trust-enable")),
         );
     // No Desktop counterpart: a confirmation, so the normal size.
-    widgets::sized_modal("plugin-trust", p, DialogSize::Normal, Fit::Content, widgets::dialog_window(cx, *s.zoom), card)
+    widgets::sized_modal("plugin-trust", p, DialogSize::Normal, Fit::Content, widgets::dialog_window(cx, s.effective_zoom()), card)
 }
 
 fn answer(app: &mut App, id: &str, event: TrustEvent, tx: &mut Tx) {

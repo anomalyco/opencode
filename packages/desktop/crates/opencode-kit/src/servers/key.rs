@@ -12,9 +12,15 @@ use serde::{Deserialize, Serialize};
 /// - `"sidecar"` for the app's own local service;
 /// - an HTTP server's normalized address (`http://host:4096`, [`normalize_server_url`]);
 /// - `"<plugin>:<id>"` for a server a plugin contributes (`wsl:Ubuntu`, `ssh:prod`).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ServerKey(pub Arc<str>);
+
+impl fmt::Debug for ServerKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ServerKey").field(&super::probe::redact_url_userinfo(self.as_str())).finish()
+    }
+}
 
 impl ServerKey {
     pub const SIDECAR: &'static str = "sidecar";

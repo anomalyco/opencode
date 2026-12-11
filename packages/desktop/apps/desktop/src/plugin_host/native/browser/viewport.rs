@@ -135,7 +135,7 @@ pub(super) fn frame(a: &NodeArgs, app: &App, id: u64, surface: El) -> El {
     };
     let area_h = a.number("areaHeight").unwrap_or(1.0) as f32;
     let p = pal_of(a);
-    let zoom = crate::view::active_zoom(*app.zoom);
+    let zoom = app.effective_zoom();
 
     let make_grip = |axis: GripAxis,
                      base_device: Device,

@@ -525,6 +525,24 @@ impl App {
         self.projects.sort_by_key(|p| std::cmp::Reverse(key(p)));
     }
 
+    /// Effective UI scale combining window zoom, OS text scale, and `appearance.fontSize`.
+    /// Equals `*self.zoom` bit-for-bit when `system_text_scale == 1.0` and `font_size == 14`.
+    pub fn effective_zoom(&self) -> f32 {
+        crate::view::active_zoom(*self.zoom, self.settings.font_scale())
+    }
+
+    /// Effective UI scale using an explicit `cx.system_text_scale()` reading.
+    pub(crate) fn effective_zoom_for(&self, system_text_scale: f32) -> f32 {
+        crate::view::effective_zoom(*self.zoom, system_text_scale, self.settings.font_scale())
+    }
+
+    /// Untracked variant of [`App::effective_zoom`] for layout/pose caches that read without tracking.
+    pub(crate) fn effective_zoom_untracked(&self) -> f32 {
+        let z = *rune::Tracked::untracked(&self.zoom);
+        let settings = rune::Tracked::untracked(&self.settings);
+        crate::view::active_zoom(z, settings.font_scale())
+    }
+
     pub fn set_zoom(&mut self, dir: i32) {
         *self.zoom = shortcuts::step_zoom(*self.zoom, dir);
         self.gestures.zoom_pinch.leveled();

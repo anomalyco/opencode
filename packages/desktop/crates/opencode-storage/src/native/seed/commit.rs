@@ -79,7 +79,8 @@ fn record_attempt(conn: &mut Connection, settle_flags: u32, now_ms: i64, why: St
         (false, Ok(())) => format!("attempt {next}/{MAX_SEED_ATTEMPTS}; will retry on next launch"),
         (false, Err(e)) => format!("attempt {next}/{MAX_SEED_ATTEMPTS} (counter update failed: {e}); will retry"),
     };
-    SeedOutcome::Failed { settled, report: format!("seed from Desktop deferred ({why}); {suffix}") }
+    let report = format!("seed from Desktop deferred ({why}); {suffix}");
+    SeedOutcome::Failed { settled, reason: why, report }
 }
 
 /// On a retry launch (`prior_attempts > 0`), clears ONLY strictly blank default rows written by
@@ -161,6 +162,8 @@ fn clear_blank_retry_defaults(tx: &Transaction<'_>, bundle: &SeedBundle) -> rusq
                 v.is_object()
                     && v.get("list").is_none_or(|l| l.as_array().is_some_and(Vec::is_empty))
                     && v.get("usedProjectIDs")
+                        .is_none_or(|u| u.as_object().is_some_and(|m| m.values().all(|a| a.as_array().is_some_and(Vec::is_empty))))
+                    && v.get("closedProjectIDs")
                         .is_none_or(|u| u.as_object().is_some_and(|m| m.values().all(|a| a.as_array().is_some_and(Vec::is_empty))))
                     && map_empty(&v, "hidden")
                     && map_empty(&v, "lastProjectID")

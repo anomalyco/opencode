@@ -202,14 +202,21 @@ impl Server {
         Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth: None, media_refs: false, remote_files: false }
     }
 
-    /// Uses `password` (a token from a connect link, say) in place of the one `new` found.
-    pub fn with_password(mut self, password: &str) -> Server {
-        let next = Some(format!("Basic {}", base64(format!("opencode:{}", password.trim()).as_bytes())));
+    /// Uses HTTP Basic credentials (`username`, defaulting to `"opencode"` when absent or empty,
+    /// and `password`) in place of any credentials `new` found.
+    pub fn with_basic_auth(mut self, username: Option<&str>, password: &str) -> Server {
+        let user = username.map(str::trim).filter(|u| !u.is_empty()).unwrap_or("opencode");
+        let next = Some(format!("Basic {}", base64(format!("{user}:{}", password.trim()).as_bytes())));
         if self.auth != next {
             self.auth = next;
             self.agent = std::sync::Arc::new(std::sync::OnceLock::new());
         }
         self
+    }
+
+    /// Uses `password` (a token from a connect link, say) in place of the one `new` found.
+    pub fn with_password(self, password: &str) -> Server {
+        self.with_basic_auth(None, password)
     }
 
     /// The `Authorization` header value this connection sends, if any.

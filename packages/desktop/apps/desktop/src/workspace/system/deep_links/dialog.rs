@@ -184,7 +184,7 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .child(text(t!("deepLink.open.warning")).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("deep-link-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(open_btn));
-    opencode_ui::widgets::sized_modal("deep-link", p, DialogSize::Normal, Fit::Content, dialog_window(cx, *s.zoom), card)
+    opencode_ui::widgets::sized_modal("deep-link", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
 }
 
 fn folder_name(dir: &str) -> String {

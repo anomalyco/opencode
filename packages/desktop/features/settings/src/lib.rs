@@ -28,7 +28,7 @@ pub mod types;
 use std::collections::BTreeMap;
 
 use rune::{Color, Key, KeyEvent, Tx};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 pub use host::{
     AboutInfo, CommandItem, HttpServer, PluginPageMeta, PluginSearchItem, PluginServerInfo, ProviderRow, ServerEntry, ServerKind, SettingsConfig, SettingsHost, build_channel,
@@ -38,8 +38,8 @@ pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, Navigation, Organize, QuestionSubmitKey, SOUNDS, Sounds, StartIn, TabGrouping, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, Font, NotifyKind, NotifyKinds, ReduceMotion, Scheme, TERMINAL_FONTS, TabLayout, TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN,
-    css_family, custom_name, font_index, step_zoom,
+    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, NotifyKind, NotifyKinds, ReduceMotion, Scheme, TERMINAL_FONTS, TabLayout, TerminalMarkShell, TextRenderer,
+    UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, step_zoom,
 };
 
 pub const OVERLAY_ID: &str = "dialog.settings";
@@ -88,6 +88,8 @@ pub struct Settings {
     pub ui_font_name: String,
     pub code_font_name: String,
     pub terminal_font_name: String,
+    /// Desktop's base UI font size in px (`appearance.fontSize`, default 14, clamped 10..=24).
+    pub font_size: u16,
     /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); on by default.
     pub record_glitches: bool,
     /// Desktop's Interface layout (`appearance.tabLayout`): side tabs unless changed. The shell
@@ -222,6 +224,7 @@ impl Default for Settings {
             ui_font_name: String::new(),
             code_font_name: String::new(),
             terminal_font_name: String::new(),
+            font_size: FONT_SIZE_DEFAULT,
             record_glitches: true,
             tab_layout: TabLayout::default(),
             navigation: Navigation::default(),
@@ -312,49 +315,50 @@ impl Settings {
     }
 
     fn to_json_base(&self) -> Value {
-        json!({
-            "showAgentPicker": self.show_agent,
-            "appearance": self.scheme.name(),
-            "foldUserMessages": self.fold_user,
-            "terminalPlacement": self.terminal_placement.name(),
-            "notifications": self.notify.to_json(),
-            "permissions": { "autoApprove": self.auto_accept, "projects": self.project_auto_accept },
-            "theme": self.theme,
-            "reduceMotion": self.reduce_motion.name(),
-            "textRenderer": self.text_renderer.name(),
-            "terminalFont": self.terminal_font,
-            "uiFont": if self.ui_font_name.is_empty() { UI_FONTS[self.ui_font.min(UI_FONTS.len() - 1)].name } else { self.ui_font_name.as_str() },
-            "codeFont": if self.code_font_name.is_empty() { CODE_FONTS[self.code_font.min(CODE_FONTS.len() - 1)].name } else { self.code_font_name.as_str() },
-            "terminalFontName": self.terminal_font_name,
-            "developer": { "rewind": self.record_glitches },
-            "tabLayout": self.tab_layout.name(),
-            "navigation": self.navigation.name(),
-            "tabGrouping": self.tab_grouping.name(),
-            "sharedSidePanel": self.shared_side_panel,
-            "terminal": { "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key },
-            "language": self.language,
-            "workspaces": { "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used },
-            "followUpBehavior": self.follow_up.name(),
-            "questionSubmitKey": self.question_submit.name(),
-            "pinchZoom": self.pinch_zoom,
-            "spellcheck": self.spellcheck,
-            "spellcheckLanguages": self.spellcheck_languages,
-            "mobileDiffWrap": self.mobile_diff_wrap,
-            "mobileTitlebarPosition": self.mobile_titlebar.name(),
-            "chatgptPlanWelcomeSeen": self.chatgpt_welcome_seen,
-            "sidebarOrganize": self.sidebar_organize.name(),
-            "sounds": self.sounds.to_json(),
-            "keybinds": self.keybinds,
-            "keepScreenActive": self.keep_screen_active,
-            "timelineDetail": self.timeline_detail.to_json(),
-            "timelineWidth": self.timeline_width.name(),
-            "backgroundActivity": self.background_activity.name(),
-            "showTurnDiffs": self.turn_diffs,
-            "wrapCodeBlocks": self.wrap_code_blocks,
-            "scrollToBottomOnSubmit": self.scroll_to_bottom_on_submit,
-            "fileLinks": self.file_links.name(),
-            "newNavigation": self.new_navigation.to_json(),
-        })
+        let mut m = Map::with_capacity(42);
+        m.insert("showAgentPicker".into(), json!(self.show_agent));
+        m.insert("appearance".into(), json!(self.scheme.name()));
+        m.insert("foldUserMessages".into(), json!(self.fold_user));
+        m.insert("terminalPlacement".into(), json!(self.terminal_placement.name()));
+        m.insert("notifications".into(), self.notify.to_json());
+        m.insert("permissions".into(), json!({ "autoApprove": self.auto_accept, "projects": self.project_auto_accept }));
+        m.insert("theme".into(), json!(self.theme));
+        m.insert("reduceMotion".into(), json!(self.reduce_motion.name()));
+        m.insert("textRenderer".into(), json!(self.text_renderer.name()));
+        m.insert("terminalFont".into(), json!(self.terminal_font));
+        m.insert("uiFont".into(), json!(if self.ui_font_name.is_empty() { UI_FONTS[self.ui_font.min(UI_FONTS.len() - 1)].name } else { self.ui_font_name.as_str() }));
+        m.insert("codeFont".into(), json!(if self.code_font_name.is_empty() { CODE_FONTS[self.code_font.min(CODE_FONTS.len() - 1)].name } else { self.code_font_name.as_str() }));
+        m.insert("terminalFontName".into(), json!(self.terminal_font_name));
+        m.insert("fontSize".into(), json!(self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
+        m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
+        m.insert("tabLayout".into(), json!(self.tab_layout.name()));
+        m.insert("navigation".into(), json!(self.navigation.name()));
+        m.insert("tabGrouping".into(), json!(self.tab_grouping.name()));
+        m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
+        m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
+        m.insert("language".into(), json!(self.language));
+        m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
+        m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
+        m.insert("questionSubmitKey".into(), json!(self.question_submit.name()));
+        m.insert("pinchZoom".into(), json!(self.pinch_zoom));
+        m.insert("spellcheck".into(), json!(self.spellcheck));
+        m.insert("spellcheckLanguages".into(), json!(self.spellcheck_languages));
+        m.insert("mobileDiffWrap".into(), json!(self.mobile_diff_wrap));
+        m.insert("mobileTitlebarPosition".into(), json!(self.mobile_titlebar.name()));
+        m.insert("chatgptPlanWelcomeSeen".into(), json!(self.chatgpt_welcome_seen));
+        m.insert("sidebarOrganize".into(), json!(self.sidebar_organize.name()));
+        m.insert("sounds".into(), self.sounds.to_json());
+        m.insert("keybinds".into(), json!(self.keybinds));
+        m.insert("keepScreenActive".into(), json!(self.keep_screen_active));
+        m.insert("timelineDetail".into(), self.timeline_detail.to_json());
+        m.insert("timelineWidth".into(), json!(self.timeline_width.name()));
+        m.insert("backgroundActivity".into(), json!(self.background_activity.name()));
+        m.insert("showTurnDiffs".into(), json!(self.turn_diffs));
+        m.insert("wrapCodeBlocks".into(), json!(self.wrap_code_blocks));
+        m.insert("scrollToBottomOnSubmit".into(), json!(self.scroll_to_bottom_on_submit));
+        m.insert("fileLinks".into(), json!(self.file_links.name()));
+        m.insert("newNavigation".into(), self.new_navigation.to_json());
+        Value::Object(m)
     }
 
     pub fn from_json(v: &Value) -> Settings {
@@ -384,6 +388,11 @@ impl Settings {
             ui_font_name: custom_name(&UI_FONTS, ui_font),
             code_font_name: custom_name(&CODE_FONTS, code_font),
             terminal_font_name: v["terminalFontName"].as_str().map(str::trim).filter(|&s| s != "JetBrainsMono Nerd Font Mono").unwrap_or("").to_owned(),
+            font_size: v["fontSize"]
+                .as_f64()
+                .or_else(|| v["appearance"]["fontSize"].as_f64())
+                .filter(|n| n.is_finite())
+                .map_or(FONT_SIZE_DEFAULT, clamp_font_size),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(true),
             tab_layout: TabLayout::parse(appearance_or("tabLayout")),
             navigation: Navigation::parse(appearance_or("navigation")),
@@ -493,6 +502,12 @@ impl Settings {
     /// Where tabs sit under the prototype's Tabs mode (`tabPosition`), preserved while List forces side tabs.
     pub fn tab_position(&self) -> TabLayout {
         if self.tab_layout == TabLayout::Horizontal { TabLayout::Horizontal } else { TabLayout::Vertical }
+    }
+
+    /// UI scale multiplier derived from `appearance.fontSize` relative to the 14 px default.
+    pub fn font_scale(&self) -> f32 {
+        let px = self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        if px == FONT_SIZE_DEFAULT { 1.0 } else { f32::from(px) / f32::from(FONT_SIZE_DEFAULT) }
     }
 
     /// The zoom as a whole percentage, as Appearance › Zoom names it.

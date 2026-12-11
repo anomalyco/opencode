@@ -310,10 +310,7 @@ fn server_for(conn: &ServerConn, own: Option<&Server>) -> Server {
         return own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER));
     };
     // Added and plugin servers have the same passive page readers as the initial server.
-    let mut server = Server::anonymous(&http.url);
-    if let Some(p) = http.password.as_deref().filter(|p| !p.is_empty()) {
-        server = server.with_password(p);
-    }
+    let server = http.apply_auth(Server::anonymous(&http.url));
     if conn.local(own.map(|o| o.base.as_str())) { server } else { server.with_remote_files() }
 }
 

@@ -46,6 +46,7 @@ pub enum Field {
 pub struct Original {
     pub url: String,
     pub name: Option<String>,
+    pub username: Option<String>,
     pub password: Option<SecretString>,
     pub unauthorized: bool,
 }
@@ -53,8 +54,9 @@ pub struct Original {
 impl fmt::Debug for Original {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Original")
-            .field("url", &self.url)
+            .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
             .field("name", &self.name)
+            .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password)
             .field("unauthorized", &self.unauthorized)
             .finish()
@@ -68,11 +70,21 @@ pub enum Target {
 }
 
 /// Non-secret form fields; the password stays solely in the host's non-`Clone` `SecretInput` until submit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub link: String,
     pub url: String,
     pub name: String,
+}
+
+impl fmt::Debug for Draft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Draft")
+            .field("link", &if self.link.is_empty() { "" } else { "[REDACTED]" })
+            .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
+            .field("name", &self.name)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,13 +101,15 @@ pub enum Error {
 #[derive(PartialEq, Eq)]
 pub struct Http {
     pub url: String,
+    pub username: Option<String>,
     pub password: Option<SecretString>,
 }
 
 impl fmt::Debug for Http {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Http")
-            .field("url", &self.url)
+            .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
+            .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password)
             .finish()
     }
@@ -184,6 +198,7 @@ impl State {
 
     fn close(&mut self) {
         if let Target::Edit(o) = &mut self.target {
+            o.username = None;
             o.password = None;
         }
         self.status = Status::Closed;
@@ -294,11 +309,15 @@ impl State {
             self.close();
             return vec![Effect::Close { saved: false }];
         }
+        let username = match &self.target {
+            Target::Edit(o) if password.is_some() => o.username.clone(),
+            _ => None,
+        };
         let attempt = next_attempt();
         self.attempt = attempt;
         self.status = Status::Submitting { attempt };
         vec![
-            Effect::ConnectHttp { attempt, http: Http { url, password: password.map(SecretString::new) } },
+            Effect::ConnectHttp { attempt, http: Http { url, username, password: password.map(SecretString::new) } },
             Effect::TimerStart { attempt },
         ]
     }

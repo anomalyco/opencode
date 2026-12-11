@@ -102,34 +102,63 @@ pub(super) fn parse_trimmed_url(raw: &str, max_len: usize) -> Option<(&str, url:
     Some((trimmed, url::Url::parse(trimmed).ok()?))
 }
 
+struct CleanHttpUrl {
+    url: String,
+    same_origin: bool,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+/// Single-pass percent-decoder for WHATWG URL userinfo components, rejecting embedded NUL or
+/// ASCII control characters (which cannot appear in HTTP Basic Authorization headers).
+fn percent_decode_userinfo(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (!decoded.is_empty() && !decoded.chars().any(char::is_control)).then_some(decoded)
+}
+
 /// Parses and normalizes an `http://` or `https://` server URL using WHATWG `url::Url`
 /// (matching Chromium/Electron), rejecting backslashes (which browsers treat as path separators),
 /// control/whitespace chars, empty hosts, and stripping userinfo, `?query`, and `#fragment`.
 pub(super) fn strip_url_userinfo(raw: &str) -> Option<String> {
-    parse_clean_http_url(raw).map(|(s, _)| s)
+    parse_clean_http_url(raw).map(|c| c.url)
 }
 
-/// Returns `(cleaned_url, same_origin)` where `same_origin` confirms the cleaned URL matches the
-/// parsed source origin verbatim (and carried no embedded userinfo) before attaching a password.
-fn parse_clean_http_url(raw: &str) -> Option<(String, bool)> {
+/// Strips userinfo/`?query`/`#fragment` from `raw`, confirms `clean.origin() == orig.origin()`
+/// (`same_origin`), and extracts any embedded basic-auth `username`/`password` without logging.
+fn parse_clean_http_url(raw: &str) -> Option<CleanHttpUrl> {
     let (trimmed, orig) = parse_trimmed_url(raw, usize::MAX)?;
     if !matches!(orig.scheme(), "http" | "https") || orig.host_str().is_none_or(str::is_empty) {
         return None;
     }
     let orig_origin = orig.origin().ascii_serialization();
-    let mut clean = orig.clone();
+    let username = (!orig.username().is_empty()).then(|| percent_decode_userinfo(orig.username())).flatten();
+    let password = orig.password().filter(|p| !p.is_empty()).and_then(percent_decode_userinfo);
+    let mut clean = orig;
     clean.set_username("").ok()?;
     clean.set_password(None).ok()?;
     clean.set_query(None);
     clean.set_fragment(None);
-    let same_origin = clean.origin().ascii_serialization() == orig_origin
-        && orig.username().is_empty()
-        && orig.password().is_none();
+    let same_origin = clean.origin().ascii_serialization() == orig_origin;
     let mut out = clean.to_string();
     if clean.path() == "/" && !trimmed.ends_with('/') {
         out.pop();
     }
-    Some((out, same_origin))
+    Some(CleanHttpUrl { url: out, same_origin, username, password })
 }
 
 /// Sanitizes any server key or scope reference (`"sidecar"`, `"local"`, plugin id, or HTTP(S) URL).
@@ -162,22 +191,42 @@ fn scrub_scoped_pair(raw: &str) -> Option<String> {
 fn scrub_server_entry(entry: &Value, imported_urls: &mut HashSet<String>) -> Option<Value> {
     match entry {
         Value::String(raw_url) => {
-            let url = strip_url_userinfo(raw_url)?;
-            imported_urls.insert(url.trim_end_matches('/').to_owned());
-            Some(json!({ "type": "http", "http": { "url": url } }))
+            let parsed = parse_clean_http_url(raw_url)?;
+            imported_urls.insert(parsed.url.trim_end_matches('/').to_owned());
+            let mut clean_http = Map::new();
+            clean_http.insert("url".into(), Value::String(parsed.url));
+            if parsed.same_origin {
+                if let Some(u) = parsed.username {
+                    clean_http.insert("username".into(), Value::String(u));
+                }
+                if let Some(p) = parsed.password {
+                    clean_http.insert("password".into(), Value::String(p));
+                }
+            }
+            Some(json!({ "type": "http", "http": Value::Object(clean_http) }))
         }
         Value::Object(em) => {
             if em.get("type").and_then(Value::as_str).is_some_and(|t| t != "http") {
                 return None;
             }
             let src = em.get("http").and_then(Value::as_object).unwrap_or(em);
-            let (url, same_origin) = parse_clean_http_url(src.get("url")?.as_str()?)?;
-            imported_urls.insert(url.trim_end_matches('/').to_owned());
+            let parsed = parse_clean_http_url(src.get("url")?.as_str()?)?;
+            imported_urls.insert(parsed.url.trim_end_matches('/').to_owned());
             let mut clean_http = Map::new();
-            clean_http.insert("url".into(), Value::String(url));
+            clean_http.insert("url".into(), Value::String(parsed.url));
             copy_nonempty_str(src, &mut clean_http, "username");
-            if same_origin {
+            if parsed.same_origin {
+                if !clean_http.contains_key("username")
+                    && let Some(u) = parsed.username
+                {
+                    clean_http.insert("username".into(), Value::String(u));
+                }
                 copy_nonempty_str(src, &mut clean_http, "password");
+                if !clean_http.contains_key("password")
+                    && let Some(p) = parsed.password
+                {
+                    clean_http.insert("password".into(), Value::String(p));
+                }
             }
             let mut clean = Map::new();
             clean.insert("type".into(), Value::from("http"));
@@ -210,12 +259,14 @@ pub(super) fn scrub_server_json(raw: &str) -> Option<(String, HashSet<String>)> 
     for k in ["lastProjectID", "hostnames"] {
         copy_map(k, |v| nonempty_str(v).map(Value::from));
     }
-    copy_map("usedProjectIDs", |v| {
-        let mut seen = HashSet::new();
-        Some(Value::Array(
-            v.as_array()?.iter().filter_map(nonempty_str).filter(|id| seen.insert(*id)).map(Value::from).collect(),
-        ))
-    });
+    for k in ["usedProjectIDs", "closedProjectIDs"] {
+        copy_map(k, |v| {
+            let mut seen = HashSet::new();
+            Some(Value::Array(
+                v.as_array()?.iter().filter_map(nonempty_str).filter(|id| seen.insert(*id)).map(Value::from).collect(),
+            ))
+        });
+    }
     copy_map("projects", |v| {
         let entries: Vec<Value> = v
             .as_array()?

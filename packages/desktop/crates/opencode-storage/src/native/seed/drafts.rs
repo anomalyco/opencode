@@ -117,14 +117,16 @@ fn decode_text_chunks_strict(
         let mut joined = String::new();
         for id_val in ids {
             let id = id_val.as_str().filter(|s| !s.is_empty()).ok_or_else(|| "invalid text chunk id".to_owned())?;
-            let bytes: Option<Vec<u8>> = official
-                .prepare_cached("SELECT data FROM blob WHERE id = ?1")
-                .and_then(|mut s| s.query_row([id], |r| r.get(0)).optional())
+            let cap = i64::try_from(*budget).unwrap_or(i64::MAX);
+            let hit: Option<Option<Vec<u8>>> = official
+                .prepare_cached("SELECT CASE WHEN LENGTH(data) <= ?2 THEN data ELSE NULL END FROM blob WHERE id = ?1")
+                .and_then(|mut s| s.query_row((id, cap), |r| r.get(0)).optional())
                 .map_err(|e| format!("read text chunk blob {id}: {e}"))?;
-            let bytes = bytes.ok_or_else(|| format!("missing text chunk blob {id}"))?;
-            if bytes.len() > *budget {
-                return Err(format!("decoded document exceeds {MAX_SEED_DOC_BYTES} B cap"));
-            }
+            let bytes = match hit {
+                None => return Err(format!("missing text chunk blob {id}")),
+                Some(None) => return Err(format!("decoded document exceeds {MAX_SEED_DOC_BYTES} B cap")),
+                Some(Some(b)) => b,
+            };
             let piece = String::from_utf8(bytes).map_err(|_| format!("non-utf8 text chunk blob {id}"))?;
             *budget -= piece.len();
             joined.push_str(&piece);
@@ -360,14 +362,16 @@ fn convert_prompt_parts(
                     let id = hex_sha256(&b);
                     (id, b)
                 } else if !blob_id.is_empty() && has_blobs && let Some(official) = official {
-                    let b: Option<Vec<u8>> = official
-                        .prepare_cached("SELECT data FROM blob WHERE id = ?1")
-                        .and_then(|mut s| s.query_row([blob_id], |r| r.get(0)).optional())
+                    let cap = i64::try_from(MAX_SEED_BLOB_BYTES.min(*blob_budget)).unwrap_or(i64::MAX);
+                    let hit: Option<Option<Vec<u8>>> = official
+                        .prepare_cached("SELECT CASE WHEN LENGTH(data) <= ?2 THEN data ELSE NULL END FROM blob WHERE id = ?1")
+                        .and_then(|mut s| s.query_row((blob_id, cap), |r| r.get(0)).optional())
                         .map_err(|e| format!("read blob {blob_id}: {e}"))?;
-                    let b = b.ok_or_else(|| format!("missing blob {blob_id} for {name}"))?;
-                    if b.len() > MAX_SEED_BLOB_BYTES {
-                        return Err(format!("blob {blob_id} exceeds {MAX_SEED_BLOB_BYTES} B cap"));
-                    }
+                    let b = match hit {
+                        None => return Err(format!("missing blob {blob_id} for {name}")),
+                        Some(None) => return Err(format!("blob {blob_id} exceeds {MAX_SEED_BLOB_BYTES} B / total blob cap")),
+                        Some(Some(b)) => b,
+                    };
                     (blob_id.to_owned(), b)
                 } else {
                     return Err(format!("image attachment {name} has no resolvable blob"));

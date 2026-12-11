@@ -84,8 +84,8 @@ pub(crate) fn sync_window_palette(s: &App, cx: &Cx<App>) -> std::sync::Arc<Pal> 
 /// `text-scaling-factor`) to a safe range where `1.0` is an exact no-op.
 const SYSTEM_TEXT_SCALE_MIN: f32 = 0.5;
 const SYSTEM_TEXT_SCALE_MAX: f32 = 3.0;
-/// Bounds on composited `user_zoom * system_text_scale` so combined UI zoom and OS
-/// accessibility scaling stay usable across chrome, popups, and embedded surfaces.
+/// Bounds on composited `user_zoom * system_text_scale * font_scale` so combined UI zoom,
+/// OS accessibility scaling, and `appearance.fontSize` stay usable across chrome and surfaces.
 const EFFECTIVE_ZOOM_MIN: f32 = 0.25;
 const EFFECTIVE_ZOOM_MAX: f32 = 4.0;
 
@@ -105,20 +105,21 @@ pub(crate) fn sanitize_system_text_scale(raw: f32) -> f32 {
     }
 }
 
-/// Composites the user's interface zoom (`App::zoom`) with `system_text_scale`.
-/// When `system_text_scale` is `1.0` (the default on macOS and unscaled Windows/Linux),
-/// returns `user_zoom` untouched so 1.0x is an exact no-op.
-pub(crate) fn effective_zoom(user_zoom: f32, system_text_scale: f32) -> f32 {
+/// Composites the user's interface zoom (`App::zoom`), OS text scale (`Cx::system_text_scale`),
+/// and `appearance.fontSize` scale (`Settings::font_scale`). When both `system_text_scale` and
+/// `font_scale` are `1.0` (unscaled OS and default 14 px), returns `user_zoom` untouched.
+pub(crate) fn effective_zoom(user_zoom: f32, system_text_scale: f32, font_scale: f32) -> f32 {
     let text_scale = sanitize_system_text_scale(system_text_scale);
-    if (text_scale - 1.0).abs() < 1e-4 {
+    let font = if font_scale.is_finite() && font_scale > 0.0 { font_scale } else { 1.0 };
+    if (text_scale - 1.0).abs() < 1e-4 && (font - 1.0).abs() < 1e-4 {
         return user_zoom;
     }
-    (user_zoom * text_scale).clamp(EFFECTIVE_ZOOM_MIN, EFFECTIVE_ZOOM_MAX)
+    (user_zoom * text_scale * font).clamp(EFFECTIVE_ZOOM_MIN, EFFECTIVE_ZOOM_MAX)
 }
 
-/// Effective UI zoom for `user_zoom` using the latest observed OS text scale on the UI thread.
-pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
-    effective_zoom(user_zoom, SYSTEM_TEXT_SCALE.with(std::cell::Cell::get))
+/// Effective UI zoom for `user_zoom` and `font_scale` using the latest observed OS text scale.
+pub(crate) fn active_zoom(user_zoom: f32, font_scale: f32) -> f32 {
+    effective_zoom(user_zoom, SYSTEM_TEXT_SCALE.with(std::cell::Cell::get), font_scale)
 }
 
 /// The window, at the app's zoom (Desktop's `setZoomFactor`) composited with the OS
@@ -134,7 +135,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     }
     let text_scale = sanitize_system_text_scale(cx.system_text_scale());
     SYSTEM_TEXT_SCALE.with(|slot| slot.set(text_scale));
-    let zoom = effective_zoom(*s.zoom, text_scale);
+    let zoom = effective_zoom(*s.zoom, text_scale, s.settings.font_scale());
     cx.zoom(zoom);
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
@@ -433,7 +434,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 chrome_now,
                 [insets.leading.to_bits(), insets.trailing.to_bits(), insets.height.to_bits(), insets.top.to_bits()],
                 opencode_i18n::locale().id(),
-                effective_zoom(*s.zoom, cx.system_text_scale()).to_bits(),
+                s.effective_zoom_for(cx.system_text_scale()).to_bits(),
                 *s.sidebar_open,
                 s.can_tear(),
                 crate::tab_hints::shown(s),
@@ -680,7 +681,7 @@ fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
     let inputs = (
         shell_region_stamp(p),
         [panel_sz[0].to_bits(), panel_sz[1].to_bits(), win_sz[0].to_bits(), win_sz[1].to_bits()],
-        active_zoom(*s.zoom).to_bits(),
+        s.effective_zoom().to_bits(),
         (crate::icons::finish(s), project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
         ["home", "home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]

@@ -272,11 +272,7 @@ pub fn shutdown_on_quit(stop_service: bool) {
 }
 
 fn server_from_http(http: &HttpBase) -> Server {
-    let s = Server::anonymous(&http.url);
-    match &http.password {
-        Some(pw) if !pw.is_empty() => s.with_password(pw),
-        _ => s,
-    }
+    http.apply_auth(Server::anonymous(&http.url))
 }
 
 fn manager() -> &'static Manager {
@@ -456,7 +452,7 @@ fn probe_initial() -> Option<HttpBase> {
     let endpoint = service::discover(&file, required.as_deref())?;
     let password = endpoint.password.filter(|p| !p.is_empty())?;
     let origin = service::normalize_origin(&endpoint.url)?;
-    Some(HttpBase { url: origin, password: Some(password) })
+    Some(HttpBase::new(origin).with_password(password))
 }
 
 fn server_flags() -> (bool, bool) {
@@ -566,5 +562,5 @@ fn ensure_service(mode: ConnectMode, disposed: &AtomicBool) -> Result<HttpBase, 
             .spawn(move || cli::clean_stages(&staged, &keep));
     }
 
-    Ok(HttpBase { url: origin, password: Some(password) })
+    Ok(HttpBase::new(origin).with_password(password))
 }

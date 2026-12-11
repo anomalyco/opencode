@@ -259,6 +259,15 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
             };
             host.toast_fail(&title, &desc);
         }
+        Some(StorageNotice::SeedFailed { why, settled }) => {
+            let title = t!("rune.storage.seedFailed.title");
+            let desc = if settled {
+                t!("rune.storage.seedFailed.descriptionFinal", why = toast::plain(&why))
+            } else {
+                t!("rune.storage.seedFailed.descriptionRetry", why = toast::plain(&why))
+            };
+            host.toast_fail(title, &desc);
+        }
         None => return false,
     }
     true

@@ -18,7 +18,7 @@ const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-const SHARED: [(&str, &str, &str); 32] = [
+const SHARED: [(&str, &str, &str); 33] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
     ("tabGroups", "general", "tabGroups"),
@@ -45,6 +45,7 @@ const SHARED: [(&str, &str, &str); 32] = [
     ("uiFont", "appearance", "sans"),
     ("codeFont", "appearance", "mono"),
     ("terminalFontName", "appearance", "terminal"),
+    ("fontSize", "appearance", "fontSize"),
     ("keybinds", "", "keybinds"),
     ("workspaces", "", "workspaces"),
     ("notifications", "", "notifications"),
@@ -88,8 +89,6 @@ pub fn save(settings: &Settings) {
             let target = if section.is_empty() { &mut *v3 } else { object(v3, section) };
             target.insert(key.to_owned(), value);
         }
-        // Desktop's required fields that the app doesn't set: its defaults.
-        object(v3, "appearance").entry("fontSize").or_insert(json!(14));
     });
     if let Some(Value::Object(p)) = rune.get("permissions")
         && p.is_empty()

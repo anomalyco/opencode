@@ -116,5 +116,5 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .child(text(t!("rune.server.remove.description")).font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("server-remove-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(keep).child(danger_surface(p, remove)));
-    sized_modal("server-remove-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, *s.zoom), card)
+    sized_modal("server-remove-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
 }

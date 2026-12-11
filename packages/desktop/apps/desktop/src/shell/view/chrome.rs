@@ -106,7 +106,8 @@ pub(crate) fn saved_mac_titlebar() -> Titlebar {
         settings.tab_layout = TabLayout::parse(Some(&layout));
     }
     let zoom = crate::tabs::load_zoom().or_else(|| crate::arg("--zoom").and_then(|z| z.parse::<f32>().ok())).unwrap_or(1.0);
-    mac_titlebar(settings.effective_tab_layout(), zoom.clamp(crate::shortcuts::ZOOM_MIN, crate::shortcuts::ZOOM_MAX), false)
+    let eff = super::active_zoom(zoom.clamp(crate::shortcuts::ZOOM_MIN, crate::shortcuts::ZOOM_MAX), settings.font_scale());
+    mac_titlebar(settings.effective_tab_layout(), eff, false)
 }
 
 /// Notes the window's chrome for this frame's view (`view::app`), drawn at the app's `zoom`.

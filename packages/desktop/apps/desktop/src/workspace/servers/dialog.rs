@@ -180,6 +180,7 @@ fn original(server: &super::Server, health: Option<super::Health>) -> Original {
     Original {
         url: server.url.clone(),
         name: server.name.clone(),
+        username: server.username.clone(),
         password: server.password.as_deref().map(SecretString::new),
         unauthorized: health == Some(super::Health::Unauthorized),
     }
@@ -255,8 +256,8 @@ fn run(s: &mut App, effect: Effect) {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run(move || {
                 let healthy = match http.password.as_ref() {
-                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, Some(p), Duration::from_secs(30))),
-                    None => super::check(&http.url, None, Duration::from_secs(30)),
+                    Some(pw) => pw.expose_secret(|p| super::check(&http.url, http.username.as_deref(), Some(p), Duration::from_secs(30))),
+                    None => super::check(&http.url, http.username.as_deref(), None, Duration::from_secs(30)),
                 } == super::Health::Healthy;
                 let event = if healthy {
                     Event::SubmitSucceeded { attempt, http }
@@ -376,7 +377,7 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
         && check_paired(&url, &paired.password)
     {
         return (
-            Event::SubmitSucceeded { attempt, http: machine::Http { url, password: Some(paired.password) } },
+            Event::SubmitSucceeded { attempt, http: machine::Http { url, username: None, password: Some(paired.password) } },
             None,
         );
     }
@@ -384,7 +385,7 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
         return (
             Event::SubmitSucceeded {
                 attempt,
-                http: machine::Http { url: paired.url, password: Some(paired.password) },
+                http: machine::Http { url: paired.url, username: None, password: Some(paired.password) },
             },
             None,
         );
@@ -393,7 +394,7 @@ fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(Stri
 }
 
 fn check_paired(url: &str, password: &SecretString) -> bool {
-    password.expose_secret(|pw| super::check(url, Some(pw), Duration::from_secs(30))) == super::Health::Healthy
+    password.expose_secret(|pw| super::check(url, None, Some(pw), Duration::from_secs(30))) == super::Health::Healthy
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
@@ -493,7 +494,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     // `<Dialog fit class="settings-server-dialog">` (`servers/connect/dialog.tsx`): the normal size.
     // A normal-size dialog sits on `bg-layer-01` (`overlays/dialog/dialog.css:27`).
     let card = col().radius(12.0).fill(p.layer1).elevate(p.overlay).child(card);
-    let card = crate::widgets::sized(card, crate::widgets::DialogSize::Normal, crate::widgets::Fit::Content, crate::widgets::dialog_window(cx, *s.zoom));
+    let card = crate::widgets::sized(card, crate::widgets::DialogSize::Normal, crate::widgets::Fit::Content, crate::widgets::dialog_window(cx, s.effective_zoom()));
     let card = col().key("dialog-server").role("dialog").label(title).modal_tx(true, |s: &mut App, tx: &mut Tx| {
         close(s, tx);
     }).child(card);

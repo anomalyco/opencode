@@ -63,7 +63,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                         s.kernel.slots.get_mut(&EMBEDS).focused_embed_tab = Some(tid);
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
-                    let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), crate::view::active_zoom(*app.zoom));
+                    let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), app.effective_zoom());
                     app.workspace_panes.browser.host
                         .surface_el(key, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {

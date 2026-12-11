@@ -78,7 +78,7 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         p,
         DialogSize::XLarge,
         Fit::Fixed,
-        dialog_window(cx, *s.zoom),
+        dialog_window(cx, s.effective_zoom()),
         card,
     )
 }

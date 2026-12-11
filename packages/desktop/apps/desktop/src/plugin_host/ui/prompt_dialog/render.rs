@@ -145,7 +145,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         }
     };
     let card = shell_card(p, title, body, content);
-    sized_modal("plugin-prompt-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, *s.zoom), card)
+    sized_modal("plugin-prompt-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.effective_zoom()), card)
 }
 
 fn shell_card(p: &Pal, title: &str, body: Option<&str>, content: Vec<El>) -> El {

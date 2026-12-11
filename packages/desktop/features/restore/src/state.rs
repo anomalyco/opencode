@@ -128,6 +128,9 @@ pub enum StorageNotice {
     /// Some Official Desktop drafts could not be migrated (missing chunk/attachment blob); Official's
     /// folder was not modified and still holds them at `official_dir`.
     SeedDroppedDrafts { count: usize, official_dir: String },
+    /// Official Desktop migration failed (either deferred to retry next launch, or settled after
+    /// exhausting retries). Official Desktop's data was not modified.
+    SeedFailed { why: String, settled: bool },
 }
 
 /// Where the inbox lists its working sessions (`sidebar.inbox`'s `workingPlacement`).

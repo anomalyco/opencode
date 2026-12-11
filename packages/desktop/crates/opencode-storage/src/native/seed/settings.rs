@@ -114,6 +114,7 @@ pub(super) fn extract_settings(
             migrate_keybinds(&mut map);
             migrate_legacy_timeline_detail(&mut map);
             normalize_scoped_project_maps(&mut map, &server_urls);
+            sanitize_font_size(&mut map);
             if let Some(wrap) = plugin_mobile_diff_wrap {
                 let general = map.entry("general".to_owned()).or_insert_with(|| Value::Object(Map::new()));
                 if let Some(gm) = general.as_object_mut() {
@@ -292,6 +293,22 @@ fn normalize_scoped_project_maps(v3: &mut Map<String, Value>, server_urls: &[Str
             }
         }
         ws.insert("lastUsed".into(), Value::Object(clean));
+    }
+}
+
+/// Clamps `appearance.fontSize` to safe px bounds (`10..=24`), removing non-finite/invalid values.
+fn sanitize_font_size(v3: &mut Map<String, Value>) {
+    let Some(app) = v3.get_mut("appearance").and_then(Value::as_object_mut) else { return };
+    if let Some(val) = app.get("fontSize").map(|raw| raw.as_f64().filter(|n| n.is_finite())) {
+        match val {
+            Some(px) => {
+                let clamped = px.round().clamp(10.0, 24.0) as u64;
+                app.insert("fontSize".into(), json!(clamped));
+            }
+            None => {
+                app.remove("fontSize");
+            }
+        }
     }
 }
 

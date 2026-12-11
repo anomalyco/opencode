@@ -201,7 +201,7 @@ fn dialog_layer(app: &App) -> Option<opencode_plugin_spec::DialogLayer> {
 /// edge kept, a large or x-large one its size's height, each of those on bg-base with 12 pt corners.
 /// Esc or a press outside closes it and runs its `onDismiss`.
 fn dialog_view(app: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
-    let Some((key, card, top)) = dialog_card_at(app, p, crate::widgets::dialog_window(cx, *app.zoom)) else { return Vec::new() };
+    let Some((key, card, top)) = dialog_card_at(app, p, crate::widgets::dialog_window(cx, app.effective_zoom())) else { return Vec::new() };
     let card = card.modal_tx(true, requests::dismiss_dialog);
     crate::widgets::modal(&["plugin-dialog-modal-", key].concat(), p, card, top)
 }

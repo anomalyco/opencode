@@ -322,7 +322,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         Some(lp) => inspector_card(p, lp, session),
         None => missing_card(p, &session.plugin_id),
     };
-    sized_modal("plugin-inspector", p, DialogSize::Large, Fit::Fixed, dialog_window(cx, *s.zoom), card)
+    sized_modal("plugin-inspector", p, DialogSize::Large, Fit::Fixed, dialog_window(cx, s.effective_zoom()), card)
 }
 
 fn dialog_shell(p: &Pal, label: String, inner: El) -> El {

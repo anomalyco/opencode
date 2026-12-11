@@ -194,7 +194,7 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let [pane_w, pane_h] = ov.pane_size.get();
     let pane_w = if pane_w > 0.0 { pane_w } else { 640.0 };
     let pane_h = if pane_h > 0.0 { pane_h } else { 480.0 };
-    let zoom = crate::view::active_zoom(*s.zoom).max(0.01);
+    let zoom = s.effective_zoom().max(0.01);
 
     let act: editor::FieldAct<App> = Rc::new(|app: &mut App, ev: FieldEvent, tx: &mut Tx| {
         step_field(app, ev, tx);

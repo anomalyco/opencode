@@ -92,6 +92,10 @@ pub struct ImportSummary {
     /// was missing or unreadable (surfaced once to the user; Official's files remain untouched).
     pub seeded_dropped_drafts: usize,
     pub seeded_source_dir: Option<PathBuf>,
+    /// Concise failure reason when first-run Official Desktop migration could not complete.
+    pub seeded_error: Option<String>,
+    /// True when `seeded_error` exhausted all retry launches and permanently settled `FLAG_SEED_SETTLED`.
+    pub seeded_failed_final: bool,
     pub scan_ns: u64,
     pub write_ns: u64,
     pub verify_ns: u64,
@@ -254,12 +258,16 @@ fn drive(state: &mut ImportState, effects: Effects<ImportEffect>, d: &mut Driver
                         d.seeded = rows;
                         Some(ImportEvent::OfficialSeedSettled)
                     }
-                    super::seed::SeedOutcome::Failed { settled: true, report } => {
+                    super::seed::SeedOutcome::Failed { settled: true, reason, report } => {
                         d.flags = settle_flags;
+                        d.summary.seeded_error = Some(reason);
+                        d.summary.seeded_failed_final = true;
                         d.summary.reports.push(report);
                         Some(ImportEvent::OfficialSeedSettled)
                     }
-                    super::seed::SeedOutcome::Failed { settled: false, report } => {
+                    super::seed::SeedOutcome::Failed { settled: false, reason, report } => {
+                        d.summary.seeded_error = Some(reason);
+                        d.summary.seeded_failed_final = false;
                         Some(ImportEvent::OfficialSeedFailed { error: report })
                     }
                 }

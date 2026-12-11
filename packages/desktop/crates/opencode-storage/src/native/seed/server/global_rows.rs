@@ -48,7 +48,14 @@ pub(in super::super) fn collect_global_rows(
         push("server", scrubbed);
     }
 
-    collect_batch(state, &[("home.servers", sanitize_home_servers), ("model", sanitize_model)], &mut push)?;
+    collect_batch(
+        state,
+        &[("home.servers", sanitize_home_servers), ("model", sanitize_model), ("model.presets", sanitize_model_presets)],
+        &mut push,
+    )?;
+    if let Some(providers) = collect_models_providers(state)? {
+        push("settings-v2.models.providers", providers);
+    }
 
     let mut raw_review_panel = None;
     if let Some(raw) = state.get("opencode.global.dat", "review-panel-v2", 16 * 1024)?
@@ -166,13 +173,91 @@ fn sanitize_model(raw: &str) -> Option<String> {
     }
 
     let recent = collect_model_refs(obj, "recent", MAX_MODEL_RECENTS, &mut HashSet::new());
-    let variant: Map<String, Value> = obj_entries(obj.get("variant"))
-        .take(MAX_MODEL_ITEMS)
-        .filter(|(k, _)| k.contains('/') && k.len() <= 384)
-        .filter_map(|(k, val)| Some((k.clone(), Value::from(bounded_str(val, 64)?))))
-        .collect();
-    (!favorite.is_empty() || !recent.is_empty() || !user.is_empty() || !variant.is_empty())
-        .then(|| json!({ "user": user, "recent": recent, "favorite": favorite, "variant": variant }).to_string())
+    let clean_model_map = |field: &str| -> Map<String, Value> {
+        obj_entries(obj.get(field))
+            .take(MAX_MODEL_ITEMS)
+            .filter(|(k, _)| k.contains('/') && k.len() <= 384)
+            .filter_map(|(k, val)| Some((k.clone(), Value::from(bounded_str(val, 64)?))))
+            .collect()
+    };
+    let variant = clean_model_map("variant");
+    let speed = clean_model_map("speed");
+    if favorite.is_empty() && recent.is_empty() && user.is_empty() && variant.is_empty() && speed.is_empty() {
+        return None;
+    }
+    let mut out = json!({ "user": user, "recent": recent, "favorite": favorite, "variant": variant });
+    if !speed.is_empty() {
+        out["speed"] = Value::Object(speed);
+    }
+    Some(out.to_string())
+}
+
+fn sanitize_model_presets(raw: &str) -> Option<String> {
+    let v = serde_json::from_str::<Value>(raw).ok()?;
+    let obj = v.as_object()?;
+    let mut out = Map::new();
+    if let Some(arr) = obj.get("items").and_then(Value::as_array) {
+        let items: Vec<Value> = arr
+            .iter()
+            .take(MAX_MODEL_ITEMS)
+            .filter_map(|item| {
+                let (p, m) = sanitize_model_ref(item)?;
+                let mut rec = Map::new();
+                rec.insert("providerID".into(), Value::from(p));
+                rec.insert("modelID".into(), Value::from(m));
+                if let Some(variant) = item.get("variant").and_then(|x| bounded_str(x, 64)) {
+                    rec.insert("variant".into(), Value::from(variant));
+                }
+                if let Some(speed) = item.get("speed").and_then(|x| bounded_str(x, 64)) {
+                    rec.insert("speed".into(), Value::from(speed));
+                }
+                Some(Value::Object(rec))
+            })
+            .collect();
+        out.insert("items".into(), Value::Array(items));
+    }
+    if obj.get("speedsNoted").and_then(Value::as_bool) == Some(true) {
+        out.insert("speedsNoted".into(), Value::Bool(true));
+    }
+    (!out.is_empty()).then(|| Value::Object(out).to_string())
+}
+
+fn collect_models_providers(state: &OfficialState<'_>) -> Result<Option<String>, String> {
+    let entries = state.list_server_global("settings-v2.models.providers", MAX_GLOBAL_ROW_BYTES)?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut out = Map::new();
+    for (scope, raw) in entries {
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else { continue };
+        if scope == "local" {
+            if let Some(col) = obj.get("collapsed").and_then(Value::as_object) {
+                let clean = clean_bool_map(col, 512);
+                if !clean.is_empty() {
+                    out.insert("collapsed".into(), Value::Object(clean));
+                }
+            }
+            for (k, val) in obj.iter().take(256) {
+                if k == "collapsed" {
+                    continue;
+                }
+                let Some(clean_srv) = scrub_server_key(k) else { continue };
+                let Some(col) = val.get("collapsed").and_then(Value::as_object) else { continue };
+                let clean = clean_bool_map(col, 512);
+                if !clean.is_empty() {
+                    out.insert(clean_srv, json!({ "collapsed": clean }));
+                }
+            }
+        } else if let Some(clean_srv) = scrub_server_key(&scope)
+            && let Some(col) = obj.get("collapsed").and_then(Value::as_object)
+        {
+            let clean = clean_bool_map(col, 512);
+            if !clean.is_empty() {
+                out.insert(clean_srv, json!({ "collapsed": clean }));
+            }
+        }
+    }
+    Ok((!out.is_empty()).then(|| Value::Object(out).to_string()))
 }
 
 fn sanitize_review_panel(v: &Value) -> Option<String> {

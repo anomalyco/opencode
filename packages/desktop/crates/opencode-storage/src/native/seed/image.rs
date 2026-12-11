@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
-use super::snapshot::{MAX_SEED_DB_BYTES, MAX_SEED_WAL_BYTES, read_stamp};
+use super::snapshot::{MAX_IMAGE_DB_BYTES, MAX_IMAGE_WAL_BYTES, read_stamp};
 
 /// Builds an error message out of line, so the happy path keeps only a call on its error edges.
 #[cold]
@@ -169,7 +169,7 @@ impl Read for Image {
 
 fn attempt(db: &Path, wal_file: &Path) -> Result<Connection, String> {
     let before = read_stamp(db, wal_file)?;
-    if before.db_len > MAX_SEED_DB_BYTES || before.wal_len > MAX_SEED_WAL_BYTES {
+    if before.db_len > MAX_IMAGE_DB_BYTES || before.wal_len > MAX_IMAGE_WAL_BYTES {
         return Err(fail(format_args!("{}: over the size cap ({} B, WAL {} B)", db.display(), before.db_len, before.wal_len)));
     }
     // A rollback journal with content: a writer without a WAL is in the middle of a commit.
@@ -206,7 +206,7 @@ fn attempt(db: &Path, wal_file: &Path) -> Result<Connection, String> {
     let page_size = page_size as u64;
     let pages = wal.as_ref().map_or(before.db_len / page_size, |w| u64::from(w.pages));
     let len = pages * page_size;
-    if len == 0 || len > MAX_SEED_DB_BYTES {
+    if len == 0 || len > MAX_IMAGE_DB_BYTES {
         return Err(fail(format_args!("{}: {pages} pages of {page_size} B", db.display())));
     }
     let mut in_wal: Vec<u32> = wal.as_ref().map(|w| w.at.keys().copied().collect()).unwrap_or_default();

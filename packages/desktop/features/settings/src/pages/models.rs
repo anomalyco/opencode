@@ -121,8 +121,10 @@ impl Folds {
         self.0.get_or_init(|| {
             server(s)
                 .map(|server| {
-                    read()[server]["collapsed"]
+                    let all = read();
+                    all[server.as_str()]["collapsed"]
                         .as_object()
+                        .or_else(|| all["collapsed"].as_object())
                         .into_iter()
                         .flatten()
                         .filter(|(_, shut)| shut.as_bool() == Some(true))

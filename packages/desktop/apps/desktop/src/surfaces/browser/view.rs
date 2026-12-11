@@ -103,7 +103,7 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
             super::poll::note_surface_drawn(tab.id);
             let bars = super::prompts::view_bars(s, p, tab.id);
             let modal = super::prompts::view_modal(s, p, tab.id);
-            let zoom = crate::view::active_zoom(*s.zoom);
+            let zoom = s.effective_zoom();
             let ext_popup = s
                 .workspace_panes
                 .browser

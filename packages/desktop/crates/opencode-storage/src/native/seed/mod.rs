@@ -115,7 +115,7 @@ pub(crate) enum SeedOutcome {
     },
     /// Official profile existed but could not be read/verified/committed cleanly.
     /// `settled` is `true` only when `exhausted` AND the settle flag commit succeeded.
-    Failed { settled: bool, report: String },
+    Failed { settled: bool, reason: String, report: String },
 }
 
 fn seed_scratch_dir() -> PathBuf {
