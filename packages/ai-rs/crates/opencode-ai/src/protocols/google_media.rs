@@ -54,7 +54,6 @@ pub struct GeminiUsageMetadata {
     pub thoughts_token_count: Option<u64>,
     #[serde(rename = "totalTokenCount")]
     pub total_token_count: Option<u64>,
-    pub cost: Option<f64>,
     #[serde(rename = "promptTokensDetails", default)]
     pub prompt_tokens_details: Option<Vec<Value>>,
     #[serde(rename = "candidatesTokensDetails", default)]
@@ -169,8 +168,9 @@ impl GeminiMetadata {
             (None, None) => None,
             (i, o) => Some(i.unwrap_or(0).saturating_add(o.unwrap_or(0))),
         });
-        let cost = parsed
-            .cost
+        let cost = raw
+            .get("cost")
+            .and_then(Value::as_f64)
             .filter(|v| v.is_finite() && *v >= 0.0)
             .map(|usd| UsageCost {
                 usd,
