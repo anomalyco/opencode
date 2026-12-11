@@ -26,7 +26,7 @@ Core owns event meaning, publication, persistence, typed observation, durable lo
 
 Server owns public event selection, wire encoding, bounded connection delivery, and subscriber lifecycle.
 
-Protocol continues to own the `OpenCodeEvent` SSE contract. Generated Promise and Effect clients remain unchanged.
+Protocol owns the `OpenCodeEvent` SSE contract. Optional stream focus controls delivery without changing event payloads.
 
 ## Context
 
@@ -43,6 +43,26 @@ With `N` connected TUIs, schema and wire encoding therefore ran `N` times for ev
 `liveBounded` was introduced before zero-argument `events.subscribe()` became the unified live interface. It stayed on deprecated `listen` because it provided a stronger contract than the shared unbounded Core PubSub: one slow subscriber could overflow and fail without blocking healthy subscribers.
 
 The global cross-location event stream is intentional. The endpoint is outside `LocationMiddleware`, and the TUI uses event location metadata to update state for multiple locations. The feed must not add request-location filtering.
+
+## Optional Session Focus
+
+`GET /api/event?focusSessionIDs=ses_a,ses_b` limits content events to those sessions. Omission preserves unfiltered delivery; `focusSessionIDs=` enables focus with an empty set. This is independent of request location and composes with the existing `types` filter.
+
+After `server.connected.data.stream` identifies the subscription, `PUT /api/event/:stream/focus` replaces its focus with `{ "sessionIDs": ["ses_a"] }`. An empty array keeps only global events; `null` disables focus. Unknown, closed, overflowed and failed subscriptions return 404. Focus lives in the subscriber registry and is removed with the queue. Updates apply to subsequent publications; already queued frames still drain in order.
+
+Only `session.text.*`, `session.reasoning.*`, `session.tool.*`, `session.step.*`, `session.usage.*` and `session.inbox.*` are focus-filtered, using `data.sessionID`. Every other public type remains global: session lifecycle, execution and status; permission and form attention; shell and job ownership; catalogs; RPC and space events. The explicit content-family allowlist makes new lifecycle and attention types global by default. `types` still restricts global events when supplied. Space extensions remain connection-local and unaffected.
+
+Focus filtering happens before encoding and before an offer consumes queue capacity. Accepted events still encode at most once across all subscribers. Clients must read durable state after changing focus to recover content missed while unfocused; this volatile stream is not a replay channel.
+
+Promise and Effect clients expose `event.focus`. A subscription with an explicit `focusSessionIDs` gets its own connection, so it cannot suppress events for ordinary shared subscribers or RPC listeners. Omitted focus retains the shared connection behavior.
+
+## Optional Display Reads
+
+Both message list and single-message reads accept `view=full|display`, defaulting to full. Display is a response-only projection: it removes assistant, part and compaction `native` replay data, running-tool durable `data`, and raw tool error responses. Readable text, reasoning, synthetic text, IDs, ordering, timestamps and usage remain intact; desktop and terminal clients render reasoning and synthetic content.
+
+Tool strings and combined output text are bounded to 20,000 UTF-8 bytes, output to 32 chunks, input/metadata records to 32,768 bytes of keys and values, 100 entries per collection and four nested levels. Identity keys are visited first. Inline files and oversized file URIs become text placeholders rather than invalid partial URIs. Shortened tools set `metadata.displayTruncated` on the message. The existing schemas remain valid, including nonempty tool content. `view=full`, also the default, retrieves original data for inspection and export; projection never writes to storage.
+
+`GET /api/experimental/session/:sessionID/context/latest` returns `{ data: { messageID, model, tokens } }` for the newest completed assistant with usage after the last completed compaction, or `{ data: null }`. It selects only message-header fields and never reads parts or hydrates blobs. Failed/running compactions do not reset it. The existing `/api/session/:sessionID/context` active-transcript response is unchanged.
 
 ## Delivery Law
 
@@ -167,7 +187,7 @@ Keeping current clients connected would create a silent gap. Permanently termina
 
 ## HTTP And Code Generation
 
-Protocol remains unchanged:
+The event payload schema remains:
 
 ```ts
 HttpApiSchema.StreamSse({ data: OpenCodeEvent })
@@ -182,13 +202,7 @@ The raw handler continues to own:
 
 The feed supplies complete immutable SSE frame strings for ordinary public events. The handler merges connection-local frames and performs text-to-byte encoding.
 
-Because method, path, schema, and wire representation do not change:
-
-- OpenAPI does not change;
-- generated Promise clients do not change;
-- generated Effect clients do not change;
-- TUI decoding and reconnect behavior do not change;
-- client regeneration is not required.
+The optional query parameters and focus/context endpoints are reflected in OpenAPI and regenerated Promise and Effect clients. Existing event payload decoding and reconnect behavior are unchanged.
 
 ## Core Cleanup
 

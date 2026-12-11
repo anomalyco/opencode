@@ -20,7 +20,15 @@ const MessageTypes = {
   idle: true,
 } satisfies Record<SessionMessage.Type, true>
 
+export const MessageViewQuery = Schema.Struct({
+  view: Schema.optional(Schema.Literals(["full", "display"])).annotate({
+    description:
+      "Defaults to full. Display removes provider-native replay data and bounds tool payloads, marking shortened messages with metadata.displayTruncated. Read full for inspection or export. Readable reasoning and synthetic text are preserved.",
+  }),
+})
+
 export const SessionMessagesQuery = Schema.Struct({
+  ...MessageViewQuery.fields,
   limit: Schema.optional(
     Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
   ).annotate({

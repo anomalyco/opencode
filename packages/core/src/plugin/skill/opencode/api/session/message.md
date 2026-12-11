@@ -4,6 +4,9 @@
 
 Retrieve one message of the session by ID.
 
+Parameters:
+- `view?: "full" | "display"` Defaults to full. Display removes provider-native replay data and bounds tool payloads, marking shortened messages with metadata.displayTruncated. Read full for inspection or export. Readable reasoning and synthetic text are preserved.
+
 Returns: `{ data: Session.Message.Info }`
 
 ## GET /api/session/{sessionID}/message
@@ -11,6 +14,7 @@ Returns: `{ data: Session.Message.Info }`
 List a session's messages, optionally filtered by type. Follow cursor.next or cursor.previous with the same type filter. Items still in the inbox aren't included.
 
 Parameters:
+- `view?: "full" | "display"` Defaults to full. Display removes provider-native replay data and bounds tool payloads, marking shortened messages with metadata.displayTruncated. Read full for inspection or export. Readable reasoning and synthetic text are preserved.
 - `limit?: string` Maximum number of messages to return. When omitted, the endpoint returns its default page size.
 - `order?: "asc" | "desc"` Message order for the first page. Use desc for newest first or asc for oldest first.
 - `cursor?: string` Opaque pagination cursor returned as cursor.previous or cursor.next in the previous response. Do not combine with order.

@@ -2,6 +2,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
+import { displayMessage } from "../message-display"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -577,6 +578,19 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.latestUsage",
+        Effect.fnUntraced(function* (ctx) {
+          return {
+            data: yield* session
+              .latestUsage(ctx.params.sessionID)
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
+              ),
+          }
+        }),
+      )
+      .handle(
         "session.diff",
         Effect.fnUntraced(function* (ctx) {
           return {
@@ -698,12 +712,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           if (wantsMediaRefs(ctx.request)) {
             const message = yield* session.messageWithRefs(ctx.params)
             if (message)
-              return yield* HttpServerResponse.schemaJson(SessionMediaMessageResponse)({ data: message }).pipe(
-                Effect.orDie,
-              )
+              return yield* HttpServerResponse.schemaJson(SessionMediaMessageResponse)({
+                data: ctx.query.view === "display" ? displayMessage(message) : message,
+              }).pipe(Effect.orDie)
           } else {
             const message = yield* session.message(ctx.params)
-            if (message) return { data: message }
+            if (message) return { data: ctx.query.view === "display" ? displayMessage(message) : message }
           }
           return yield* new MessageNotFoundError({
             sessionID: ctx.params.sessionID,

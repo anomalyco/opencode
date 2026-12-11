@@ -2,6 +2,7 @@ export * as EventFeed from "./event-feed"
 
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
+import type { Session } from "@opencode/schema/session"
 import { isOpenCodeEvent, type OpenCodeEvent } from "@opencode/protocol/groups/event"
 import { Cause, Context, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
 
@@ -24,7 +25,9 @@ export interface Interface {
   /** Opens a stream of encoded events, with the random ID that addresses it, e.g. to subscribe it to more events. */
   readonly subscribe: (
     types?: ReadonlyArray<string>,
+    focusSessionIDs?: ReadonlyArray<Session.ID>,
   ) => Effect.Effect<{ readonly id: string; readonly events: Stream.Stream<string, Error> }, never, Scope.Scope>
+  readonly focus: (stream: string, sessionIDs: ReadonlyArray<Session.ID> | null) => Effect.Effect<boolean>
 }
 
 /**
@@ -54,26 +57,41 @@ export const make = Effect.fn("EventFeed.make")(function* (
 ) {
   const capacity = options?.capacity ?? SubscriberCapacity
   const render = options?.encode ?? frame
-  const subscribers = new Map<Queue.Queue<string, Error>, ReadonlySet<string> | undefined>()
+  const subscribers = new Map<
+    string,
+    {
+      queue: Queue.Queue<string, Error>
+      types: ReadonlySet<string> | undefined
+      focus: ReadonlySet<Session.ID> | undefined
+    }
+  >()
 
   const fail = (error: Error) =>
     Effect.sync(() => {
-      const current = Array.from(subscribers.keys())
+      const current = Array.from(subscribers.values())
       subscribers.clear()
-      for (const subscriber of current) Queue.failCauseUnsafe(subscriber, Cause.fail(error))
+      for (const subscriber of current) Queue.failCauseUnsafe(subscriber.queue, Cause.fail(error))
     })
 
-  const offer = (subscriber: Queue.Queue<string, Error>, encoded: string) => {
+  const offer = (id: string, subscriber: Queue.Queue<string, Error>, encoded: string) => {
     if (Queue.offerUnsafe(subscriber, encoded)) return
-    subscribers.delete(subscriber)
+    subscribers.delete(id)
     Queue.failCauseUnsafe(subscriber, Cause.fail(new SubscriberOverflowError({ capacity })))
   }
 
   const publish = Effect.fnUntraced(function* (event: Event.Payload) {
     if (!isOpenCodeEvent(event)) return
     let encoded: string | undefined
-    for (const [subscriber, types] of subscribers) {
-      if (types && !types.has(event.type)) continue
+    for (const [id, subscriber] of subscribers) {
+      if (subscriber.types && !subscriber.types.has(event.type)) continue
+      // Only these content families are scoped. New lifecycle, attention and catalog events stay global.
+      if (
+        subscriber.focus &&
+        /^session\.(text|reasoning|tool|step|usage|inbox)\./.test(event.type) &&
+        "sessionID" in event.data &&
+        !subscriber.focus.has(event.data.sessionID)
+      )
+        continue
       encoded ??= yield* Effect.try({
         try: () => render(event),
         catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
@@ -87,7 +105,7 @@ export const make = Effect.fn("EventFeed.make")(function* (
         ),
       )
       if (encoded === undefined) return
-      offer(subscriber, encoded)
+      offer(id, subscriber.queue, encoded)
     }
   })
 
@@ -95,25 +113,38 @@ export const make = Effect.fn("EventFeed.make")(function* (
   yield* Effect.addFinalizer(() => unsubscribe)
 
   return Service.of({
-    subscribe: (types) =>
+    focus: (id, sessionIDs) =>
+      Effect.sync(() => {
+        const subscriber = subscribers.get(id)
+        if (!subscriber) return false
+        subscriber.focus = sessionIDs === null ? undefined : new Set(sessionIDs)
+        return true
+      }),
+    subscribe: (types, focusSessionIDs) =>
       Effect.gen(function* () {
+        const id = crypto.randomUUID()
         const queue = yield* Effect.acquireRelease(
           Queue.dropping<string, Error>(capacity).pipe(
             Effect.tap((queue) =>
-              Effect.sync(() => subscribers.set(queue, types?.length ? new Set(types) : undefined)),
+              Effect.sync(() =>
+                subscribers.set(id, {
+                  queue,
+                  types: types?.length ? new Set(types) : undefined,
+                  focus: focusSessionIDs === undefined ? undefined : new Set(focusSessionIDs),
+                }),
+              ),
             ),
           ),
           (queue) =>
-            Effect.sync(() => subscribers.delete(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
+            Effect.sync(() => subscribers.delete(id)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
         )
-        const id = crypto.randomUUID()
         // An extension never fails the stream: an event it cannot encode is dropped, and a failed `open` only loses
         // that extension's events for this stream.
         const send = (event: OpenCodeEvent) =>
           Effect.suspend(() => {
-            if (!subscribers.has(queue)) return Effect.void
+            if (!subscribers.has(id)) return Effect.void
             return Effect.try(() => render(event)).pipe(
-              Effect.flatMap((encoded) => Effect.sync(() => offer(queue, encoded))),
+              Effect.flatMap((encoded) => Effect.sync(() => offer(id, queue, encoded))),
               Effect.catchCause((cause) =>
                 Effect.logError("Failed to encode extension event", { type: event.type, cause }),
               ),

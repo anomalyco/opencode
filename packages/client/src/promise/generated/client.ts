@@ -99,6 +99,8 @@ import type {
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
   ExperimentalSessionContextRawOutput,
+  ExperimentalSessionLatestUsageInput,
+  ExperimentalSessionLatestUsageOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -225,6 +227,8 @@ import type {
   RpcCallOutput,
   EventSubscribeInput,
   EventSubscribeOutput,
+  EventFocusInput,
+  EventFocusOutput,
   PtyListInput,
   PtyListOutput,
   PtyCreateInput,
@@ -1038,6 +1042,7 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/session/${encodeURIComponent(input.sessionID)}/message/${encodeURIComponent(input.messageID)}`,
+              query: { view: input["view"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,
@@ -1215,6 +1220,17 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/raw`,
               query: { includePrompt: input["includePrompt"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        latestUsage: (input: ExperimentalSessionLatestUsageInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionLatestUsageOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/latest`,
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 500],
               empty: false,
@@ -2372,7 +2388,13 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/message`,
-            query: { limit: input["limit"], order: input["order"], cursor: input["cursor"], type: input["type"] },
+            query: {
+              view: input["view"],
+              limit: input["limit"],
+              order: input["order"],
+              cursor: input["cursor"],
+              type: input["type"],
+            },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 500],
             empty: false,
@@ -2904,10 +2926,22 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/event`,
-            query: { types: input?.["types"] },
+            query: { focusSessionIDs: input?.["focusSessionIDs"], types: input?.["types"] },
             successStatus: 200,
             declaredStatuses: [400, 401],
             empty: false,
+          },
+          requestOptions,
+        ),
+      focus: (input: EventFocusInput, requestOptions?: RequestOptions) =>
+        request<EventFocusOutput>(
+          {
+            method: "PUT",
+            path: `/api/event/${encodeURIComponent(input.stream)}/focus`,
+            body: { sessionIDs: input["sessionIDs"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404],
+            empty: true,
           },
           requestOptions,
         ),

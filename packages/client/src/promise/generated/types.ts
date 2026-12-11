@@ -1371,6 +1371,8 @@ export type SessionContextUsageWindow = {
   model?: ModelRef
 }
 
+export type SessionContextUsageLatest = { messageID: SessionMessageID; model: ModelRef; tokens: TokenUsageInfo }
+
 export type ProviderSettings = {
   timeout?: number | false
   headerTimeout?: number | false
@@ -3835,6 +3837,14 @@ export type RpcInternalError = {
 export const isRpcInternalError = (value: unknown): value is RpcInternalError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "RpcInternalError"
 
+export type EventStreamNotFoundError = {
+  readonly _tag: "EventStreamNotFoundError"
+  readonly stream: string
+  readonly message: string
+}
+export const isEventStreamNotFoundError = (value: unknown): value is EventStreamNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "EventStreamNotFoundError"
+
 export type PtyNotFoundError = { readonly _tag: "PtyNotFoundError"; readonly ptyID: string; readonly message: string }
 export const isPtyNotFoundError = (value: unknown): value is PtyNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PtyNotFoundError"
@@ -4179,7 +4189,11 @@ export type SessionBackgroundInput = { readonly sessionID: string }
 
 export type SessionBackgroundOutput = void
 
-export type SessionMessageGetInput = { readonly sessionID: string; readonly messageID: string }
+export type SessionMessageGetInput = {
+  readonly sessionID: string
+  readonly messageID: string
+  readonly view?: "full" | "display" | undefined
+}
 
 export type SessionMessageGetOutput = { data: SessionMessageInfo }["data"]
 
@@ -4532,6 +4546,10 @@ export type ExperimentalSessionContextRawInput = {
 
 export type ExperimentalSessionContextRawOutput = { data: SessionContextUsageRawInfo }["data"]
 
+export type ExperimentalSessionLatestUsageInput = { readonly sessionID: string }
+
+export type ExperimentalSessionLatestUsageOutput = { data: SessionContextUsageLatest | null }["data"]
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]
@@ -4558,6 +4576,7 @@ export type ExperimentalSessionLogOutput = SessionLogItem
 
 export type MessageListInput = {
   readonly sessionID: string
+  readonly view?: "full" | "display" | undefined
   readonly limit?: number | undefined
   readonly order?: "asc" | "desc" | undefined
   readonly cursor?: string | undefined
@@ -5052,6 +5071,7 @@ export type RpcCallInput = {
 export type RpcCallOutput = RpcOutput
 
 export type EventSubscribeInput = {
+  readonly focusSessionIDs?: string | undefined
   readonly types?:
     | ReadonlyArray<
         | "location.shutdown"
@@ -5162,6 +5182,10 @@ export type EventSubscribeInput = {
 }
 
 export type EventSubscribeOutput = V2Event
+
+export type EventFocusInput = { readonly stream: string; readonly sessionIDs: ReadonlyArray<string> | null }
+
+export type EventFocusOutput = void
 
 export type PtyListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

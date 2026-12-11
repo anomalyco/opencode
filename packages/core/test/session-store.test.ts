@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { asc, eq } from "drizzle-orm"
+import { asc, eq, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -541,3 +541,53 @@ describe("SessionStore", () => {
     }),
   )
 })
+
+it.effect("latest usage reads only headers, skips unfinished steps and resets at completed compaction", () =>
+  Effect.gen(function* () {
+    const sessionID = Session.ID.make("ses_usage")
+    yield* seedSessions([{ id: sessionID, updated: 1 }])
+    const store = yield* SessionStore.Service
+    const database = yield* Database.Service
+    expect(yield* store.latestUsage(sessionID)).toBeNull()
+    yield* insertAssistant({ sessionID, id: "msg_measured", seq: 2, text: "Large part", completed: true })
+    yield* insertAssistant({ sessionID, id: "msg_pending", seq: 3, text: "Streaming part" })
+    yield* insertAssistant({ sessionID, id: "msg_no_usage", seq: 4, text: "No usage", completed: true })
+    const tokens = { input: 10, output: 2, reasoning: 1, cache: { read: 3, write: 0 } }
+    yield* database.db.run(
+      sql`update session_message set data = json_set(data, '$.tokens', json(${JSON.stringify(tokens)})) where id in ('msg_measured', 'msg_pending')`,
+    )
+    // This scoped database has no part table: any attempted part hydration would fail the read.
+    yield* database.db.run(sql`drop table session_part`)
+    expect(yield* store.latestUsage(sessionID)).toEqual({
+      messageID: SessionMessage.ID.make("msg_measured"),
+      model,
+      tokens,
+    })
+    yield* database.db
+      .insert(SessionMessageTable)
+      .values({
+        id: SessionMessage.ID.make("msg_compaction"),
+        session_id: sessionID,
+        seq: 5,
+        type: "compaction",
+        time_created: 5,
+        time_updated: 5,
+        data: { status: "failed", reason: "manual", error: { type: "test", message: "Failed" }, time: { created: 5 } },
+      })
+      .run()
+    expect((yield* store.latestUsage(sessionID))?.messageID).toBe(SessionMessage.ID.make("msg_measured"))
+    yield* database.db.run(
+      sql`update session_message set data = json_set(data, '$.status', 'completed', '$.summary', 'Summary') where id = 'msg_compaction'`,
+    )
+    expect(yield* store.latestUsage(sessionID)).toBeNull()
+    // A fresh header after the compaction restores the meter without restoring the part table.
+    yield* database.db.run(
+      sql`update session_message set seq = 6, data = json_set(data, '$.time.completed', 6) where id = 'msg_pending'`,
+    )
+    expect(yield* store.latestUsage(sessionID)).toEqual({
+      messageID: SessionMessage.ID.make("msg_pending"),
+      model,
+      tokens,
+    })
+  }),
+)

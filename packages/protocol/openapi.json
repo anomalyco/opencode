@@ -3440,6 +3440,91 @@
         "summary": "Get session context"
       }
     },
+    "/api/experimental/session/{sessionID}/context/latest": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.latestUsage",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/SessionContextUsage.Latest"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Read the latest completed assistant's model and tokens after the last completed compaction, without loading message parts. Returns null when no usage is available in that epoch.",
+        "summary": "Get latest context usage"
+      }
+    },
     "/api/session/{sessionID}/diff": {
       "get": {
         "tags": ["session"],
@@ -4409,6 +4494,20 @@
               "$ref": "#/components/schemas/Session.Message.ID"
             },
             "required": true
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["full", "display"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Defaults to full. Display removes provider-native replay data and bounds tool payloads, marking shortened messages with metadata.displayTruncated. Read full for inspection or export. Readable reasoning and synthetic text are preserved."
           }
         ],
         "security": [],
@@ -5074,6 +5173,20 @@
               "$ref": "#/components/schemas/Session.ID"
             },
             "required": true
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["full", "display"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "Defaults to full. Display removes provider-native replay data and bounds tool payloads, marking shortened messages with metadata.displayTruncated. Read full for inspection or export. Readable reasoning and synthetic text are preserved."
           },
           {
             "name": "limit",
@@ -11071,6 +11184,19 @@
         "operationId": "event.subscribe",
         "parameters": [
           {
+            "name": "focusSessionIDs",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Comma-separated session IDs whose content events to receive. An empty string enables focus with no sessions; omission leaves the stream unfiltered. Lifecycle and attention events remain global, subject to types."
+          },
+          {
             "name": "types",
             "in": "query",
             "schema": {
@@ -11426,6 +11552,87 @@
         },
         "description": "Subscribe to native events and plugin RPC events across all server locations. Volatile by contract: a slow consumer overflows and fails the stream, and events during disconnection are missed.",
         "summary": "Subscribe to events"
+      }
+    },
+    "/api/event/{stream}/focus": {
+      "put": {
+        "tags": ["event"],
+        "operationId": "event.focus",
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "EventStreamNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventStreamNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Replace the focused sessions for a live stream without reconnecting. An empty array receives only global events; null restores unfiltered delivery. Already queued frames are unchanged. Use the stream ID from server.connected.",
+        "summary": "Set event stream focus",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sessionIDs": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/Session.ID"
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["sessionIDs"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/pty": {
@@ -22406,6 +22613,23 @@
         "additionalProperties": false,
         "description": "Marker emitted once when a log read reaches its captured watermark. The reader holds every event committed at or below seq."
       },
+      "EventStreamNotFoundErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["EventStreamNotFoundError"]
+          },
+          "stream": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "stream", "message"],
+        "additionalProperties": false
+      },
       "FileDiff.Info": {
         "type": "object",
         "properties": {
@@ -29990,6 +30214,22 @@
       "SessionContextUsage.ItemRefKind": {
         "type": "string",
         "enum": ["system", "tools", "instruction", "message", "part", "compaction"]
+      },
+      "SessionContextUsage.Latest": {
+        "type": "object",
+        "properties": {
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          }
+        },
+        "required": ["messageID", "model", "tokens"],
+        "additionalProperties": false
       },
       "SessionContextUsage.Media": {
         "type": "object",

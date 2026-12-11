@@ -1,9 +1,11 @@
 import { Space } from "@opencode/schema/space"
+import { Session } from "@opencode/schema/session"
 import { Event } from "@opencode/schema/event"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import { Location } from "@opencode/schema/location"
 import type { Definition } from "@opencode/schema/event"
 import { Schema } from "effect"
+import { EventStreamNotFoundError } from "../errors.js"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 
 const fields = {
@@ -45,6 +47,12 @@ const schema = <const Definitions extends ReadonlyArray<Definition>>(definitions
 
 const query = <const Definitions extends ReadonlyArray<Definition>>(definitions: Definitions) =>
   Schema.Struct({
+    focusSessionIDs: Schema.optional(Schema.String.check(Schema.isPattern(/^(?:ses_[^,]*(?:,ses_[^,]*)*)?$/))).annotate(
+      {
+        description:
+          "Comma-separated session IDs whose content events to receive. An empty string enables focus with no sessions; omission leaves the stream unfiltered. Lifecycle and attention events remain global, subject to types.",
+      },
+    ),
     types: Schema.optional(
       Schema.ArrayEnsure(
         Schema.Union([
@@ -62,12 +70,14 @@ const query = <const Definitions extends ReadonlyArray<Definition>>(definitions:
 
 const make = <const Definitions extends ReadonlyArray<Definition>>(definitions: Definitions) => {
   const EventSchema = schema(definitions)
+  const Query = query(definitions)
   return {
     schema: EventSchema,
+    query: Query,
     group: HttpApiGroup.make("server.event")
       .add(
         HttpApiEndpoint.get("event.subscribe", "/api/event", {
-          query: query(definitions),
+          query: Query,
           success: HttpApiSchema.StreamSse({ data: EventSchema }),
         }).annotateMerge(
           OpenApi.annotations({
@@ -75,6 +85,21 @@ const make = <const Definitions extends ReadonlyArray<Definition>>(definitions: 
             summary: "Subscribe to events",
             description:
               "Subscribe to native events and plugin RPC events across all server locations. Volatile by contract: a slow consumer overflows and fails the stream, and events during disconnection are missed.",
+          }),
+        ),
+      )
+      .add(
+        HttpApiEndpoint.put("event.focus", "/api/event/:stream/focus", {
+          params: { stream: Schema.String },
+          payload: Schema.Struct({ sessionIDs: Schema.NullOr(Schema.Array(Session.ID)) }),
+          success: HttpApiSchema.NoContent,
+          error: EventStreamNotFoundError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "event.focus",
+            summary: "Set event stream focus",
+            description:
+              "Replace the focused sessions for a live stream without reconnecting. An empty array receives only global events; null restores unfiltered delivery. Already queued frames are unchanged. Use the stream ID from server.connected.",
           }),
         ),
       )
@@ -86,6 +111,7 @@ export const makeEventGroup = <const Definitions extends ReadonlyArray<Definitio
   make(definitions).group
 
 const event = make(EventManifest.ServerDefinitions)
+export const EventSubscribeQuery = event.query
 export const EventGroup = event.group
 export const OpenCodeEvent = event.schema
 export type OpenCodeEvent = typeof OpenCodeEvent.Type

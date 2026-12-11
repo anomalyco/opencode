@@ -433,3 +433,33 @@ const modelSwitchedEvent = {
     model: { id: "claude", providerID: "anthropic" },
   },
 }
+
+test("Effect subscriptions encode empty and multiple focus IDs and expose dynamic focus", async () => {
+  const queries: Record<string, string>[] = []
+  const methods: string[] = []
+  const httpClient = HttpClient.make((request) => {
+    methods.push(request.method)
+    queries.push(Object.fromEntries(request.urlParams.params))
+    return Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        request.method === "PUT"
+          ? new Response(null, { status: 204 })
+          : new Response(
+              `data: ${JSON.stringify({ id: "evt_connected", type: "server.connected", data: { stream: "stream_test" } })}\n\n`,
+              {
+                headers: { "content-type": "text/event-stream" },
+              },
+            ),
+      ),
+    )
+  })
+  await Effect.gen(function* () {
+    const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
+    yield* client.event.subscribe({ focusSessionIDs: "" }).pipe(Stream.runCollect)
+    yield* client.event.subscribe({ focusSessionIDs: "ses_a,ses_b" }).pipe(Stream.runCollect)
+    yield* client.event.focus({ stream: "stream_test", sessionIDs: null })
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+  expect(queries).toEqual([{ focusSessionIDs: "" }, { focusSessionIDs: "ses_a,ses_b" }, {}])
+  expect(methods).toEqual(["GET", "GET", "PUT"])
+})

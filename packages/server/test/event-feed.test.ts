@@ -3,8 +3,10 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/schema/credential"
 import { Event } from "@opencode/schema/event"
+import { EventManifest } from "@opencode/schema/event-manifest"
+import { Session } from "@opencode/schema/session"
 import { IntegrationID } from "@opencode/schema/integration-id"
-import { Deferred, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { EventFeed } from "../src/event-feed"
 
@@ -226,5 +228,102 @@ it.live("each stream gets its own ID, and a failing extension never fails it", (
       Effect.map((frames) => Array.from(frames)),
     )
     expect(frame && JSON.parse(frame.slice("data: ".length)).id).toBe("evt_ok")
+  }),
+)
+
+const focusedTypes = [
+  "session.text.started",
+  "session.text.delta",
+  "session.text.ended",
+  "session.reasoning.started",
+  "session.reasoning.delta",
+  "session.reasoning.ended",
+  "session.tool.input.started",
+  "session.tool.input.delta",
+  "session.tool.input.ended",
+  "session.tool.called",
+  "session.tool.durable",
+  "session.tool.progress",
+  "session.tool.success",
+  "session.tool.failed",
+  "session.step.started",
+  "session.step.first-token",
+  "session.step.streamed",
+  "session.step.ended",
+  "session.step.failed",
+  "session.usage.updated",
+  "session.inbox.delivered",
+  "session.inbox.enqueued",
+  "session.inbox.cancelled",
+  "session.inbox.delivery.changed",
+]
+
+it.effect("focus scopes every public content type while all other manifest events stay global", () =>
+  Effect.gen(function* () {
+    const source = makeSource()
+    const feed = yield* EventFeed.make(source.observe, { encode: (event) => event.type })
+    const sessionID = Session.ID.make("ses_focused")
+    const focused = yield* feed.subscribe(undefined, [sessionID])
+    const empty = yield* feed.subscribe(undefined, [])
+    const legacy = yield* feed.subscribe()
+    const types: string[] = EventManifest.ServerDefinitions.map((definition) => definition.type)
+    expect(focusedTypes.every((type) => types.includes(type))).toBe(true)
+    for (const type of types) {
+      yield* source.publish({
+        id: Event.ID.create(),
+        created: 0,
+        type,
+        data: { sessionID: Session.ID.make("ses_other") },
+      })
+    }
+    // A final global marker proves suppressed events did not enter the queue, without sleeps.
+    yield* source.publish(event("marker"))
+    const global = [...types.filter((type) => !focusedTypes.includes(type)), "agent.updated"]
+    expect(Array.from(yield* focused.events.pipe(Stream.take(global.length), Stream.runCollect))).toEqual(global)
+    expect(Array.from(yield* empty.events.pipe(Stream.take(global.length), Stream.runCollect))).toEqual(global)
+    expect(Array.from(yield* legacy.events.pipe(Stream.take(types.length + 1), Stream.runCollect))).toEqual([
+      ...types,
+      "agent.updated",
+    ])
+    for (const type of focusedTypes)
+      yield* source.publish({ id: Event.ID.create(), created: 0, type, data: { sessionID } })
+    expect(Array.from(yield* focused.events.pipe(Stream.take(focusedTypes.length), Stream.runCollect))).toEqual(
+      focusedTypes,
+    )
+  }),
+)
+
+it.effect("focus replaces, clears, composes with types and disappears on close or overflow", () =>
+  Effect.gen(function* () {
+    const source = makeSource()
+    const feed = yield* EventFeed.make(source.observe, { capacity: 2, encode: (event) => event.id })
+    const scope = yield* Scope.make()
+    const a = Session.ID.make("ses_a")
+    const b = Session.ID.make("ses_b")
+    const subscription = yield* feed.subscribe(["session.text.delta"], [a]).pipe(Scope.provide(scope))
+    const publish = (id: string, sessionID: Session.ID) =>
+      source.publish({
+        id: Event.ID.make(`evt_${id}`),
+        created: 0,
+        type: "session.text.delta",
+        data: { sessionID },
+      })
+    yield* publish("a", a)
+    expect(yield* feed.focus(subscription.id, [b])).toBe(true)
+    yield* publish("ignored", a)
+    yield* source.publish(event("type-filtered"))
+    yield* publish("b", b)
+    expect(Array.from(yield* subscription.events.pipe(Stream.take(2), Stream.runCollect))).toEqual(["evt_a", "evt_b"])
+    expect(yield* feed.focus(subscription.id, null)).toBe(true)
+    yield* publish("unfiltered", a)
+    expect(Array.from(yield* subscription.events.pipe(Stream.take(1), Stream.runCollect))).toEqual(["evt_unfiltered"])
+    yield* Scope.close(scope, Exit.void)
+    expect(yield* feed.focus(subscription.id, [])).toBe(false)
+    expect(yield* feed.focus("unknown", null)).toBe(false)
+    const overflow = yield* feed.subscribe(undefined, [])
+    yield* source.publish(event("one"))
+    yield* source.publish(event("two"))
+    yield* source.publish(event("three"))
+    expect(yield* feed.focus(overflow.id, null)).toBe(false)
   }),
 )

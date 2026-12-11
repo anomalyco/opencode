@@ -5,6 +5,15 @@ import { Model } from "./model.js"
 import { NonNegativeInt, optional } from "./schema.js"
 import { Session } from "./session.js"
 import { SessionMessage } from "./session-message.js"
+import { TokenUsage } from "./token-usage.js"
+
+/** Latest completed assistant usage in the active compaction epoch, without transcript content. */
+export interface Latest extends Schema.Schema.Type<typeof Latest> {}
+export const Latest = Schema.Struct({
+  messageID: SessionMessage.ID,
+  model: Model.Ref,
+  tokens: TokenUsage.Info,
+}).annotate({ identifier: "SessionContextUsage.Latest" })
 
 const named = (name: string) => ({ identifier: `SessionContextUsage.${name}` })
 

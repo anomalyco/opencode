@@ -352,7 +352,11 @@ export type SessionBackgroundOperation<E = never> = (
   input: SessionBackgroundInput,
 ) => Effect.Effect<SessionBackgroundOutput, E>
 
-export type SessionMessageGetInput = { readonly sessionID: Session.ID; readonly messageID: SessionMessage.ID }
+export type SessionMessageGetInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly view?: "full" | "display" | undefined
+}
 export type SessionMessageGetOutput = SessionMessage.Info
 export type SessionMessageGetOperation<E = never> = (
   input: SessionMessageGetInput,
@@ -609,6 +613,12 @@ export type ExperimentalSessionContextRawOutput = SessionContextUsage.RawInfo
 export type ExperimentalSessionContextRawOperation<E = never> = (
   input: ExperimentalSessionContextRawInput,
 ) => Effect.Effect<ExperimentalSessionContextRawOutput, E>
+
+export type ExperimentalSessionLatestUsageInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionLatestUsageOutput = SessionContextUsage.Latest | null
+export type ExperimentalSessionLatestUsageOperation<E = never> = (
+  input: ExperimentalSessionLatestUsageInput,
+) => Effect.Effect<ExperimentalSessionLatestUsageOutput, E>
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
@@ -1487,6 +1497,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>
+  readonly latestUsage: ExperimentalSessionLatestUsageOperation<E>
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
@@ -1499,6 +1510,7 @@ export interface ExperimentalSessionApi<E = never> {
 
 export type MessageListInput = {
   readonly sessionID: Session.ID
+  readonly view?: "full" | "display" | undefined
   readonly limit?: number | undefined
   readonly order?: "asc" | "desc" | undefined
   readonly cursor?: string | undefined
@@ -2165,6 +2177,7 @@ export interface RpcApi<E = never> {
 }
 
 export type EventSubscribeInput = {
+  readonly focusSessionIDs?: string | undefined
   readonly types?:
     | ReadonlyArray<
         | "location.shutdown"
@@ -2276,8 +2289,13 @@ export type EventSubscribeInput = {
 export type EventSubscribeOutput = OpenCodeEvent
 export type EventSubscribeOperation<E = never> = (input?: EventSubscribeInput) => Stream.Stream<EventSubscribeOutput, E>
 
+export type EventFocusInput = { readonly stream: string; readonly sessionIDs: ReadonlyArray<Session.ID> | null }
+export type EventFocusOutput = void
+export type EventFocusOperation<E = never> = (input: EventFocusInput) => Effect.Effect<EventFocusOutput, E>
+
 export interface EventApi<E = never> {
   readonly subscribe: EventSubscribeOperation<E>
+  readonly focus: EventFocusOperation<E>
 }
 
 export type PtyListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
