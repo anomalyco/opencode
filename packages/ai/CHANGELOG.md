@@ -56,6 +56,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Media usage, uploads, and queued jobs:** included thinking tokens, cache reads, tool-use prompt tokens, and native fields in Gemini media usage, ignored empty and negative speech usage headers, forwarded body and `http.query` parameters on media prepare uploads, and preserved job IDs when OpenRouter video or AssemblyAI transcription returns an unknown start status.
 - **Venice, Cohere, and Mistral:** forwarded `promptCacheKey` and preserved `toolChoice.disableParallelToolUse` in Venice Chat, failed Cohere Chat streams with `AIError` (`Provider`) on `ERROR` and `TIMEOUT` finish reasons, and serialized `undefined` tool-call inputs as `{}` in Mistral Chat and Cohere Chat.
 - **Amazon Bedrock and Cloudflare AI Gateway:** treated `apiKey: null` like an omitted key in `amazonBedrock()`, and kept Workers AI compatibility settings when creating `workers-ai/*` models via `@opencode/ai/providers/cloudflare-ai-gateway`.
+- **OpenAI-compatible Chat:** sent `tool_choice: "auto"` when tools are active and no tool choice is set on `openaiCompatible()` and `opencode()` Chat Completions routes, since some hosts (such as vLLM gateways) only parse tool calls when it is set.
 
 ### Security
 

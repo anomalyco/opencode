@@ -378,6 +378,45 @@ impl LanguageProtocol for OpenAiChatProtocol {
     }
 }
 
+/// OpenAI Chat as compatible hosts serve it: active tools without a tool choice send `tool_choice: "auto"`.
+#[cfg(feature = "openai-compatible")]
+struct OpenAiCompatibleChatProtocol;
+
+/// Construct the `chat-completions` [`Api`] handle for OpenAI-compatible hosts.
+#[cfg(feature = "openai-compatible")]
+pub fn compatible_api() -> Api {
+    Api::language("chat-completions", Arc::new(OpenAiCompatibleChatProtocol))
+}
+
+#[cfg(feature = "openai-compatible")]
+impl LanguageProtocol for OpenAiCompatibleChatProtocol {
+    fn id(&self) -> &'static str {
+        ADAPTER
+    }
+
+    fn path(&self) -> &'static str {
+        "/chat/completions"
+    }
+
+    // Some hosts, such as vLLM gateways, only parse tool calls when `tool_choice` is set.
+    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+        let mut body = encode_request_with_hooks(request, &LoweringHooks::default())?;
+        if body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| !tools.is_empty())
+        {
+            body.entry("tool_choice")
+                .or_insert_with(|| Value::String("auto".into()));
+        }
+        Ok(body)
+    }
+
+    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+        decode_chat_stream(request, response)
+    }
+}
+
 fn detect_max_tokens_field(provider: &str, url: &str) -> MaxTokensField {
     if matches!(
         provider,
@@ -2840,5 +2879,52 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[cfg(feature = "openai-compatible")]
+    #[test]
+    fn compatible_api_sends_auto_tool_choice_only_with_active_tools_and_no_choice() {
+        let model = Provider::builder("custom")
+            .base_url("https://gateway.test/v1")
+            .api(compatible_api())
+            .build_builtin()
+            .try_model("test-model")
+            .unwrap();
+        let tool = ToolDefinition::new(
+            "lookup",
+            "Look up a value",
+            json!({ "type": "object", "properties": {} }),
+        );
+        let history = [
+            Message::user("Look up the value."),
+            Message::assistant_parts([AssistantContentPart::ToolCall(ToolCallPart::new(
+                "call_1",
+                "lookup",
+                json!({}),
+            ))]),
+            Message::tool(ToolResultPart::new(
+                "call_1",
+                "lookup",
+                ToolResultValue::text("OK"),
+            )),
+        ];
+        let tool_choice = |request: Request| {
+            OpenAiCompatibleChatProtocol
+                .encode_request(&request)
+                .unwrap()
+                .remove("tool_choice")
+        };
+
+        let prompt = || Request::prompt(model.clone(), "Look up the value.");
+        assert_eq!(
+            tool_choice(prompt().tools([tool.clone()])),
+            Some(json!("auto"))
+        );
+        assert_eq!(
+            tool_choice(prompt().tools([tool]).tool_choice(ToolChoice::none())),
+            Some(json!("none"))
+        );
+        assert_eq!(tool_choice(prompt()), None);
+        assert_eq!(tool_choice(Request::messages(model, history)), None);
     }
 }

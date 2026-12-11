@@ -68,7 +68,7 @@ impl OpenCode {
     pub fn from_env() -> Self {
         let mut builder = Provider::builder("opencode")
             .auth(AuthSource::bearer_env(["OPENCODE_API_KEY"]))
-            .api(openai_chat::api().with(|o| {
+            .api(openai_chat::compatible_api().with(|o| {
                 o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
             }))
             .api(anthropic_messages::api().with(|o| {
