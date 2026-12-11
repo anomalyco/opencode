@@ -95,11 +95,19 @@ impl Drop for ExportResetGuard {
     }
 }
 
+/// Completed trace export payload: display filename plus the saved local file path on native
+/// targets so the completion toast can offer an on-demand "Copy file" clipboard action.
+pub(super) struct SavedExport {
+    filename: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    path: std::path::PathBuf,
+}
+
 /// Lock-free completion signal delivering native off-thread export results back to `poll()`.
 #[derive(Clone, Default)]
 pub(super) struct NativeExportSlot {
     ready: Arc<AtomicBool>,
-    result: Arc<Mutex<Option<Result<String, String>>>>,
+    result: Arc<Mutex<Option<Result<SavedExport, String>>>>,
 }
 
 impl NativeExportSlot {
@@ -109,12 +117,12 @@ impl NativeExportSlot {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn store(&self, res: Result<String, String>) {
+    fn store(&self, res: Result<SavedExport, String>) {
         *self.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
         self.ready.store(true, Ordering::Release);
     }
 
-    pub(super) fn take(&self) -> Option<Result<String, String>> {
+    pub(super) fn take(&self) -> Option<Result<SavedExport, String>> {
         if !self.ready.swap(false, Ordering::AcqRel) {
             return None;
         }
@@ -323,6 +331,7 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
             Err("Could not serialize performance trace".to_owned())
         } else {
             opencode_kit::client::save_download(&filename, &json)
+                .map(|filename| SavedExport { filename })
         };
         drop(guard);
         show_export_toast(app, saved);
@@ -354,15 +363,24 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
 }
 
 /// Surfaces a save/error toast matching the prior `plugins/perf/init.js` export feedback copy.
-pub(super) fn show_export_toast(app: &mut App, res: Result<String, String>) {
+/// On native builds, attaches a "Copy file" button so the exported `.json` file can be copied to
+/// the OS clipboard on click without copying automatically.
+pub(super) fn show_export_toast(app: &mut App, res: Result<SavedExport, String>) {
     match res {
-        Ok(path) => {
-            let trimmed = path.trim();
+        Ok(saved) => {
+            let trimmed = saved.filename.trim();
             let file = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
             if file.is_empty() {
                 crate::status_toast::fail(app, "Export failed", "Could not export trace");
             } else {
-                crate::status_toast::say(app, format!("Saved {file}"), "");
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    crate::status_toast::say_copy_file(app, format!("Saved {file}"), saved.path);
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::status_toast::say(app, format!("Saved {file}"), "");
+                }
             }
         }
         Err(msg) => {
@@ -404,7 +422,8 @@ pub fn start_export(app: &App, done: Completer) {
             return;
         };
         crate::plugin_host::tasks::run(move || {
-            let saved = write_capture_unique(&downloads, &stem, &capture);
+            let saved =
+                write_capture_unique(&downloads, &stem, &capture).map(|saved| saved.filename);
             drop(guard);
             done.complete(result_map(saved));
         });
@@ -479,7 +498,7 @@ fn write_capture_direct(
     dir: &std::path::Path,
     stem: &str,
     capture: &ExportBundle,
-) -> Result<String, String> {
+) -> Result<SavedExport, String> {
     use std::fs::OpenOptions;
     use std::io::ErrorKind;
 
@@ -488,11 +507,14 @@ fn write_capture_direct(
         let candidate = dir.join(&filename);
         match OpenOptions::new().write(true).create_new(true).open(&candidate) {
             Ok(file) => {
-                let mut guard = TempFileGuard::new(candidate);
+                let mut guard = TempFileGuard::new(candidate.clone());
                 write_capture_to_file(file, capture)
                     .map_err(|e| format!("Failed to write {filename}: {e}"))?;
                 guard.disarm();
-                return Ok(filename);
+                return Ok(SavedExport {
+                    filename,
+                    path: candidate,
+                });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Failed to create {filename}: {e}")),
@@ -508,7 +530,7 @@ fn write_capture_unique(
     dir: &std::path::Path,
     stem: &str,
     capture: &ExportBundle,
-) -> Result<String, String> {
+) -> Result<SavedExport, String> {
     use std::io::ErrorKind;
 
     std::fs::create_dir_all(dir)
@@ -524,7 +546,12 @@ fn write_capture_unique(
         let filename = if n == 1 { format!("{stem}.json") } else { format!("{stem}-{n}.json") };
         let candidate = dir.join(&filename);
         match std::fs::hard_link(&tmp_path, &candidate) {
-            Ok(()) => return Ok(filename),
+            Ok(()) => {
+                return Ok(SavedExport {
+                    filename,
+                    path: candidate,
+                });
+            }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) if is_hard_link_unsupported(&e) => {
                 drop(_tmp_guard);
