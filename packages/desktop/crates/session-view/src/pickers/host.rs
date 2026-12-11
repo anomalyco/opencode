@@ -83,6 +83,11 @@ pub trait PickerHost: ComposerHost {
     fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool { false }
     /// Whether the experimental model preset menu stands in for the model dialog (`opencode#69456`).
     fn picker_model_presets(&self) -> bool { false }
+    /// Whether the open model overlay renders the preset popover rather than `DialogSelectModel`:
+    /// provider-filtered opens (`opencode#69823`) always use the full searchable dialog.
+    fn picker_uses_presets(&self) -> bool {
+        self.picker_model_presets() && self.pickers().provider_filter.is_none()
+    }
     /// Whether the preset menu is one list (`presets::list`), with no Favorites and All views.
     fn picker_presets_single_list(&self) -> bool { false }
     /// A provider's mark beside its name in the narrow window's model drawer.
@@ -321,8 +326,9 @@ pub trait PickerHost: ComposerHost {
         };
         let use_presets = self.picker_model_presets();
         let pk = self.pickers_mut();
+        let was_filtered = pk.provider_filter.take().is_some();
         let eff = menu::step(&mut pk.menu, menu::Event::Open { kind, gesture, items: &item_keys });
-        if pk.open() != Some(Kind::Model) || use_presets {
+        if was_filtered || pk.open() != Some(Kind::Model) || use_presets {
             pk.clear_items_cache();
         }
         pk.search = TextEdit::new("");
@@ -349,8 +355,38 @@ pub trait PickerHost: ComposerHost {
 
     fn open_picker(&mut self, kind: Kind) { self.open_picker_with(kind, menu::Gesture::Keyboard(menu::EntryFocus::First), &mut Tx::default()); }
 
+    /// Opens `DialogSelectModel` filtered to `provider` (`DialogSelectModel provider="..."`,
+    /// `opencode#69823`), bypassing the unpaid free-model dialog and preset popover.
+    fn open_model_picker_for_provider(&mut self, provider: &str, tx: &mut Tx) {
+        let pk = self.pickers_mut();
+        if pk.open().is_some() {
+            let _ = menu::step(&mut pk.menu, menu::Event::Close(menu::CloseReason::Replaced));
+        }
+        pk.provider_filter = Some(provider.to_owned());
+        pk.clear_items_cache();
+        let eff = menu::step(
+            &mut pk.menu,
+            menu::Event::Open { kind: Kind::Model, gesture: menu::Gesture::Keyboard(menu::EntryFocus::First), items: &[] },
+        );
+        pk.search = TextEdit::new("");
+        pk.search.focused = false;
+        pk.staged.clear();
+        pk.hover = hover::Hover::fresh();
+        pk.header_menu.close();
+        pk.active.clear();
+        self.apply_menu_effect(eff, tx);
+        self.picker_model_opening(tx);
+        if self.pickers().open() == Some(Kind::Model)
+            && let Some(key) = self.picker_active()
+        {
+            self.flyout_event(hover::machine::Event::Highlight { id: &key, option: None }, tx);
+        }
+        tx.instant();
+    }
+
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
         let pk = self.pickers_mut();
+        pk.provider_filter = None;
         pk.clear_items_cache();
         let eff = menu::step(&mut pk.menu, menu::Event::Close(reason));
         pk.hover = hover::Hover::fresh();

@@ -83,4 +83,21 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         .to_string();
         seed_scene(s, json!({ "type": "provider.quota", "message": "Your OpenCode Go limit is used up.", "status": 402, "response": { "body": body } }));
     }),
+    ("go-notices-active", |s| {
+        let body = json!({
+            "type": "error",
+            "error": {
+                "type": "FreeLimitGoActiveError",
+                "message": "Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going.",
+            },
+            "metadata": { "workspace": "wrk_go", "reason": "go_active" },
+        })
+        .to_string();
+        seed_scene(s, json!({
+            "type": "provider.go-active",
+            "message": "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+            "status": 429,
+            "response": { "body": body },
+        }));
+    }),
 ]);

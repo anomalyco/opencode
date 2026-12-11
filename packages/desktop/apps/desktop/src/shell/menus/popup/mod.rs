@@ -225,7 +225,7 @@ pub(crate) fn modal_open_below_popup(s: &App) -> bool {
         || s.composer_ext.attach.store.viewing.is_some()
         || s.timeline_fx.diagram.is_open()
         || session_view::tools::details_open(s)
-        || (!s.narrow() && !s.picker_model_presets() && s.pickers().open() == Some(crate::pickers::Kind::Model))
+        || (!s.narrow() && !s.picker_uses_presets() && s.pickers().open() == Some(crate::pickers::Kind::Model))
         || s.pickers().manage.is_some()
         || crate::surfaces::automations::delete_modal_open(s)
         || crate::background_notice::is_open(s)

@@ -28,7 +28,8 @@ use opencode_kit::model::Model;
 use opencode_kit::servers::ServerKey;
 
 pub use catalog::{
-    CatalogRead, Catalogs, ProviderInfo, SyncAfter, integration_of, integrations, invalidate_catalogs,
+    CatalogRead, Catalogs, ProviderInfo, ProviderModelsRead, SyncAfter, apply_provider_models,
+    fetch_provider_models, integration_of, integrations, invalidate_catalogs,
     on_credential_or_integration_updated, provider_infos, seed_catalogs, sync_catalogs,
 };
 pub use picker_reads::{PickerList, PickerRead, PickerReads, SyncActiveStamp};

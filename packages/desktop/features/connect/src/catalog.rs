@@ -354,6 +354,14 @@ pub struct CatalogRead {
     pub agents: Option<Value>,
 }
 
+/// Result of reloading `/api/provider` and `/api/model` for one location (`chooseGo` in
+/// `packages/app/src/session/composer/go-limit-tray.tsx`, `opencode#69823`).
+#[derive(Clone, Debug)]
+pub struct ProviderModelsRead {
+    pub providers: Option<Value>,
+    pub models: Option<Value>,
+}
+
 /// Continuation run on the UI thread after a catalog sync completes.
 #[derive(Clone, Debug)]
 pub enum SyncAfter {
@@ -464,60 +472,83 @@ pub(crate) fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
     }
 }
 
+fn apply_providers_part(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>, providers: Option<&Value>) -> bool {
+    let Some(p) = providers else { return false };
+    match crate::picker_reads::take_preparsed(PickerList::Providers, p) {
+        ResolvedStaged::Staged(preparsed) => {
+            let canon = preparsed.canon.as_deref();
+            if let PreparsedCatalog::Providers(items) = preparsed.catalog {
+                let evicted = host.catalogs_mut().store_providers(server, dir, canon, items);
+                crate::picker_reads::drop_evicted(host, PickerList::Providers, &evicted);
+            }
+            crate::picker_reads::seed_preparsed(host, PickerList::Providers, dir, preparsed.stored, canon);
+            true
+        }
+        // Expired/evicted ticket: never parse the ticket number as raw JSON (would wipe catalogs).
+        ResolvedStaged::LostTicket => false,
+        ResolvedStaged::Raw => {
+            if !p.is_null() {
+                let canon = crate::picker_reads::canonical_dir(Some(p));
+                let evicted = host.catalogs_mut().store_providers(server, dir, canon, parse_providers(p));
+                crate::picker_reads::drop_evicted(host, PickerList::Providers, &evicted);
+                crate::picker_reads::seed(host, PickerList::Providers, dir, p);
+            }
+            true
+        }
+    }
+}
+
+fn apply_list_part(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&str>, value: Option<&Value>) -> bool {
+    let Some(v) = value else { return false };
+    match crate::picker_reads::take_preparsed(list, v) {
+        ResolvedStaged::Staged(preparsed) => {
+            crate::picker_reads::seed_preparsed(host, list, dir, preparsed.stored, preparsed.canon.as_deref());
+            true
+        }
+        ResolvedStaged::LostTicket => false,
+        ResolvedStaged::Raw => {
+            if !v.is_null() {
+                crate::picker_reads::seed(host, list, dir, v);
+            }
+            true
+        }
+    }
+}
+
+/// Fetches `/api/provider` and `/api/model` off the UI thread for one location (`opencode#69823`).
+pub fn fetch_provider_models(server: &Server, dir: Option<&str>) -> ProviderModelsRead {
+    ProviderModelsRead {
+        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir),
+        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir),
+    }
+}
+
+/// Applies a completed [`ProviderModelsRead`] to the host's catalogs and pickers, returning `true`
+/// only when both `/api/provider` and `/api/model` answered (`opencode#69823`).
+pub fn apply_provider_models(host: &mut dyn ConnectHost, dir: Option<&str>, read: ProviderModelsRead, tx: &mut Tx) -> bool {
+    let server = host.server_key();
+    let providers_ok = apply_providers_part(host, &server, dir, read.providers.as_ref());
+    let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
+    if providers_ok || models_ok {
+        tx.instant();
+        crate::catalogs_changed(host, tx);
+        host.on_models_changed(tx);
+    }
+    providers_ok && models_ok
+}
+
 /// Applies one completed [`CatalogRead`] to the host's catalogs and pickers, returning whether
 /// every part answered.
 pub(crate) fn apply_read(host: &mut dyn ConnectHost, dir: Option<&str>, read: CatalogRead, tx: &mut Tx) -> bool {
     let server = host.server_key();
-    let mut providers_ok = false;
-    let mut models_ok = false;
     let integrations_ok = read.integrations.is_some();
     if let Some(list) = read.integrations {
         let evicted = host.catalogs_mut().store_integrations(&server, dir, None, list);
         crate::picker_reads::drop_evicted(host, PickerList::Integrations, &evicted);
     }
-    if let Some(p) = &read.providers {
-        match crate::picker_reads::take_preparsed(PickerList::Providers, p) {
-            ResolvedStaged::Staged(preparsed) => {
-                let canon = preparsed.canon.as_deref();
-                if let PreparsedCatalog::Providers(items) = preparsed.catalog {
-                    let evicted = host.catalogs_mut().store_providers(&server, dir, canon, items);
-                    crate::picker_reads::drop_evicted(host, PickerList::Providers, &evicted);
-                }
-                crate::picker_reads::seed_preparsed(host, PickerList::Providers, dir, preparsed.stored, canon);
-                providers_ok = true;
-            }
-            // Expired/evicted ticket: never parse the ticket number as raw JSON (would wipe catalogs).
-            ResolvedStaged::LostTicket => {}
-            ResolvedStaged::Raw => {
-                if !p.is_null() {
-                    let canon = crate::picker_reads::canonical_dir(Some(p));
-                    let evicted = host.catalogs_mut().store_providers(&server, dir, canon, parse_providers(p));
-                    crate::picker_reads::drop_evicted(host, PickerList::Providers, &evicted);
-                    crate::picker_reads::seed(host, PickerList::Providers, dir, p);
-                }
-                providers_ok = true;
-            }
-        }
-    }
-    for (list, val) in [(PickerList::Models, &read.models), (PickerList::Agents, &read.agents)] {
-        let Some(v) = val else { continue };
-        let resolved = match crate::picker_reads::take_preparsed(list, v) {
-            ResolvedStaged::Staged(preparsed) => {
-                crate::picker_reads::seed_preparsed(host, list, dir, preparsed.stored, preparsed.canon.as_deref());
-                true
-            }
-            ResolvedStaged::LostTicket => false,
-            ResolvedStaged::Raw => {
-                if !v.is_null() {
-                    crate::picker_reads::seed(host, list, dir, v);
-                }
-                true
-            }
-        };
-        if list == PickerList::Models {
-            models_ok = resolved;
-        }
-    }
+    let providers_ok = apply_providers_part(host, &server, dir, read.providers.as_ref());
+    let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
+    let _ = apply_list_part(host, PickerList::Agents, dir, read.agents.as_ref());
     tx.instant();
     crate::catalogs_changed(host, tx);
     host.on_models_changed(tx);

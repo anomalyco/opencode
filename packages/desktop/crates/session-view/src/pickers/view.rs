@@ -22,7 +22,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     }
     match s.pickers().open() {
         None => super::manage::layer(s, p),
-        Some(Kind::Model) if s.picker_model_presets() => super::presets::view::layer(s, p),
+        Some(Kind::Model) if s.picker_uses_presets() => super::presets::view::layer(s, p),
         Some(Kind::Model) => super::dialog::layer(s, p),
         // Kobalte's non-modal menu (`modal={false}`, `editor.tsx:1152`) dismisses on an outside
         // `pointerdown` and leaves focus where that press landed (`outside.interacted`).

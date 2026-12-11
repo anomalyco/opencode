@@ -8,7 +8,7 @@ use crate::popover::{Nav, cycle, nav_tx};
 
 pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {
-        if open == Kind::Model && s.picker_model_presets() {
+        if open == Kind::Model && s.picker_uses_presets() {
             return presets::keys::handle(s, ev, tx);
         }
         if open == Kind::Model && workspace::header_menu_key(s, ev, tx) { return true; }

@@ -13,7 +13,7 @@ use session_view::turn_errors::{date_time, month_day, short_time};
 use crate::pickers::PickerHost as _;
 use crate::App;
 
-use super::{Event, GO_LIMIT, GoNext, GoNextKind, LapsedBody, State, dispatch, free_model_key, has_free_model};
+use super::{Event, GO_LIMIT, GoNext, GoNextKind, LapsedBody, State, choose_go, dispatch, free_model_key, has_free_model};
 
 /// How far the tray tucks under the composer card (`-mb-3`, `go-limit-tray.tsx:219`).
 const TUCK: f32 = 12.0;
@@ -105,6 +105,10 @@ fn next_title_and_body(next: &GoNext) -> (String, Option<String>) {
             ),
             None => (t!("session.goAccess.pausedUndated", product = plan), None),
         },
+        GoNextKind::GoActive => (
+            t!("session.goActive.title").to_owned(),
+            Some(t!("session.goActive.body").to_owned()),
+        ),
     }
 }
 
@@ -132,7 +136,8 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
         return None;
     }
     let current = &shown.limit;
-    let has_free = has_free_model(s);
+    let go_active = current.is_go_active();
+    let has_free = !go_active && has_free_model(s);
     let reset = format_reset(current.reset_at, s.now_minute_ms());
 
     let link_btn = |key: String, label: String, url: String, contrast: bool| {
@@ -141,22 +146,29 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
         })
     };
     let mut action_els: Vec<El> = Vec::new();
-    match &current.next {
-        Some(next) => {
-            for (index, action) in next.actions.iter().enumerate() {
-                let label = action_label(action.kind, next.product);
-                action_els.push(link_btn(format!("session-go-next-{index}"), label, action.url.clone(), index == 0 && !has_free));
+    if go_active {
+        action_els.push(
+            small_button(p, "session-go-active-choose".to_owned(), t!("session.goActive.choose").to_owned(), true)
+                .on_press(choose_go),
+        );
+    } else {
+        match &current.next {
+            Some(next) => {
+                for (index, action) in next.actions.iter().enumerate() {
+                    let label = action_label(action.kind, next.product);
+                    action_els.push(link_btn(format!("session-go-next-{index}"), label, action.url.clone(), index == 0 && !has_free));
+                }
+            }
+            None => {
+                action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goLimit.extraUsage").to_owned(), current.link.clone(), !has_free));
             }
         }
-        None => {
-            action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goLimit.extraUsage").to_owned(), current.link.clone(), !has_free));
+        if has_free {
+            let label = t!("session.goLimit.switchFree").to_owned();
+            action_els.push(
+                small_button(p, "session-go-limit-free".to_owned(), label, true).on_press(switch_to_free),
+            );
         }
-    }
-    if has_free {
-        let label = t!("session.goLimit.switchFree").to_owned();
-        action_els.push(
-            small_button(p, "session-go-limit-free".to_owned(), label, true).on_press(switch_to_free),
-        );
     }
     let dismiss = row()
         .key("session-go-limit-dismiss")

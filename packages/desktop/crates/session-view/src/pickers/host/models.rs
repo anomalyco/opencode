@@ -37,10 +37,12 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         workspace: None,
     };
     let current = &pk.standard_key(current);
+    let provider_filter = pk.provider_filter.as_deref();
+    let matches_provider = |m: &Model| provider_filter.is_none_or(|p| m.provider() == p);
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {
         let hits = pk.catalog.models.iter()
-            .filter(|m| !m.is_speed() && pk.visible(m))
+            .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m))
             .filter_map(|m| {
                 let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
                 search::score(&pk.search.text, &fields).map(|score| (score, m))
@@ -56,7 +58,7 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         let prefs = &pk.prefs;
         let find = |k: &str| {
             let std_key = pk.standard_key(k);
-            pk.catalog.models.find_key(&std_key).filter(|m| !m.is_speed() && pk.visible(m))
+            pk.catalog.models.find_key(&std_key).filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m))
         };
         let cur = find(current);
         let favorites = dedup_aliases(prefs.favorites.iter().filter_map(|k| find(k)), current, prefs);
@@ -70,7 +72,7 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
         );
         let mut rest: Vec<(usize, &Model)> = dedup_aliases(
             pk.catalog.models.iter()
-                .filter(|m| !m.is_speed() && pk.visible(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
+                .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m) && !favorites.iter().chain(&recent).any(|x| same_name(m, x))),
             current,
             prefs,
         )
