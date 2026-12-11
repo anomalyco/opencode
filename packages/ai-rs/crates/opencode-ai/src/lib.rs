@@ -34,6 +34,9 @@ pub mod transport;
 
 #[cfg(all(test, feature = "anthropic"))]
 mod anthropic_threads_unit_tests;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzz_support;
 #[cfg(all(
     test,
     feature = "image",
@@ -43,6 +46,9 @@ mod anthropic_threads_unit_tests;
     feature = "xai"
 ))]
 mod media_unit_tests;
+
+#[cfg(test)]
+mod property_tests;
 #[cfg(test)]
 mod tools_unit_tests;
 #[cfg(test)]

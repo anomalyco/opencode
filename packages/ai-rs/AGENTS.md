@@ -36,3 +36,14 @@
 - **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them exactly and in place; never copy, edit, or re-record a cassette for one side only.
 - **Never loosen matching.** If a cassette fails to match in Rust, fix the Rust code rather than loosening the matcher. Any cassette change means both libraries' tests must pass.
 - **Run both test suites.** Before finishing a change in either library, run `cargo test` and `cargo test --examples` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` clean in `packages/ai-rs`.
+
+## Fuzzing
+
+Fuzz targets live in `packages/ai-rs/fuzz` (excluded from the workspace build and CI) and exercise the SSE decoder, AWS event-stream decoder, every streaming protocol decoder, WebSocket frame handling, and data URL parsing. Require `cargo-fuzz` and a nightly toolchain (`rustup toolchain install nightly && cargo install cargo-fuzz`).
+
+```bash
+# From packages/ai-rs:
+cargo run --manifest-path fuzz/Cargo.toml --example seed-corpus  # seed corpora read-only from cassettes
+cargo +nightly fuzz list                                         # list all fuzz targets
+cargo +nightly fuzz run sse_decoder -- -max_total_time=120       # run one target for 2 minutes
+```

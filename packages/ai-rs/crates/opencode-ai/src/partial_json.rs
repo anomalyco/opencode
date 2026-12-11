@@ -131,11 +131,15 @@ pub fn parse_partial_json(
     }
 }
 
+const MAX_NESTING_DEPTH: usize = 128;
+
 struct Parser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     index: usize,
     allow: u32,
+    depth: usize,
+    depth_exceeded: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -145,6 +149,8 @@ impl<'a> Parser<'a> {
             bytes: src.as_bytes(),
             index: 0,
             allow,
+            depth: 0,
+            depth_exceeded: false,
         }
     }
 
@@ -203,6 +209,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_str(&mut self) -> std::result::Result<String, PartialJsonError> {
+        if self.bytes.get(self.index) != Some(&b'"') {
+            return Err(self.mark_malformed("Expected string literal"));
+        }
         let start = self.index;
         let mut escape = false;
         self.index += 1; // opening '"'
@@ -251,6 +260,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_obj(&mut self) -> std::result::Result<Map<String, Value>, PartialJsonError> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            self.depth_exceeded = true;
+            return Err(self.mark_malformed("Maximum nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let result = self.parse_obj_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_obj_inner(&mut self) -> std::result::Result<Map<String, Value>, PartialJsonError> {
         self.index += 1; // '{'
         self.skip_blank();
         let mut object = Map::new();
@@ -265,7 +285,9 @@ impl<'a> Parser<'a> {
             }
             let key = match self.parse_str() {
                 Ok(k) => k,
-                Err(_) if self.allow & allow::OBJ != 0 => return Ok(object),
+                Err(_) if !self.depth_exceeded && self.allow & allow::OBJ != 0 => {
+                    return Ok(object);
+                }
                 Err(err) => return Err(err),
             };
             self.skip_blank();
@@ -286,7 +308,9 @@ impl<'a> Parser<'a> {
                 Ok(val) => {
                     object.insert(key, val);
                 }
-                Err(_) if self.allow & allow::OBJ != 0 => return Ok(object),
+                Err(_) if !self.depth_exceeded && self.allow & allow::OBJ != 0 => {
+                    return Ok(object);
+                }
                 Err(err) => return Err(err),
             }
             self.skip_blank();
@@ -307,6 +331,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_arr(&mut self) -> std::result::Result<Vec<Value>, PartialJsonError> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            self.depth_exceeded = true;
+            return Err(self.mark_malformed("Maximum nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let result = self.parse_arr_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_arr_inner(&mut self) -> std::result::Result<Vec<Value>, PartialJsonError> {
         self.index += 1; // '['
         let mut array = Vec::new();
         self.skip_blank();
@@ -314,7 +349,7 @@ impl<'a> Parser<'a> {
         while self.index < self.bytes.len() && self.bytes[self.index] != b']' {
             match self.parse_any() {
                 Ok(val) => array.push(val),
-                Err(_) if self.allow & allow::ARR != 0 => return Ok(array),
+                Err(_) if !self.depth_exceeded && self.allow & allow::ARR != 0 => return Ok(array),
                 Err(err) => return Err(err),
             }
             self.skip_blank();
