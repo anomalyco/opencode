@@ -20,7 +20,7 @@ import { useToast } from "../../ui/toast"
 
 type PermissionStage = "permission" | "reject"
 
-function EditBody(props: { file?: string; diff?: string; patch?: string }) {
+function EditBody(props: { file?: string; diff?: string; patch?: string; files?: { file: string; diff: string }[] }) {
   const theme = useTheme()
   const themes = useThemes()
   const syntax = themes.currentSyntax
@@ -37,7 +37,7 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
     return dimensions().width > 120 ? "split" : "unified"
   })
 
-  const ft = createMemo(() => filetype(filepath()))
+  const entries = createMemo(() => props.files ?? [{ file: filepath(), diff: diff() }])
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
 
   return (
@@ -53,26 +53,35 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
             },
           }}
         >
-          <PatchDiff
-            diff={diff()}
-            hunkFg={theme.diff.text.hunkHeader}
-            view={view()}
-            filetype={ft()}
-            syntaxStyle={syntax()}
-            showLineNumbers={true}
-            width="100%"
-            wrapMode="word"
-            fg={theme.text.base}
-            addedBg={theme.diff.background.added}
-            removedBg={theme.diff.background.removed}
-            contextBg={theme.diff.background.context}
-            addedSignColor={theme.diff.highlight.added}
-            removedSignColor={theme.diff.highlight.removed}
-            lineNumberFg={theme.diff.lineNumber.text}
-            lineNumberBg={theme.diff.background.context}
-            addedLineNumberBg={theme.diff.lineNumber.background.added}
-            removedLineNumberBg={theme.diff.lineNumber.background.removed}
-          />
+          <For each={entries()}>
+            {(entry) => (
+              <box flexDirection="column" gap={1}>
+                <Show when={props.files}>
+                  <text fg={theme.text.muted}>{entry.file}</text>
+                </Show>
+                <PatchDiff
+                  diff={entry.diff}
+                  hunkFg={theme.diff.text.hunkHeader}
+                  view={view()}
+                  filetype={filetype(entry.file)}
+                  syntaxStyle={syntax()}
+                  showLineNumbers={true}
+                  width="100%"
+                  wrapMode="word"
+                  fg={theme.text.base}
+                  addedBg={theme.diff.background.added}
+                  removedBg={theme.diff.background.removed}
+                  contextBg={theme.diff.background.context}
+                  addedSignColor={theme.diff.highlight.added}
+                  removedSignColor={theme.diff.highlight.removed}
+                  lineNumberFg={theme.diff.lineNumber.text}
+                  lineNumberBg={theme.diff.background.context}
+                  addedLineNumberBg={theme.diff.lineNumber.background.added}
+                  removedLineNumberBg={theme.diff.lineNumber.background.removed}
+                />
+              </box>
+            )}
+          </For>
         </scrollbox>
       </Show>
       <Show when={!diff()}>
@@ -168,7 +177,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
           )
           const presentationBody = () =>
             props.request.action === "edit" ? (
-              <EditBody file={current.file} diff={current.diff} patch={current.patch} />
+              <EditBody file={current.file} diff={current.diff} patch={current.patch} files={current.files} />
             ) : props.request.action === "external_directory" ? (
               <Show when={current.lines.length > 0}>
                 <box paddingLeft={1} gap={1}>
