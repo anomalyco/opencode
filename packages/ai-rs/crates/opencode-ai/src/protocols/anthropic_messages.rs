@@ -1481,13 +1481,26 @@ fn scrub_tool_call_id(id: &str) -> String {
         .collect()
 }
 
-fn lower_tool_call(part: &ToolCallPart, server: bool) -> Value {
-    json!({
-        "type": if server { "server_tool_use" } else { "tool_use" },
-        "id": scrub_tool_call_id(&part.id),
-        "name": part.name,
-        "input": part.input,
-    })
+fn lower_tool_call(part: &ToolCallPart, server: bool, cache_control: Option<Value>) -> Value {
+    let mut obj = Map::new();
+    obj.insert(
+        "type".into(),
+        Value::String(
+            if server {
+                "server_tool_use"
+            } else {
+                "tool_use"
+            }
+            .into(),
+        ),
+    );
+    obj.insert("id".into(), Value::String(scrub_tool_call_id(&part.id)));
+    obj.insert("name".into(), Value::String(part.name.clone()));
+    obj.insert("input".into(), part.input.clone());
+    if !server && let Some(cc) = cache_control {
+        obj.insert("cache_control".into(), cc);
+    }
+    Value::Object(obj)
 }
 
 fn server_tool_result_type(name: &str) -> Option<&'static str> {
@@ -2129,11 +2142,16 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(call) => {
-                            if call.provider_executed != Some(true) {
+                            let server = call.provider_executed == Some(true);
+                            if !server {
                                 pending_local_tools.insert(call.id.as_str());
                             }
-                            content
-                                .push(lower_tool_call(call, call.provider_executed == Some(true)));
+                            let cc = if server {
+                                None
+                            } else {
+                                breakpoints.take(call.cache.as_ref())
+                            };
+                            content.push(lower_tool_call(call, server, cc));
                         }
                         AssistantContentPart::ToolResult(res)
                             if res.provider_executed == Some(true) =>
