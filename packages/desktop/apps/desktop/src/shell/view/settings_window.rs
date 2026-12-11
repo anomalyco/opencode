@@ -101,12 +101,13 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 .child(panel),
         )
         .children(right.elements);
-    col()
+    // Opaque ground comes from `zoom` (`view::app`); translucent plugin themes blend over black here.
+    let window = col()
         .key("window-column")
         .w_full()
         .h_full()
-        .fill(p.bg_deep)
         .children(titlebar)
         .child(body)
-        .children(bottom.elements)
+        .children(bottom.elements);
+    if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window }
 }

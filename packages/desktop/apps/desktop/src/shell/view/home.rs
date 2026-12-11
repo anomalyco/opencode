@@ -86,6 +86,37 @@ const PROJECTS_W: f32 = 256.0;
 const GRID_GAP: f32 = 32.0;
 const SESSIONS_MAX: f32 = 720.0;
 
+/// Quantizes `window` to the only values `home` observes: `Tier::of(w)` breakpoints (`MD`/`LG`)
+/// and `search::panel`'s `max_h` clamp (`min(320, 0.4 * h)`, saturated at `800 pt`).
+pub(super) fn quantize_window([w, h]: [f32; 2]) -> [f32; 2] {
+    let qw = if !w.is_finite() || w <= 0.0 {
+        0.0
+    } else if w >= LG {
+        LG
+    } else if w >= MD {
+        MD
+    } else {
+        1.0
+    };
+    let qh = if !h.is_finite() || h <= 0.0 { 0.0 } else { h.min(800.0) };
+    [qw, qh]
+}
+
+/// Untracked inputs shared between `home-region` and its nested `home-grid` region.
+pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (
+        super::shell_region_stamp(p),
+        (crate::icons::finish(s), super::project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
+        ["home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]
+            .map(|k| session_view::scroller::gutter(k) > 0.0),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
 /// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
 pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
     let local_disabled = s.live() && crate::servers::local_server_disabled();
@@ -100,7 +131,6 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
     if crate::launch::offline(s) && !servers::grouped(s) && !sidecar_auth && !switching_from_disabled_local {
         return no_server_home(s, p);
     }
-    let selected = s.home_selected();
     let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
     let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() + 16.0 };
     let window_h = if window[1] > 0.0 { window[1] } else { 800.0 };
@@ -113,12 +143,26 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
     let grid_max = if scope { SCOPED_MAX } else { GRID_MAX };
     let grid_w = panel.min(grid_max) - 2.0 * pad;
     let column_w = if tier == Tier::Wide && !scope { (grid_w - PROJECTS_W - GRID_GAP).min(SESSIONS_MAX) } else { grid_w };
-    let sessions = sessions_column(s, p, selected, tier, scope, column_w, window_h);
-    let grid = match tier {
-        _ if scope => col().key("home-grid").w_full().max_w(SCOPED_MAX).px(pad).child(sessions),
-        Tier::Wide => row().key("home-grid").w_full().max_w(GRID_MAX).px(pad).gap(GRID_GAP).child(projects::column(s, p, selected, true, panel_h)).child(sessions),
-        Tier::Medium | Tier::Narrow => col().key("home-grid").w_full().max_w(GRID_MAX).px(pad).child(sessions),
-    };
+    // Isolate `home-grid` (projects column, search, grouped session rows) from raw `panel_w`
+    // above `grid_max`: wide-window sidebar toggles still update `gutter_end` on the outer
+    // scroller while reusing the entire `home-grid` subtree untouched.
+    let grid_inputs = (
+        shared_stamp(s, p),
+        tier as u8,
+        scope,
+        column_w.to_bits(),
+        if tier == Tier::Wide && !scope { panel_h.to_bits() } else { 0 },
+        320.0f32.min(window_h * 0.4).to_bits(),
+    );
+    let grid = rune::region_with("home-grid", grid_inputs, || {
+        let selected = s.home_selected();
+        let sessions = sessions_column(s, p, selected, tier, scope, column_w, window_h);
+        match tier {
+            _ if scope => col().key("home-grid").w_full().max_w(SCOPED_MAX).px(pad).child(sessions),
+            Tier::Wide => row().key("home-grid").w_full().max_w(GRID_MAX).px(pad).gap(GRID_GAP).child(projects::column(s, p, selected, true, panel_h)).child(sessions),
+            Tier::Medium | Tier::Narrow => col().key("home-grid").w_full().max_w(GRID_MAX).px(pad).child(sessions),
+        }
+    });
     // Out of the Tab order, as Desktop's `ScrollView` (`tabIndex={-1}`, opencode#65758): the items
     // inside take Tab focus, and a click still focuses it so the keys scroll it. No ring
     // (opencode#65690).
@@ -149,7 +193,7 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
     if tier == Tier::Narrow && !project_scope {
         // `relative z-40 -mb-3 shrink-0 px-3 pt-3`.
         // Stacks over the Home scroller only, not over the shell's drawer scrim.
-        page = page.child(row().key("home-projects-bar").w_full().px(12.0).pt(12.0).mb(-12.0).child(projects::dropdown_trigger(s, p, selected)).paint_order(1));
+        page = page.child(row().key("home-projects-bar").w_full().px(12.0).pt(12.0).mb(-12.0).child(projects::dropdown_trigger(s, p, s.home_selected())).paint_order(1));
     }
     // The scroller takes what the dropdown and the foot leave; the provider tip floats over its foot (#64885).
     page = page.child(col().key("home-body").w_full().grow(1.0).shrink().min_h(0.0).child(scroller).children(tip::tip(s, p)));

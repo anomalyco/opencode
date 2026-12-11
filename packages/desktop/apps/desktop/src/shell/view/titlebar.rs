@@ -59,7 +59,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         return Some(built.build(&crate::palette::kit(p)));
     }
     if !top {
-        return Some(bar.leading(toggle_button(s, p, *s.sidebar_open)).build(&crate::palette::kit(p)));
+        // Stationary titlebar toggle swaps immediately (`packages/app/src/shell/titlebar/titlebar.tsx:810`).
+        return Some(bar.leading(toggle_button(s, p, *s.sidebar_open, false)).build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     // Consolidated navigation searches inline on Home (`titlebar.tsx`, #64668).

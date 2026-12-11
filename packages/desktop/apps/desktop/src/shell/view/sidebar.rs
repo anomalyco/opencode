@@ -180,16 +180,19 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         .opacity_motion(inner_fade)
         .child(body)
         .child(dim);
-    // Lifted off the panel along its end edge while it's out; the shadow fades as it slides
-    // away or docks, so none lingers along the window's edge.
+    // Lifted off the panel along its end edge while peeking; omit the shadows while docked
+    // (`lift == 0.0`) so `VisualRare::shadows` stays unallocated across docked toggles while
+    // Rune's staying/retreating shadow tracks fade them in on peek and out on leave/dock.
     let lift = if peek.open() { k.get(&PEEK_SHADOW) } else { 0.0 };
-    let tint = |c: Color| c.alpha((c.a * lift).min(1.0));
-    let blur = k.get(&PEEK_SHADOW_BLUR);
-    inner = inner
-        // The shadow falls over the chat, on the side away from the window's edge.
-        .box_shadow(Shadow { x: if rtl { -blur / 3.0 } else { blur / 3.0 }, blur, color: tint(p.shadow), ..Shadow::default() })
-        .box_shadow(Shadow { x: if rtl { -1.0 } else { 1.0 }, blur: 4.0, color: tint(p.shadow), ..Shadow::default() })
-        .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
+    if lift > 0.0 {
+        let tint = |c: Color| c.alpha((c.a * lift).min(1.0));
+        let blur = k.get(&PEEK_SHADOW_BLUR);
+        inner = inner
+            // The shadow falls over the chat, on the side away from the window's edge.
+            .box_shadow(Shadow { x: if rtl { -blur / 3.0 } else { blur / 3.0 }, blur, color: tint(p.shadow), ..Shadow::default() })
+            .box_shadow(Shadow { x: if rtl { -1.0 } else { 1.0 }, blur: 4.0, color: tint(p.shadow), ..Shadow::default() })
+            .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
+    }
     // Out of sight it's out of reach: no Tab stops past the window's edge, nothing a reader
     // reads as on screen (Desktop's `guardClosingFocus` hides the closed panel the same way).
     if away && !peek_shown {
@@ -715,13 +718,17 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
         })
 }
 
-/// The sidebar toggle (`SidebarToggle`, ghost-muted large): the open glyph or the closed one,
-/// with the unread badge while the closed sidebar hides an unread tab. A press docks or closes
-/// the sidebar; resting on it never peeks.
-pub(super) fn toggle_button(s: &App, p: &Pal, open: bool) -> El {
+/// The sidebar toggle (`packages/app/src/shell/sidebar-toggle.tsx:121-139` `SidebarToggle`):
+/// stationary titlebar toggles (`handoff == false`, `titlebar.tsx:810`, `sidebar-toggle.tsx:130-138`)
+/// swap glyphs immediately with a `bg_deep` unread ring so `titlebar` stays static across
+/// `SIDEBAR_SPRING` frames; the travelling toggle (`handoff == true`, `sidebar-toggle.tsx:121-128`)
+/// crossfades the icons and keeps its `bg_base` unread ring inside the fading outline layer.
+pub(super) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
     let current = s.current_tab();
     let unread = !open && s.tabs.iter().any(|t| s.tab_visible(t) && Some(t.uid()) != current && matches!(s.tab_status_of(t), Some(TabStatus::Unread | TabStatus::Failed)));
-    let mut b = el()
+    let ring = 7.0 + 3.0;
+    let badge = |x, y, fill| el().key("unread").absolute(x, y).size(ring, ring).radius(ring / 2.0).fill(fill).center().child(el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent));
+    let b = el()
         .key("sidebar-toggle")
         .role("button")
         .label(if unread { t!("command.sidebar.toggle.unread") } else { t!("command.sidebar.toggle") })
@@ -735,15 +742,22 @@ pub(super) fn toggle_button(s: &App, p: &Pal, open: bool) -> El {
         .hover_motion(INSTANT, INSTANT)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_sidebar(tx);
-        })
-        .child(icon(&ic::LAYOUT_LEFT_FULL, 16.0).color(p.icon_muted).mirror_in_rtl().absolute(6.0, 6.0).opacity(if open { 1.0 } else { 0.0 }).opacity_motion(SIDEBAR_SPRING))
-        .child(icon(&ic::LAYOUT_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl().absolute(6.0, 6.0).opacity(if open { 0.0 } else { 1.0 }).opacity_motion(SIDEBAR_SPRING));
-    if unread {
-        // `UnreadBadge`: a 7pt accent dot on the glyph's corner in a 1.5pt ring of the ground.
-        let ring = 7.0 + 3.0;
-        b = b.child(el().key("unread").absolute(6.0 + 16.0 - ring / 2.0 - 1.0, 6.0 - ring / 2.0 + 1.0).size(ring, ring).radius(ring / 2.0).fill(p.bg_deep).center().child(el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent)));
+        });
+    if handoff {
+        let outline = el()
+            .key("outline")
+            .absolute(6.0, 6.0)
+            .size(16.0, 16.0)
+            .opacity(if open { 0.0 } else { 1.0 })
+            .opacity_motion(SIDEBAR_SPRING)
+            .child(icon(&ic::LAYOUT_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl())
+            .children(unread.then(|| badge(16.0 - ring / 2.0 - 1.0, -ring / 2.0 + 1.0, p.bg_base)));
+        b.child(icon(&ic::LAYOUT_LEFT_FULL, 16.0).color(p.icon_muted).mirror_in_rtl().absolute(6.0, 6.0).opacity(if open { 1.0 } else { 0.0 }).opacity_motion(SIDEBAR_SPRING))
+            .child(outline)
+    } else {
+        b.child(icon(if open { &ic::LAYOUT_LEFT_FULL } else { &ic::LAYOUT_LEFT }, 16.0).color(p.icon_muted).mirror_in_rtl().absolute(6.0, 6.0))
+            .children(unread.then(|| badge(6.0 + 16.0 - ring / 2.0 - 1.0, 6.0 - ring / 2.0 + 1.0, p.bg_deep).transition(rune::Transition::none())))
     }
-    b
 }
 
 /// One toggle that reads as the header's and the collapsed one: it rides the sidebar's edge
@@ -755,10 +769,10 @@ pub(super) fn sidebar_toggle(s: &App, p: &Pal, open: bool, w: f32) -> El {
         let dx = sidebar_direction().apply(w - from);
         let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
         lv.toggle_offset.snap([dx, 0.0]);
-        toggle_button(s, p, open).absolute(x, y).live_offset(&lv.toggle_offset).motion(SIDEBAR_SPRING)
+        toggle_button(s, p, open, true).absolute(x, y).live_offset(&lv.toggle_offset).motion(SIDEBAR_SPRING)
     } else {
         let (x, y) = chrome().toggle_at(open, w);
-        toggle_button(s, p, open).absolute(x, y).motion(SIDEBAR_SPRING)
+        toggle_button(s, p, open, true).absolute(x, y).motion(SIDEBAR_SPRING)
     };
     // Above a peek, which is raised over the panel.
     if s.peek_state().shown() { toggle = toggle.raise(); }

@@ -212,11 +212,16 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))
         .children(crate::overlays::target::host_layers())
         .children(splash::view(s, p, cx, safe, reduced));
-    let root = el().key("zoom");
-    // The app keeps clear of the safe area and the window's colour runs under it to the screen's
-    // edge; the shell's surfaces reach under the side and bottom insets themselves (`shell`).
+    // Every `view::app()` window is opaque (transparent aux windows use their own view in
+    // `plugin_host/aux_windows/host.rs`), so filling `zoom` (`app_root()`) with opaque `p.bg_deep`
+    // aligns `RuntimeCore::clear_color()` with `instances[0]` and lets `cleared_ground_range` skip
+    // the full-screen ground quad. Translucent plugin themes (`bg_deep.a < 1.0`) stay on inner
+    // ground nodes so they keep blending over black rather than over solid RGB.
     let [top, right, bottom, left] = safe;
-    let root = if top + right + bottom + left > 0.0 { root.pt(top).pr(right).pb(bottom).pl(left).fill(p.bg_deep) } else { root };
+    let has_safe = top + right + bottom + left > 0.0;
+    let root = el().key("zoom");
+    let root = if has_safe { root.pt(top).pr(right).pb(bottom).pl(left) } else { root };
+    let root = if p.bg_deep.a >= 1.0 || has_safe { root.fill(p.bg_deep) } else { root };
     // Arabic, Hebrew, Persian, Urdu… mirror the whole window, as Desktop's `dir` on the
     // document root does (`language.tsx:397`); the caption buttons Rune draws stay put.
     let root = root
@@ -383,7 +388,10 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
     }
     let win_w = if s.side_mounted() { measured_w } else { 0.0 };
-    let need_panel_sz = (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Home | Route::Automations)) || s.composer_ext.attach.drop.present();
+    let home_needs_panel = !s.settings_open() && *s.route == Route::Home && !s.project_navigation();
+    let need_panel_sz = home_needs_panel
+        || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
+        || s.composer_ext.attach.drop.present();
     let panel_sz = if need_panel_sz {
         cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h))
     } else {
@@ -481,7 +489,13 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 s,
                 p,
                 [panel_sz.0, panel_sz.1],
-                cx.layout_size("window-main").or_else(|| cx.layout_size("zoom")).unwrap_or([0.0, 0.0]),
+                if home_needs_panel {
+                    cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
+                        .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
+                        .unwrap_or([0.0, 0.0])
+                } else {
+                    [0.0, 0.0]
+                },
             ),
             Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
             Route::Session { id, .. } => session_page(s, p, id),
@@ -493,7 +507,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     } else {
         surface(page)
     };
-    // Ground comes from `window-column`, leaving `root` transparent at `0..chrome().row_h` so the
+    // Ground comes from `zoom`, leaving `root` transparent at `0..chrome().row_h` so the
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
@@ -593,7 +607,8 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .children(right.elements);
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
-    let window = col().key("window-column").w_full().h_full().fill(p.bg_deep).child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
+    let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
+    let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
     // The web app's `#root` is `p-px` (`packages/app/index.html`; Desktop's renderer isn't): the
     // whole shell sits 1 pt in from the page's edges, and the panels' shadows end there, as `<main>`'s
     // overflow clips them. Sheets and menus, fixed to the page, don't.
@@ -603,7 +618,8 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let web_shell = el().key("web-shell").clip_soft(0.0).child(window);
     // Inside the safe area, or out under its side and bottom insets to 1 pt from the screen's edge.
     let web_shell = if inset_l + inset_r + inset_b > 0.0 { web_shell.pin(Some(1.0 - inset_l), Some(1.0), Some(1.0 - inset_r), Some(1.0 - inset_b)) } else { web_shell.w_full().h_full() };
-    el().key("web-root").w_full().h_full().padding(1.0).fill(p.bg_deep).child(web_shell)
+    let web_root = el().key("web-root").w_full().h_full().padding(1.0).child(web_shell);
+    if p.bg_deep.a < 1.0 { web_root.fill(p.bg_deep) } else { web_root }
 }
 
 
@@ -678,13 +694,10 @@ fn project_servers_stamp() -> impl std::hash::Hash {
 /// Top-level `Route::Home` cached region (tracks all `Tracked` / `StateSlots` reads automatically).
 fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
     let inputs = (
-        shell_region_stamp(p),
+        home::shared_stamp(s, p),
         [panel_sz[0].to_bits(), panel_sz[1].to_bits(), win_sz[0].to_bits(), win_sz[1].to_bits()],
         s.effective_zoom().to_bits(),
-        (crate::icons::finish(s), project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
-        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
-        ["home", "home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]
-            .map(|k| session_view::scroller::gutter(k) > 0.0),
+        session_view::scroller::gutter("home") > 0.0,
     );
     rune::region_with("home-region", inputs, || {
         col().key("home-region").grow(1.0).w_full().min_h(0.0).child(home(s, p, panel_sz, win_sz))
@@ -694,25 +707,9 @@ fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
 /// Top-level `Route::Draft` cached region.
 fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let inputs = (
-        shell_region_stamp(p),
+        draft::composer_stamp(s, p),
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
-        session_view::style::dock_w().to_bits(),
-        (s.narrow(), s.layout.narrow.sm()),
-        crate::speech::listening(s),
-        project_servers_stamp(),
-        (
-            crate::plugin_host::composer_surfaces_version(s),
-            crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
-            crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
-            crate::plugin_host::services::composer_state::ghost_version(s),
-        ),
-        (s.kernel.slots.version(&crate::egg::EGG), s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE), draft_location::used_state()),
-        composer::selected_model_badge(s),
-        (
-            rune::Tracked::untracked(&s.composer),
-            composer::composer_launch_token(s),
-            session_view::TimelineHost::reduced_motion(s),
-        ),
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
     if *s.diag.debug {

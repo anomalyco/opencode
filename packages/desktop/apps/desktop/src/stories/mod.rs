@@ -357,9 +357,10 @@ mod enabled {
         rune_knobs::inline(&s.diag.knobs, knobs, knobs_style(p), |s: &mut App| &mut s.diag.knobs, active)
     }
 
-    /// The stage: the story's component alone on the window's ground.
+    /// The stage: the story's component alone on the window's ground (`zoom` provides opaque `p.bg_deep`).
     pub fn page(s: &App, p: &Pal, st: Stage) -> El {
-        col().key("story-stage").w_full().h_full().fill(p.bg_deep).padding(24.0).center().child((st.view)(s, p))
+        let stage = col().key("story-stage").w_full().h_full().padding(24.0).center().child((st.view)(s, p));
+        if p.bg_deep.a < 1.0 { stage.fill(p.bg_deep) } else { stage }
     }
 
     /// A component's frame on the stage: the panel's surface, as wide as the timeline's column.
