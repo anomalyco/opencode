@@ -62,6 +62,15 @@ impl AuthSource {
         }
     }
 
+    /// Header-based API key (e.g. `x-api-key`) with an explicit credential.
+    pub fn header(header: impl Into<String>, secret: impl Into<Secret>) -> Self {
+        Self::Static {
+            secret: secret.into(),
+            header: header.into().to_ascii_lowercase(),
+            prefix: None,
+        }
+    }
+
     /// Resolve the `(header_name, header_value)` pair to attach to a request, honoring any
     /// per-request `api_key` override.
     pub fn resolve(
@@ -313,8 +322,30 @@ impl Provider {
         self
     }
 
-    /// Return a modified copy reading credentials from `env_var` (`Authorization: Bearer`).
+    /// Return a modified copy reading credentials from `env_var` (keeping auth header/prefix).
     pub fn api_key_env(mut self, env_var: impl Into<String>) -> Self {
+        let env_vars = vec![env_var.into()];
+        self.auth = match self.auth {
+            AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. } => {
+                AuthSource::Env {
+                    env_vars,
+                    header,
+                    prefix,
+                }
+            }
+            AuthSource::None => AuthSource::bearer_env(env_vars),
+        };
+        self
+    }
+
+    /// Return a modified copy authenticating with an explicit `Authorization: Bearer <token>`.
+    pub fn auth_token(mut self, token: impl Into<Secret>) -> Self {
+        self.auth = AuthSource::bearer(token);
+        self
+    }
+
+    /// Return a modified copy authenticating with `Authorization: Bearer` loaded from `env_var`.
+    pub fn auth_token_env(mut self, env_var: impl Into<String>) -> Self {
         self.auth = AuthSource::bearer_env([env_var]);
         self
     }
@@ -457,12 +488,27 @@ impl Provider {
             .or_else(|| self.metadata_key.clone())
             .unwrap_or_else(|| self.id.clone());
 
+        let auth = match (&api.overrides.auth, &self.auth) {
+            (Some(api_auth), AuthSource::Static { secret, .. }) => match api_auth {
+                AuthSource::Env { header, prefix, .. }
+                | AuthSource::Static { header, prefix, .. } => AuthSource::Static {
+                    secret: secret.clone(),
+                    header: header.clone(),
+                    prefix: prefix.clone(),
+                },
+                AuthSource::None => AuthSource::None,
+            },
+            (Some(_), AuthSource::None) => AuthSource::None,
+            (Some(api_auth), AuthSource::Env { .. }) => api_auth.clone(),
+            (None, _) => self.auth.clone(),
+        };
+
         Ok(Model {
             id: model_id.into(),
             provider: self.id.clone(),
             api,
             base_url,
-            auth: self.auth.clone(),
+            auth,
             metadata_key,
             headers,
             query,
@@ -578,6 +624,23 @@ fn merge_capabilities(base: &Capabilities, overlay: &Capabilities) -> Capabiliti
         structured_output: overlay.structured_output.or(base.structured_output),
         strict_tools: overlay.strict_tools.or(base.strict_tools),
         affinity: overlay.affinity.or(base.affinity),
+        explicit_cache: overlay
+            .explicit_cache
+            .clone()
+            .or_else(|| base.explicit_cache.clone()),
+        system_updates: overlay.system_updates.or(base.system_updates),
+        reasoning_updates: overlay.reasoning_updates.or(base.reasoning_updates),
+        reasoning_block_binding: overlay
+            .reasoning_block_binding
+            .or(base.reasoning_block_binding),
+        tool_updates: overlay
+            .tool_updates
+            .clone()
+            .or_else(|| base.tool_updates.clone()),
+        message_threads: overlay.message_threads.or(base.message_threads),
+        temperature: overlay.temperature.or(base.temperature),
+        top_p: overlay.top_p.or(base.top_p),
+        top_k: overlay.top_k.or(base.top_k),
     }
 }
 
@@ -589,6 +652,7 @@ fn merge_compatibility(base: &Compatibility, overlay: &Compatibility) -> Compati
             .clone()
             .or_else(|| base.reasoning_field.clone()),
         require_reasoning: overlay.require_reasoning.or(base.require_reasoning),
+        require_signature: overlay.require_signature.or(base.require_signature),
         require_finish_reason: overlay.require_finish_reason.or(base.require_finish_reason),
         require_assistant_content: overlay
             .require_assistant_content

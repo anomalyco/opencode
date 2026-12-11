@@ -1,5 +1,6 @@
 //! Wire API definitions and the non-conflicting extension seam for protocols and custom formats.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -7,11 +8,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::client::RunOptions;
 use crate::error::Result;
+use crate::provider::AuthSource;
 use crate::schema::events::EventStream;
-use crate::schema::options::{Capabilities, Compatibility, HttpOptions, NativeOptions};
+use crate::schema::options::{
+    Capabilities, Compatibility, HttpOptions, NativeOptions, TimeoutConfig, ToolUpdateKind,
+};
 use crate::schema::request::Request;
-use crate::transport::{ExecutedResponse, HttpRequest};
+use crate::transport::{BoxFuture, ExecutedResponse, HttpRequest, RequestExecutor};
 
 /// Modality served by an [`Api`].
 ///
@@ -57,9 +62,39 @@ pub trait LanguageProtocol: Send + Sync {
         None
     }
 
+    /// Dynamic endpoint path computed from the request (defaults to [`Self::path`]).
+    fn path_for(&self, _request: &Request) -> Cow<'static, str> {
+        Cow::Borrowed(self.path())
+    }
+
     /// Fixed headers every host on this protocol requires (e.g. `anthropic-version`).
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+
+    /// Dynamic headers computed after body encoding (e.g. `anthropic-beta` merging).
+    fn extra_headers(
+        &self,
+        _request: &Request,
+        _body: &Map<String, Value>,
+        _existing_headers: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
+    /// Whether this protocol lowers mid-conversation `Message::effort(...)` markers natively.
+    fn supports_effort_updates(&self, _request: &Request) -> bool {
+        false
+    }
+
+    /// Mid-conversation tool update kinds this protocol can emit in place.
+    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+        &[]
+    }
+
+    /// Whether a tool update marker at `index` can be emitted in place on this protocol.
+    fn tool_update_placeable(&self, _request: &Request, _index: usize) -> bool {
+        true
     }
 
     /// Encode the canonical [`Request`] into the protocol's wire JSON object.
@@ -67,6 +102,24 @@ pub trait LanguageProtocol: Send + Sync {
 
     /// Convert a checked HTTP response stream into provider-neutral [`StreamEvent`]s.
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream;
+
+    /// Execute a compiled request over HTTP (or a protocol-specific stateful transport such as
+    /// Anthropic message threads) and return its decoded [`EventStream`].
+    fn execute_stream<'a>(
+        &'a self,
+        request: &'a Request,
+        compiled: CompiledRequest,
+        executor: &'a RequestExecutor,
+        timeouts: TimeoutConfig,
+        options: &'a RunOptions,
+    ) -> BoxFuture<'a, Result<EventStream>> {
+        Box::pin(async move {
+            let response = executor
+                .execute(compiled.http_request, timeouts, &options.middlewares)
+                .await?;
+            Ok(self.decode_stream(request, response))
+        })
+    }
 }
 
 /// Custom user-defined streaming format (`Api::custom`).
@@ -83,6 +136,7 @@ pub(crate) enum ApiImpl {
 pub struct ApiOverrides {
     pub base_url: Option<String>,
     pub path: Option<String>,
+    pub auth: Option<AuthSource>,
     pub metadata_key: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,

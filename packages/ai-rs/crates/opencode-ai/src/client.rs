@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::protocols::prepare::{
+    apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
+};
 use crate::protocols::shared::{join_url, with_native};
 use crate::schema::events::{EventStream, TextResponse};
 use crate::schema::finish::FinishReason;
@@ -14,14 +17,16 @@ use crate::schema::options::deep_merge_json;
 use crate::schema::request::Request;
 use crate::schema::tools::ToolChoice;
 use crate::transport::{
-    HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector, WebSocketOptions,
+    Continuation, HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector,
+    WebSocketOptions,
 };
 
-/// Per-call execution options (`middleware`, `websocket`).
+/// Per-call execution options (`middleware`, `websocket`, `continuation`).
 #[derive(Clone, Default)]
 pub struct RunOptions {
     pub middlewares: Vec<Arc<dyn HttpMiddleware>>,
     pub websocket: Option<WebSocketOptions>,
+    pub continuation: Option<Arc<dyn Continuation>>,
 }
 
 impl RunOptions {
@@ -36,6 +41,11 @@ impl RunOptions {
 
     pub fn websocket(mut self, options: WebSocketOptions) -> Self {
         self.websocket = Some(options);
+        self
+    }
+
+    pub fn continuation(mut self, continuation: Arc<dyn Continuation>) -> Self {
+        self.continuation = Some(continuation);
         self
     }
 }
@@ -96,11 +106,9 @@ impl Client {
                 let compiled = compile_language_request(&request, protocol.as_ref())?;
                 let merged_http = request.model.http().merge(&request.http);
                 let timeouts = merged_http.timeout.unwrap_or_default();
-                let response = self
-                    .executor
-                    .execute(compiled.http_request, timeouts, &options.middlewares)
-                    .await?;
-                Ok(protocol.decode_stream(&request, response))
+                protocol
+                    .execute_stream(&request, compiled, &self.executor, timeouts, &options)
+                    .await
             }
         }
     }
@@ -211,8 +219,19 @@ fn validate_request(request: &Request) -> Result<()> {
             )));
         }
     }
+    let mut forceable_owned: std::collections::HashSet<String> =
+        seen.into_iter().map(str::to_owned).collect();
+    for msg in &request.messages {
+        if let crate::schema::messages::Message::System(sys) = msg
+            && let Some(changes) = &sys.tools
+        {
+            for t in crate::protocols::shared::flatten_tools(&changes.add) {
+                forceable_owned.insert(t.name);
+            }
+        }
+    }
     if let Some(ToolChoice::Tool { name, .. }) = &request.tool_choice
-        && !seen.contains(name.as_str())
+        && !forceable_owned.contains(name.as_str())
     {
         return Err(AiError::invalid_request(format!(
             "Tool choice names \"{name}\", which is not one of the request's tools"
@@ -236,13 +255,10 @@ fn compile_language_request(
         })
     })?;
 
-    let path = request
-        .model
-        .api()
-        .overrides
-        .path
-        .as_deref()
-        .unwrap_or_else(|| protocol.path());
+    let path = match request.model.api().overrides.path.as_deref() {
+        Some(override_path) => std::borrow::Cow::Borrowed(override_path),
+        None => protocol.path_for(request),
+    };
     let mut query = request.model.query().clone();
     let merged_http = request.model.http().merge(&request.http);
     query.extend(
@@ -252,7 +268,7 @@ fn compile_language_request(
             .map(|(k, v)| (k.clone(), v.clone())),
     );
 
-    let url = join_url(base_url, path, &query)?;
+    let url = join_url(base_url, &path, &query)?;
 
     // Merge provider/model default native options under caller-supplied request native options
     // BEFORE encoding so every protocol sees both typed and unknown defaults (mirrors TS prepareRequest).
@@ -262,6 +278,20 @@ fn compile_language_request(
         deep_merge_json(&mut effective_native, request.native.clone());
         resolved.native = effective_native;
     }
+    // Drop sampling controls the model capabilities explicitly reject.
+    if resolved.model.capabilities().temperature == Some(false) {
+        resolved.temperature = None;
+    }
+    if resolved.model.capabilities().top_p == Some(false) {
+        resolved.top_p = None;
+    }
+    if resolved.model.capabilities().top_k == Some(false) {
+        resolved.top_k = None;
+    }
+    resolved.messages = normalize_tool_history(resolved.messages);
+    resolved = plan_tool_updates(resolved, protocol);
+    resolved = apply_effort_updates(resolved, protocol);
+    resolved = apply_cache_policy(resolved);
 
     let encoded = protocol.encode_request(&resolved)?;
     let mut body = with_native(
@@ -297,6 +327,9 @@ fn compile_language_request(
     }
     for (k, v) in &merged_http.headers {
         http_request.set_header(k.clone(), v.clone());
+    }
+    for (k, v) in protocol.extra_headers(&resolved, &body, &http_request.headers) {
+        http_request.set_header(k, v);
     }
     http_request.body = Some(Bytes::from(bytes));
 

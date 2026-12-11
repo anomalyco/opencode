@@ -21,8 +21,9 @@ pub mod schema;
 pub mod secret;
 pub mod transport;
 
-/// Public API constructors (`apis::chat_completions()`, ...).
+/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, ...).
 pub mod apis {
+    pub use crate::protocols::anthropic_messages::api as messages;
     pub use crate::protocols::openai_chat::api as chat_completions;
 }
 
@@ -98,16 +99,19 @@ pub use schema::messages::{
     UserContentPart, UserMessage,
 };
 pub use schema::options::{
-    CacheHint, CachePolicy, Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT,
-    DEFAULT_HEADERS_TIMEOUT, HttpOptions, MaxTokensField, NativeMetadata, NativeOptions,
-    ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig,
+    CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
+    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
+    ExplicitCacheCapability, HttpOptions, MaxTokensField, NativeMetadata, NativeOptions,
+    ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig, ToolUpdateKind,
 };
 pub use schema::request::Request;
 pub use schema::tools::{
-    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultValue,
+    ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart,
+    ToolResultValue,
 };
 pub use secret::Secret;
 pub use transport::{
-    HttpMiddleware, HttpRequest, HttpResponse, Next, Transport, TransportError, WebSocketChannel,
+    ChannelCheckpoint, Continuation, ContinuationAttempt, HttpMiddleware, HttpRequest,
+    HttpResponse, MemoryContinuation, Next, Transport, TransportError, WebSocketChannel,
     WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions, middleware_fn,
 };

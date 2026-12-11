@@ -610,6 +610,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "opencode-ai-replay",
  "regex",
  "reqwest",
  "ring",
