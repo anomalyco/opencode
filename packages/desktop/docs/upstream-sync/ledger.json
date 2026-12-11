@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "370197805d",
-  "post_1114_commit_count": 1861,
-  "post_1114_in_ledger": 562,
+  "rune_desktop_head": "809f35bb98",
+  "post_1114_commit_count": 1862,
+  "post_1114_in_ledger": 563,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 583,
+  "total_ledger_rows": 584,
   "status_counts": {
-    "have it": 406,
+    "have it": 407,
     "not applicable": 170,
     "differs on purpose": 1,
     "partly": 2,
@@ -16116,6 +16116,42 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-563",
+      "window": "post-1120",
+      "pr": 70138,
+      "sha": "e6f7171b13",
+      "title": "feat(app): list Claude Agent under Anthropic in the connect dialog",
+      "merged": "2026-12-11",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/catalog/order.ts",
+        "packages/app/src/providers/connect/controller.ts",
+        "packages/app/src/providers/connect/dialog-machine.ts",
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/settings/providers/providers.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Lists Claude Agent under Anthropic in the connect dialog and Settings > Providers: adds listedUnder mapping, group state and group.selected/BackTarget group breadcrumbs in the connect dialog state machine, a focused choice list (Claude Agent then API key) with no search input, hides Claude Agent under Anthropic when both are unconnected in Settings > Providers, updates dialog.provider.claudeAgent.note to Powered by Claude Code, and updates dialog.provider.anthropic.note across all 63 locales.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/dialogs/connect.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "features/connect/src/dialog.rs",
+        "features/connect/src/lib.rs",
+        "features/connect/src/steps/mod.rs",
+        "features/connect/src/view.rs",
+        "features/settings/src/pages/providers.rs"
+      ],
+      "status_evidence": "Ported in #3747 (871c7d5b3f) and completed in #3759 (809f35bb98): adds LISTED_UNDER (claude-agent under anthropic), group state/navigation/breadcrumbs, choice list with Claude Agent ahead of API key, provider_note for claude-agent, enter_group initial highlight, and preview scenes connect-list-grouped and connect-group in apps/desktop/src/dialogs/connect.rs and features/connect/src/{dialog,lib,steps/mod,view}.rs; hides claude-agent under anthropic in Settings > Providers popular list (features/settings/src/pages/providers.rs); updates dialog.provider.claudeAgent.note to Powered by Claude Code (and removes stale translations) in #3747; syncs dialog.provider.anthropic.note across all 63 crates/opencode-i18n/locales/official/*.json files and wires on_focus_change on provider_row in features/connect/src/view.rs in #3759. SolidJS unit and Playwright regression tests are N/A on Rune desktop.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3747, #3759"
     }
   ],
   "browser_security_review": {
