@@ -331,7 +331,8 @@ test("lists Claude Agent's account and sign-in under Anthropic", async () => {
       .filter((line) => line.includes("Claude Agent") && !line.includes("Anthropic")),
   ).toEqual([])
 
-  await fixture.app.mockInput.typeText("anthropic")
+  // Searching for the plan finds the row it is listed under.
+  await fixture.app.mockInput.typeText("claude")
   await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
   fixture.app.mockInput.pressEnter()
   const accounts = await fixture.app.waitForFrame((frame) => frame.includes("Connected accounts"))
@@ -785,7 +786,9 @@ test("needs 19 rows at 60 columns to show the field and submit", async () => {
   expect(frame).toMatch(/submit/i)
 
   await using short = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 18 })
-  const clipped = await short.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
+  const clipped = await short.app.waitForFrame(
+    (frame) => frame.includes("Redirect URL") && frame.includes("human review"),
+  )
   expect(clipped).not.toMatch(/submit/i)
 })
 

@@ -353,10 +353,15 @@ fn list_options(
             let connections: Vec<ConnectionInfo> =
                 members.iter().flat_map(|member| member.connections.clone()).collect();
             let status = members.iter().any(|member| member.connections.first().is_some_and(signed_out));
-            // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
+            // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what
+            // is listed under the row, so "claude" finds Anthropic.
+            let search = std::iter::once(integration.id.0.clone())
+                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.clone(), member.name.clone()]))
+                .collect::<Vec<_>>()
+                .join(" ");
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
                 .category(if PRIORITY.contains(&integration.id.0.as_str()) { "Popular" } else { "Services" })
-                .search_text(integration.id.0.clone());
+                .search_text(search);
             if choices.is_empty() {
                 option.description = Some("Environment only".into());
             }

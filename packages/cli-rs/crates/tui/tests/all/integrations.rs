@@ -671,7 +671,9 @@ fn claude_agent_is_listed_under_anthropic() {
     kit.connect();
     let shown = kit.wait_for("Anthropic");
     assert!(!shown.contains("Claude Agent"), "{shown}");
-    kit.down(2);
+    // Searching for the plan finds the row it is listed under.
+    kit.app.type_text("claude");
+    kit.wait_gone("Acme");
     kit.app.press("return");
     // Each integration has its own active account, so both are marked.
     let accounts = kit.wait_for("Connected accounts");
