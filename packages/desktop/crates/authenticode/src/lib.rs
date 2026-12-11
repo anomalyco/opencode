@@ -19,6 +19,18 @@ use windows_sys::Win32::Security::WinTrust::{
     WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 
+/// Primary Azure Artifact Signing publisher CN currently emitted on signed releases.
+pub const LEGACY_PUBLISHER: &str = "Anomaly Innovations, Inc https://anoma.ly/";
+/// Clean publisher CN accepted alongside [`LEGACY_PUBLISHER`] during cert rotation.
+pub const CLEAN_PUBLISHER: &str = "Anomaly Innovations, Inc";
+/// All publisher CNs trusted for Anomaly Innovations signed binaries.
+pub const ACCEPTED_PUBLISHERS: &[&str] = &[LEGACY_PUBLISHER, CLEAN_PUBLISHER];
+
+/// Either Anomaly publisher satisfies an Anomaly rule. Other publishers must match exactly.
+pub fn publisher_matches(actual: &str, expected: &str) -> bool {
+    actual == expected || (ACCEPTED_PUBLISHERS.contains(&expected) && ACCEPTED_PUBLISHERS.contains(&actual))
+}
+
 /// `TRUST_E_NOSIGNATURE`: the file carries no signature.
 const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100_u32 as i32;
 

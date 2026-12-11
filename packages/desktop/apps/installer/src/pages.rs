@@ -5,7 +5,6 @@
 // Task dialogs are Win32; each block says what it relies on.
 #![allow(unsafe_code)]
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, S_FALSE, S_OK, WPARAM};
@@ -18,7 +17,7 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDCANCEL, SendMessageW};
 use windows_sys::core::{BOOL, HRESULT, PCWSTR};
 
-use win_install::Product;
+use win_install::{InstallLocation, Product};
 
 use crate::install::{self, Args};
 
@@ -90,7 +89,7 @@ fn page(p: &Product, text: Text, buttons: &[(i32, &str)], common: i32, flags: i3
 
 struct Wizard<'a> {
     p: &'a Product,
-    root: &'a Path,
+    location: &'a InstallLocation,
     args: &'a Args,
     stage: Stage,
     desktop: bool,
@@ -112,11 +111,11 @@ impl Wizard<'_> {
 
     /// Installs on a thread of its own; the page's timer picks up the result.
     fn start(&self) {
-        let (p, root, desktop, result) = (self.p.clone(), self.root.to_path_buf(), self.desktop, self.result.clone());
+        let (p, location, desktop, result) = (self.p.clone(), self.location.clone(), self.desktop, self.result.clone());
         let log = self.args.log.clone();
         std::thread::spawn(move || {
             let args = Args { log, ..Args::default() };
-            let done = install::install(&p, &root, desktop, &|line| args.log(line));
+            let done = install::install(&p, &location, desktop, false, &|line| args.log(line));
             if let Err(e) = &done {
                 args.log(&format!("couldn't install: {e}"));
             }
@@ -147,7 +146,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wparam: WPARAM, _: LPAR
         },
         TDN_BUTTON_CLICKED => match (w.stage, wparam as i32) {
             (Stage::Welcome, INSTALL) => {
-                let next = if install::running(w.root) { Stage::Running } else { Stage::Installing };
+                let next = if w.location.running() { Stage::Running } else { Stage::Installing };
                 w.go(hwnd, next);
                 return S_FALSE;
             }
@@ -173,7 +172,7 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wparam: WPARAM, _: LPAR
                 Some(Ok(())) => {
                     w.launch = true;
                     // Windows' check of the new exe, while the person reads the last page.
-                    install::first_start(w.root, &w.args.log);
+                    install::first_start(w.location.root(), &w.args.log);
                     w.go(hwnd, Stage::Done);
                 }
                 Some(Err(e)) => {
@@ -189,7 +188,8 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wparam: WPARAM, _: LPAR
 }
 
 /// Runs the pages; the exit code is 0 once installed, 1 when it failed, 2 when cancelled.
-pub fn run(p: &Product, root: &Path, args: &Args) -> i32 {
+pub fn run(p: &Product, location: &InstallLocation, args: &Args) -> i32 {
+    let root = location.root();
     let name = p.name();
     let footer = format!("Installs in {}", root.display());
     let welcome = page(
@@ -241,7 +241,7 @@ pub fn run(p: &Product, root: &Path, args: &Args) -> i32 {
     );
     let mut wizard = Wizard {
         p,
-        root,
+        location,
         args,
         stage: Stage::Welcome,
         desktop: true,

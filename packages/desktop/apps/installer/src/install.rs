@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use win_install::{EXE, Product};
+use win_install::{EXE, InstallLocation, Product};
+
+mod prestage;
 
 /// The app: a `.tar.zst` (or legacy `.zip`) of its install folder (see `build.rs`).
 static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
@@ -33,6 +35,10 @@ pub fn product() -> Product {
 /// What the command line asked for.
 #[derive(Clone, Default)]
 pub struct Args {
+    pub stage: bool,
+    pub updated: bool,
+    pub force_run: bool,
+    pub explicit_silent: bool,
     pub silent: bool,
     pub desktop_shortcut: bool,
     pub launch: bool,
@@ -43,21 +49,50 @@ pub struct Args {
 impl Args {
     fn parse() -> Args {
         let mut a = Args::default();
-        let mut it = std::env::args().skip(1);
+        let flags: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let mut it = flags.iter();
+        let mut nsis_tail = None;
         while let Some(flag) = it.next() {
-            match flag.as_str() {
-                "--silent" | "/S" => a.silent = true,
+            match flag.to_str().unwrap_or_default() {
+                "--stage" => a.stage = true,
+                "--updated" => {
+                    a.updated = true;
+                    a.silent = true;
+                }
+                "--force-run" => a.force_run = true,
+                "--silent" | "/S" => {
+                    a.silent = true;
+                    a.explicit_silent = true;
+                }
                 "--desktop-shortcut" => a.desktop_shortcut = true,
                 "--launch" => a.launch = true,
                 "--dir" => a.dir = it.next().map(PathBuf::from),
                 "--log" => a.log = it.next().map(PathBuf::from),
-                _ => {}
+                s if s.eq_ignore_ascii_case("/NCRC") => {}
+                s if s.starts_with("--package-file=") => {}
+                s if s.starts_with("/D=") || s.starts_with("/d=") => {
+                    a.dir = Some(nsis_path(&s[3..]));
+                    nsis_tail = Some((s, it.as_slice()));
+                    continue;
+                }
+                _ => continue,
             }
+            // A switch after /D= makes it a normal argv option, not an NSIS raw tail.
+            nsis_tail = None;
+        }
+        if let Some(path) = nsis_tail.and_then(|(flag, rest)| raw_nsis_dir(flag, rest)) {
+            a.dir = Some(path);
+        }
+        if a.updated {
+            a.launch = a.force_run || !a.explicit_silent;
         }
         a
     }
 
     pub fn log(&self, line: &str) {
+        if self.updated || self.stage {
+            writeln!(std::io::stderr(), "{line}").ok();
+        }
         let Some(path) = &self.log else { return };
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
             let msg = format!("[setup pid {}] {line}\n", std::process::id());
@@ -66,21 +101,64 @@ impl Args {
     }
 }
 
+/// Normal argv already handles a quoted /D=. For NSIS's unquoted trailing /D= recover the
+/// original separator whitespace, which argv discards. Match from the end so a /D= string
+/// inside some other quoted argument never becomes an install directory.
+fn raw_nsis_dir(flag: &str, rest: &[OsString]) -> Option<PathBuf> {
+    if rest.is_empty() {
+        return None;
+    }
+    let raw = win_install::raw_command_line()?;
+    let tail = raw.trim_end_matches([' ', '\t']);
+    let before = rest.iter().rev().try_fold(tail, |line, arg| {
+        let prefix = line.strip_suffix(arg.to_str()?)?;
+        prefix.ends_with([' ', '\t']).then(|| prefix.trim_end_matches([' ', '\t']))
+    })?;
+    let prefix = before.strip_suffix(flag)?;
+    prefix.ends_with([' ', '\t']).then(|| nsis_path(&tail[prefix.len() + 3..]))
+}
+
+fn nsis_path(value: &str) -> PathBuf {
+    let unquoted = value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(value);
+    PathBuf::from(unquoted)
+}
+
 pub fn run() -> i32 {
     let args = Args::parse();
     let p = product();
-    let Some(root) = args.dir.clone().or_else(|| win_install::default_root(&p)) else {
-        args.log("no folder to install in");
-        return 1;
-    };
-    if !args.silent {
-        return crate::pages::run(&p, &root, &args);
+    if args.stage {
+        return match prestage::prepare(&p, &args) {
+            Ok(()) => 0,
+            Err(e) => {
+                args.log(&format!("update not unpacked before restart: {e}"));
+                2
+            }
+        };
     }
-    match install(&p, &root, args.desktop_shortcut, &|line| args.log(line)) {
-        Ok(()) if args.launch => launch(&root, &args),
+    let location = match InstallLocation::resolve(&p, args.dir.as_deref(), args.updated) {
+        Ok(Some(location)) => location,
+        Ok(None) => {
+            args.log("update skipped: no installed copy remains");
+            return 0;
+        }
+        Err(e) => {
+            args.log(&e);
+            return 1;
+        }
+    };
+    let root = location.root();
+    if !args.silent {
+        return crate::pages::run(&p, &location, &args);
+    }
+    match install(&p, &location, args.desktop_shortcut, args.updated, &|line| args.log(line)) {
+        Ok(()) if args.launch => launch(root, &args),
+        Ok(()) if args.updated => 0,
         Ok(()) => {
             // Nobody waits on a silent install's last moment: Windows' check of the new exe is paid here.
-            first_start(&root, &args.log).join().ok();
+            first_start(root, &args.log).join().ok();
             0
         }
         Err(e) => {
@@ -90,41 +168,94 @@ pub fn run() -> i32 {
     }
 }
 
-/// Whether a copy of the app runs from `root`, which installing closes.
-pub fn running(root: &Path) -> bool {
-    !win_install::running_under(root).is_empty()
-}
-
-/// Installs the payload at `root` and registers it.
-pub fn install(p: &Product, root: &Path, desktop_shortcut: bool, log: &dyn Fn(&str)) -> Result<(), String> {
+/// Installs the payload at the selected location and registers it.
+pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, updated: bool, log: &dyn Fn(&str)) -> Result<(), String> {
+    let root = location.root();
     if PAYLOAD.is_empty() {
         return Err("This setup was built without the app, so there's nothing to install.".into());
     }
     let started = std::time::Instant::now();
     log(&format!("installing {} {} into {}", p.name(), p.version(), root.display()));
-    if !win_install::close_running(root, CLOSE_GRACE) {
-        return Err(format!("{} is still running. Close it and try again.", p.name()));
-    }
     let parent = root.parent().ok_or("The install folder has no parent folder.")?;
     std::fs::create_dir_all(parent).map_err(|e| path_error(parent, &e))?;
+    // Two installers must not interleave root swaps and registration. Preloading uses a
+    // separate lock, so an unfinished stage never prevents a normal install.
+    let _setup = prestage::exclusive(root, "setup.lock")?;
+    location.revalidate(p)?;
     let staging = beside(root, &format!("setup-{}", std::process::id()));
-    let result = unpack(&staging).and_then(|app| swap(root, &app, log));
-    win_install::remove_dir(&staging);
-    result?;
+    // Validate a cache hit or unpack the embedded archive while the running app closes.
+    let has_prestage = prestage::present(root);
+    let (closed, prepared) = std::thread::scope(|scope| {
+        if has_prestage {
+            let reader = scope.spawn(|| prestage::cached(root));
+            let closed = location.close_running(CLOSE_GRACE, !updated);
+            let prepared = match reader.join() {
+                Ok(Ok(stage)) => Prepared::Preloaded(stage),
+                Ok(Err(e)) => {
+                    log(&format!("ignoring preloaded update: {e}"));
+                    Prepared::Fallback
+                }
+                Err(_) => {
+                    log("couldn't inspect preloaded update");
+                    Prepared::Fallback
+                }
+            };
+            (closed, prepared)
+        } else {
+            let unpacker = scope.spawn(|| unpack(&staging));
+            let closed = location.close_running(CLOSE_GRACE, !updated);
+            let app = match unpacker.join() {
+                Ok(result) => result,
+                Err(_) => Err("couldn't unpack the app".into()),
+            };
+            (closed, Prepared::Unpacked(app))
+        }
+    });
+    if !closed {
+        if matches!(prepared, Prepared::Unpacked(_)) {
+            win_install::remove_dir(&staging);
+        }
+        return Err(format!("{} is still running. Close it and try again.", p.name()));
+    }
+    let stable = p.id() == win_install::STABLE_ID;
+    let (preloaded, unpacked_app) = match prepared {
+        Prepared::Preloaded(stage) => (swap(root, Source::Preloaded(stage), stable, log)?, None),
+        Prepared::Unpacked(app) => (false, Some(app)),
+        Prepared::Fallback => (false, None),
+    };
+    if preloaded {
+        log("installed the preloaded update");
+    } else {
+        let result = unpacked_app
+            .unwrap_or_else(|| unpack(&staging))
+            .and_then(|app| swap(root, Source::Unpacked(&app), stable, log));
+        win_install::remove_dir(&staging);
+        result?;
+    }
+    if let Err(e) = prestage::cleanup(root) {
+        log(&format!("preload cleanup: {e}"));
+    }
     // A version the updater staged for the install it replaced would go back in on the next restart.
     win_install::remove_dir(&beside(root, "staged"));
-    // The receipt that makes this install the app's own to update (the updater writes it too, for
-    // a setup's install that lacks it).
-    if let Err(e) = win_install::write_receipt(root) {
+    // Other channels retain their best-effort receipt; the updater repairs it from registration.
+    if !stable && let Err(e) = win_install::write_receipt(root) {
         log(&e);
     }
     let unpacked = started.elapsed();
-    let (changed, flushed) = std::thread::scope(|scope| {
-        let writing = scope.spawn(|| flush(root));
-        (win_install::register(p, root, desktop_shortcut), writing.join().unwrap_or_default())
+    let changed = std::thread::scope(|scope| {
+        let writing = (!preloaded).then(|| scope.spawn(|| flush(root)));
+        let changed = win_install::register(p, root, desktop_shortcut);
+        if let Some(worker) = writing {
+            match worker.join() {
+                Ok(Ok((n, elapsed))) => log(&format!("Windows wrote {n} programs to the disk in {} µs", elapsed.as_micros())),
+                Ok(Err(e)) => log(&format!("couldn't flush all programs: {e}")),
+                Err(_) => log("couldn't flush installed programs"),
+            }
+        }
+        changed
     });
     let changed = changed?;
-    log(&format!("Windows wrote {} programs to the disk in {} µs", flushed.0, flushed.1.as_micros()));
+    location.finish(p, desktop_shortcut, log)?;
     log(&format!("registered {} (Start menu{}, Apps & features, {}://, notification identity)", p.name(), if desktop_shortcut { ", desktop" } else { "" }, p.scheme()));
     changed.iter().for_each(|line| log(line));
     log(&format!("installed in {} µs ({} µs to put the files in place, {} µs to register)", started.elapsed().as_micros(), unpacked.as_micros(), (started.elapsed() - unpacked).as_micros()));
@@ -136,8 +267,10 @@ pub fn install(p: &Product, root: &Path, desktop_shortcut: bool, log: &dyn Fn(&s
 /// to Windows' own bsdtar on standard input (no path in argv, avoiding ANSI code-page corruption).
 fn unpack(staging: &Path) -> Result<PathBuf, String> {
     // Clear any leftover directory from an earlier crashed process that happened to share this PID.
-    win_install::remove_dir(staging);
-    std::fs::create_dir_all(staging).map_err(|e| path_error(staging, &e))?;
+    if !win_install::remove_dir(staging) {
+        return Err(format!("couldn't clear {}", staging.display()));
+    }
+    std::fs::create_dir(staging).map_err(|e| path_error(staging, &e))?;
     if tar_zst::is_zstd(PAYLOAD) {
         tar_zst::unpack_slice(PAYLOAD, staging, tar_zst::Policy { symlinks: false, ..Default::default() })?;
     } else {
@@ -189,38 +322,79 @@ fn entry_is_dir(entry: &std::fs::DirEntry) -> bool {
 /// The setup's own first start (`first_start`) begins when the last page shows, so a Launch
 /// within a second of that page waited with it: 1,030 to 1,454 ms, against 15 to 80 ms after
 /// a flush. The flush takes 1 to 2 s of the Installing page instead.
-fn flush(root: &Path) -> (usize, Duration) {
+fn flush(root: &Path) -> Result<(usize, Duration), String> {
     let started = std::time::Instant::now();
-    let programs = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            Path::new(&name).extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll"))
-                && entry.file_type().is_ok_and(|ft| ft.is_file() || ft.is_symlink())
-        })
-        .filter(|entry| OpenOptions::new().write(true).open(entry.path()).and_then(|file| file.sync_all()).is_ok())
-        .count();
-    (programs, started.elapsed())
+    let mut programs = 0;
+    let mut error = None;
+    prestage::walk(root, &mut |path, directory| {
+        if !directory && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("dll")) {
+            match OpenOptions::new().write(true).open(path).and_then(|file| file.sync_all()) {
+                Ok(()) => programs += 1,
+                Err(e) => error = Some(path_error(path, &e)),
+            }
+        }
+        Ok(())
+    })?;
+    match error {
+        Some(e) => Err(e),
+        None => Ok((programs, started.elapsed())),
+    }
 }
 
-/// Puts `app` at `root` with renames on one volume; a previous install goes aside first and comes
-/// back if the new one can't take its place.
-fn swap(root: &Path, app: &Path, log: &dyn Fn(&str)) -> Result<(), String> {
+enum Prepared {
+    Preloaded(prestage::Cached),
+    Unpacked(Result<PathBuf, String>),
+    Fallback,
+}
+
+enum Source<'a> {
+    Unpacked(&'a Path),
+    Preloaded(prestage::Cached),
+}
+
+/// Put the bundle in place on the same volume. `false` means a cache donor couldn't move;
+/// the old install has been restored and it is safe to retry from the embedded archive.
+fn swap(root: &Path, mut source: Source<'_>, stable: bool, log: &dyn Fn(&str)) -> Result<bool, String> {
+    // Keep the installed version available during the final inspection. Only the two renames
+    // need the install path to change; the source files stay pinned until the second rename.
+    if let Source::Preloaded(stage) = &source && let Err(e) = stage.check_pins() {
+        log(&format!("ignoring preloaded update: {e}"));
+        return Ok(false);
+    }
     let old = beside(root, &format!("old-{}", std::process::id()));
     let replaced = rename_if_present(root, &old).map_err(|e| format!("couldn't move the installed version aside: {e}"))?;
-    if let Err(e) = rename(app, root) {
+    let placed = match &mut source {
+        Source::Unpacked(app) => rename(app, root).map_err(|e| path_error(app, &e)),
+        Source::Preloaded(stage) => stage.publish(root),
+    };
+    if let Err(e) = placed {
         if replaced {
-            rename(&old, root).ok();
+            rename(&old, root).map_err(|why| format!("{e}; couldn't restore {}: {why}", root.display()))?;
+        }
+        if matches!(source, Source::Preloaded(_)) {
+            log(&format!("couldn't use the preloaded update: {e}; unpacking the embedded archive"));
+            return Ok(false);
         }
         return Err(format!("couldn't put the app in {}: {e}", root.display()));
+    }
+    // Keep Electron's files (including its registered uninstaller) until the new install
+    // has a receipt. A failed receipt can then be retried from the same NSIS invocation.
+    if stable && let Err(e) = win_install::write_receipt(root) {
+        let app = match &source {
+            Source::Unpacked(app) => *app,
+            Source::Preloaded(stage) => stage.path.as_path(),
+        };
+        rename(root, app).map_err(|why| format!("{e}; couldn't move the new app back to staging: {why}"))?;
+        if replaced {
+            rename(&old, root).map_err(|why| format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()))?;
+        }
+        return Err(e);
     }
     if replaced {
         log("replaced the installed version");
         win_install::remove_dir(&old);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Like [`rename`], returning `Ok(false)` immediately when `from` does not exist.
@@ -277,13 +451,8 @@ pub fn first_start(root: &Path, log: &Option<PathBuf>) -> std::thread::JoinHandl
     let (exe, args) = (root.join(EXE), Args { log: log.clone(), ..Args::default() });
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let child = Command::new(&exe).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).spawn();
-        match child {
-            Ok(mut child) => {
-                child.kill().ok();
-                child.wait().ok();
-                args.log(&format!("Windows checked {} in {} µs", exe.display(), started.elapsed().as_micros()));
-            }
+        match warm_image(&exe) {
+            Ok(()) => args.log(&format!("Windows checked {} in {} µs", exe.display(), started.elapsed().as_micros())),
             Err(e) => args.log(&format!("couldn't check {} ahead: {e}", exe.display())),
         }
         // The GPU's cache for this exe, made now in a process nobody waits for (`--warm-gpu`):
@@ -301,6 +470,13 @@ pub fn first_start(root: &Path, log: &Option<PathBuf>) -> std::thread::JoinHandl
             args.log(&format!("couldn't warm the GPU's cache for {}: {e}", exe.display()));
         }
     })
+}
+
+fn warm_image(exe: &Path) -> std::io::Result<()> {
+    let mut child = Command::new(exe).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).spawn()?;
+    child.kill()?;
+    child.wait().map(drop)
 }
 
 /// Starts the installed app, in the user's home folder, as its Start menu shortcut does.

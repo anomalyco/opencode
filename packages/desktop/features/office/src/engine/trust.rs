@@ -41,7 +41,7 @@ fn verify_windows(bundle: &Path, expected_publisher: &str) -> Result<(), Fault> 
             checked += 1;
             let shown = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
             match authenticode::signer(&path) {
-                Ok(signer) if signer == expected_publisher => {}
+                Ok(signer) if authenticode::publisher_matches(&signer, expected_publisher) => {}
                 Ok(signer) => return Err(Fault::Untrusted(Distrust::Signer { file: shown, signer })),
                 Err(_) => return Err(Fault::Untrusted(Distrust::Unsigned { file: shown })),
             }

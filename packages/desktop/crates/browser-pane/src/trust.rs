@@ -60,7 +60,7 @@ impl Verifier {
 fn signed_by(file: &Path, name: &str) -> Result<(), Fault> {
     let shown = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
     match authenticode::signer(file) {
-        Ok(signer) if signer == name => Ok(()),
+        Ok(signer) if authenticode::publisher_matches(&signer, name) => Ok(()),
         Ok(signer) => Err(Fault::Untrusted(Distrust::Signer { file: shown, signer })),
         Err(_) => Err(Fault::Untrusted(Distrust::Unsigned { file: shown })),
     }

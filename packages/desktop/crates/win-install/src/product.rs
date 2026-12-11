@@ -77,12 +77,11 @@ impl Product {
             v.filter(|v| !v.is_empty())
         }
         let name = set(title).unwrap_or_else(|| default_name(channel));
-        // Stable's name is the plain `OpenCode`, which is also the folder OpenCode Desktop installs
-        // under, so its install folder keeps the name it had until its location is decided on its own.
-        let folder_name = if set(title).is_none() && side_by_side(channel) == Some("stable") { STABLE_FOLDER_NAME } else { name };
+        // Electron production installs under its app ID (packages/desktop/resources/windows/installer.nsh).
+        let folder = if channel == Some("stable") { STABLE_ID.to_owned() } else { folder_of(name) };
         Product {
             name: name.to_owned(),
-            folder: folder_of(folder_name),
+            folder,
             id: set(bundle_id).unwrap_or_else(|| default_id(channel)).to_owned(),
             scheme: set(scheme).unwrap_or_else(|| default_scheme(channel)).to_ascii_lowercase(),
             version: version.to_owned(),
@@ -129,14 +128,11 @@ impl Product {
         let h = (hash & !(0xf << 76) | (0x4 << 76)) & !(0x3 << 62) | (0x2 << 62);
         format!("{{{:08x}-{:04x}-{:04x}-{:04x}-{:012x}}}", h >> 96, (h >> 80) & 0xffff, (h >> 64) & 0xffff, (h >> 48) & 0xffff, h & 0xffff_ffff_ffff)
     }
-    /// The install folder's name: the name without parentheses (`OpenCode Rune`).
+    /// The install folder's name: the production app ID, or the build name without parentheses.
     pub fn folder(&self) -> String {
         self.folder.clone()
     }
 }
-
-/// What stable's install folder is made from, as its name was before it became `OpenCode`.
-const STABLE_FOLDER_NAME: &str = "OpenCode (Rune) Stable";
 
 fn folder_of(name: &str) -> String {
     let mut out = String::with_capacity(name.len());

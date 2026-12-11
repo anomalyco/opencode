@@ -55,6 +55,8 @@ pub const EXE: &str = "opencode-desktop.exe";
 /// `verify-windows` job reads it from here.
 pub const EXPECTED_PUBLISHER: &str = "Anomaly Innovations, Inc https://anoma.ly/";
 
+pub use authenticode::ACCEPTED_PUBLISHERS;
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -159,11 +161,11 @@ fn release_signed(exe: &Path, build_channel: &str) -> bool {
     }
     let started = rune::time::Instant::now();
     let signer = authenticode::embedded_signer(exe);
-    if signer.as_deref() == Some(EXPECTED_PUBLISHER) {
+    if signer.as_deref().is_some_and(|name| authenticode::publisher_matches(name, EXPECTED_PUBLISHER)) {
         return true;
     }
     let found = signer.map_or_else(|| "no trusted signature".to_owned(), |s| format!("signed by {s}"));
-    log(&format!("updater: off: this build isn't signed by {EXPECTED_PUBLISHER} ({found}, read in {} µs)", started.elapsed().as_micros()));
+    log(&format!("updater: off: this build requires one of {} ({found}, read in {} µs)", ACCEPTED_PUBLISHERS.join(" or "), started.elapsed().as_micros()));
     false
 }
 
@@ -362,10 +364,10 @@ impl Windows {
         for file in &files {
             let name = file.strip_prefix(app).unwrap_or(file).display().to_string();
             match (authenticode::signer(file), &self.trust) {
-                (Ok(signer), _) if signer == EXPECTED_PUBLISHER => {}
+                (Ok(signer), _) if authenticode::publisher_matches(&signer, EXPECTED_PUBLISHER) => {}
                 (Ok(signer), Trust::Anything) => log(&format!("updater: {name} is signed by {signer}; allowed from a local feed")),
                 (Err(e), Trust::Anything) => log(&format!("updater: {name}: {e}; allowed from a local feed")),
-                (Ok(signer), Trust::Publisher) => return Err(format!("{name} is signed by {signer}, not {EXPECTED_PUBLISHER}")),
+                (Ok(signer), Trust::Publisher) => return Err(format!("{name} is signed by {signer}; expected {}", ACCEPTED_PUBLISHERS.join(" or "))),
                 (Err(e), Trust::Publisher) => return Err(format!("the update couldn't be verified: {name}: {e}")),
             }
         }
@@ -449,7 +451,7 @@ impl Windows {
             return Err(format!("the staged update lost {}", exe.display()));
         }
         match (authenticode::signer(&exe), &self.trust) {
-            (Ok(signer), Trust::Publisher) if signer != EXPECTED_PUBLISHER => Err(format!("the staged update is signed by {signer}, not {EXPECTED_PUBLISHER}")),
+            (Ok(signer), Trust::Publisher) if !authenticode::publisher_matches(&signer, EXPECTED_PUBLISHER) => Err(format!("the staged update is signed by {signer}; expected {}", ACCEPTED_PUBLISHERS.join(" or "))),
             (Err(e), Trust::Publisher) => Err(format!("the staged update couldn't be verified: {e}")),
             _ => Ok(()),
         }

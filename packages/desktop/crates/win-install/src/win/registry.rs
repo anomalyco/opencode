@@ -14,7 +14,7 @@ pub const NOTIFICATION_ICON: &str = "notification-icon.png";
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
-fn entry_key(id: &str) -> String {
+pub(super) fn entry_key(id: &str) -> String {
     format!(r"{UNINSTALL}\{id}")
 }
 
@@ -128,33 +128,51 @@ fn identity_key(p: &Product) -> String {
     format!(r"Software\Classes\AppUserModelId\{}", p.id())
 }
 
-/// Gives `opencode://` back to OpenCode Desktop when an earlier Rune build took it: the scheme
-/// still starts an `opencode-desktop.exe` outside the registered stable install or a program that's
-/// gone. It points at OpenCode Desktop's executable when OpenCode Desktop is installed (found from
-/// its own Apps & features entry: OpenCode, then Beta, then Dev), as OpenCode Desktop registers it
-/// (`app.setAsDefaultProtocolClient`), and is removed otherwise. Any other program's stays.
+/// Gives `opencode://` back to the registered stable install or OpenCode Desktop when an earlier
+/// Rune build took it: the scheme still starts an `opencode-desktop.exe` outside the registered
+/// stable install or a program that's gone. It prefers a live registered `STABLE_ID` install, then
+/// falls back to OpenCode Desktop's executable (found from its own Apps & features entry: OpenCode,
+/// then Beta, then Dev), as OpenCode Desktop registers it (`app.setAsDefaultProtocolClient`), and
+/// removes the key otherwise. Any other program's stays.
 pub fn hand_back_opencode() -> Option<String> {
     let path = format!(r"Software\Classes\{OPENCODE_SCHEME}");
     let command = CURRENT_USER.open(format!(r"{path}\shell\open\command")).ok()?.get_string("").ok()?;
     let program = PathBuf::from(command.trim_start().trim_start_matches('"').split('"').next().unwrap_or_default().trim());
     let ours = program.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(EXE));
+    let stable_exe = entry_root(STABLE_ID)
+        .filter(|root| root.is_absolute())
+        .map(|root| root.join(EXE))
+        .filter(|exe| exe.is_file());
     if program.is_file() {
         if !ours {
             return None;
         }
-        if let Some(root) = entry_root(STABLE_ID)
-            && program.parent().is_some_and(|parent| same_path(parent, &root))
-        {
+        if stable_exe.as_deref().is_some_and(|exe| same_path(&program, exe)) {
             return None;
         }
     }
     CURRENT_USER.remove_tree(&path).ok()?;
-    let Some(official) = opencode_desktop() else { return Some(format!("removed HKCU\\{path} (it started {})", program.display())) };
-    let key = CURRENT_USER.create(&path).ok()?;
-    let written = key.set_string("", format!("URL:{OPENCODE_SCHEME}")).is_ok()
-        && key.set_string("URL Protocol", "").is_ok()
-        && key.create(r"shell\open\command").and_then(|k| k.set_string("", format!("\"{}\" \"%1\"", official.display()))).is_ok();
-    Some(if written { format!("handed HKCU\\{path} back to {} (it started {})", official.display(), program.display()) } else { format!("removed HKCU\\{path}; couldn't point it at {}", official.display()) })
+    let (target, written) = match stable_exe {
+        Some(exe) => {
+            let ok = write_scheme(OPENCODE_SCHEME, crate::default_name(Some("stable")), &exe).is_ok();
+            (exe, ok)
+        }
+        None => {
+            let Some(official) = opencode_desktop() else {
+                return Some(format!("removed HKCU\\{path} (it started {})", program.display()));
+            };
+            let key = CURRENT_USER.create(&path).ok()?;
+            let ok = key.set_string("", format!("URL:{OPENCODE_SCHEME}")).is_ok()
+                && key.set_string("URL Protocol", "").is_ok()
+                && key.create(r"shell\open\command").and_then(|k| k.set_string("", format!("\"{}\" \"%1\"", official.display()))).is_ok();
+            (official, ok)
+        }
+    };
+    Some(if written {
+        format!("handed HKCU\\{path} back to {} (it started {})", target.display(), program.display())
+    } else {
+        format!("removed HKCU\\{path}; couldn't point it at {}", target.display())
+    })
 }
 
 /// OpenCode Desktop's executable, from its Apps & features entry: OpenCode, then Beta, then Dev.
