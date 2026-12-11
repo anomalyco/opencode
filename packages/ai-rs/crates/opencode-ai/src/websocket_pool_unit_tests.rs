@@ -1802,31 +1802,46 @@ async fn audit_idle_close_forgets_the_session() {
 
 #[tokio::test(start_paused = true)]
 async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socket() {
-    struct GatedCloseConnector {
-        inner: Arc<DuplexMockConnector>,
-        gate: Arc<tokio::sync::Notify>,
-        gated_once: Arc<AtomicBool>,
-    }
-
     struct GatedCloseSink {
         inner: Box<dyn WebSocketSink>,
-        gate: Option<Arc<tokio::sync::Notify>>,
+        close_entered: Option<Arc<tokio::sync::Notify>>,
+        close_release: Option<Arc<tokio::sync::Notify>>,
+        sent: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl WebSocketSink for GatedCloseSink {
         fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
-            self.inner.send(frame)
+            let sent = self.sent.take();
+            Box::pin(async move {
+                self.inner.send(frame).await?;
+                if let Some(n) = sent {
+                    n.notify_one();
+                }
+                Ok(())
+            })
         }
 
         fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
-            let gate = self.gate.take();
+            let entered = self.close_entered.take();
+            let release = self.close_release.take();
             Box::pin(async move {
-                if let Some(gate) = gate {
-                    gate.notified().await;
+                if let Some(n) = entered {
+                    n.notify_one();
+                }
+                if let Some(n) = release {
+                    n.notified().await;
                 }
                 self.inner.close().await
             })
         }
+    }
+
+    struct GatedCloseConnector {
+        inner: Arc<DuplexMockConnector>,
+        close_entered: Arc<tokio::sync::Notify>,
+        close_release: Arc<tokio::sync::Notify>,
+        second_sent: Arc<tokio::sync::Notify>,
+        opened_count: AtomicUsize,
     }
 
     impl WebSocketConnector for GatedCloseConnector {
@@ -1836,16 +1851,19 @@ async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socke
             handshake: WebSocketHandshake,
         ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
             let inner = self.inner.clone();
-            let gate = self.gate.clone();
-            let gated_once = self.gated_once.clone();
+            let idx = self.opened_count.fetch_add(1, Ordering::SeqCst);
+            let close_entered = (idx == 0).then(|| self.close_entered.clone());
+            let close_release = (idx == 0).then(|| self.close_release.clone());
+            let sent = (idx == 1).then(|| self.second_sent.clone());
             let session = session.to_owned();
             Box::pin(async move {
                 let mut ch = inner.connect(&session, handshake).await?;
                 let mut split = ch.take_split().expect("duplex split");
-                let first = !gated_once.swap(true, Ordering::SeqCst);
                 split.sink = Box::new(GatedCloseSink {
                     inner: split.sink,
-                    gate: first.then_some(gate),
+                    close_entered,
+                    close_release,
+                    sent,
                 });
                 Ok(Box::new(DuplexChannel {
                     split: Some(split),
@@ -1856,24 +1874,23 @@ async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socke
     }
 
     let inner = DuplexMockConnector::manual();
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let events: Arc<Mutex<Vec<WebSocketEventType>>> = Arc::new(Mutex::new(Vec::new()));
-    let ev_cb = events.clone();
-
-    let connector = Arc::new(GatedCloseConnector {
-        inner: inner.clone(),
-        gate: gate.clone(),
-        gated_once: Arc::new(AtomicBool::new(false)),
-    });
+    let close_entered = Arc::new(tokio::sync::Notify::new());
+    let close_release = Arc::new(tokio::sync::Notify::new());
+    let second_sent = Arc::new(tokio::sync::Notify::new());
     let pool = WebSocketPool::new(
         WebSocketPoolSettings::new()
-            .connector(connector)
-            .close_idle_after(Duration::from_secs(60))
-            .on_event(move |ev| ev_cb.lock().unwrap().push(ev.event_type)),
+            .connector(Arc::new(GatedCloseConnector {
+                inner: inner.clone(),
+                close_entered: close_entered.clone(),
+                close_release: close_release.clone(),
+                second_sent: second_sent.clone(),
+                opened_count: AtomicUsize::new(0),
+            }))
+            .close_idle_after(Duration::from_secs(60)),
     )
     .unwrap();
 
-    // First call completes, leaving socket 0 idle.
+    // Complete first call so socket 0 becomes idle and arms the idle-close timer.
     let mut first = pool
         .execute(
             &WebSocketOptions::session("a"),
@@ -1882,72 +1899,41 @@ async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socke
         .await
         .unwrap();
     inner.opened.lock().unwrap()[0].push_text("completed:done");
-    let mut first_frames = Vec::new();
-    while let Some(f) = first.frames.next().await {
-        first_frames.push(f.unwrap());
-    }
-    assert_eq!(first_frames.len(), 1);
+    assert!(first.frames.next().await.unwrap().is_ok());
+    assert!(first.frames.next().await.is_none());
     drop(first);
 
-    // Advance past idle close; idle close acquires the session lock, emits Close, and blocks in sink.close().
+    // Advance past idle close and wait until idle close holds the session lock inside sink.close().
     tokio::time::advance(Duration::from_secs(60)).await;
-    for _ in 0..20 {
-        if events.lock().unwrap().contains(&WebSocketEventType::Close) {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert!(events.lock().unwrap().contains(&WebSocketEventType::Close));
+    close_entered.notified().await;
 
-    // Start a second call while idle close holds the lock, so it waits on the same session entry.
+    // Queue a second call while idle close holds the lock, then let idle close finish.
+    let second_entered = Arc::new(tokio::sync::Notify::new());
+    let second_entered_cb = second_entered.clone();
     let pool_second = pool.clone();
     let second = tokio::spawn(async move {
-        let mut exec = pool_second
-            .execute(
-                &WebSocketOptions::session("a"),
-                make_exchange("second", None, None, None),
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(item) = exec.frames.next().await {
-            out.push(item?);
-        }
-        Ok::<_, AiError>(out)
+        second_entered_cb.notify_one();
+        run_pool(
+            &pool_second,
+            "a",
+            make_exchange("second", None, None, None),
+            None,
+        )
+        .await
     });
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
+    second_entered.notified().await;
+    tokio::task::yield_now().await;
 
-    // Let idle close finish retiring socket 0; second call should keep session "a" and open socket 1.
-    gate.notify_one();
-    for _ in 0..50 {
-        let sent_second = inner
-            .opened
-            .lock()
-            .unwrap()
-            .get(1)
-            .is_some_and(|s| s.sent.lock().unwrap().iter().any(|m| m.contains("second")));
-        if sent_second {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(inner.opened.lock().unwrap().len(), 2);
+    close_release.notify_one();
+    second_sent.notified().await;
 
-    // pool.close("a") must still reach socket 1 and close it cleanly.
+    // Session entry must have been kept, so pool.close("a") reaches and closes socket 1.
     pool.close("a").await;
-    assert_eq!(
-        inner.opened.lock().unwrap()[0]
-            .closed
-            .load(Ordering::SeqCst),
-        1
-    );
-    assert_eq!(
-        inner.opened.lock().unwrap()[1]
-            .closed
-            .load(Ordering::SeqCst),
-        1
-    );
+    let opened = inner.opened.lock().unwrap();
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[0].closed.load(Ordering::SeqCst), 1);
+    assert_eq!(opened[1].closed.load(Ordering::SeqCst), 1);
+    drop(opened);
     let err = second.await.unwrap().unwrap_err();
     assert_eq!(err.code(), Some("close"));
 }
