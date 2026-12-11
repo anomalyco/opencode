@@ -651,6 +651,8 @@ describe("Decision", () => {
       ),
   )
 
+  // A downloaded Omni result keeps its credentials, and Google reads its own Files API URI with the request's key.
+  const files = "https://generativelanguage.googleapis.com/v1beta/files/out:download?alt=media"
   it.effect("sends an ultra_high resolution to Google Decisions images but not video", () =>
     ai.decision
       .generate({
@@ -658,6 +660,10 @@ describe("Decision", () => {
         input: [
           { type: "media", media: png },
           { type: "media", media: Media.url("https://assets.test/clip.mp4", { mediaType: "video/mp4" }) },
+          {
+            type: "media",
+            media: Media.url(files, { mediaType: "video/mp4", headers: { "x-goog-api-key": "google-key" } }),
+          },
         ],
         questions: [{ name: "match", type: "predicate", instructions: "Does the clip match the image?" }],
         native: { mediaResolution: "ultra_high" },
@@ -668,6 +674,7 @@ describe("Decision", () => {
             expect(JSON.parse(input.text).input).toEqual([
               { type: "image", mime_type: "image/png", resolution: "ultra_high", data: "AQID" },
               { type: "video", mime_type: "video/mp4", uri: "https://assets.test/clip.mp4" },
+              { type: "video", mime_type: "video/mp4", uri: files },
             ])
             return Effect.succeed(json(input, { answers: { match: { type: "noul", noul: 0.5, confidence: 0.5 } } }))
           }),

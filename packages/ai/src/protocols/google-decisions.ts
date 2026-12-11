@@ -12,6 +12,7 @@ import { MediaInput } from "./utils/media-input.js"
 
 const ID = "google-decisions"
 const NAME = "Google Decisions"
+const FILES_URI = /^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/files\//i
 export const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 const Options = Schema.Struct({
@@ -119,11 +120,12 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   }
   const inline = asset.inline()
   if (inline) return Effect.succeed({ ...block, data: inline.base64 })
-  // Google fetches URLs itself, so one that needs our download credentials can't be forwarded.
+  // Google fetches URLs itself, so one that needs our download credentials can't be forwarded, unless it's a Files
+  // API URI, which Google reads with the request's own key.
   if (
     asset.source.type === "url" &&
     /^https:\/\//i.test(asset.source.url) &&
-    assetState.get(asset)?.headers === undefined
+    (assetState.get(asset)?.headers === undefined || FILES_URI.test(asset.source.url))
   )
     return Effect.succeed({ ...block, uri: asset.source.url })
   const file = MediaInput.refID(asset, ProviderID.make("google"))
