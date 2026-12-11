@@ -9,7 +9,7 @@ use crate::schema::finish::{FinishDetails, PartialResponse};
 use crate::schema::ids::ProviderId;
 
 /// HTTP diagnostics captured for a provider response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpContext {
     /// Target URL of the request or resource.
     pub url: String,
@@ -17,6 +17,16 @@ pub struct HttpContext {
     pub status: u16,
     /// Lowercase response header names.
     pub headers: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for HttpContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpContext")
+            .field("url", &crate::secret::RedactedUrl(&self.url))
+            .field("status", &self.status)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .finish()
+    }
 }
 
 /// Parsed provider rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`).

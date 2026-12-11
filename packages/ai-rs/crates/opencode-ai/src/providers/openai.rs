@@ -83,7 +83,7 @@ impl OpenAi {
 }
 
 /// Builder for configuring OpenAI.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct OpenAiBuilder {
     base_url: Option<String>,
     api_key: Option<Secret>,
@@ -91,6 +91,25 @@ pub struct OpenAiBuilder {
     project: Option<String>,
     headers: Vec<(String, String)>,
     query: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for OpenAiBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiBuilder")
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("api_key", &self.api_key)
+            .field("organization", &self.organization)
+            .field("project", &self.project)
+            .field(
+                "headers",
+                &crate::secret::RedactedHeaderPairs(&self.headers),
+            )
+            .field("query", &crate::secret::RedactedQueryPairs(&self.query))
+            .finish()
+    }
 }
 
 impl OpenAiBuilder {
