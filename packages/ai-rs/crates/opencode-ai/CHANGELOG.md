@@ -34,6 +34,7 @@ Initial `0.1.0` release of `opencode-ai`, the async Rust port of `@opencode/ai` 
 
 ### Fixed
 
+- **Array-wrapped Google error bodies:** unwrapped one-element array error envelopes (`[{"error": {...}}]`) returned by Google/Vertex endpoints such as `:streamRawPredict` so `AiError` preserves the provider's `message` and `code`.
 - **OpenAI:** skipped default GPT-5 reasoning options when the bundled catalog marks reasoning unsupported (such as `gpt-5-search-api`), and validated `image_generation_call` items before base64 decoding.
 - **Anthropic and Amazon Bedrock:** emitted prompt-cache markers on tool-call parts in Anthropic Messages and on media and tool-call parts in Amazon Bedrock Converse, dropped blank text blocks in Bedrock Converse requests, and attached the bundled models.dev catalog to `Anthropic::from_env()`.
 - **Media usage, retries, and queued jobs:** included thinking tokens, cache reads, tool-use prompt tokens, and cost metadata in Gemini media usage, ignored empty and negative speech usage headers, preserved job IDs when OpenRouter video or AssemblyAI transcription returns an unknown start status, and routed transcription read retries and polling sleeps through the client `Clock`.
