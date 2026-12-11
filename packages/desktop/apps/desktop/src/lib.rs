@@ -430,21 +430,23 @@ fn quit_last() {
     #[cfg(feature = "office")]
     office::quit();
     rune::marks::mark("browser.engine.stopped");
-    // Landed and closed: the file's lock goes before the update helper takes over.
-    storage::close();
-    rune::marks::mark("storage.flushed");
-    // Nothing of the app's is left to lose: whatever the rest waits on, the process ends within
-    // 2 s, saying what it waited for. A training build (`apps/desktop/scripts/pgo.ps1`) writes ~50 MB of counts
-    // last; on a loaded machine that outlasted 2 s and left truncated, unmergeable files. A macOS
-    // install-on-quit verifies and swaps the staged `.app` before exit.
+    // Arm the exit deadline before `storage::close()` so a wedged storage join, flush, or
+    // writer teardown can never bypass the process exit cap. Normal quit allows enough budget
+    // for `storage::close()`'s bounded join/flush plus post-storage teardown. A training build
+    // (`apps/desktop/scripts/pgo.ps1`) writes ~50 MB of counts last; on a loaded machine that
+    // outlasted a short deadline and left truncated, unmergeable files. A macOS install-on-quit
+    // verifies and swaps the staged `.app` before exit.
     let deadline = if cfg!(pgo_generate) {
         120
     } else if updater::installs_on_quit() {
         60
     } else {
-        2
+        10
     };
     rune::exit_deadline(std::time::Duration::from_secs(deadline));
+    // Landed and closed: the file's lock goes before the update helper takes over.
+    storage::close();
+    rune::marks::mark("storage.flushed");
     // A launch handed on while the app quit claims it now, unless an update replaces it.
     if !updater::installs_on_quit() {
         rune::release_instance();

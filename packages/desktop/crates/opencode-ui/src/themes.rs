@@ -176,7 +176,7 @@ fn overlay_tokens(tokens: [Map<String, Value>; 2]) -> [Map<String, Value>; 2] {
     let [light, dark] = tokens;
     let over = |m: usize, own: Map<String, Value>| {
         let mut full = desktop()[0].with_tokens(|base| base[m].clone());
-        full.extend(own.into_iter().filter(|(_, v)| v.as_str().and_then(rune::color::hex).is_some()));
+        full.extend(own.into_iter().filter(|(_, v)| v.as_str().filter(|s| s.is_ascii()).and_then(rune::color::hex).is_some()));
         full
     };
     [over(0, light), over(1, dark)]
@@ -428,7 +428,7 @@ pub fn contrast(c: &rune::SystemContrast) -> &'static str {
     names.sort_unstable();
     names.dedup();
     let mode = |dark: bool| -> Map<String, Value> {
-        let Ok(t) = rune::Theme::from_json(&src, dark) else { return Map::new() };
+        let Ok(t) = crate::palette::parse_theme_json(&src, dark) else { return Map::new() };
         let (bg, fg) = (t.try_color("background-bg-base").unwrap_or(c.window), t.try_color("text-text-base").unwrap_or(c.text));
         names.iter().filter_map(|n| t.try_color(n).map(|col| (n.clone(), Value::String(forced(n, col, bg, fg, c).hex())))).collect()
     };

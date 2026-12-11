@@ -410,7 +410,7 @@
   "plugin.browser.signins.imported.other": "Se importaron {{count}} cookies.",
   "plugin.browser.signins.imported.partial": "Importado. Algunos sitios te pedirán iniciar sesión de nuevo.",
   "plugin.browser.signins.imported.partial.named": "Importado desde {{browser}}. Algunos sitios te pedirán iniciar sesión de nuevo.",
-  "plugin.browser.signins.keychain": "macOS pide tu contraseña (mostrado como \"security\") para importar los inicios de sesión de {{browser}}. Elige Permitir, no Permitir siempre, ya que eso permite a cualquier aplicación leerlos sin preguntar.",
+  "plugin.browser.signins.keychain": "macOS pide tu contraseña (mostrado como \"OpenCode\") para importar los inicios de sesión de {{browser}}. Elige Permitir, no Permitir siempre, ya que eso permite a OpenCode leerlos sin volver a preguntar.",
   "plugin.browser.signins.more": "Más opciones de importación",
   "plugin.browser.signins.other": "Importar desde otro navegador",
   "plugin.browser.signins.protected": "Este navegador bloquea sus inicios de sesión frente a otras aplicaciones. Inicia sesión aquí en su lugar.",

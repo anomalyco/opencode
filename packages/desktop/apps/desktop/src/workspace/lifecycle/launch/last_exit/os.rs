@@ -17,20 +17,26 @@ pub(super) struct EncodedPaths {
     record_wide: Vec<u16>,
     #[cfg(windows)]
     skip_wide: Vec<u16>,
+    #[cfg(windows)]
+    lease_wide: Vec<u16>,
     #[cfg(unix)]
     record_c: std::ffi::CString,
     #[cfg(unix)]
     skip_c: std::ffi::CString,
+    #[cfg(unix)]
+    lease_c: std::ffi::CString,
 }
 
 impl EncodedPaths {
-    pub(super) fn new(record: PathBuf, skip: PathBuf) -> Self {
+    pub(super) fn new(record: PathBuf, skip: PathBuf, lease: PathBuf) -> Self {
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt as _;
+            let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect();
             Self {
-                record_wide: record.as_os_str().encode_wide().chain([0]).collect(),
-                skip_wide: skip.as_os_str().encode_wide().chain([0]).collect(),
+                record_wide: wide(&record),
+                skip_wide: wide(&skip),
+                lease_wide: wide(&lease),
                 record,
                 skip,
             }
@@ -42,7 +48,7 @@ impl EncodedPaths {
                 std::ffi::CString::new(p.as_os_str().as_bytes())
                     .unwrap_or_default()
             };
-            Self { record_c: c(&record), skip_c: c(&skip), record, skip }
+            Self { record_c: c(&record), skip_c: c(&skip), lease_c: c(&lease), record, skip }
         }
     }
 }
@@ -57,6 +63,43 @@ pub(super) fn raw_pid() -> u32 {
 pub(super) fn raw_pid() -> u32 {
     // SAFETY: `getpid` takes no parameters and is always safe to call.
     unsafe { libc::getpid() as u32 }
+}
+
+#[cfg(windows)]
+pub(super) fn pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` queries process existence
+    // without heap allocation; any non-null handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &raw mut code) == 0 || code == STILL_ACTIVE as u32;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: `pid > 0` targets a single process with signal `0` (existence check only); `kill` is
+    // async-signal-safe and delivers no signal.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(windows)]
@@ -493,7 +536,7 @@ pub(super) fn read_raw(fd: isize, buf: &mut [u8; RECORD_BYTES]) -> bool {
 
 #[cfg(windows)]
 pub(super) fn close_raw(fd: isize) {
-    // SAFETY: called only on a temporary handle returned by `open_raw_emergency`, closing it once.
+    // SAFETY: called once on a temporary handle returned by `open_raw_emergency` or `try_lock_profile_lease`.
     unsafe {
         let _ = windows_sys::Win32::Foundation::CloseHandle(fd as windows_sys::Win32::Foundation::HANDLE);
     }
@@ -501,10 +544,101 @@ pub(super) fn close_raw(fd: isize) {
 
 #[cfg(unix)]
 pub(super) fn close_raw(fd: isize) {
-    // SAFETY: called once on a temporary file descriptor returned by `open_raw_emergency`; `close`
-    // is async-signal-safe.
+    // SAFETY: called once on a temporary file descriptor returned by `open_raw_emergency` or
+    // `try_lock_profile_lease`; `close` is async-signal-safe.
     unsafe {
         let _ = libc::close(fd as libc::c_int);
+    }
+}
+
+pub(super) struct LeaseGuard(isize);
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        close_raw(self.0);
+    }
+}
+
+pub(super) enum LeaseProbe {
+    /// Acquired an exclusive non-blocking lock on `opencode.sqlite-boot` until dropped.
+    Held(LeaseGuard),
+    /// Could not probe or lock (missing directory, read-only volume, or locking unsupported).
+    Unchecked,
+    /// Another process currently holds the profile lease.
+    Busy,
+}
+
+#[cfg(windows)]
+pub(super) fn try_lock_profile_lease() -> LeaseProbe {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_ALWAYS, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_SHARING_VIOLATION: u32 = 32;
+    const ERROR_LOCK_VIOLATION: u32 = 33;
+
+    let Some(paths) = PATHS.get() else { return LeaseProbe::Unchecked };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // SAFETY: `paths.lease_wide` is a `'static` NUL-terminated UTF-16 path; `at` is a zeroed
+    // `OVERLAPPED` (offset 0, no event) alive for `LockFileEx`; any valid handle is either closed
+    // before returning or owned by `LeaseGuard` which closes it on drop.
+    unsafe {
+        let mut h = CreateFileW(
+            paths.lease_wide.as_ptr(), GENERIC_READ, share,
+            core::ptr::null(), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, core::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE || h.is_null() {
+            match GetLastError() {
+                ERROR_SHARING_VIOLATION => return LeaseProbe::Busy,
+                ERROR_FILE_NOT_FOUND => {
+                    h = CreateFileW(
+                        paths.lease_wide.as_ptr(), GENERIC_READ | GENERIC_WRITE, share,
+                        core::ptr::null(), OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, core::ptr::null_mut(),
+                    );
+                    if h == INVALID_HANDLE_VALUE || h.is_null() {
+                        return if GetLastError() == ERROR_SHARING_VIOLATION { LeaseProbe::Busy } else { LeaseProbe::Unchecked };
+                    }
+                }
+                _ => return LeaseProbe::Unchecked,
+            }
+        }
+        let mut at: OVERLAPPED = core::mem::zeroed();
+        if LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &raw mut at) != 0 {
+            return LeaseProbe::Held(LeaseGuard(h as isize));
+        }
+        let err = GetLastError();
+        let _ = CloseHandle(h);
+        if err == ERROR_LOCK_VIOLATION { LeaseProbe::Busy } else { LeaseProbe::Unchecked }
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn try_lock_profile_lease() -> LeaseProbe {
+    let Some(paths) = PATHS.get() else { return LeaseProbe::Unchecked };
+    if paths.lease_c.as_bytes().is_empty() {
+        return LeaseProbe::Unchecked;
+    }
+    // SAFETY: `paths.lease_c` is a `'static` NUL-terminated `CString` in `PATHS`; `open`, `flock`,
+    // and `close` are raw POSIX/BSD syscalls that do not allocate and are safe in crash paths.
+    unsafe {
+        let mut fd = libc::open(paths.lease_c.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o600);
+        if fd < 0 {
+            fd = libc::open(paths.lease_c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+            if fd < 0 {
+                return LeaseProbe::Unchecked;
+            }
+        }
+        if libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) == 0 {
+            return LeaseProbe::Held(LeaseGuard(fd as isize));
+        }
+        let busy = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+        let _ = libc::close(fd);
+        if busy { LeaseProbe::Busy } else { LeaseProbe::Unchecked }
     }
 }
 

@@ -5,14 +5,13 @@
 //! journal is mapped before SQLite's lock is taken.
 //!
 //! The lease is an OS lock on `<db>-boot`, a file of its own beside the database (so it never
-//! disturbs SQLite's byte-range locks on the database): `flock` on macOS, and on Windows
+//! disturbs SQLite's byte-range locks on the database): `flock` on macOS and Linux, and on Windows
 //! `LockFileEx` on its first byte through a handle that shares everything, so a backup, an
 //! indexer or a viewer that opens the file can't take the lease from the app. It's taken before
 //! anything maps or writes the file and let go once the storage has closed (`release`, after the
 //! writer's last write and its repage). A process that dies lets go with it: the system closes its
 //! handle. A stale file never blocks: the lease is the lock, not the file. On a network volume
-//! `flock` may be local to each machine, so two machines sharing one home can both hold it. Linux
-//! keeps no journal, so it takes no lease (SQLite's own lock guards the file there).
+//! `flock` may be local to each machine, so two machines sharing one home can both hold it.
 //!
 //! Who else writes the data folder, and whether they ask `holds`: the database and its journal
 //! (only after the lease); `last-exit.bin` and `skip-restore.bin` (the app's `last_exit`: only in
@@ -54,11 +53,8 @@ pub(super) enum Outcome {
     Unavailable(io::Error),
 }
 
-/// Tries once, without waiting. Linux: always held, with nothing held.
+/// Tries once, without waiting.
 pub(super) fn try_take(db: &Path) -> Outcome {
-    if !super::journal::SUPPORTED {
-        return Outcome::Held;
-    }
     if HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
         return Outcome::Held;
     }
@@ -71,6 +67,7 @@ pub(super) fn try_take(db: &Path) -> Outcome {
     };
     match lock(&file) {
         Ok(()) => {
+            decide(true);
             *HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
             Outcome::Held
         }

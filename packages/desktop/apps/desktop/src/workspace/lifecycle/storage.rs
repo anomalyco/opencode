@@ -59,8 +59,6 @@ impl Phase {
 enum Effect {
     /// Wait for stage B on a thread of its own, then [`Event::Joined`].
     Join(Opening),
-    /// Wait for stage B here (the app quits before it was joined).
-    JoinNow(Opening),
     /// Hand the writes made while booting to the storage; with why the database didn't open, when
     /// it didn't. Once the first frame is up ([`Frame::Presented`]), tell the storage and wake every
     /// window.
@@ -78,6 +76,8 @@ enum Event {
     /// The first window presented its first frame.
     Presented,
     Joined(Storage, Opened),
+    /// The join thread failed to spawn or exited without delivering stage B.
+    JoinFailed(String),
     /// The app quits: stage B is needed now.
     Quit,
     /// A read the boot packet can't answer: adopt stage B if it's done (never wait for it here).
@@ -112,7 +112,10 @@ fn step(phase: Phase, event: Event) -> (Phase, Option<Effect>) {
             }
             (Phase::Booted { boot, opening, queued: Queued::default() }, None)
         }
-        (Phase::Opening { opening }, Event::Quit) => (Phase::Joining { boot: Arc::default(), queued: Queued::default() }, Some(Effect::JoinNow(opening))),
+        (Phase::Opening { mut opening }, Event::Quit) => match opening.try_storage() {
+            Some((storage, report)) => (Phase::Ready(storage.clone()), Some(Effect::Adopt(storage, Queued::default(), Opened::of(report), Frame::Presented))),
+            None => (Phase::Joining { boot: Arc::default(), queued: Queued::default() }, Some(Effect::Join(opening))),
+        },
         (Phase::Booted { boot, mut opening, queued }, Event::Presented) => match opening.try_storage() {
             // Stage B is usually done long before the first frame: no thread to wait on it.
             Some((storage, report)) => (Phase::Ready(storage.clone()), Some(Effect::Adopt(storage, queued, Opened::of(report), Frame::Presented))),
@@ -121,12 +124,19 @@ fn step(phase: Phase, event: Event) -> (Phase, Option<Effect>) {
         // Another process holds the file and the windows show its stand-in: nothing this run
         // changed is saved, so the quit doesn't wait for the open (it may wait out the lock).
         (Phase::Booted { boot, .. } | Phase::Joining { boot, .. }, Event::Quit) if boot.source.held() => (Phase::Memory(Storage::memory()), None),
-        (Phase::Booted { boot, opening, queued }, Event::Quit) => (Phase::Joining { boot, queued }, Some(Effect::JoinNow(opening))),
+        (Phase::Booted { boot, mut opening, queued }, Event::Quit) => match opening.try_storage() {
+            Some((storage, report)) => (Phase::Ready(storage.clone()), Some(Effect::Adopt(storage, queued, Opened::of(report), Frame::Presented))),
+            None => (Phase::Joining { boot, queued }, Some(Effect::Join(opening))),
+        },
         (Phase::Booted { boot, mut opening, queued }, Event::Need) => match opening.try_storage() {
             Some((storage, report)) => (Phase::Early { storage: storage.clone(), boot }, Some(Effect::Adopt(storage, queued, Opened::of(report), Frame::Pending))),
             None => (Phase::Booted { boot, opening, queued }, None),
         },
         (Phase::Joining { queued, .. }, Event::Joined(storage, opened)) => (Phase::Ready(storage.clone()), Some(Effect::Adopt(storage, queued, opened, Frame::Presented))),
+        (Phase::Joining { queued, .. }, Event::JoinFailed(why)) => {
+            let storage = Storage::memory();
+            (Phase::Ready(storage.clone()), Some(Effect::Adopt(storage, queued, Opened::Memory(why), Frame::Presented)))
+        }
         (Phase::Early { storage, .. }, Event::Presented) => (Phase::Ready(storage.clone()), Some(Effect::Presented(storage))),
         (phase, _) => (phase, None),
     }
@@ -146,10 +156,12 @@ fn notify_presented(storage: Storage) {
 
 /// Runs the machine on `event` and carries out what it asks.
 fn send(event: Event) {
-    let effect = {
+    let (effect, left_joining) = {
         let mut guard = lock();
         let Some(phase) = guard.take() else { return };
+        let was_joining = matches!(&phase, Phase::Joining { .. });
         let (next, mut effect) = step(phase, event);
+        let left_joining = was_joining && !matches!(&next, Phase::Joining { .. });
         // Before the lock goes: a window that sees the storage ready sees why it's in memory too.
         if let Some(Effect::Adopt(_, _, opened, _)) = &mut effect {
             let was_opened = std::mem::replace(opened, Opened::Saving { drafts_replayed: false, dropped_drafts: None });
@@ -159,18 +171,22 @@ fn send(event: Event) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Phase::Booted { boot, .. } = &next { BOOT_BYTES.get_or_init(|| (boot.len(), boot.plugin_bytes())); }
         *guard = Some(next);
-        effect
+        (effect, left_joining)
     };
+    if left_joining && !matches!(&effect, Some(Effect::Adopt(..))) {
+        READY.notify_all();
+    }
     match effect {
         Some(Effect::Join(opening)) => {
             if let Err(e) = std::thread::Builder::new().name("opencode-storage-join".into()).spawn(move || joined(opening)) {
                 eprintln!("opencode-storage: couldn't start the join thread: {e}");
+                send(Event::JoinFailed(format!("couldn't start the join thread: {e}")));
             }
         }
-        Some(Effect::JoinNow(opening)) => joined(opening),
         Some(Effect::Adopt(storage, queued, _, frame)) => {
+            let notify = NotifyReady;
             queued.apply(&storage);
-            READY.notify_all();
+            drop(notify);
             if matches!(frame, Frame::Presented) { notify_presented(storage); }
         }
         Some(Effect::Presented(storage)) => notify_presented(storage),
@@ -178,9 +194,33 @@ fn send(event: Event) {
     }
 }
 
+struct NotifyReady;
+
+impl Drop for NotifyReady {
+    fn drop(&mut self) {
+        READY.notify_all();
+    }
+}
+
+struct JoinGuard {
+    delivered: bool,
+}
+
+impl Drop for JoinGuard {
+    fn drop(&mut self) {
+        if !self.delivered {
+            eprintln!("opencode-storage: join thread exited before delivering storage");
+            send(Event::JoinFailed("storage join failed unexpectedly".to_owned()));
+            READY.notify_all();
+        }
+    }
+}
+
 fn joined(opening: Opening) {
+    let mut guard = JoinGuard { delivered: false };
     let (storage, report) = opening.storage();
     send(Event::Joined(storage, Opened::of(report)));
+    guard.delivered = true;
 }
 
 /// This process is the app's one instance: the open may take the database's lock now (the
@@ -536,14 +576,23 @@ pub fn set_preview(server: &str, session: &str, value: Option<(i64, Arc<[u8]>)>)
     with(|s| s.previews().set(server, session, value.clone()), |_, queued| queued.previews.push((server.to_owned(), session.to_owned(), value.clone())));
 }
 
+/// Maximum time `flush` waits for an in-flight stage-B storage join during quit.
+const QUIT_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Lands every queued write. `wait`: block until it's durable (close, quit, session end), else
 /// ask the writer and go on (a window hidden).
 pub fn flush(reason: FlushReason, wait: bool) {
     if matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart) {
         send(Event::Quit);
-        let mut guard = lock();
-        while matches!(&*guard, Some(Phase::Joining { .. })) {
-            guard = READY.wait_timeout(guard, Duration::from_secs(5)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        let guard = lock();
+        let (guard, wait_res) = READY
+            .wait_timeout_while(guard, QUIT_JOIN_TIMEOUT, |g| matches!(g, Some(Phase::Joining { .. })))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if wait_res.timed_out() && matches!(&*guard, Some(Phase::Joining { .. })) {
+            eprintln!(
+                "opencode-storage: timed out after {}s waiting for storage join on quit",
+                QUIT_JOIN_TIMEOUT.as_secs()
+            );
         }
     }
     let Some(storage) = ready_storage() else { return };

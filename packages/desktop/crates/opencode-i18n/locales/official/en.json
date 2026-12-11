@@ -1112,7 +1112,7 @@
   "plugin.browser.signins.imported.other": "Imported {{count}} cookies.",
   "plugin.browser.signins.imported.partial": "Imported. Some sites will ask you to sign in again.",
   "plugin.browser.signins.imported.partial.named": "Imported from {{browser}}. Some sites will ask you to sign in again.",
-  "plugin.browser.signins.keychain": "macOS asks for your password (shown as \"security\") to import {{browser}}'s sign-ins. Choose Allow, not Always Allow, which lets any app read them without asking.",
+  "plugin.browser.signins.keychain": "macOS asks for your password (shown as \"OpenCode\") to import {{browser}}'s sign-ins. Choose Allow, not Always Allow, which lets OpenCode read them without asking again.",
   "plugin.browser.signins.more": "More import options",
   "plugin.browser.signins.other": "Import from another browser",
   "plugin.browser.signins.protected": "This browser locks its sign-ins from other apps. Sign in here instead.",

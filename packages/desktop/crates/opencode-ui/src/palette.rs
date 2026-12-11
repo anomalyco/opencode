@@ -1,7 +1,7 @@
 //! OpenCode's v2 tokens, resolved once per appearance from `assets/theme.json`
 //! (generated from `@opencode/ui` by `tools/theme.py`).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -310,6 +310,7 @@ fn is_contrast(theme: usize) -> bool {
 }
 
 fn hex_or(h: &str, fallback: Color) -> Color {
+    if !h.is_ascii() { return fallback; }
     rune::color::hex(h).unwrap_or(fallback)
 }
 
@@ -381,8 +382,7 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
         if let Some(read) = cache.1.get(&key) {
             return read.try_color(name);
         }
-        let src = crate::themes::json(theme, THEME);
-        let parsed = Theme::from_json(src.as_deref().unwrap_or(THEME), dark).ok()?;
+        let (parsed, _) = load_theme(theme, dark)?;
         let color = parsed.try_color(name);
         if crate::themes::generation() == generation {
             crate::themes::ensure_rest_hook();
@@ -395,14 +395,71 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
     })
 }
 
+/// Parses theme JSON via [`Theme::from_value`], rejecting non-ASCII `#...` tokens so older
+/// `rune-core::color::hex` slices on 3-byte UTF-8 sequences can never panic on corrupt themes.
+pub(crate) fn parse_theme_json(src: &str, dark: bool) -> Result<Theme, String> {
+    let v: serde_json::Value = serde_json::from_str(src).map_err(|e| format!("theme: {e}"))?;
+    for section in ["palette", if dark { "dark" } else { "light" }] {
+        if let Some(obj) = v.get(section).and_then(serde_json::Value::as_object)
+            && let Some((k, _)) = obj.iter().find(|(_, val)| val.as_str().is_some_and(|s| s.starts_with('#') && !s.is_ascii()))
+        {
+            return Err(format!("theme: non-ASCII hex value for {section}.{k}"));
+        }
+    }
+    Theme::from_value(&v, dark)
+}
+
+fn default_theme(dark: bool) -> Option<Theme> {
+    crate::themes::json(0, THEME)
+        .and_then(|src| parse_theme_json(&src, dark).ok())
+        .or_else(|| parse_theme_json(THEME, dark).ok())
+}
+
+fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
+    if let Some(src) = crate::themes::json(theme, THEME) {
+        match parse_theme_json(&src, dark) {
+            Ok(t) => return Some((t, false)),
+            Err(err) => {
+                eprintln!("opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default");
+            }
+        }
+    } else if theme > 0 {
+        eprintln!("opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default");
+    }
+    default_theme(dark).map(|t| (t, true))
+}
+
+fn fallback_theme(dark: bool) -> Theme {
+    default_theme(dark).unwrap_or_else(|| {
+        let mode = if dark { "dark" } else { "light" };
+        let empty = format!("{{\"name\":\"fallback\",\"{mode}\":{{}}}}");
+        match parse_theme_json(&empty, dark) {
+            Ok(t) => t,
+            Err(err) => unreachable!("empty theme JSON always parses: {err}"),
+        }
+    })
+}
+
+fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name: &str) -> Color {
+    if let Some(c) = t.try_color(name) {
+        return c;
+    }
+    if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) {
+        return c;
+    }
+    eprintln!("opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral");
+    if dark { Color::WHITE } else { Color::BLACK }
+}
+
 fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool) -> Pal {
-    let src = crate::themes::json(theme, THEME);
-    let t = Theme::from_json(src.as_deref().unwrap_or(THEME), dark).unwrap_or_else(|e| panic!("{e}"));
-    let c = |n: &str| t.color(n);
+    let (t, fell_back) = load_theme(theme, dark).unwrap_or_else(|| (fallback_theme(dark), true));
+    let fallback = OnceCell::new();
+    let c = |n: &str| resolve_color(&t, &fallback, dark, n);
     let avatar = |n: &str| (c(&format!("avatar-bg-{n}")), c(&format!("avatar-border-{n}")));
     let text = c("text-text-base");
     let layer2 = c("background-bg-layer-02");
-    let themed = theme > 0;
+    let bg_accent = c("background-bg-accent");
+    let themed = theme > 0 && !fell_back;
     let success = c("state-fg-success");
     let danger = c("state-fg-danger");
     let diff_add = if themed { c("syntax-diff-add") } else { success };
@@ -442,7 +499,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         term_fg: oc2("text-stronger", "#ededed", "#171717"),
         diff_add, diff_del, accent_hover: c("text-text-accent-hover"), code_bg,
         danger_bg: c("state-bg-danger"), danger_border: c("state-border-danger"),
-        diff: diff_ink(&t, themed, dark, diff_add, diff_del, text, code_bg),
+        diff: diff_ink(&t, themed, dark, diff_add, diff_del, text, code_bg, bg_accent),
         v2: V2 {
             bg_inverse: c("background-bg-inverse"), bg_code_path: c("background-bg-code-path"),
             text_inverse: c("text-text-inverse"), text_code_accent: c("text-text-code-accent"),
@@ -479,9 +536,9 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         ring: pick("alpha-light-16", "alpha-dark-8"),
         shadow: pick("alpha-dark-30", "alpha-dark-8"),
         shadow_far: pick("alpha-dark-30", "alpha-dark-4"),
-        raised: elevation(&t, dark, 2.0), floating: elevation(&t, dark, 8.0), overlay: elevation(&t, dark, 16.0),
+        raised: elevation(&c, dark, 2.0), floating: elevation(&c, dark, 8.0), overlay: elevation(&c, dark, 16.0),
         frost: t.alpha(c("background-bg-base"), 0.92), success, danger,
-        warning: c("state-fg-warning"), bg_accent: c("background-bg-accent"),
+        warning: c("state-fg-warning"), bg_accent,
         interactive: c("icon-interactive-base"), search_bg: t.alpha(layer2, 0.6),
         // color-mix(in oklch, text-base 8%, transparent)
         inline_code_bg: t.alpha(text, 0.08),
@@ -527,8 +584,7 @@ impl Elevate for El {
 /// Desktop's `--v2-elevation-raised` (`far` 2), `-floating` (8) and `-overlay` (16), in each theme's
 /// alphas (`theme.css`, `mapping.ts`): a far and a near drop, the 0.5px ring outside the box,
 /// and dark's lit top edge, a copy of the box 0.5px up that shows above it.
-fn elevation(t: &Theme, dark: bool, far: f32) -> [Shadow; 4] {
-    let c = |n: &str| t.color(n);
+fn elevation(c: &impl Fn(&str) -> Color, dark: bool, far: f32) -> [Shadow; 4] {
     let drop = |y: f32, blur: f32, spread: f32, color| Shadow { y, blur, spread, color, ..Shadow::default() };
     let near = far / 2.0;
     if dark {
@@ -552,7 +608,7 @@ fn elevation(t: &Theme, dark: bool, far: f32) -> [Shadow; 4] {
 /// Pierre's diff colours over Desktop's v2 green and red ramps; a theme without those ramps
 /// tints with its own diff colours instead.
 #[allow(clippy::too_many_arguments)]
-fn diff_ink(t: &Theme, themed: bool, dark: bool, add: Color, del: Color, text: Color, bg: Color) -> DiffInk {
+fn diff_ink(t: &Theme, themed: bool, dark: bool, add: Color, del: Color, text: Color, bg: Color, bg_accent: Color) -> DiffInk {
     let ramp = |name: &str, or: Color| if themed { or } else { t.try_color(name).unwrap_or(or) };
     let hex = |s: &str, or: Color| if themed { or } else { hex_or(s, or) };
     let (green, red) = (ramp("green-600", add), ramp("red-600", del));
@@ -577,7 +633,7 @@ fn diff_ink(t: &Theme, themed: bool, dark: bool, add: Color, del: Color, text: C
         del_bar: if dark { ramp("red-500", del) } else { ramp("red-800", del) },
         separator: mix_lab(bg, mixer, if dark { 0.05 } else { 0.02 }),
         hover: mix_lab(bg, mixer, if dark { 0.09 } else { 0.03 }),
-        selected: over(bg, t.color("background-bg-accent"), 0.2),
+        selected: over(bg, bg_accent, 0.2),
         // `--diffs-bg-context` (the background 1.5% toward the mixer, 7.5% in dark) mixed 90%
         // (45% in dark) into the background, in Lab.
         empty: mix_lab(bg, mixer, if dark { 0.075 * 0.45 } else { 0.015 * 0.9 }),

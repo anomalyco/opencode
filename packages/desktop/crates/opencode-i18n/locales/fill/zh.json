@@ -550,7 +550,7 @@
   "plugin.browser.signins.imported.other": "已导入 {{count}} 个 Cookie。",
   "plugin.browser.signins.imported.partial": "已导入。部分网站会要求你重新登录。",
   "plugin.browser.signins.imported.partial.named": "已从 {{browser}} 导入。部分网站会要求你重新登录。",
-  "plugin.browser.signins.keychain": "macOS 会要求输入密码（显示为“security”）以导入 {{browser}} 的登录状态。请选择“允许”，而不是“始终允许”，后者会让任何应用无需询问即可读取这些数据。",
+  "plugin.browser.signins.keychain": "macOS 会要求输入密码（显示为“OpenCode”）以导入 {{browser}} 的登录状态。请选择“允许”，而不是“始终允许”，后者会让 OpenCode 无需再次询问即可读取这些数据。",
   "plugin.browser.signins.more": "更多导入选项",
   "plugin.browser.signins.other": "从其他浏览器导入",
   "plugin.browser.signins.protected": "此浏览器已锁定登录状态，禁止其他应用访问。请改为在此登录。",
