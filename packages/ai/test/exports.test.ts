@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { ai, AI, AIError, StreamEvent, Media, RawEvent, WebSocket } from "@opencode/ai/effect"
-import { Api, RequestExecutor } from "@opencode/ai/internal"
 import {
   alibaba,
   assemblyai,
@@ -31,12 +30,13 @@ import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { OpenResponses } from "../src/protocols/open-responses.js"
+import { Api } from "../src/api.js"
 import manifest from "../package.json"
 
 describe("public exports", () => {
   test("modality, provider, API and protocol entrypoints load first in a fresh process", async () => {
     const results = await Promise.all(
-      ["image", "video", "speech", "transcription", "providers", "apis", "internal"].map(async (entry) => {
+      ["image", "video", "speech", "transcription", "providers", "apis"].map(async (entry) => {
         const child = Bun.spawn(
           [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
           { stderr: "pipe" },
@@ -183,17 +183,6 @@ describe("public exports", () => {
       }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
-  })
-
-  test("internal exposes API authoring", () => {
-    expect(Api.http).toBeFunction()
-    expect(Api.make).toBeFunction()
-    expect(Provider.make).toBeFunction()
-  })
-
-  test("internal entrypoints expose what other workspace packages use", async () => {
-    const internal = await import("@opencode/ai/internal")
-    expect(internal.RequestExecutor.httpFailure).toBe(RequestExecutor.httpFailure)
   })
 
   test("providers entry exports Provider and one function per provider", async () => {
