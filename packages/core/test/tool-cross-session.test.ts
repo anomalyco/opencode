@@ -1,16 +1,23 @@
 import { describe, expect } from "bun:test"
+import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
+import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { Tool } from "@opencode/core/tool"
 import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
+import { Document, Info } from "@opencode/schema/config"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { Model } from "@opencode/schema/model"
 import { Effect, Layer } from "effect"
 import fs from "fs"
 import os from "os"
@@ -84,28 +91,63 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("prompt refuses the caller itself and a subagent", () =>
+  it.effect("prompt delivers to the caller itself but refuses a subagent", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
+      const db = (yield* Database.Service).db
       const caller = yield* root()
       const subagent = yield* child(caller.id)
       const prompt = (to: Session.ID) =>
         run(caller.id, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
-      expect(yield* prompt(caller.id)).toContain("A session can't prompt itself.")
+      expect(JSON.parse(yield* prompt(caller.id))).toEqual({ delivered: true })
+      expect(yield* SessionInbox.list(db, caller.id)).toMatchObject([
+        { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
+      ])
       expect(yield* prompt(subagent.id)).toContain(`Session ${subagent.id} is a subagent.`)
     }),
   )
 
-  it.effect("refuses a subagent caller", () =>
+  it.effect("refuses a subagent caller at the subagent depth limit", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
-      const parent = yield* root()
-      const subagent = yield* child(parent.id)
-      const refused = "Subagents can't reach other sessions."
-      expect(yield* run(subagent.id, `tools.opencode.session.create({})`)).toContain(refused)
-      expect(
-        yield* run(subagent.id, `tools.opencode.session.prompt({ sessionID: "${parent.id}", text: "hi" })`),
-      ).toContain(refused)
+      const config = yield* Config.Test
+      const subagent = yield* child((yield* root()).id)
+      const create = () => run(subagent.id, `tools.opencode.session.create({})`)
+      expect(yield* create()).toContain("Subagent depth limit reached (1), so this session can't reach other sessions.")
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new Info({ experimental: new ConfigExperimental.Info({ subagent_depth: 2 }) }),
+        }),
+      ])
+      expect(JSON.parse(yield* create())).toMatchObject({ directory: ref.directory })
+    }),
+  )
+
+  it.effect("puts the origin notice before a prompt from another session", () =>
+    Effect.gen(function* () {
+      const { root } = yield* setup
+      const hooks = yield* PluginHooks.Service
+      const caller = yield* root()
+      const event = {
+        sessionID: caller.id,
+        agent: Agent.defaultID,
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("test") }),
+        system: [],
+        messages: [
+          {
+            ...Message.user("hi"),
+            metadata: { [CrossSessionTools.originKey]: { sessionID: Session.ID.make("ses_sender") } },
+          },
+        ],
+        tools: {},
+        options: {},
+      }
+      yield* hooks.trigger("session", "context", event)
+      expect(event.messages.map((message) => message.content)).toMatchObject([
+        [{ type: "text", text: "[From session ses_sender — respond normally here, do not reply back unless asked]" }],
+        [{ type: "text", text: "hi" }],
+      ])
     }),
   )
 })

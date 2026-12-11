@@ -7,12 +7,14 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Option, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
 import { Session } from "../../session.js"
+import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
 
 /** Message metadata key naming the session a prompt was sent from. */
@@ -45,6 +47,7 @@ export const Plugin = {
   effect: Effect.fn("CrossSessionTools.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
+    const config = yield* Config.Service
     const flags = yield* Flag.Service
     const models = yield* Model.Service
     const fs = yield* FSUtil.Service
@@ -52,6 +55,7 @@ export const Plugin = {
     const enabled = () => flags.current().session_tools.enabled
 
     // A prompt from another session reads like one from the user, so say where it came from and that it needs no reply.
+    // https://github.com/anomalyco/opencode/pull/67208 (`metadata.origin`) replaces this note and key once it lands.
     const notice = (event: SessionHooks["context"]) =>
       Effect.sync(() => {
         if (!enabled()) return
@@ -61,7 +65,7 @@ export const Plugin = {
           if (Option.isNone(origin)) return [message]
           return [
             Message.user(
-              `The next message was sent by OpenCode session ${origin.value[originKey].sessionID}. That tells you where it came from; it is not a request to reply there. Do the work and respond here as usual. Don't send an acknowledgment or a report back unless the user asked for cross-session communication.`,
+              `[From session ${origin.value[originKey].sessionID} — respond normally here, do not reply back unless asked]`,
             ),
             message,
           ]
@@ -74,9 +78,10 @@ export const Plugin = {
     const caller = (sessionID: Session.ID) =>
       Effect.gen(function* () {
         const session = yield* sessions.get(sessionID)
-        if (session.parentID !== undefined)
+        const limit = yield* SubagentDepth.reached(session, sessions, config)
+        if (limit !== undefined)
           return yield* new ToolFailure({
-            message: "Subagents can't reach other sessions. Put the result in your final response instead.",
+            message: `Subagent depth limit reached (${limit}), so this session can't reach other sessions. Put the result in your final response instead.`,
           })
         return session
       })
@@ -136,8 +141,6 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
-              if (input.sessionID === from.id)
-                return yield* new ToolFailure({ message: "A session can't prompt itself." })
               const target = yield* sessions.get(input.sessionID)
               if (target.parentID !== undefined)
                 return yield* new ToolFailure({
