@@ -3,9 +3,9 @@
 //! The update engine is a host service ([`service::UpdaterService`]: a state machine, download
 //! progress, and check and install actions) over a platform updater:
 //!
-//! - **macOS** (`mac.rs`): team builds (`anomaly.opencode-rune`) download and verify a signed
+//! - **macOS** (`mac.rs`): team builds download and verify a signed
 //!   bundle (code signature, signing team, Gatekeeper) into a private folder under
-//!   `~/Library/Caches/anomaly.opencode-rune/Updates`, and swap it in atomically on Restart to
+//!   `~/Library/Caches/<bundle id>/Updates`, and swap it in atomically on Restart to
 //!   update, or on quit when the opt-in "Install updates on quit" setting is on (`opencode#66501`).
 //!   Local dev bundles and bare `cargo` binaries never update.
 //! - **Windows** (`windows.rs`): a per-user install verifies the download (size, SHA-256,
@@ -16,8 +16,8 @@
 //!   the direct package download link via `xdg-open`, never staging or replacing packages in-app
 //!   or on quit. Snap, Flatpak, distro packages and bare binaries disable the updater.
 //!
-//! All follow the one channel this app ships on, `dev` (`https://anoma.ly/release/opencode/desktop-rune/dev.json`),
-//! and check ten seconds after launch and every ten minutes, also while an update is staged so a
+//! Stable builds follow `stable.json`; other builds with the updater enabled follow `dev.json`.
+//! They check ten seconds after launch and every ten minutes, also while an update is staged so a
 //! newer release replaces it. Only an install that is ours to replace updates itself (macOS: a
 //! writable, non-translocated team bundle; Windows: the setup's `install.json` receipt); any
 //! other copy keeps checking and links to the download. An administrator's `DisableUpdates`

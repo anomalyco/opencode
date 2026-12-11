@@ -103,12 +103,17 @@ pub fn motion_log() -> Option<PathBuf> {
 /// elsewhere.
 pub fn updates() -> Option<PathBuf> {
     let app = app()?;
-    let bundle = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-        Some(c @ ("stable" | "beta")) => format!("anomaly.opencode-rune.{c}"),
-        _ => "anomaly.opencode-rune".to_owned(),
+    #[cfg(target_os = "macos")]
+    let cache = {
+        let bundle = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+            Some("beta") => "anomaly.opencode-rune.beta",
+            _ => opencode_feature_updater::mac::TEAM_BUNDLE_ID,
+        };
+        app.sibling(bundle).cache().join("Updates")
     };
-    let cache = if cfg!(target_os = "macos") { app.sibling(&bundle).cache().to_owned() } else { app.cache().to_owned() };
-    Some(cache.join("Updates"))
+    #[cfg(not(target_os = "macos"))]
+    let cache = app.cache().join("Updates");
+    Some(cache)
 }
 
 /// OpenCode Desktop's Electron `userData` folders in deterministic channel priority order

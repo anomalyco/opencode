@@ -65,11 +65,14 @@ pub fn preferred_targets() -> &'static [&'static str] {
     }
 }
 
-/// The one channel this app ships on: `https://anoma.ly/release/opencode/desktop-rune/dev.json`.
-/// There is no stable channel, so no build switches channels by itself.
-pub const CHANNEL: &str = "dev";
+/// Only an explicit stable build uses the production feed and install identity.
+pub(crate) const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
+    Some(channel) => matches!(channel.as_bytes(), b"stable"),
+    None => false,
+};
+pub(crate) const CHANNEL: &str = if STABLE { "stable" } else { "dev" };
 
-/// The feed channel every build follows.
+/// The feed channel this build follows.
 pub fn feed_channel() -> String {
     CHANNEL.to_owned()
 }

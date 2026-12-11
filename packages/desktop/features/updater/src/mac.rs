@@ -1,6 +1,6 @@
-//! macOS: team builds (`anomaly.opencode-rune`) update from Anomaly's release feed. A download is
+//! macOS: team builds update from their channel on Anomaly's release feed. A download is
 //! verified (size, SHA-256, code signature, signing team, Gatekeeper) and unpacked into a private
-//! folder under `~/Library/Caches/anomaly.opencode-rune/Updates`; Restart to update or quitting
+//! folder under `~/Library/Caches/<bundle id>/Updates`; Restart to update or quitting
 //! with a ready update checks the staged bundle again and swaps it in atomically (the old bundle
 //! comes back when the move fails), and Restart to update hands off to a detached non-GUI helper
 //! that waits for this process to exit before reopening the swapped bundle via Launch Services
@@ -28,8 +28,8 @@ use self::receipt::{file_id, read_installed_receipt, sweep_old_stages, sweep_swa
 
 pub use self::bundle::{BundleInfo, bundle_info, bundle_root_from_exe, verify_bundle};
 
-/// Team release bundle ID installed from the release feed (the dev channel's, the only one).
-pub const TEAM_BUNDLE_ID: &str = "anomaly.opencode-rune";
+/// Stable uses OpenCode Desktop's production ID (`packages/desktop/src/main/identity.ts`).
+pub const TEAM_BUNDLE_ID: &str = if feed::STABLE { "ai.opencode.desktop" } else { "anomaly.opencode-rune" };
 
 /// Only the bundle the team release feed publishes updates (never local dev builds,
 /// `anomaly.opencode-rune.dev`, or a pull request's). A staged update must carry the running
