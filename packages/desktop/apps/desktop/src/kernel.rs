@@ -362,7 +362,7 @@ pub fn build() -> Kernel<App> {
         crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
         crate::events::TAIL_CHANGE, crate::events::STREAM_GAPS,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
-        crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS,
+        crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS, crate::install_cli::INSTALL_CLI,
         crate::key_sequence::SEQUENCE, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
         crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,
         crate::servers::health::HEALTH_WAKE, crate::plugin_host::native::embeds::EMBEDS,
@@ -442,8 +442,9 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     language_poll.after("updater.poll");
     #[cfg(target_arch = "wasm32")]
     let _ = language_poll;
-    // Precaution: `export_logs.poll` and `diag_capture.poll` format toasts via `I18N`.
+    // Precaution: `export_logs.poll`, `install_cli.poll`, and `diag_capture.poll` format toasts via `I18N`.
     b.schedule(stage::INGEST_LOCAL, "export_logs.poll", |s, _, _| crate::export_logs::poll(s)).after("language.poll");
+    b.schedule(stage::INGEST_LOCAL, "install_cli.poll", |s, _, _| crate::install_cli::poll(s)).after("language.poll");
     b.schedule(stage::INGEST_LOCAL, "diag_capture.poll", |s, _, tx| crate::diag_capture::poll(s, tx)).after("language.poll");
 
     // Precaution: `notifications.poll` can change `route` or answer `pending`/`requests` read by `speech.poll`.

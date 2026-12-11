@@ -57,7 +57,7 @@ pub(crate) use crate::workspace::{
     search::{fulltext, home_search, project_switcher, recent_page, switcher, transcript_index},
     servers,
     system::{
-        crash_notice, deep_links, dirs, errors, export_logs, jump_list, notifications, open_in,
+        crash_notice, deep_links, dirs, errors, export_logs, install_cli, jump_list, notifications, open_in,
         sounds, speech,
     },
     windows,

@@ -1,13 +1,14 @@
 //! Windows: finding and starting the apps Open in lists, as Desktop's main process does
 //! (`desktop/src/main/files/apps.ts` and `openPath`, `revealPath` in `files/index.ts`).
 //!
-//! An app is found by the command Desktop opens it with: `where` on the `PATH`, where a `.exe`
-//! wins and a `.cmd` or `.bat` shim (VS Code's `code.cmd`) leads to the `.exe` it starts, then an
-//! executable named like the command beside it; failing those, the folder its installer puts it
-//! in. File Explorer shows a verified local directory or reveals a file with it selected
-//! (`SHOpenFolderAndSelectItems`, never executing files); PowerShell (5 or 7) opens in its own
-//! console in the folder, Windows Terminal in a new window there (using `-d .` with `.current_dir`
-//! so folder names containing `;` work safely).
+//! An app is found by the command Desktop opens it with: searching `PATH` (where a `.exe` wins and
+//! a `.cmd` or `.bat` shim such as VS Code's `code.cmd` leads to the `.exe` it starts), then an
+//! executable named like the command beside it, then standard installer folders (`LOCALAPPDATA`,
+//! `ProgramFiles`, `ProgramFiles(x86)`), and finally Windows Registry `App Paths` (`HKCU`/`HKLM`).
+//! File Explorer shows a verified local directory or reveals a file with it selected
+//! (`SHOpenFolderAndSelectItems`, never executing files); PowerShell (5 or 7) and Windows Terminal
+//! launch via `ShellExecuteExW` (`lpDirectory = dir`) so interactive consoles, Windows 11 Default
+//! Terminal, `;` folder names, and Store MSIX App Execution Aliases all work reliably.
 
 use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
@@ -16,7 +17,7 @@ use std::process::{Command, Stdio};
 
 use crate::Launcher;
 
-/// A console process (`where`, `cmd`) starts without a window of its own.
+/// A console process (`subl.exe`, CLI shims) starts without flashing a console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Default)]
@@ -62,22 +63,23 @@ impl Launcher for Win {
                     if rune::is_headless() {
                         return Ok(());
                     }
-                    return powershell(&exe, &dir);
+                    return shell_execute(&exe, Some("-NoExit"), &dir);
                 }
                 if is_terminal(&exe) {
                     if rune::is_headless() {
                         return Ok(());
                     }
-                    // Windows Terminal splits its command line on `;` even inside quoted arguments.
-                    // Pass `-d .` and set the folder via `.current_dir(&dir)` so repository names
-                    // containing `;` work safely without ever placing `dir` on `wt`'s command line.
-                    return start(Command::new(exe).args(["-w", "new", "-d", "."]).current_dir(&dir));
+                    // Windows Terminal splits its command line on `;` even inside quoted arguments,
+                    // and Store installs expose `wt.exe` as a 0-byte MSIX App Execution Alias.
+                    // Launch via `ShellExecuteExW` with `-w new -d .` and `lpDirectory = dir` so
+                    // both Store aliases and folder names containing `;` work reliably.
+                    return shell_execute(&exe, Some("-w new -d ."), &dir);
                 }
                 if rune::is_headless() {
                     return Ok(());
                 }
                 // `clean` is guaranteed by `verify_local_path` to begin with `<drive>:\` (never `-`).
-                start(Command::new(exe).arg(&clean))
+                start_editor(&exe, &clean, &dir)
             }
         }
     }
@@ -96,6 +98,39 @@ impl Launcher for Win {
 
 fn is_terminal(exe: &Path) -> bool {
     exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("wt"))
+}
+
+/// Starts `exe` via `ShellExecuteExW` (`lpVerb = "open"`, `SEE_MASK_FLAG_NO_UI`, `SW_SHOWNORMAL`)
+/// with optional `params` and working directory `dir`. Avoids `cmd.exe` quoting bugs, prevents
+/// `NUL` stdio handle inheritance into interactive consoles, respects Windows 11 Default Terminal,
+/// and launches MSIX App Execution Aliases (`wt.exe`, Store `pwsh.exe`) cleanly.
+#[allow(unsafe_code)]
+fn shell_execute(exe: &Path, params: Option<&str>, dir: &Path) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
+    let file: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let params_wide: Option<Vec<u16>> = params.map(|p| OsStr::new(p).encode_wide().chain([0]).collect());
+    let dir_wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: zero-initialized `SHELLEXECUTEINFOW` with exact `cbSize`; valid NUL-terminated
+    // UTF-16 `verb`, `file`, optional `params_wide`, and `dir_wide` buffers stay alive across the
+    // synchronous `ShellExecuteExW` call.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_FLAG_NO_UI;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params_wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+    info.lpDirectory = dir_wide.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    if unsafe { ShellExecuteExW(&mut info) != 0 } {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
+    }
 }
 
 /// Opens a user-confirmed allow-listed app-scheme URI via Windows Shell association
@@ -135,33 +170,55 @@ fn start(cmd: &mut Command) -> Result<(), String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Launches an editor executable on verified path `clean` with working directory `dir`.
+/// Strips `ELECTRON_RUN_AS_NODE` (which breaks `Code.exe`/`Cursor.exe` when OpenCode was started
+/// from an editor terminal), prefers Zed's GUI binary over `bin\Zed.exe`, and suppresses console
+/// flashes for CLI wrappers.
+fn start_editor(exe: &Path, clean: &str, dir: &Path) -> Result<(), String> {
+    let exe = prefer_gui_exe(exe);
+    let mut cmd = Command::new(&exe);
+    cmd.arg(clean).current_dir(dir).env_remove("ELECTRON_RUN_AS_NODE");
+    if is_cli_wrapper(&exe) {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    start(&mut cmd)
+}
+
+/// When `where_is("zed")` resolves `...\Zed\bin\Zed.exe` (a console CLI shim), prefer the sibling
+/// GUI `..\Zed.exe` when present.
+fn prefer_gui_exe(exe: &Path) -> PathBuf {
+    if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("zed.exe"))
+        && let Some(bin_dir) = exe.parent()
+        && bin_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && let Some(parent) = bin_dir.parent()
+    {
+        let gui = parent.join("Zed.exe");
+        if gui.exists() {
+            return gui;
+        }
+    }
+    exe.to_path_buf()
+}
+
+/// True for console CLI shims (`subl.exe`, `...\bin\*.exe`) that should not flash a console window.
+fn is_cli_wrapper(exe: &Path) -> bool {
+    exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("subl"))
+        || exe.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+}
+
 /// Windows PowerShell or PowerShell 7.
 fn is_powershell(exe: &Path) -> bool {
     exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("powershell") || s.eq_ignore_ascii_case("pwsh"))
 }
 
-/// PowerShell takes its working directory rather than a path, and needs a console of its own:
-/// `start` opens one, as Desktop's `openPath` does. `dir` goes only to `.current_dir`, never
-/// onto `cmd.exe`'s command line.
-fn powershell(exe: &Path, dir: &Path) -> Result<(), String> {
-    let status = Command::new("cmd.exe")
-        .args(["/d", "/c", "start", ""])
-        .arg(exe)
-        .arg("-NoExit")
-        .current_dir(dir)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() { Ok(()) } else { Err(format!("start exited with {status}")) }
-}
-
 /// The executable that command `app` starts (Desktop's `resolveWindowsAppPath`), else where its
-/// installer puts it. `var` reads the environment.
+/// installer puts it or registers it under `App Paths`. `var` reads the environment.
 fn resolve(app: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let found = where_is(app);
+    let path_cmd = match app {
+        "Sublime Text" => "subl",
+        other => other,
+    };
+    let found = where_is(path_cmd);
     let ext = |p: &Path, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
     if let Some(exe) = found.iter().find(|p| ext(p, "exe")) {
         return Some(exe.clone());
@@ -174,15 +231,17 @@ fn resolve(app: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
         } else {
             vec![]
         };
-        if let Some(exe) = shims.iter().filter(|s| s.exists()).find_map(|s| from_shim(s)) {
+        if let Some(exe) = shims.iter().filter(|s| s.exists()).find_map(|s| from_shim(s, &var)) {
             return Some(exe);
         }
     }
-    if let Some(exe) = named_like(app, &found) {
+    if let Some(exe) = named_like(app, &found).or_else(|| named_like(path_cmd, &found)) {
         return Some(exe);
     }
     // Never fall back to spawning a `.cmd`/`.bat` shim directly (cmd.exe metacharacter exposure).
-    installed_at(app, var).or_else(|| found.into_iter().find(|p| ext(p, "exe")))
+    installed_at(app, &var)
+        .or_else(|| app_path_exes(app).iter().find_map(|exe| reg_app_path(exe)))
+        .or_else(|| found.into_iter().find(|p| ext(p, "exe")))
 }
 
 /// What `where` finds for `app` on the `PATH`, in order: each folder of `PATH` with each
@@ -239,8 +298,9 @@ fn files_like(dir: &Path, app: &str) -> Vec<String> {
 }
 
 /// The `.exe` a `.cmd` or `.bat` shim starts: a quoted path, relative to the shim's folder when it
-/// starts with `%~dp0`.
-fn from_shim(shim: &Path) -> Option<PathBuf> {
+/// starts with `%~dp0`, or expanding `%LOCALAPPDATA%`, `%ProgramFiles%`, `%ProgramFiles(x86)%`,
+/// and `%USERPROFILE%`.
+fn from_shim(shim: &Path, var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let text = std::fs::read_to_string(shim).ok()?;
     let base = shim.parent()?;
     text.split('"').map(str::trim).filter(|t| t.to_ascii_lowercase().contains(".exe")).find_map(|token| {
@@ -256,9 +316,25 @@ fn from_shim(shim: &Path) -> Option<PathBuf> {
                 return Some(resolved);
             }
         }
-        let path = PathBuf::from(token);
+        let expanded = expand_env_vars(token, var);
+        let path = PathBuf::from(expanded);
         path.exists().then_some(path)
     })
+}
+
+/// Expands known Windows install-folder environment variables (`%LOCALAPPDATA%`, `%ProgramFiles%`,
+/// `%ProgramFiles(x86)%`, `%USERPROFILE%`) case-insensitively inside a shim token.
+fn expand_env_vars(token: &str, var: &impl Fn(&str) -> Option<OsString>) -> String {
+    let mut out = token.to_owned();
+    for name in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "USERPROFILE"] {
+        let needle = format!("%{}%", name.to_ascii_lowercase());
+        if let Some(at) = out.to_ascii_lowercase().find(&needle)
+            && let Some(val) = var(name)
+        {
+            out.replace_range(at..at + needle.len(), &val.to_string_lossy());
+        }
+    }
+    out
 }
 
 /// An `.exe` named like `app` (letters and digits, either containing the other) in the folders of
@@ -284,18 +360,116 @@ fn squash(s: &str) -> String {
 }
 
 /// Where each app's installer puts it, for an install that didn't add it to the `PATH`.
-fn installed_at(app: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn installed_at(app: &str, var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let under = |root: &str, rel: &str| var(root).map(|r| PathBuf::from(r).join(rel));
     let candidates = match app {
-        "code" => vec![under("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"), under("ProgramFiles", r"Microsoft VS Code\Code.exe")],
-        "cursor" => vec![under("LOCALAPPDATA", r"Programs\cursor\Cursor.exe"), under("ProgramFiles", r"Cursor\Cursor.exe")],
-        "zed" => vec![under("LOCALAPPDATA", r"Programs\Zed\Zed.exe"), under("ProgramFiles", r"Zed\Zed.exe")],
+        "code" => vec![
+            under("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"),
+            under("ProgramFiles", r"Microsoft VS Code\Code.exe"),
+            under("ProgramFiles(x86)", r"Microsoft VS Code\Code.exe"),
+        ],
+        "cursor" => vec![
+            under("LOCALAPPDATA", r"Programs\cursor\Cursor.exe"),
+            under("ProgramFiles", r"Cursor\Cursor.exe"),
+            under("ProgramFiles(x86)", r"Cursor\Cursor.exe"),
+        ],
+        "zed" => vec![
+            under("LOCALAPPDATA", r"Programs\Zed\Zed.exe"),
+            under("ProgramFiles", r"Zed\Zed.exe"),
+            under("ProgramFiles(x86)", r"Zed\Zed.exe"),
+        ],
         "powershell" => vec![under("SystemRoot", r"System32\WindowsPowerShell\v1.0\powershell.exe")],
-        "pwsh" => vec![under("ProgramFiles", r"PowerShell\7\pwsh.exe"), under("LOCALAPPDATA", r"Microsoft\powershell\pwsh.exe")],
+        "pwsh" => vec![
+            under("ProgramFiles", r"PowerShell\7\pwsh.exe"),
+            under("ProgramFiles(x86)", r"PowerShell\7\pwsh.exe"),
+            under("LOCALAPPDATA", r"Microsoft\powershell\pwsh.exe"),
+            under("LOCALAPPDATA", r"Microsoft\WindowsApps\pwsh.exe"),
+        ],
         // The Store's execution alias: a zero-byte reparse point, so it's found by name, not size.
         "wt" => vec![under("LOCALAPPDATA", r"Microsoft\WindowsApps\wt.exe")],
-        "Sublime Text" => vec![under("ProgramFiles", r"Sublime Text\sublime_text.exe"), under("ProgramFiles", r"Sublime Text 3\sublime_text.exe")],
+        "Sublime Text" => vec![
+            under("ProgramFiles", r"Sublime Text\sublime_text.exe"),
+            under("ProgramFiles", r"Sublime Text 3\sublime_text.exe"),
+            under("ProgramFiles(x86)", r"Sublime Text\sublime_text.exe"),
+            under("ProgramFiles(x86)", r"Sublime Text 3\sublime_text.exe"),
+        ],
         _ => vec![],
     };
     candidates.into_iter().flatten().find(|p| p.exists())
+}
+
+fn app_path_exes(app: &str) -> &'static [&'static str] {
+    match app {
+        "code" => &["Code.exe"],
+        "cursor" => &["Cursor.exe"],
+        "zed" => &["Zed.exe"],
+        "pwsh" => &["pwsh.exe"],
+        "wt" => &["wt.exe"],
+        "Sublime Text" => &["sublime_text.exe", "subl.exe"],
+        _ => &[],
+    }
+}
+
+/// Looks up `exe_name` under `HKCU` then `HKLM` `\Software\Microsoft\Windows\CurrentVersion\App Paths`,
+/// finding Winget, Scoop, and custom-location installs registered with the Windows Shell.
+#[allow(unsafe_code)]
+fn reg_app_path(exe_name: &str) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    };
+
+    let subkey = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}");
+    let subkey_wide: Vec<u16> = OsStr::new(&subkey).encode_wide().chain([0]).collect();
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut bytes: u32 = 0;
+        // SAFETY: queries the required byte length of the default string value under a valid
+        // NUL-terminated UTF-16 subkey; `pvData` is null so no buffer is written.
+        let rc = unsafe {
+            RegGetValueW(
+                hive,
+                subkey_wide.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut bytes,
+            )
+        };
+        if rc != ERROR_SUCCESS || !(2..=65_536).contains(&bytes) {
+            continue;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let mut cap = (buf.len() * 2) as u32;
+        // SAFETY: `buf` holds at least `cap` writable bytes; `RegGetValueW` writes a
+        // NUL-terminated UTF-16 string and updates `cap` to the written byte count.
+        let rc = unsafe {
+            RegGetValueW(
+                hive,
+                subkey_wide.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut cap,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            continue;
+        }
+        let max_units = ((cap as usize) / 2).min(buf.len());
+        let len = buf[..max_units].iter().position(|&c| c == 0).unwrap_or(max_units);
+        let raw = String::from_utf16_lossy(&buf[..len]);
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    None
 }

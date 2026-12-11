@@ -80,7 +80,15 @@ impl OpenInHost for App {
 
     fn active_session_physical_directory(&self) -> Option<String> {
         let dir = self.active_session_directory()?;
-        self.pinned_local_root(dir)
+        if !self.can_reveal_outside() || dir.is_empty() {
+            return None;
+        }
+        // Broad-root confinement (`$HOME`, `Desktop`, `Documents`, `Downloads`) protects browser
+        // HTML previews (`pinned_local_root`), not explicit user-initiated "Open in <app>" clicks;
+        // still pin the verified physical destination once per process so a retargeted local
+        // symlink/junction can never redirect later clicks.
+        let home = (!self.home.is_empty()).then_some(self.home.as_str());
+        opencode_feature_open_in::pinned_open_in_root(dir, home)
     }
 
     fn read_json(&self, ns: &str, key: &str) -> Option<Value> {
@@ -92,18 +100,26 @@ impl OpenInHost for App {
     }
 }
 
-/// Renders the native platform icon for app mark `id` at 16 pt when no vector SVG mark exists in
-/// `rune_theme_opencode::app_icons` (for example macOS Finder, Terminal, TextMate, Warp, Xcode).
-pub(crate) fn native_icon_el(s: &App, id: &str) -> Option<El> {
+/// Renders the native platform icon (or clean monochrome fallback on Linux) for app mark `id` at
+/// 16 pt when no vector SVG mark exists in `rune_theme_opencode::app_icons` (for example macOS
+/// Finder, Terminal, TextMate, Warp, Xcode, or Linux File Manager and Terminal).
+pub(crate) fn native_icon_el(s: &App, p: &Pal, id: &str) -> Option<El> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let scale = opencode_ui::scroller::device_scale();
-        let img = s.kernel.slots.get(&OPEN_IN).native_icon(id, scale)?;
-        Some(el().size(16.0, 16.0).pixels_fit(img.pixels(), rune::SurfaceFit::Fit).a11y_hidden())
+        if let Some(img) = s.kernel.slots.get(&OPEN_IN).native_icon(id, scale) {
+            return Some(el().size(16.0, 16.0).pixels_fit(img.pixels(), rune::SurfaceFit::Fit).a11y_hidden());
+        }
+        let fallback = match id {
+            FINDER => Some(&ic::FOLDER),
+            "terminal" => Some(&ic::TERMINAL),
+            _ => None,
+        }?;
+        Some(icon(fallback, 16.0).color(p.icon))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (s, id);
+        let _ = (s, p, id);
         None
     }
 }
@@ -424,7 +440,7 @@ pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
         let mark = match rune_theme_opencode::app_icons::named(icon_id, p.dark) {
             _ if busy => Loader::new().size(14.0).build(&kit(p)),
             Some(glyph) => icon(glyph, 16.0),
-            None => native_icon_el(s, icon_id).unwrap_or_else(|| el().size(16.0, 16.0)),
+            None => native_icon_el(s, p, icon_id).unwrap_or_else(|| el().size(16.0, 16.0)),
         };
         let main = el()
             .key(format!("{key}-run"))
@@ -499,7 +515,14 @@ impl Feature<App> for OpenInFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&OPEN_IN);
-        builder.add_setup("open_in.waker", |s, w| s.kernel.slots.get_mut(&OPEN_IN).set_waker(w));
+        builder.add_setup("open_in.waker", |s, w| {
+            let live = matches!(&*s.source, crate::Source::Live { .. });
+            let open_in = s.kernel.slots.get_mut(&OPEN_IN);
+            open_in.set_waker(w);
+            if live && !crate::headless() {
+                open_in.detect();
+            }
+        });
         // Precaution: shares `App::toast` with `inbox.sends`.
         builder
             .schedule(crate::tick::stage::INGEST_PAGES, "open_in.poll", |s, _, _| poll(s))

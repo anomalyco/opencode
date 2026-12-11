@@ -4,21 +4,31 @@
 //!
 //! Each platform lists Desktop's apps for it (macOS's editors and terminals; on Windows VS Code,
 //! Cursor, Zed, PowerShell, Windows Terminal, and beyond Desktop's PowerShell 7, then Sublime
-//! Text), only those installed (checked once, off the UI thread), with the file manager first
-//! (Finder, File Explorer). The choice is kept across launches and defaults to the file manager,
-//! as Desktop's does. Nothing shows unless the server shares this machine's files.
+//! Text; on Linux VS Code, Cursor, Zed, Antigravity, Terminal, Ghostty, Android Studio, and
+//! Sublime Text), only those installed (checked once, off the UI thread), with the file manager
+//! first (Finder, File Explorer, File Manager). The choice is kept across launches and defaults to
+//! the file manager, as Desktop's does. Nothing shows unless the server shares this machine's
+//! files.
 
 #![cfg_attr(not(target_os = "windows"), forbid(unsafe_code))]
 
 pub mod drag;
 mod icons;
+#[cfg(target_os = "linux")]
+pub mod linux;
+mod pin;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+
+pub(crate) use pin::pin_key;
+pub use pin::{
+    cached_pinned_local_root_status, pinned_local_root, pinned_local_root_status, pinned_open_in_root,
+};
 
 use rune::{DragItem, Image, Latest, Tx, Waker};
 use serde::Serialize;
@@ -77,7 +87,11 @@ pub const APPS: &[OpenApp] = &[
     app("vscode", opencode_i18n::key!("plugin.file.open.app.vscode"), "vscode", "code"),
     app("cursor", opencode_i18n::key!("plugin.file.open.app.cursor"), "cursor", "cursor"),
     app("zed", opencode_i18n::key!("plugin.file.open.app.zed"), "zed", "zed"),
-    app("sublime-text", opencode_i18n::key!("plugin.file.open.app.sublimeText"), "sublime-text", "Sublime Text"),
+    app("antigravity", opencode_i18n::key!("plugin.file.open.app.antigravity"), "antigravity", "antigravity"),
+    app("terminal", opencode_i18n::key!("plugin.file.open.app.terminal"), "terminal", "terminal"),
+    app("ghostty", opencode_i18n::key!("plugin.file.open.app.ghostty"), "ghostty", "ghostty"),
+    app("android-studio", opencode_i18n::key!("plugin.file.open.app.androidStudio"), "android-studio", "android-studio"),
+    app("sublime-text", opencode_i18n::key!("plugin.file.open.app.sublimeText"), "sublime-text", "subl"),
 ];
 
 /// The file manager's name and mark, as the host's project menus name it (`fileManagerApp`).
@@ -127,12 +141,13 @@ pub trait Launcher: Send + Sync + 'static {
     fn reveal(&self, path: &str) -> Result<(), String>;
 }
 
-/// macOS (and non-Windows fallback): apps by bundle ID through `NSWorkspace`, opened with `open`.
-#[cfg(not(target_os = "windows"))]
+/// macOS (and non-Windows/non-Linux fallback): apps by bundle ID through `NSWorkspace`, opened
+/// with `open`.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 #[derive(Default)]
 pub struct Mac;
 
-#[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_arch = "wasm32")))]
 pub(crate) fn run(cmd: &mut std::process::Command) -> Result<String, String> {
     let out = cmd.output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -142,7 +157,7 @@ pub(crate) fn run(cmd: &mut std::process::Command) -> Result<String, String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 impl Launcher for Mac {
     fn installed(&self, bundles: &[&'static str]) -> Vec<&'static str> {
         self.detect_apps(bundles).apps
@@ -218,7 +233,10 @@ impl Launcher for Mac {
 #[cfg(target_os = "windows")]
 pub type SystemLauncher = windows::Win;
 /// The platform's default launcher.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub type SystemLauncher = linux::Linux;
+/// The platform's default launcher.
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub type SystemLauncher = Mac;
 
 /// A fixture's stand-in: a fixed set of app IDs, and opening/revealing does nothing.
@@ -271,93 +289,6 @@ pub struct OpenIn {
 
 /// What the first check in this process found, for every window after it.
 static FOUND: Mutex<Option<Detected>> = Mutex::new(None);
-
-/// Hard ceiling on distinct entries in [`PINNED_ROOTS`]. Past this limit, uncached roots fail
-/// closed (`None`, matching `#294`) rather than falling open to live alias re-resolution.
-const MAX_PINNED_ROOTS: usize = 4096;
-
-/// Process-wide immutable table of pinned local workspace roots shared across all windows:
-/// - **Key:** normalized raw local workspace/project/draft directory (`pin_key`: trimmed, `\` -> `/`,
-///   trailing `/` stripped, ASCII-lowercased on Windows and macOS), plus the resolved physical path's
-///   own normalized key so lookups on already-pinned physical paths hit without syscalls.
-/// - **Value:** `Some(physical_path)` (the kernel-verified non-alias directory returned by
-///   `browser_policy::resolve_safe_local_workspace_root`) or `None` when refused/unsafe/missing.
-/// - **Lifecycle:** entries are created lazily on first use of a root anywhere in the process
-///   (routing into a session, picking a draft folder, or invoking any local file feature on that
-///   root — zero syscalls at boot for inactive listed projects). Once inserted, an entry is **never
-///   updated or re-resolved for the life of the process**; past `MAX_PINNED_ROOTS` uncached roots
-///   fail closed (`None`).
-/// - **Re-pinning:** if a user intentionally moves or re-points a workspace symlink/junction on
-///   disk and wants OpenCode to follow the new target, restart the app.
-static PINNED_ROOTS: OnceLock<Mutex<HashMap<String, browser_policy::LocalWorkspaceRoot>>> = OnceLock::new();
-
-fn pin_key(raw: &str) -> String {
-    let mut norm = raw.trim().replace('\\', "/");
-    while norm.len() > 1 && norm.ends_with('/') && !(norm.len() == 3 && norm.as_bytes()[1] == b':') {
-        norm.pop();
-    }
-    if cfg!(any(windows, target_os = "macos")) {
-        norm.to_ascii_lowercase()
-    } else {
-        norm
-    }
-}
-
-/// Returns the already-cached local workspace root pin status for `raw_dir` without touching
-/// disk or network, or `None` if `raw_dir` has not been pinned yet in this process.
-pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::LocalWorkspaceRoot> {
-    let key = pin_key(raw_dir);
-    if key.is_empty() {
-        return Some(browser_policy::LocalWorkspaceRoot::Unsafe);
-    }
-    let map = PINNED_ROOTS.get()?.lock().unwrap_or_else(|e| e.into_inner());
-    map.get(&key).cloned()
-}
-
-/// Resolves and pins a local workspace root once per normalized raw path across the whole process,
-/// preserving whether a refusal was due to `$HOME` or another broad directory.
-pub fn pinned_local_root_status(raw_dir: &str, home: Option<&str>) -> browser_policy::LocalWorkspaceRoot {
-    let key = pin_key(raw_dir);
-    if key.is_empty() {
-        return browser_policy::LocalWorkspaceRoot::Unsafe;
-    }
-    let lock = PINNED_ROOTS.get_or_init(|| Mutex::new(HashMap::new()));
-    {
-        let map = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = map.get(&key) {
-            return cached.clone();
-        }
-        if map.len() >= MAX_PINNED_ROOTS {
-            return browser_policy::LocalWorkspaceRoot::Unsafe;
-        }
-    }
-    let resolved = browser_policy::resolve_local_workspace_root_status(raw_dir, home);
-    let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(cached) = map.get(&key) {
-        return cached.clone();
-    }
-    if map.len() >= MAX_PINNED_ROOTS {
-        return browser_policy::LocalWorkspaceRoot::Unsafe;
-    }
-    if let browser_policy::LocalWorkspaceRoot::Safe(ref physical) = resolved {
-        let phys_key = pin_key(physical);
-        if !phys_key.is_empty() && phys_key != key && map.len() + 1 < MAX_PINNED_ROOTS {
-            map.entry(phys_key).or_insert_with(|| browser_policy::LocalWorkspaceRoot::Safe(physical.clone()));
-        }
-    }
-    map.insert(key, resolved.clone());
-    resolved
-}
-
-/// Resolves and pins a local workspace root once per normalized raw path across the whole process,
-/// returning the verified physical directory (never the raw symlink/junction alias) or `None` if
-/// refused or past [`MAX_PINNED_ROOTS`] (fail-closed).
-pub fn pinned_local_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
-    match pinned_local_root_status(raw_dir, home) {
-        browser_policy::LocalWorkspaceRoot::Safe(path) => Some(path),
-        _ => None,
-    }
-}
 
 impl Default for OpenIn {
     fn default() -> Self {
@@ -627,8 +558,11 @@ pub fn plain_error(raw: &str) -> String {
     opencode_kit::plain_error::plain_error(e)
 }
 
-/// Opening in external editors/terminals works on macOS/Windows where the server shares this machine's files.
-pub fn can_open(host: &dyn OpenInHost) -> bool { cfg!(any(target_os = "macos", target_os = "windows")) && host.is_local_server() }
+/// Opening in external editors/terminals works on macOS, Windows, and Linux where the server shares
+/// this machine's files.
+pub fn can_open(host: &dyn OpenInHost) -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) && host.is_local_server()
+}
 /// Revealing a local file in the OS file manager works on every native desktop OS (Windows, macOS, Linux).
 pub fn can_reveal(host: &dyn OpenInHost) -> bool { cfg!(not(target_arch = "wasm32")) && host.is_local_server() }
 
@@ -648,7 +582,13 @@ pub fn resolve_path(host: &dyn OpenInHost, rel: &str) -> Option<String> {
 }
 
 fn verify_and_launch(host: &mut dyn OpenInHost, app: &str, path: &str, force_reveal: bool) {
-    let Ok(verified) = browser_policy::verify_local_path(path) else { return };
+    let verified = match browser_policy::verify_local_path(path) {
+        Ok(v) => v,
+        Err(e) => {
+            host.toast_fail(opencode_i18n::t!("rune.openIn.failed").to_owned(), plain_error(&e.to_string()));
+            return;
+        }
+    };
     // Desktop's toolbar opens its panel's folder in the file manager; a file (or macOS bundle)
     // shows selected in its folder instead of opening in its default app.
     let reveal = force_reveal || !verified.is_dir || browser_policy::is_macos_bundle(&verified.path);
