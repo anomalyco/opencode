@@ -15,6 +15,7 @@ import {
   TextPart,
   ToolResultValue,
   Usage,
+  withContext,
 } from "../src/schema/index.js"
 import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
@@ -436,4 +437,25 @@ test("HTTP error context requires an observed response", () => {
   expect(decode({ url: "https://provider.test", status: 400 })._tag).toBe("None")
   expect(decode({ url: "https://provider.test", status: 0, headers: {} })._tag).toBe("None")
   expect(decode({ url: "https://provider.test", status: Number.NaN, headers: {} })._tag).toBe("None")
+})
+
+test("withContext fills a provider failure's missing code from the body or x-amzn-errortype", () => {
+  const reason = new AIError.InvalidOutput({ route: "r", message: "m" })
+  expect(withContext(reason, { body: '{"error":{"code":"bad_frame"}}' })).toMatchObject({ code: "bad_frame" })
+  expect(
+    withContext(new AIError.Provider({ message: "m", problem: "unknown" }), {
+      http: new HttpContext({
+        url: "https://provider.test",
+        status: 400,
+        headers: { "x-amzn-errortype": "ValidationException" },
+      }),
+    }),
+  ).toMatchObject({ code: "ValidationException" })
+  expect(
+    withContext(new AIError.InvalidOutput({ message: "m", code: "kept" }), { body: '{"error":{"code":"other"}}' }),
+  ).toMatchObject({ code: "kept" })
+  const network = withContext(new AIError.Network({ message: "m", transport: "websocket", operation: "read" }), {
+    body: '{"error":{"code":"bad_frame"}}',
+  })
+  expect(network._tag === "Network" ? network.code : "wrong tag").toBeUndefined()
 })

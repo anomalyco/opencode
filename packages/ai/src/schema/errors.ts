@@ -387,9 +387,11 @@ export const withContext = (
   context: { readonly body?: string | undefined; readonly http?: HttpContext | undefined },
 ): AIErrorReason => {
   const next = { ...reason, message: reason.message, cause: reason.cause, ...context }
+  // A reason leaves out optional fields it was built without, so ask its schema whether it carries a code.
+  const hasCode = reason._tag !== "Network" && "code" in AIErrorReason.cases[reason._tag].fields
   // Spreading a reason drops its getters, which `make` rebuilds.
   return AIErrorReason.make(
-    ("code" in reason && reason._tag !== "Network" && reason.code === undefined
+    (hasCode && (reason as { readonly code?: string }).code === undefined
       ? { ...next, code: reportedCode(next.body, next.http) }
       : next) as AIErrorReason,
   )
