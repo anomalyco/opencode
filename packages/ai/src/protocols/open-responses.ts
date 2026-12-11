@@ -25,7 +25,7 @@ import { JsonObject, lenient, optionalNull, optionalNullish, ProviderShared, wit
 import { classifyProviderFailure } from "../provider-error.js"
 import { asyncToolsEnabled } from "../async-tools.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
-import { toolsUpdate } from "../tool-updates.js"
+import { addsTools, toolsUpdate } from "../tool-updates.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -861,6 +861,17 @@ export const allowedToolChoice = (
   }
 }
 
+export const lowerChoice = <Choice = ToolChoice>(
+  request: LLMRequest,
+  options: OpenResponsesOptions.Resolved,
+  custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
+  lower: (choice: NonNullable<LLMRequest["toolChoice"]>) => Choice = (choice) =>
+    lowerToolChoice(choice, custom) as Choice,
+): ToolChoice | Choice | undefined =>
+  ProviderShared.flattenTools(request.tools).length === 0 && !addsTools(request)
+    ? undefined
+    : (allowedToolChoice(options, custom) ?? (request.toolChoice ? lower(request.toolChoice) : undefined))
+
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAdapter")(function* (
   request: LLMRequest,
@@ -874,9 +885,7 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
     ...(yield* lowerConversation(updates.request, adapter)),
     ...lowerGeneration(request, { ...options, reasoningEffort: updates.effort }),
     tools: definitions.length === 0 ? undefined : yield* lowerTools(definitions, adapter, custom),
-    tool_choice:
-      allowedToolChoice(options, custom) ??
-      (request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined),
+    tool_choice: lowerChoice(request, options, custom),
   }
 })
 
