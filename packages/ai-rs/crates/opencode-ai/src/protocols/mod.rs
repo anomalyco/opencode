@@ -6,6 +6,8 @@
 
 pub mod anthropic_messages;
 pub mod anthropic_threads;
+#[cfg(feature = "amazon-bedrock")]
+pub mod bedrock_converse;
 #[cfg(feature = "decision")]
 pub mod cloudflare_run_decisions;
 #[cfg(feature = "experimental")]

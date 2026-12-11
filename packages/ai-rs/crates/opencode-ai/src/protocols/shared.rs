@@ -313,3 +313,54 @@ pub fn validate_probability(value: f64, route: &str, body: &str) -> Result<f64> 
         Some(body.to_owned()),
     ))
 }
+
+/// Sanitize a replayed tool call/result name when it is not in the declared tool set
+/// (mirrors `flattenToolName` in `packages/ai/src/protocols/shared.ts`).
+pub fn sanitize_tool_name(
+    name: &str,
+    namespace: Option<&str>,
+    declared: &std::collections::HashSet<String>,
+) -> String {
+    let flat = match namespace {
+        Some(ns) => format!("{ns}_{name}"),
+        None => name.to_owned(),
+    };
+    if declared.contains(&flat) {
+        return flat;
+    }
+    let sanitized: String = flat
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "_".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+/// Default OpenAI native options per model ID (port of `packages/ai/src/providers/openai-options.ts`).
+///
+/// Sets `store: false` for all models and adds GPT-5 stateless reasoning defaults
+/// (`reasoningEffort: "medium"`, `reasoningSummary: "auto"`, `include: ["reasoning.encrypted_content"]`)
+/// for `gpt-5*` models other than `gpt-5-chat` and `gpt-5-pro`.
+pub fn openai_default_options(model_id: &str) -> NativeOptions {
+    let mut map = Map::new();
+    map.insert("store".into(), Value::Bool(false));
+    let id = model_id.to_ascii_lowercase();
+    if id.contains("gpt-5") && !id.contains("gpt-5-chat") && !id.contains("gpt-5-pro") {
+        map.insert("reasoningEffort".into(), Value::String("medium".into()));
+        map.insert("reasoningSummary".into(), Value::String("auto".into()));
+        map.insert(
+            "include".into(),
+            Value::Array(vec![Value::String("reasoning.encrypted_content".into())]),
+        );
+    }
+    map
+}
