@@ -433,15 +433,37 @@ const layer = Layer.effect(
     const settle = Effect.fnUntraced(function* (
       row: Row,
       values: Partial<Row>,
-      options?: { readonly evenIfPaused: boolean },
+      options?: { readonly evenIfPaused: boolean; readonly done?: boolean },
     ) {
-      // An update since `row` was read wins: the run still counts, but the new definition keeps its schedule and state.
+      // An update since `row` was read wins: the run still counts, but the new definition keeps its state, and a new
+      // trigger its schedule. An unchanged trigger still advances past the slot or event that just ran.
       const current = yield* find(row.id).pipe(Effect.catchTag("Automation.NotFoundError", () => Effect.undefined))
       const { next_due_at, state, event_position, ...rest } = values
+      // A timer that the old expiry finished, or whose next slot the new expiry passes, is judged by the new expiry.
+      // A run that asked to finish (`done`) was not finished by its expiry, and stays done whatever the new expiry.
+      const next = next_due_at === null ? following(row, yield* Clock.currentTimeMillis) : (next_due_at ?? undefined)
+      const schedule =
+        current === undefined ||
+        current.expires_at === row.expires_at ||
+        next === undefined ||
+        (next_due_at === null && (options?.done === true || !finished(row, next)))
+          ? { status: rest.status, next_due_at }
+          : finished(current, next)
+            ? { status: "done" as const, next_due_at: null }
+            : { status: rest.status === "done" ? undefined : rest.status, next_due_at: next }
       const write =
         current === undefined || isDeepStrictEqual(definition(current), definition(row))
           ? values
-          : { ...rest, status: values.status === "done" ? undefined : values.status }
+          : isDeepStrictEqual(current.trigger, row.trigger)
+            ? {
+                ...rest,
+                ...schedule,
+                event_position:
+                  event_position && current.event_position
+                    ? { ...current.event_position, cursor: event_position.cursor }
+                    : event_position,
+              }
+            : { ...rest, status: values.status === "done" ? undefined : values.status }
       return yield* db
         .update(AutomationTable)
         .set(write)
@@ -659,7 +681,7 @@ const layer = Layer.effect(
               ...advance(row, ended, done, event, manual),
               time_updated: action.type === "code" ? ended : now,
             },
-            { evenIfPaused: true },
+            { evenIfPaused: true, done },
           )
         })
 
@@ -1400,7 +1422,9 @@ const layer = Layer.effect(
         kept && previous.trigger.type === "at"
           ? { trigger: previous.trigger, due: previous.next_due_at }
           : yield* firstDue(input.trigger, input.action, zone, now)
-      const due = kept ? previous.next_due_at : first.due
+      // A finished timer given a new expiry starts again from its next slot.
+      const due =
+        kept && (previous.next_due_at !== null || input.expires === undefined) ? previous.next_due_at : first.due
       // An update leaves out what it keeps and passes false for what it removes.
       const expires = input.expires
       const expiresAt =
