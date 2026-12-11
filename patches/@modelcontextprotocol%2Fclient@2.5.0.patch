@@ -1,7 +1,7 @@
-diff --git a/dist/index-BCNZS4Ap.d.mts b/dist/index-BCNZS4Ap.d.mts
-index 9dd0f80cfae3db66f0ad7762858d5e1fb217259f..23e39ec6294f70c86ba32a23657fa10b77cbe9b2 100644
---- a/dist/index-BCNZS4Ap.d.mts
-+++ b/dist/index-BCNZS4Ap.d.mts
+diff --git a/dist/index-BLQaMvvb.d.mts b/dist/index-BLQaMvvb.d.mts
+index afe19b98f1e5e3a25f89d447b21bb67baf019d20..7b7722e33561067c2f660c6022634cb9269c353e 100644
+--- a/dist/index-BLQaMvvb.d.mts
++++ b/dist/index-BLQaMvvb.d.mts
 @@ -143,6 +143,8 @@ declare enum SdkErrorCode {
    RequestTimeout = "REQUEST_TIMEOUT",
    /** Connection was closed */
@@ -11,7 +11,7 @@ index 9dd0f80cfae3db66f0ad7762858d5e1fb217259f..23e39ec6294f70c86ba32a23657fa10b
    /** Failed to send message */
    SendFailed = "SEND_FAILED",
    /** Response result failed local schema validation */
-@@ -1861,6 +1863,11 @@ type RequestOptions = {
+@@ -1881,6 +1883,11 @@ type RequestOptions = {
     * Default: `false`.
     */
    allowInputRequired?: boolean;
@@ -23,10 +23,10 @@ index 9dd0f80cfae3db66f0ad7762858d5e1fb217259f..23e39ec6294f70c86ba32a23657fa10b
  } & TransportSendOptions;
  /**
   * Flow context handed to {@linkcode Protocol._resolveNonCompleteResult}: the
-diff --git a/dist/index-eUeYt8-s.d.cts b/dist/index-eUeYt8-s.d.cts
-index 2050a30454739e753f91f627e23f52bb0dd7aaa8..54adc794beac07f65d817dd185b47ec20240a2fe 100644
---- a/dist/index-eUeYt8-s.d.cts
-+++ b/dist/index-eUeYt8-s.d.cts
+diff --git a/dist/index-BT8KmUjJ.d.cts b/dist/index-BT8KmUjJ.d.cts
+index 13214b02dd7e363a3defbc95e99291cd338e2b81..ed1bf1fd33cdd32056c411e516e53c4121d734d3 100644
+--- a/dist/index-BT8KmUjJ.d.cts
++++ b/dist/index-BT8KmUjJ.d.cts
 @@ -146,6 +146,8 @@ declare enum SdkErrorCode {
    RequestTimeout = "REQUEST_TIMEOUT",
    /** Connection was closed */
@@ -36,7 +36,7 @@ index 2050a30454739e753f91f627e23f52bb0dd7aaa8..54adc794beac07f65d817dd185b47ec2
    /** Failed to send message */
    SendFailed = "SEND_FAILED",
    /** Response result failed local schema validation */
-@@ -1864,6 +1866,11 @@ type RequestOptions = {
+@@ -1884,6 +1886,11 @@ type RequestOptions = {
     * Default: `false`.
     */
    allowInputRequired?: boolean;
@@ -48,11 +48,11 @@ index 2050a30454739e753f91f627e23f52bb0dd7aaa8..54adc794beac07f65d817dd185b47ec2
  } & TransportSendOptions;
  /**
   * Flow context handed to {@linkcode Protocol._resolveNonCompleteResult}: the
-diff --git a/dist/public-C-9H-ftO.cjs b/dist/public-C-9H-ftO.cjs
-index 2427ea1fbf85eccf15bfb804aa80a8d7381232e7..0789ac0292e6ce5200fc73597bd5829083ab90d6 100644
---- a/dist/public-C-9H-ftO.cjs
-+++ b/dist/public-C-9H-ftO.cjs
-@@ -1038,7 +1038,6 @@ async function discoverMetadataWithFallback(serverUrl, wellKnownType, fetchFn, o
+diff --git a/dist/public-CDeESV79.mjs b/dist/public-CDeESV79.mjs
+index a87ed79133ca0467ee95b52635692f79135b2442..7e9a4b801da3e2d5ff1fd6cacaf357e11efda68d 100644
+--- a/dist/public-CDeESV79.mjs
++++ b/dist/public-CDeESV79.mjs
+@@ -1041,7 +1041,6 @@ async function discoverMetadataWithFallback(serverUrl, wellKnownType, fetchFn, o
  	else {
  		const wellKnownPath = buildWellKnownPath(wellKnownType, issuer.pathname);
  		url = new URL(wellKnownPath, opts?.metadataServerUrl ?? issuer);
@@ -60,62 +60,7 @@ index 2427ea1fbf85eccf15bfb804aa80a8d7381232e7..0789ac0292e6ce5200fc73597bd58290
  	}
  	let response = await tryMetadataDiscovery(url, protocolVersion, fetchFn);
  	if (!opts?.metadataUrl && shouldAttemptFallback(response, issuer.pathname)) response = await tryMetadataDiscovery(new URL(`/.well-known/${wellKnownType}`, issuer), protocolVersion, fetchFn);
-@@ -1222,7 +1221,6 @@ async function startAuthorization(authorizationServerUrl, { metadata, clientInfo
- 	authorizationUrl.searchParams.set("redirect_uri", String(redirectUrl));
- 	if (state) authorizationUrl.searchParams.set("state", state);
- 	if (scope) authorizationUrl.searchParams.set("scope", scope);
--	if (scope?.split(" ").includes("offline_access")) authorizationUrl.searchParams.append("prompt", "consent");
- 	if (resource) authorizationUrl.searchParams.set("resource", resourceIndicatorToString(resource));
- 	return {
- 		authorizationUrl,
-@@ -2833,7 +2831,16 @@ var Client = class extends require_src.Protocol {
- 		}));
- 		return require_src.runInputRequiredFlow({
- 			getRequestHandler: (method) => this._getRequestHandler(method),
--			buildContext: (baseCtx) => this.buildContext(baseCtx, void 0),
-+			buildContext: (baseCtx) => this.buildContext({
-+				...baseCtx,
-+				mcpReq: {
-+					...baseCtx.mcpReq,
-+					origin: {
-+						request: flow.request,
-+						options: flow.options
-+					}
-+				}
-+			}, void 0),
- 			sessionId: this.transport?.sessionId
- 		}, this._inputRequiredDriverConfig, decoded, flow);
- 	}
-@@ -3992,7 +3999,7 @@ var Client = class extends require_src.Protocol {
- 	_excludeInvalidXMcpHeaderTools(result) {
- 		if (this.getProtocolEra() !== "modern" || !this.transport || detectProbeTransportKind(this.transport) === "stdio") return;
- 		const filtered = result.tools.filter((tool) => {
--			const scan = require_src.scanXMcpHeaderDeclarations(tool.inputSchema);
-+			const scan = require_src.scanXMcpHeaderDeclarations(tool?.inputSchema);
- 			if (!scan.valid) {
- 				console.warn(`[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`);
- 				return false;
-diff --git a/dist/public-CvV4ZHkX.mjs b/dist/public-CvV4ZHkX.mjs
-index fdb69ef9ee42ad4e1019cb4c9c727617286fe916..dee9ecf8c451aa2e400efd823965565282e5bc5c 100644
---- a/dist/public-CvV4ZHkX.mjs
-+++ b/dist/public-CvV4ZHkX.mjs
-@@ -1035,7 +1035,6 @@ async function discoverMetadataWithFallback(serverUrl, wellKnownType, fetchFn, o
- 	else {
- 		const wellKnownPath = buildWellKnownPath(wellKnownType, issuer.pathname);
- 		url = new URL(wellKnownPath, opts?.metadataServerUrl ?? issuer);
--		url.search = issuer.search;
- 	}
- 	let response = await tryMetadataDiscovery(url, protocolVersion, fetchFn);
- 	if (!opts?.metadataUrl && shouldAttemptFallback(response, issuer.pathname)) response = await tryMetadataDiscovery(new URL(`/.well-known/${wellKnownType}`, issuer), protocolVersion, fetchFn);
-@@ -1219,7 +1218,6 @@ async function startAuthorization(authorizationServerUrl, { metadata, clientInfo
- 	authorizationUrl.searchParams.set("redirect_uri", String(redirectUrl));
- 	if (state) authorizationUrl.searchParams.set("state", state);
- 	if (scope) authorizationUrl.searchParams.set("scope", scope);
--	if (scope?.split(" ").includes("offline_access")) authorizationUrl.searchParams.append("prompt", "consent");
- 	if (resource) authorizationUrl.searchParams.set("resource", resourceIndicatorToString(resource));
- 	return {
- 		authorizationUrl,
-@@ -2830,7 +2828,16 @@ var Client = class extends Protocol {
+@@ -2875,7 +2874,16 @@ var Client = class extends Protocol {
  		}));
  		return runInputRequiredFlow({
  			getRequestHandler: (method) => this._getRequestHandler(method),
@@ -133,20 +78,59 @@ index fdb69ef9ee42ad4e1019cb4c9c727617286fe916..dee9ecf8c451aa2e400efd8239655652
  			sessionId: this.transport?.sessionId
  		}, this._inputRequiredDriverConfig, decoded, flow);
  	}
-@@ -3989,7 +3996,7 @@ var Client = class extends Protocol {
+@@ -4038,7 +4046,7 @@ var Client = class extends Protocol {
  	_excludeInvalidXMcpHeaderTools(result) {
  		if (this.getProtocolEra() !== "modern" || !this.transport || detectProbeTransportKind(this.transport) === "stdio") return;
  		const filtered = result.tools.filter((tool) => {
 -			const scan = scanXMcpHeaderDeclarations(tool.inputSchema);
 +			const scan = scanXMcpHeaderDeclarations(tool?.inputSchema);
  			if (!scan.valid) {
- 				console.warn(`[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`);
+ 				instanceLogger(this).warn?.(`[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`);
  				return false;
-diff --git a/dist/src-CeKsbNLO.mjs b/dist/src-CeKsbNLO.mjs
-index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5d22662b1 100644
---- a/dist/src-CeKsbNLO.mjs
-+++ b/dist/src-CeKsbNLO.mjs
-@@ -260,6 +260,8 @@ let SdkErrorCode = /* @__PURE__ */ function(SdkErrorCode$1) {
+diff --git a/dist/public-DcKcIHAc.cjs b/dist/public-DcKcIHAc.cjs
+index 17fa84b0c47ea649f5c8ebf8869fef7fc140e709..8293128af422b293727687cd48d0cc8eaacd574b 100644
+--- a/dist/public-DcKcIHAc.cjs
++++ b/dist/public-DcKcIHAc.cjs
+@@ -1044,7 +1044,6 @@ async function discoverMetadataWithFallback(serverUrl, wellKnownType, fetchFn, o
+ 	else {
+ 		const wellKnownPath = buildWellKnownPath(wellKnownType, issuer.pathname);
+ 		url = new URL(wellKnownPath, opts?.metadataServerUrl ?? issuer);
+-		url.search = issuer.search;
+ 	}
+ 	let response = await tryMetadataDiscovery(url, protocolVersion, fetchFn);
+ 	if (!opts?.metadataUrl && shouldAttemptFallback(response, issuer.pathname)) response = await tryMetadataDiscovery(new URL(`/.well-known/${wellKnownType}`, issuer), protocolVersion, fetchFn);
+@@ -2878,7 +2877,16 @@ var Client = class extends require_src.Protocol {
+ 		}));
+ 		return require_src.runInputRequiredFlow({
+ 			getRequestHandler: (method) => this._getRequestHandler(method),
+-			buildContext: (baseCtx) => this.buildContext(baseCtx, void 0),
++			buildContext: (baseCtx) => this.buildContext({
++				...baseCtx,
++				mcpReq: {
++					...baseCtx.mcpReq,
++					origin: {
++						request: flow.request,
++						options: flow.options
++					}
++				}
++			}, void 0),
+ 			sessionId: this.transport?.sessionId
+ 		}, this._inputRequiredDriverConfig, decoded, flow);
+ 	}
+@@ -4041,7 +4049,7 @@ var Client = class extends require_src.Protocol {
+ 	_excludeInvalidXMcpHeaderTools(result) {
+ 		if (this.getProtocolEra() !== "modern" || !this.transport || detectProbeTransportKind(this.transport) === "stdio") return;
+ 		const filtered = result.tools.filter((tool) => {
+-			const scan = require_src.scanXMcpHeaderDeclarations(tool.inputSchema);
++			const scan = require_src.scanXMcpHeaderDeclarations(tool?.inputSchema);
+ 			if (!scan.valid) {
+ 				require_src.instanceLogger(this).warn?.(`[mcp-sdk] excluding tool '${tool.name}' from tools/list: invalid x-mcp-header declaration — ${scan.reason}`);
+ 				return false;
+diff --git a/dist/src-4TMN2cj3.mjs b/dist/src-4TMN2cj3.mjs
+index 6e476ca7e299113a8e6bd288f0330307dd505fcc..7690dca4a805e3aa291f79976a007cd2c13f2820 100644
+--- a/dist/src-4TMN2cj3.mjs
++++ b/dist/src-4TMN2cj3.mjs
+@@ -261,6 +261,8 @@ let SdkErrorCode = /* @__PURE__ */ function(SdkErrorCode$1) {
  	SdkErrorCode$1["RequestTimeout"] = "REQUEST_TIMEOUT";
  	/** Connection was closed */
  	SdkErrorCode$1["ConnectionClosed"] = "CONNECTION_CLOSED";
@@ -155,7 +139,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  	/** Failed to send message */
  	SdkErrorCode$1["SendFailed"] = "SEND_FAILED";
  	/** Response result failed local schema validation */
-@@ -1092,11 +1094,7 @@ function build$1() {
+@@ -1065,11 +1067,7 @@ function build$1() {
  			properties: z.record(z.string(), JSONValueSchema$1).optional(),
  			required: z.array(z.string()).optional()
  		}).catchall(z.unknown()),
@@ -168,7 +152,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  		annotations: ToolAnnotationsSchema$1.optional(),
  		execution: ToolExecutionSchema$1.optional(),
  		_meta: z.record(z.string(), z.unknown()).optional()
-@@ -1108,7 +1106,7 @@ function build$1() {
+@@ -1081,7 +1079,7 @@ function build$1() {
  	/**
  	* The server's response to a {@linkcode ListToolsRequest | tools/list} request from the client.
  	*/
@@ -177,7 +161,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  	/**
  	* The server's response to a tool call.
  	*/
-@@ -2858,7 +2856,7 @@ function build() {
+@@ -2859,7 +2857,7 @@ function build() {
  	const ListToolsResultSchema$1 = wireResult({
  		ttlMs: z.number().int().min(0),
  		cacheScope: z.enum(["public", "private"]),
@@ -186,7 +170,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  		nextCursor: CursorSchema$1.optional()
  	});
  	const ListPromptsResultSchema$1 = wireResult({
-@@ -3119,7 +3117,7 @@ function build() {
+@@ -3120,7 +3118,7 @@ function build() {
  		"tools/list": liftedResult({
  			ttlMs: z.number().int().min(0),
  			cacheScope: z.enum(["public", "private"]),
@@ -195,7 +179,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  			nextCursor: CursorSchema$1.optional()
  		}),
  		"prompts/get": liftedResult({
-@@ -4713,7 +4711,11 @@ const MCP_NAME_HEADER_SOURCE = {
+@@ -4739,7 +4737,11 @@ const MCP_NAME_HEADER_SOURCE = {
  	"resources/read": "uri",
  	"tasks/get": "taskId",
  	"tasks/update": "taskId",
@@ -208,7 +192,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  };
  /**
  * Resolve the `Mcp-Name` source for one request against
-@@ -5802,6 +5804,7 @@ var Protocol = class {
+@@ -5640,6 +5642,7 @@ var Protocol = class {
  		this._requestHandlerAbortControllers.get(notification.params.requestId)?.abort(notification.params.reason);
  	}
  	_setupTimeout(messageId, timeout, maxTotalTimeout, onTimeout, resetTimeoutOnProgress = false) {
@@ -216,7 +200,7 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  		this._timeoutInfo.set(messageId, {
  			timeoutId: setTimeout(onTimeout, timeout),
  			startTime: Date.now(),
-@@ -6179,6 +6182,7 @@ var Protocol = class {
+@@ -6048,6 +6051,7 @@ var Protocol = class {
  			}
  			const requestAbort = codec.era === MODERN_WIRE_REVISION && this._transport.hasPerRequestStream === true ? new AbortController() : void 0;
  			const messageId = this._requestMessageId++;
@@ -224,23 +208,23 @@ index 4d390185ad2167d0e256fbf3aba1367a7e343bc0..d59b2870c8a8002246d8583e223c57a5
  			cleanupMessageId = messageId;
  			const jsonrpcRequest = {
  				...request,
-@@ -6258,7 +6262,10 @@ var Protocol = class {
+@@ -6181,7 +6185,10 @@ var Protocol = class {
  				resumptionToken,
  				onresumptiontoken,
  				headers,
 -				requestSignal: requestAbort?.signal
 +				requestSignal: requestAbort?.signal,
 +				onRequestStreamEnd: () => {
-+					if (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"));
++					if (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"), "closed");
 +				}
- 			}).catch((error) => {
+ 			})).catch((error) => {
  				this._progressHandlers.delete(messageId);
- 				reject(error);
-diff --git a/dist/src-ohtppAR3.cjs b/dist/src-ohtppAR3.cjs
-index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e18f4b95a 100644
---- a/dist/src-ohtppAR3.cjs
-+++ b/dist/src-ohtppAR3.cjs
-@@ -261,6 +261,8 @@ let SdkErrorCode = /* @__PURE__ */ function(SdkErrorCode$1) {
+ 				scope?.end({
+diff --git a/dist/src-BV6vjVFs.cjs b/dist/src-BV6vjVFs.cjs
+index ae8a52cff4ccb6e99a978ecf2aed0b971c759da4..39d1b74dc96fbca98b08d3084693dd86623fb01f 100644
+--- a/dist/src-BV6vjVFs.cjs
++++ b/dist/src-BV6vjVFs.cjs
+@@ -262,6 +262,8 @@ let SdkErrorCode = /* @__PURE__ */ function(SdkErrorCode$1) {
  	SdkErrorCode$1["RequestTimeout"] = "REQUEST_TIMEOUT";
  	/** Connection was closed */
  	SdkErrorCode$1["ConnectionClosed"] = "CONNECTION_CLOSED";
@@ -249,7 +233,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  	/** Failed to send message */
  	SdkErrorCode$1["SendFailed"] = "SEND_FAILED";
  	/** Response result failed local schema validation */
-@@ -1093,11 +1095,7 @@ function build$1() {
+@@ -1066,11 +1068,7 @@ function build$1() {
  			properties: zod_v4.record(zod_v4.string(), JSONValueSchema$1).optional(),
  			required: zod_v4.array(zod_v4.string()).optional()
  		}).catchall(zod_v4.unknown()),
@@ -262,7 +246,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  		annotations: ToolAnnotationsSchema$1.optional(),
  		execution: ToolExecutionSchema$1.optional(),
  		_meta: zod_v4.record(zod_v4.string(), zod_v4.unknown()).optional()
-@@ -1109,7 +1107,7 @@ function build$1() {
+@@ -1082,7 +1080,7 @@ function build$1() {
  	/**
  	* The server's response to a {@linkcode ListToolsRequest | tools/list} request from the client.
  	*/
@@ -271,7 +255,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  	/**
  	* The server's response to a tool call.
  	*/
-@@ -2859,7 +2857,7 @@ function build() {
+@@ -2860,7 +2858,7 @@ function build() {
  	const ListToolsResultSchema$1 = wireResult({
  		ttlMs: zod_v4.number().int().min(0),
  		cacheScope: zod_v4.enum(["public", "private"]),
@@ -280,7 +264,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  		nextCursor: CursorSchema$1.optional()
  	});
  	const ListPromptsResultSchema$1 = wireResult({
-@@ -3120,7 +3118,7 @@ function build() {
+@@ -3121,7 +3119,7 @@ function build() {
  		"tools/list": liftedResult({
  			ttlMs: zod_v4.number().int().min(0),
  			cacheScope: zod_v4.enum(["public", "private"]),
@@ -289,7 +273,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  			nextCursor: CursorSchema$1.optional()
  		}),
  		"prompts/get": liftedResult({
-@@ -4714,7 +4712,11 @@ const MCP_NAME_HEADER_SOURCE = {
+@@ -4740,7 +4738,11 @@ const MCP_NAME_HEADER_SOURCE = {
  	"resources/read": "uri",
  	"tasks/get": "taskId",
  	"tasks/update": "taskId",
@@ -302,7 +286,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  };
  /**
  * Resolve the `Mcp-Name` source for one request against
-@@ -5803,6 +5805,7 @@ var Protocol = class {
+@@ -5646,6 +5648,7 @@ var Protocol = class {
  		this._requestHandlerAbortControllers.get(notification.params.requestId)?.abort(notification.params.reason);
  	}
  	_setupTimeout(messageId, timeout, maxTotalTimeout, onTimeout, resetTimeoutOnProgress = false) {
@@ -310,7 +294,7 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  		this._timeoutInfo.set(messageId, {
  			timeoutId: setTimeout(onTimeout, timeout),
  			startTime: Date.now(),
-@@ -6180,6 +6183,7 @@ var Protocol = class {
+@@ -6054,6 +6057,7 @@ var Protocol = class {
  			}
  			const requestAbort = codec.era === MODERN_WIRE_REVISION && this._transport.hasPerRequestStream === true ? new AbortController() : void 0;
  			const messageId = this._requestMessageId++;
@@ -318,15 +302,15 @@ index 7d9314447f98b6aea72649b4fed009fd306b8919..cea87dfea8f2a2fce1684c7bfe93115e
  			cleanupMessageId = messageId;
  			const jsonrpcRequest = {
  				...request,
-@@ -6259,7 +6263,10 @@ var Protocol = class {
+@@ -6187,7 +6191,10 @@ var Protocol = class {
  				resumptionToken,
  				onresumptiontoken,
  				headers,
 -				requestSignal: requestAbort?.signal
 +				requestSignal: requestAbort?.signal,
 +				onRequestStreamEnd: () => {
-+					if (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"));
++					if (this._responseHandlers.has(messageId)) cancel(new SdkError(SdkErrorCode.ResponseStreamEnded, "Response stream ended before the response arrived"), "closed");
 +				}
- 			}).catch((error) => {
+ 			})).catch((error) => {
  				this._progressHandlers.delete(messageId);
- 				reject(error);
+ 				scope?.end({

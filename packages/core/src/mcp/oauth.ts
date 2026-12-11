@@ -210,6 +210,8 @@ const provider = (options: Options): OAuthClientProvider => {
       discovery = state
     },
     validateResourceURL: async (_serverUrl, resource) => selectResource(options.target, resource),
+    // Asking for offline_access must not force a consent screen: Entra and others reject it when consent exists (#58319).
+    skipOfflineAccessConsentPrompt: true,
     ...(options.clientMetadataUrl ? { clientMetadataUrl: options.clientMetadataUrl } : {}),
     state: () => redirect.state,
     clientMetadata: {
