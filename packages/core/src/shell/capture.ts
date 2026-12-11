@@ -20,6 +20,9 @@ const REMOTE_READ_RETRY_DELAYS = [
 export const MAX_RESULT_BYTES = 64 * 1024 * 1024
 const MAX_REMOTE_READ_BYTES = MAX_RESULT_BYTES + 3
 
+// A runaway command must not fill the disk: nothing removes its output file until it is a week old.
+export const MAX_OUTPUT_FILE_BYTES = 256 * 1024 * 1024
+
 export type OutputSlice = {
   readonly bytes: Buffer
   readonly size: number
@@ -217,7 +220,7 @@ const closeStream = (stream: WriteStream) =>
   )
 
 /** Captures a locally spawned command's output straight to host disk, with its own byte and line counts. */
-export const createLocalCapture = Effect.fnUntraced(function* (storagePath: string) {
+export const createLocalCapture = Effect.fnUntraced(function* (storagePath: string, limit = MAX_OUTPUT_FILE_BYTES) {
   let size = 0
   let newlines = 0
   let outputError: string | undefined
@@ -268,8 +271,13 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
     write: (chunk: Uint8Array) =>
       Effect.sync(() => {
         if (outputError !== undefined) return
-        stream.write(chunk)
-        scan(chunk)
+        const keep = chunk.length > limit - size ? chunk.subarray(0, limit - size) : chunk
+        if (keep.length > 0) {
+          stream.write(keep)
+          scan(keep)
+        }
+        if (keep.length < chunk.length)
+          outputError = `output file reached its ${limit} byte limit; the rest of the output was not saved`
       }),
     dispose: () => closeStream(stream),
   }

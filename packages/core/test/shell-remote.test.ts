@@ -1218,4 +1218,23 @@ describe("Shell worker-owned remote output files", () => {
       expect((yield* Environment.localFiles.stat(storagePath).pipe(Effect.flip))._tag).toBe("Environment.NotFound")
     }),
   )
+
+  it.effect("stops saving local command output at the file limit", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const storagePath = path.join(tmp.path, "sh_capped.out")
+      const capture = yield* ShellCapture.createLocalCapture(storagePath, 8)
+      const encode = (text: string) => new TextEncoder().encode(text)
+      yield* capture.write(encode("a\nb\n"))
+      expect(capture.error()).toBeUndefined()
+      yield* capture.write(encode("c\nd\ne\nf\n"))
+      yield* capture.write(encode("g\n"))
+      yield* capture.dispose()
+
+      expect((yield* capture.slice(0, 64)).bytes.toString("utf8")).toBe("a\nb\nc\nd\n")
+      expect(yield* capture.size()).toBe(8)
+      expect(capture.error()).toContain("8 byte limit")
+      expect((yield* Environment.localFiles.stat(storagePath)).size).toBe(8)
+    }),
+  )
 })
