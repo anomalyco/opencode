@@ -40,9 +40,6 @@ pub const NATIVE: bool = cfg!(target_os = "macos");
 /// Menu buttons and scrims act as the mouse button goes down on every desktop and web platform.
 pub const PRESS_ON_DOWN: bool = true;
 
-/// The tallest a drawn menu gets before its rows scroll: eleven rows and most of the twelfth.
-pub(super) const MAX_H: f32 = 2.0 * MENU.inset + 11.5 * MENU.row_h;
-
 /// A drawn menu's narrowest, matching Desktop's `menu-v2-content` (`packages/ui/src/navigation/menu/menu.css:12`).
 pub(super) const MIN_W: f32 = 160.0;
 

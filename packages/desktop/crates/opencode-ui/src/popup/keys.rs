@@ -2,7 +2,7 @@
 
 use rune::{Key, KeyEvent, Tx};
 
-use super::menu::{Menu, row_key};
+use super::menu::{Menu, key_at};
 use super::state::{choose_at, close, focus_lit, notify_highlight, open_sub_at, refresh};
 use super::{PopupHost, focus};
 
@@ -73,9 +73,10 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
         let menu = shown.menu_at(level)?;
         let next = step(menu, lit, &ev.key)?;
         let id = menu.item_at(next).map(|i| i.id.clone());
-        Some((next, id))
+        let key = key_at(menu, next);
+        Some((next, id, key))
     });
-    let Some((next, id)) = next_move else { return true };
+    let Some((next, id, key)) = next_move else { return true };
     if let Some(shown) = s.popup_mut().shown.as_mut() {
         shown.set_active(level, next);
         // The keys leave a submenu the pointer opened as they move off its row.
@@ -84,11 +85,14 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
             s.popup().submenu.set(super::submenu::State::Steady);
         }
     }
-    if let Some(id) = id {
-        if level == 0 && lit != Some(next) {
-            notify_highlight(s, &id);
-        }
-        tx.scroll_into_view(row_key(&id));
+    if let Some(id) = id
+        && level == 0
+        && lit != Some(next)
+    {
+        notify_highlight(s, &id);
+    }
+    if let Some(key) = key {
+        tx.scroll_into_view(key);
     }
     tx.instant();
     focus_lit(s, level, true, tx);

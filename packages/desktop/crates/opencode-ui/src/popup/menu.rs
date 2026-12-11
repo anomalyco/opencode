@@ -4,7 +4,7 @@
 use rune::{Align, Icon, PopupEntry, PopupItem, PopupMenu, Side, TextStyle};
 use crate::popover::MENU;
 
-use super::{GROUP, MAX_H, MIN_W, SELECT_MAX_H, SELECT_MIN_W};
+use super::{GROUP, MIN_W, SELECT_MAX_H, SELECT_MIN_W};
 
 /// The status mark a server menu row shows (`ServerHealthIndicator`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -300,7 +300,8 @@ pub struct Menu {
     pub(super) min_w: f32,
     /// A fixed width, as a menu with `w-56` has.
     pub(super) width: Option<f32>,
-    /// How tall it gets before its rows scroll.
+    /// Optional height cap before rows scroll; `f32::MAX` lets `popover::place` (`anchored_fit`)
+    /// show every item (including separators and optional actions) and clamp to viewport bounds.
     pub(super) max_h: f32,
     pub(super) look: Look,
     /// Which side of an element it opens on, flipping when it doesn't fit.
@@ -336,7 +337,7 @@ impl Menu {
             align: Align::Start,
             min_w: MIN_W,
             width: None,
-            max_h: MAX_H,
+            max_h: f32::MAX,
             look: Look::Menu,
             side: Side::Bottom,
             remembers_focus: false,
