@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use rune::{Anim, Curve, Easing, Key, KeyEvent, LiveRegion, Tx};
-use rune_kit::{ToastEffect, ToastEvent, ToastPage, ToastStackState, ToastTimer};
+use rune_kit::{ToastEffect, ToastEvent, ToastPage, ToastStack, ToastStackState, ToastTimer};
 
 use super::{DURATION, Entry, FailureNotice, MOVE, STACK, Shown, ToastAction, ToastHost};
 
@@ -117,8 +117,37 @@ fn pulse_easing(rising: bool) -> Easing {
     Easing::Piecewise(if rising { stops[0] } else { stops[1] })
 }
 
-/// Steps the stack and carries out what it asks.
-pub(super) fn step<S: ToastHost>(s: &mut S, event: ToastEvent<Shown<S::CustomAction>>, mut tx: Option<&mut Tx>) {
+/// Toast ids that `event` removes from `stack` without `ToastStack::step` emitting
+/// [`ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
+/// buried toast with the same key (`Shown`).
+fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
+    match event {
+        ToastEvent::Dismissed { id: Some(id), .. } => {
+            stack.entries().iter().filter(|e| e.id == *id).map(|e| e.id).collect()
+        }
+        ToastEvent::Dismissed { id: None, .. } => stack.entries().iter().map(|e| e.id).collect(),
+        ToastEvent::Shown { key, .. } => {
+            // A matching front toast updates in place (keeping its id); a buried match is
+            // dropped silently when the new entry is pushed.
+            if stack.front().is_some_and(|f| f.key == *key) {
+                Vec::new()
+            } else {
+                stack.entries().iter().filter(|e| e.key == *key).map(|e| e.id).collect()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Steps the stack, applies non-close effects, and returns every toast id that left the stack
+/// (via `ToastEffect::Closed`, explicit dismissal, or buried-toast replacement) so callers can
+/// finish binding front state before notifying [`ToastHost::on_closed`].
+fn step_stack<S: ToastHost>(
+    s: &mut S,
+    event: ToastEvent<Shown<S::CustomAction>>,
+    mut tx: Option<&mut Tx>,
+) -> Vec<u64> {
+    let mut closed = removed_by(&s.toast().stack, &event);
     let effects = s.toast_mut().stack.step(event);
     for effect in effects {
         let wake = match effect {
@@ -129,7 +158,7 @@ pub(super) fn step<S: ToastHost>(s: &mut S, event: ToastEvent<Shown<S::CustomAct
                 s.toast_mut().pulse.step(PulseEvent::Start { id, now })
             }
             ToastEffect::Closed(id) => {
-                s.on_closed(id);
+                closed.push(id);
                 None
             }
             ToastEffect::Pulse(_) => None,
@@ -138,6 +167,14 @@ pub(super) fn step<S: ToastHost>(s: &mut S, event: ToastEvent<Shown<S::CustomAct
         if let (Some(due), Some(tx)) = (wake, tx.as_deref_mut()) {
             tx.wake_at(due);
         }
+    }
+    closed
+}
+
+/// Steps the stack and carries out what it asks.
+pub(super) fn step<S: ToastHost>(s: &mut S, event: ToastEvent<Shown<S::CustomAction>>, tx: Option<&mut Tx>) {
+    for id in step_stack(s, event, tx) {
+        s.on_closed(id);
     }
 }
 
@@ -173,13 +210,18 @@ pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option
             out
         });
     s.announce(words, LiveRegion::Polite);
-    step(s, ToastEvent::Shown { key, options: Shown::Status(Box::new(entry)), secs, now }, None);
+    let closed = step_stack(s, ToastEvent::Shown { key, options: Shown::Status(Box::new(entry)), secs, now }, None);
     // A toast shown from a handler or a poll times out on the next poll's wake.
-    let Some(front) = s.toast().stack.front().map(|f| f.id) else { return 0 };
-    if let Some(e) = s.toast_mut().current_mut() {
-        e.id = front;
+    let front = s.toast().stack.front().map(|f| f.id);
+    if let Some(id) = front
+        && let Some(e) = s.toast_mut().current_mut()
+    {
+        e.id = id;
     }
-    front
+    for id in closed {
+        s.on_closed(id);
+    }
+    front.unwrap_or(0)
 }
 
 /// Toast `id`, if it still shows, says `title` now, comes to the front and starts its `secs`

@@ -90,7 +90,7 @@ pub enum Event {
 pub enum Effect {
     /// Put `what` back.
     Run(Undoable),
-    /// Do `what` now: its toast went (or the app quits) and it was waiting for that.
+    /// Do `what` now: its toast went, was replaced in place, or the app quits while it was waiting.
     Commit(Undoable),
 }
 
@@ -101,7 +101,12 @@ impl Undos {
     pub fn step(&mut self, event: Event) -> Option<Effect> {
         match event {
             Event::Offered { toast, what } => {
-                self.offers.retain(|o| o.toast != toast);
+                // `status_toast::show` updates a matching toast in place without closing it,
+                // reusing its id. Replacing a pending deferred offer (e.g. consecutive session
+                // deletes) must commit the previous one rather than dropping it while its
+                // sessions remain hidden.
+                let at = self.offers.iter().position(|o| o.toast == toast);
+                let replaced = at.map(|i| self.offers.remove(i).what).filter(Undoable::deferred);
                 self.offers.push(Offer { toast, what });
                 // Kept by count only while nothing waits on them: a deferred one goes when its toast does.
                 let over = self.offers.len().saturating_sub(MAX);
@@ -111,7 +116,7 @@ impl Undos {
                     dropped += usize::from(drop);
                     !drop
                 });
-                None
+                replaced.map(Effect::Commit)
             }
             Event::ToastClosed(toast) => {
                 let at = self.offers.iter().position(|o| o.toast == toast)?;
@@ -137,6 +142,12 @@ pub fn offer(s: &mut App, title: &str, what: Undoable) {
     let _ = offer_tracked(s, title, what);
 }
 
+fn record_offer(s: &mut App, toast: u64, what: Undoable) {
+    if let Some(Effect::Commit(prev)) = s.composer_ext.undos.step(Event::Offered { toast, what }) {
+        commit(s, prev, &mut Tx::default());
+    }
+}
+
 /// Like [`offer`], returning the toast id when a toast was posted so a keyboard undo stack can
 /// dismiss it if ⌘Z runs first.
 pub fn offer_tracked(s: &mut App, title: &str, what: Undoable) -> Option<u64> {
@@ -145,7 +156,11 @@ pub fn offer_tracked(s: &mut App, title: &str, what: Undoable) -> Option<u64> {
         return None;
     }
     let toast = crate::status_toast::undoable(s, title);
-    let _ = s.composer_ext.undos.step(Event::Offered { toast, what });
+    if toast == 0 {
+        commit(s, what, &mut Tx::default());
+        return None;
+    }
+    record_offer(s, toast, what);
     Some(toast)
 }
 
@@ -160,7 +175,9 @@ pub fn dismiss_offer(s: &mut App, toast: u64) {
 pub fn offer_now(s: &mut App, title: &str, what: Undoable) {
     debug_assert!(!what.deferred());
     let toast = crate::status_toast::undoable(s, title);
-    let _ = s.composer_ext.undos.step(Event::Offered { toast, what });
+    if toast != 0 {
+        record_offer(s, toast, what);
+    }
 }
 
 /// `session` was just archived (`by`), having shown as `was`: the toast offering the newest
@@ -174,7 +191,9 @@ pub fn archived(s: &mut App, session: Archived, was: TabWas, by: By) {
     let open = s.composer_ext.undos.trail.newest().map(|(t, _)| t).filter(|t| s.composer_ext.undos.offers(*t));
     let toast = open.unwrap_or_else(|| {
         let toast = crate::status_toast::undoable(s, &archived_title(1));
-        let _ = s.composer_ext.undos.step(Event::Offered { toast, what: Undoable::Archived });
+        if toast != 0 {
+            record_offer(s, toast, Undoable::Archived);
+        }
         toast
     });
     let now = *s.clock;

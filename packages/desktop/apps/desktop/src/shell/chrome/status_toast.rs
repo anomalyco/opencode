@@ -225,8 +225,6 @@ impl ToastHost for App {
 
     fn on_dismissed(&mut self, id: u64, tx: &mut Tx) {
         crate::tips::dismissed(self, id, tx);
-        // A closed progress toast hands over to the titlebar pill in this frame.
-        crate::updater::toast_closed(self, id);
     }
 
     fn on_closed(&mut self, id: u64) {
