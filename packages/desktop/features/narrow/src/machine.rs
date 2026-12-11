@@ -1,8 +1,9 @@
 //! The narrow window's machines, each one `enum` and a `step` that returns its effects:
 //!
-//! - [`Mode`]: wide or narrow, from the shell's width against Desktop's 768 px breakpoint
-//!   (`(max-width: 767px)`, `shell.tsx:44`, `session/model.ts:28`). Desktop has no machine of its
-//!   own here, only the media query; leaving narrow closes both drawers, as unmounting them does.
+//! - [`Mode`]: wide or narrow, from the shell's viewport against Desktop's 768 px width
+//!   breakpoint (`(max-width: 767px)`, `shell.tsx:44`, `session/model.ts:28`) plus touch
+//!   phone-landscape retention below 500 CSS px height. Desktop has no machine of its own here,
+//!   only the media query; leaving narrow closes both drawers, as unmounting them does.
 //! - [`View`]: which view the routed session shows while narrow: the conversation or a panel's
 //!   (`host-layout-machine.ts` `MobileViewState`, `transitionMobileView`).
 //! - [`TabsDrawer`]: the titlebar's tabs drawer (`mobile-tabs-machine.ts`).
@@ -12,6 +13,12 @@
 
 /// Desktop's breakpoint: narrow below 768 CSS px.
 pub const BREAKPOINT: f32 = 768.0;
+
+/// Touch phone-landscape height breakpoint: touch viewports shorter than 500 CSS px (such as a
+/// rotated phone at `932×430`) stay in [`Mode::Narrow`] instead of breaking into cramped desktop
+/// chrome, leaving short desktop windows (`touch == false`) and tablets (`height >= 500`, e.g.
+/// iPad landscape `>= 768 × >= 700`) strictly in [`Mode::Wide`].
+pub const LANDSCAPE_HEIGHT_BREAKPOINT: f32 = 500.0;
 
 /// How long a view picked for a session that isn't routed waits for its visit
 /// (`MOBILE_VIEW_PENDING_TTL_MS`).
@@ -36,8 +43,9 @@ pub enum Mode {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ModeEvent {
-    /// The shell measured `width` CSS px (window points over the app's zoom).
-    Measured { width: f32 },
+    /// The shell measured `width` × `height` CSS px (window points over the app's zoom), with
+    /// `touch` reporting whether touch controls are active. Callers without a height pass `0.0`.
+    Measured { width: f32, height: f32, touch: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,11 +54,19 @@ pub enum ModeEffect {
     Crossed { narrow: bool },
 }
 
+/// Classifies a viewport (`width` × `height` view points, with `touch` indicating touch controls)
+/// as narrow (`width < 768` or touch landscape `0 < height < 500`).
+pub fn is_narrow_viewport(width: f32, height: f32, touch: bool) -> bool {
+    width < BREAKPOINT || (touch && height > 0.0 && height < LANDSCAPE_HEIGHT_BREAKPOINT)
+}
+
 impl Mode {
     pub fn step(self, event: ModeEvent) -> (Mode, Option<ModeEffect>) {
-        let ModeEvent::Measured { width } = event;
+        let ModeEvent::Measured { width, height, touch } = event;
         // No fractional width is both narrow and wide (`host-apis.tsx:135`).
-        let next = if width < BREAKPOINT { Mode::Narrow } else { Mode::Wide };
+        // Short touch viewports (`height > 0 && height < 500`) stay narrow when a phone rotates
+        // to landscape (`932×430`), leaving short desktop windows and tablets strictly wide.
+        let next = if is_narrow_viewport(width, height, touch) { Mode::Narrow } else { Mode::Wide };
         if next == self {
             return (self, None);
         }

@@ -14,8 +14,9 @@ use rune_kit::diff::{DiffMode, FileDiff};
 use rune_kit::{FileNode, TreeModel};
 
 use crate::{
-    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, REVIEW_CACHE_MAX_BYTES,
-    REVIEW_CACHE_MAX_LINES, SharedSlice, diff_bytes, folders, meta_lines, mobile,
+    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode,
+    REVIEW_CACHE_MAX_BYTES, REVIEW_CACHE_MAX_LINES, SharedSlice, diff_bytes, folders, meta_lines,
+    mobile,
 };
 
 /// Where a session's changes stand, as Desktop's `gui-plugins/src/review/machine.ts`
@@ -106,6 +107,9 @@ pub struct SessionReview {
     pub mode: ChangeMode,
     pub payloads: DiffPayloads,
     pub diffs: DiffDocState,
+    /// Responsive rendered diff pane width band for this session (auto-unified below
+    /// [`crate::SPLIT_MIN_PANE_W`] without mutating [`crate::ReviewPane::diff_mode`]).
+    pub diff_width: DiffWidthMode,
     pub meta: SharedSlice<Arc<ReviewFileMeta>>,
     pub root_count: usize,
     pub(crate) generation: u64,
@@ -134,9 +138,10 @@ impl Default for SessionReview {
     fn default() -> Self {
         Self {
             mode: ChangeMode::Git, payloads: DiffPayloads::Empty, diffs: DiffDocState::default(),
-            meta: SharedSlice::default(), root_count: 0, generation: 0, folders: HashMap::new(),
-            listed: SharedSlice::default(), tree: TreeModel::new().key("review-tree"),
-            active_path: None, highlighted_filter_path: None, load: Load::Loading { focus: None },
+            diff_width: DiffWidthMode::Wide, meta: SharedSlice::default(), root_count: 0,
+            generation: 0, folders: HashMap::new(), listed: SharedSlice::default(),
+            tree: TreeModel::new().key("review-tree"), active_path: None,
+            highlighted_filter_path: None, load: Load::Loading { focus: None },
             pending_focus: None, branch_current: None, branch_default: None,
             narrow: mobile::NarrowReview::default(), stamp: 0, last_used: 0,
         }
@@ -157,6 +162,11 @@ fn drop_review_parts_off_ui(
 }
 
 impl SessionReview {
+    /// Effective diff layout style for this session given the user's saved `preferred` mode.
+    pub const fn effective_diff_mode(&self, preferred: DiffMode) -> DiffMode {
+        self.diff_width.effective(preferred)
+    }
+
     pub fn totals(&self) -> (u32, u32) {
         self.meta.iter().fold((0, 0), |(a, d), m| (a + m.additions, d + m.deletions))
     }

@@ -75,16 +75,39 @@ pub fn set_window_scale(s: &mut App, scale: f32) -> bool {
     s.window.scale = scale;
     true
 }
-/// Seeds narrow layout state from the initial CSS viewport width before Frame 0 so phones render
-/// the narrow layout immediately instead of shaping an 820 pt desktop layout and discarding it.
+/// Reads the browser's CSS viewport height divided by `zoom`, returning `0.0` when unavailable.
+fn web_viewport_height(zoom: f32) -> f32 {
+    let Some(css_height) = web_sys::window()
+        .and_then(|w| w.inner_height().ok())
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .filter(|&v| v.is_finite() && v > 0.0)
+    else {
+        return 0.0;
+    };
+    let height = css_height / zoom.clamp(0.25, 4.0);
+    if height.is_finite() && height > 0.0 { height } else { 0.0 }
+}
+
+/// Seeds narrow layout state from the initial CSS viewport dimensions before Frame 0 so phones
+/// (portrait or landscape) render the narrow layout immediately instead of shaping an 820 pt
+/// desktop layout and discarding it.
 pub fn seed_narrow(s: &mut App, css_width: f32) {
     let zoom = s.effective_zoom().clamp(0.25, 4.0);
-    let width = (css_width / zoom).min(crate::narrow::machine::BREAKPOINT);
-    if width.is_finite() && width > 0.0 {
-        let narrow = s.layout.narrow.measure(width);
+    let raw_width = css_width / zoom;
+    if raw_width.is_finite() && raw_width > 0.0 {
+        let height = web_viewport_height(zoom);
+        let touch = session_view::style::touch_controls();
+        let width = if crate::narrow::machine::is_narrow_viewport(raw_width, height, touch) {
+            raw_width
+        } else {
+            raw_width.min(crate::narrow::machine::BREAKPOINT)
+        };
+        let narrow = s.layout.narrow.measure_viewport(width, height, touch);
         session_view::style::set_narrow(narrow);
     }
 }
+
 pub fn set_inbox_wake(s: &mut App, wake: Waker) {
     s.launch.inbox_wake = Some(wake);
 }

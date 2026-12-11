@@ -15,13 +15,8 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, GrowthSpec, SelectedText, Tx, col, el, memo};
 use rune_kit::diff::Side;
 
-use super::{list_container, summary, trigger};
+use super::{list_container, summary, summary_height, trigger, trigger_height};
 use crate::{ReviewHost, SessionReview};
-
-/// Exact height of an accordion file trigger (`h(32.0)`).
-const TRIGGER_H: f32 = 32.0;
-/// Conservative lower-bound height of an open file's summary banner (`py(8) + h(24) + 0.5 border`).
-const SUMMARY_H: f32 = 40.5;
 
 /// Explicit presentation mode for the narrow Changes list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +76,7 @@ struct NarrowPlan {
 }
 
 impl NarrowPlan {
-    fn build(sr: &SessionReview) -> Self {
+    fn build(sr: &SessionReview, touch: bool) -> Self {
         let mut order: Vec<usize> = (0..sr.meta.len()).collect();
         order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
         let open_diffs = sr.narrow.open_diffs();
@@ -90,7 +85,7 @@ impl NarrowPlan {
         let mut slots = Vec::with_capacity(order.len());
         let mut cursor = 0usize;
         let mut hasher = DefaultHasher::new();
-        order.len().hash(&mut hasher);
+        (order.len(), touch).hash(&mut hasher);
         for meta_idx in order {
             let path = sr.meta[meta_idx].path.as_str();
             let open_idx = match &open_map {
@@ -280,21 +275,22 @@ fn list_virtual<H: ReviewHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
     let scroll_key = format!("narrow-review-scroll-{id}");
-    let plan = Rc::new(NarrowPlan::build(sr));
+    let touch = opencode_ui::style::touch_controls();
+    let plan = Rc::new(NarrowPlan::build(sr, touch));
     let look = Rc::new(CodeLook::new(p));
     let pal = *p;
     let total_rows = plan.total_rows;
     let keys_version = plan.keys_version;
     let renderers = Rc::new(RendererCache::<H>::new(plan.open_count));
 
-    let key_fn = row_keys::<H>(Rc::clone(&plan), id.to_owned());
+    let key_fn = row_keys::<H>(Rc::clone(&plan), id.to_owned(), touch);
 
     let est_plan = Rc::clone(&plan);
     let est_sid = id.to_owned();
     let estimate_fn = move |s: &H, flat_idx: usize| -> f32 {
         match est_plan.resolve(flat_idx) {
-            Some(FlatEntry::Trigger { .. }) => TRIGGER_H,
-            Some(FlatEntry::Summary { .. }) => SUMMARY_H,
+            Some(FlatEntry::Trigger { .. }) => trigger_height(touch),
+            Some(FlatEntry::Summary { .. }) => summary_height(touch),
             Some(FlatEntry::DiffRow { meta_idx, open_idx, row_idx, .. }) => s
                 .review()
                 .sessions
@@ -322,20 +318,22 @@ fn list_virtual<H: ReviewHost + 'static>(
         match entry {
             FlatEntry::Trigger { file_pos, meta_idx, open, last, prev_open } => {
                 let Some(m) = sr.meta.get(meta_idx) else { return el() };
-                let row_key = format_row_key('h', &build_plan.slots[file_pos].encoded, None);
+                let density = if touch { "t" } else { "m" };
+                let row_key = format_row_key('h', &build_plan.slots[file_pos].encoded, Some(density));
                 memo(
                     &row_key,
-                    (build_sid.as_str(), look.version, m.path.as_str(), m.additions, m.deletions, open, last, prev_open),
-                    || trigger::<H>(&pal, &build_sid, m, open, last, prev_open),
+                    (build_sid.as_str(), look.version, m.path.as_str(), m.additions, m.deletions, open, last, prev_open, touch),
+                    || trigger::<H>(&pal, &build_sid, m, open, last, prev_open, touch),
                 )
             }
             FlatEntry::Summary { file_pos, meta_idx } => {
                 let Some(m) = sr.meta.get(meta_idx) else { return el() };
-                let row_key = format_row_key('s', &build_plan.slots[file_pos].encoded, None);
+                let density = if touch { "t" } else { "m" };
+                let row_key = format_row_key('s', &build_plan.slots[file_pos].encoded, Some(density));
                 memo(
                     &row_key,
-                    (build_sid.as_str(), look.version, opencode_i18n::locale().id(), m.path.as_str(), m.status, m.additions, m.deletions),
-                    || summary::<H>(&pal, m),
+                    (build_sid.as_str(), look.version, opencode_i18n::locale().id(), m.path.as_str(), m.status, m.additions, m.deletions, touch),
+                    || summary::<H>(&pal, m, touch),
                 )
             }
             FlatEntry::DiffRow { file_pos, meta_idx, open_idx, row_idx } => {
@@ -375,17 +373,19 @@ fn list_virtual<H: ReviewHost + 'static>(
 fn row_keys<H: ReviewHost + 'static>(
     plan: Rc<NarrowPlan>,
     sid: String,
+    touch: bool,
 ) -> impl for<'a> Fn(&'a H, usize) -> Cow<'a, str> + 'static {
+    let density = if touch { "t" } else { "m" };
     move |s, flat_idx| {
         let Some(entry) = plan.resolve(flat_idx) else {
             return Cow::Owned(format!("nr-stale-{flat_idx}"));
         };
         match entry {
             FlatEntry::Trigger { file_pos, .. } => {
-                Cow::Owned(format_row_key('h', &plan.slots[file_pos].encoded, None))
+                Cow::Owned(format_row_key('h', &plan.slots[file_pos].encoded, Some(density)))
             }
             FlatEntry::Summary { file_pos, .. } => {
-                Cow::Owned(format_row_key('s', &plan.slots[file_pos].encoded, None))
+                Cow::Owned(format_row_key('s', &plan.slots[file_pos].encoded, Some(density)))
             }
             FlatEntry::DiffRow { file_pos, meta_idx, open_idx, row_idx } => {
                 let enc = &plan.slots[file_pos].encoded;
@@ -468,6 +468,7 @@ fn list_unwrapped<H: ReviewHost + 'static>(
     sr: &SessionReview,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
+    let touch = opencode_ui::style::touch_controls();
     let n = sr.meta.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
@@ -477,9 +478,9 @@ fn list_unwrapped<H: ReviewHost + 'static>(
         let item = col()
             .key(format!("narrow-review-item-{}", m.path))
             .w_full()
-            .child(trigger::<H>(p, id, m, open, i + 1 == n && !open, false));
+            .child(trigger::<H>(p, id, m, open, i + 1 == n && !open, false, touch));
         let item = if open {
-            item.child(summary::<H>(p, m)).child(unwrapped_diff(s, p, id, &m.path, i + 1 == n, notes.clone()))
+            item.child(summary::<H>(p, m, touch)).child(unwrapped_diff(s, p, id, &m.path, i + 1 == n, notes.clone()))
         } else {
             item
         };

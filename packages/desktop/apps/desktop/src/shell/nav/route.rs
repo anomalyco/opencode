@@ -10,7 +10,9 @@ impl crate::App {
     /// predicate, including when the vertical sidebar is collapsed.
     pub(crate) fn project_navigation(&self) -> bool {
         let width = self.layout.narrow.width();
-        !cfg!(target_arch = "wasm32") && (width == 0.0 || width >= 768.0)
+        !cfg!(target_arch = "wasm32")
+            && !self.narrow()
+            && (width == 0.0 || width >= 768.0)
             && self.tab_layout() == crate::layout_state::TabLayout::Vertical
             && self.settings.sidebar_organize.effective() == crate::settings::Organize::Customize
     }

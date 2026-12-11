@@ -69,7 +69,7 @@ pub fn version(app: &App, session: &str) -> DiffVersion {
         sr.map_or(0, |sr| sr.stamp),
         sr.map_or(0, |sr| sr.diffs.keys_rev()),
         sr.map_or(0, |sr| sr.diffs.rev()),
-        review.diff_mode == DiffMode::Split,
+        review.effective_diff_mode(session) == DiffMode::Split,
         review.expand_mode == ExpandMode::Expand,
         sr.and_then(|sr| sr.diffs.sticky_file()),
         find,
@@ -93,6 +93,7 @@ pub fn view_version(app: &App, session: &str) -> u64 {
 /// narrow diff's path and row/wrap revisions, and the session's narrow-Review line comments.
 pub fn narrow_version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
+    opencode_ui::style::touch_controls().hash(&mut h);
     if let Some(sr) = session_review(app, session) {
         sr.stamp.hash(&mut h);
         sr.narrow.open_diffs().len().hash(&mut h);

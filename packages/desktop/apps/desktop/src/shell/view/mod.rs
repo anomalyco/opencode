@@ -134,13 +134,27 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let browser_host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
     browser_host.set_color_scheme(s.dark(cx));
     browser_host.set_render_tier(cx.render_tier());
-    // Desktop's `(max-width: 767px)`: the shell's width, read once it crosses or while narrow.
-    let width = cx.layout_with("zoom", move |r| r[2].min(crate::narrow::machine::BREAKPOINT));
+    // Sync pointer state before measuring narrow mode so touch detection reflects this frame.
+    let touch = cx.touch_controls();
+    session_view::style::set_pointer(cx.hover_none(), touch);
+    // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
+    // height subscription so short desktop windows never rebuild per pixel). Touch viewports read
+    // Rune's pre-keyboard `unoccluded_viewport_size()` (already in zoomed view points) so phones
+    // rotated to landscape (`932×430`) stay narrow at full width and `resizes-content` tablet
+    // keyboards never flip wide -> narrow mid-typing.
     let was_narrow = s.layout.narrow.is_narrow();
-    #[cfg(target_arch = "wasm32")]
-    let narrow = width.map_or(was_narrow, |w| s.layout.narrow.measure(w)) && s.fixture_run.stage.is_none();
-    #[cfg(not(target_arch = "wasm32"))]
-    let narrow = width.is_some_and(|w| s.layout.narrow.measure(w)) && s.fixture_run.stage.is_none();
+    let measured = if touch {
+        let (uw, uh) = cx.unoccluded_viewport_size();
+        if uw.is_finite() && uw > 0.0 { s.layout.narrow.measure_viewport(uw, uh, true) } else { was_narrow }
+    } else {
+        let width = cx.layout_with("zoom", move |r| r[2].min(crate::narrow::machine::BREAKPOINT));
+        #[cfg(target_arch = "wasm32")]
+        let desktop_narrow = width.map_or(was_narrow, |w| s.layout.narrow.measure_viewport(w, 0.0, false));
+        #[cfg(not(target_arch = "wasm32"))]
+        let desktop_narrow = width.is_some_and(|w| s.layout.narrow.measure_viewport(w, 0.0, false));
+        desktop_narrow
+    };
+    let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
@@ -154,7 +168,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     session_view::style::set_safe_area(safe);
     set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
     session_view::style::set_narrow(narrow);
-    session_view::style::set_pointer(cx.hover_none(), cx.touch_controls());
     // Timeline width sets the session column for everything this frame builds.
     session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
     // The caption buttons line up with the titlebar row at every zoom; on macOS the traffic

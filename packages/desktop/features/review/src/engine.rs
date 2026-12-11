@@ -14,8 +14,8 @@ use serde_json::Value;
 use crate::focus::{Anchor, focus_change};
 use crate::folders;
 use crate::{
-    CachedReview, ChangeMode, Refresh, RefreshEffect, RefreshEvent, ReviewCacheKey,
-    ReviewHost, ReviewJob, ReviewPane, ReviewReply, SessionReview,
+    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, Refresh, RefreshEffect,
+    RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply, SessionReview,
 };
 
 pub use reads::{
@@ -192,13 +192,46 @@ fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {
     })
 }
 
-/// Sets the diff layout style (`DiffMode::Unified` or `DiffMode::Split`) across every session.
+/// Sets the user's preferred diff layout style (`DiffMode::Unified` or `DiffMode::Split`)
+/// across every session, applying each session's [`SessionReview::effective_diff_mode`].
 pub fn set_diff_mode(host: &mut dyn ReviewHost, mode: DiffMode) {
     if host.review().diff_mode == mode {
         return;
     }
     host.review_mut().diff_mode = mode;
-    stamp_all_sessions(host, |sr| sr.diffs.set_mode(mode));
+    stamp_all_sessions(host, |sr| {
+        let effective = sr.effective_diff_mode(mode);
+        sr.diffs.set_mode(effective);
+    });
+}
+
+/// Records the rendered review diff pane width (in logical points) for session `sid` and switches
+/// only that session's diff between [`DiffMode::Unified`] (`< 680 pt`) and the user's saved
+/// [`ReviewPane::diff_mode`] (`>= 682 pt`) without mutating `ReviewPane::diff_mode` or
+/// interfering with other sessions' panes. Returns `true` when rendered diffs changed mode and
+/// need a redraw.
+pub fn set_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool {
+    let review = host.review();
+    let Some(sr) = review.sessions.get(sid) else {
+        return false;
+    };
+    let mut next_width = sr.diff_width;
+    if next_width.step(DiffWidthEvent::Measured { width }) == DiffWidthEffect::Unchanged {
+        return false;
+    }
+    let preferred = review.diff_mode;
+    let prev_effective = sr.effective_diff_mode(preferred);
+    let next_effective = next_width.effective(preferred);
+    let Some(sr_mut) = host.review_mut().sessions.get_mut(sid) else {
+        return false;
+    };
+    sr_mut.diff_width = next_width;
+    if prev_effective == next_effective {
+        return false;
+    }
+    sr_mut.diffs.set_mode(next_effective);
+    sr_mut.stamp += 1;
+    true
 }
 
 /// Steps the unchanged-context expand mode across every session, requesting full file text when

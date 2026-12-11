@@ -174,6 +174,10 @@ impl App {
         set_diff_mode(self, mode);
     }
 
+    pub fn set_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
+        set_pane_width(self, sid, width)
+    }
+
     pub fn set_review_expand_mode(&mut self, mode: ExpandMode) {
         set_expand_mode(self, mode);
     }

@@ -100,8 +100,9 @@ pub(crate) fn apply_loaded(
     let wrap = host.wrap_lines();
     {
         let review = host.review_mut();
-        let (diff_mode, expand_mode) = (review.diff_mode, review.expand_mode);
+        let (preferred_mode, expand_mode) = (review.diff_mode, review.expand_mode);
         let Some(sr) = review.sessions.get_mut(sid) else { return };
+        let diff_mode = sr.effective_diff_mode(preferred_mode);
         if sr.mode != mode || sr.generation != generation {
             return;
         }
