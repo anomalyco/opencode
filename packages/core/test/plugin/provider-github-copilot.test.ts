@@ -696,11 +696,12 @@ describe("GithubCopilotPlugin", () => {
     }),
   )
 
-  it.effect("routes Auto through Copilot's router and keeps the pick until compaction", () =>
+  it.effect("routes Auto after retrying discovery and keeps the pick until compaction", () =>
     Effect.gen(function* () {
       const catalog = yield* Deferred.make<void>()
+      const retry = yield* Deferred.make<void>()
       const picks: unknown[] = []
-      const state = { pick: "routed", available: true, listed: false, auth: "" }
+      const state = { pick: "routed", available: true, catalogAttempts: 0, auth: "" }
       const remote = (id: string, extra: Record<string, unknown> = {}) => ({
         model_picker_enabled: false,
         id,
@@ -720,8 +721,11 @@ describe("GithubCopilotPlugin", () => {
             return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
           if (request.url.endsWith("/meta")) return HttpClientResponse.fromWeb(request, Response.json({}))
           if (request.url.endsWith("/models")) {
-            state.listed = true
-            yield* Deferred.await(catalog)
+            if (++state.catalogAttempts === 1) {
+              yield* Deferred.await(catalog)
+              return HttpClientResponse.fromWeb(request, new Response(null, { status: 503 }))
+            }
+            yield* Deferred.await(retry)
             return HttpClientResponse.fromWeb(
               request,
               Response.json({
@@ -752,11 +756,13 @@ describe("GithubCopilotPlugin", () => {
       yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
       const models = yield* Model.Service
       const providers = yield* Provider.Service
-      yield* advance(() => state.listed)
+      yield* advance(() => state.catalogAttempts === 1)
       expect(yield* providers.discoverySettled).toBe(false)
       yield* Deferred.succeed(catalog, undefined)
-      yield* drain
+      yield* advance(() => state.catalogAttempts === 2)
       expect(yield* providers.discoverySettled).toBe(true)
+      yield* Deferred.succeed(retry, undefined)
+      yield* drain
       // Free plans hide every model from the picker; Auto is the one they can select.
       expect(
         (yield* models.available()).filter((model) => model.providerID === Provider.ID.githubCopilot).map((m) => m.id),
@@ -814,7 +820,7 @@ describe("GithubCopilotPlugin", () => {
 
       // A pick belongs to the account that made it.
       state.pick = "routed"
-      state.listed = false
+      const attemptsBeforeSwitch = state.catalogAttempts
       const credentials = yield* Credential.Service
       yield* credentials.create({
         integrationID: Integration.ID.make("github-copilot"),
@@ -827,7 +833,7 @@ describe("GithubCopilotPlugin", () => {
           metadata: { apiEndpoint: "https://copilot.test" },
         }),
       })
-      yield* advance(() => state.listed)
+      yield* advance(() => state.catalogAttempts > attemptsBeforeSwitch)
       yield* drain
       expect(yield* resolve("primary")).toBe("routed")
       expect(state.auth).toBe("Bearer second")

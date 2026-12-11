@@ -10,7 +10,7 @@ import { SharedCache } from "../../shared-cache.js"
 type Connection = Parameters<typeof IntegrationConnection.key>[0]
 
 /** How a load asks `SharedCache.get` for its list. */
-export type Options = { readonly interval?: Duration.Input; readonly force?: boolean }
+export type Options = Pick<SharedCache.Input<unknown, unknown>, "interval" | "force" | "onRetry">
 
 /** Runs `effect` each time the active credential of `integrationID` switches, until the scope closes. */
 export const onSwitch = <E, R>(integrationID: string, effect: Effect.Effect<unknown, E, R>) =>
@@ -61,13 +61,23 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   Bus.Service | Provider.Service | Scope.Scope
 > {
   const providers = yield* Provider.Service
-  const finishDiscovery = yield* providers.beginDiscovery
+  const releaseDiscovery = yield* providers.beginDiscovery
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
   const polling = yield* FiberHandle.make<void, never>()
-  const state = { current: input.initial }
-  const load = (options: Options) => Effect.suspend(() => input.load(state.current, { interval, ...options }))
+  const state = { current: input.initial, discovering: true }
+  const finishDiscovery = releaseDiscovery.pipe(
+    Effect.andThen(
+      Effect.sync(() => {
+        state.discovering = false
+      }),
+    ),
+  )
+  const load = (options: Options) =>
+    Effect.suspend(() =>
+      input.load(state.current, { interval, ...options, onRetry: state.discovering ? finishDiscovery : undefined }),
+    )
   const apply = (next: {
     readonly connection: Connection
     readonly value: A

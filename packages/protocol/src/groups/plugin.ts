@@ -16,7 +16,7 @@ export const PluginReadinessGroup = HttpApiGroup.make("server.experimental.plugi
         identifier: "experimental.plugin.readiness",
         summary: "Read plugin and model readiness",
         description:
-          "Experimental: may change without compatibility guarantees. Returns immediately with whether plugin activation (plugins) and initial provider model discovery (models) have settled for this location. Settlement does not imply success. An operation's x-opencode-readiness extension identifies which status a client can wait for before making a one-shot request.",
+          "Experimental: may change without compatibility guarantees. Returns immediately with whether plugin activation (plugins) and initial provider model discovery (models) have settled for this location. Settlement does not imply success: providers can still be retrying in the background. An operation's x-opencode-readiness extension identifies which status a client can wait for before making a one-shot request.",
       }),
     ),
 )
