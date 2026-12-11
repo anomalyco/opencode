@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./executor-service.js"
 import { httpApi, internal, isCustom } from "../api-internal.js"
 import { Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
@@ -190,14 +191,6 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   }
 }
 
-const incompleteStreamError = (route: string) =>
-  new AIError({
-    reason: new AIError.Provider({
-      message: "The provider response ended unexpectedly.",
-      problem: "incomplete-stream",
-    }),
-  })
-
 const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEvent, AIError>) =>
   Stream.suspend(() => {
     let terminal = false
@@ -211,7 +204,7 @@ const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEve
         if (event.type === "finish") terminal = true
         return Effect.succeed(event)
       }),
-      Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),
+      Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError())))),
     )
   })
 
@@ -465,7 +458,7 @@ export const generateWith = (stream: TextOperations["stream"]) =>
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
     if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
-    return yield* withPartial(incompleteStreamError(label(request.model)), ResponseFold.partial(state))
+    return yield* withPartial(incompleteStreamError(), ResponseFold.partial(state))
   })
 
 export const textOperations = (executor: RequestExecutor.Interface): TextOperations => {
