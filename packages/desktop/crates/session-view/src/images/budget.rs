@@ -177,6 +177,13 @@ pub(super) fn step_visibility(state: &mut VisibilityMode, event: VisibilityEvent
         (VisibilityMode::Visible, VisibilityEvent::Show) => VisibilityEffect::None,
     }
 }
+
+/// Independent LRU allowance for GPU reload sources in each thumbnail cache. Charge
+/// at least one handle's share even for tiny files, so both bytes and count are bounded
+/// after upload (and while a decode is pending). Never report this as heap or pixel use.
+pub(super) const RELOAD_BYTES: usize = 24 << 20;
+pub(super) const RELOAD_MIN_CHARGE: usize = RELOAD_BYTES / 256;
+
 /// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
 pub(super) const MD_MAX_FAILED_ENTRIES: usize = 256;
 
@@ -295,22 +302,21 @@ impl<'a> ViewingPin<'a> {
     fn md(self) -> Option<(Option<&'a str>, &'a str)> { match self { Self::Markdown { directory, src } => Some((directory, src)), _ => None } }
 
     fn with_attachments(self, attachments: &'a [Attachment]) -> Pin<'a> {
-        if attachments.is_empty() { return self.pin(); }
-        self.set(attachments, None)
+        self.set(attachments, None, None)
     }
 
     fn with_attachments_and_refs(self, attachments: &'a [Attachment], ref_hashes: &'a HashSet<String>) -> Pin<'a> {
-        if attachments.is_empty() && ref_hashes.is_empty() { return self.pin(); }
-        self.set(attachments, (!ref_hashes.is_empty()).then_some(ref_hashes))
+        self.set(attachments, (!ref_hashes.is_empty()).then_some(ref_hashes), None)
     }
 
-    fn set(self, attachments: &'a [Attachment], ref_hashes: Option<&'a HashSet<String>>) -> Pin<'a> {
+    pub(super) fn set(self, attachments: &'a [Attachment], ref_hashes: Option<&'a HashSet<String>>, inline_keys: Option<&'a HashSet<(usize, usize)>>) -> Pin<'a> {
+        if attachments.is_empty() && ref_hashes.is_none() && inline_keys.is_none() { return self.pin(); }
         let (inline, ref_hash) = match self {
             Self::Inline(k) => (Some(k), None),
             Self::Ref(r) => (None, Some(r)),
             Self::None | Self::Markdown { .. } => (None, None),
         };
-        Pin::Set { inline, ref_hash, attachments, ref_hashes, inline_keys: None }
+        Pin::Set { inline, ref_hash, attachments, ref_hashes, inline_keys }
     }
 }
 
@@ -500,6 +506,32 @@ pub struct MediaBytes {
     pub md_bytes: usize,
 }
 
+/// Seed export-time pointer deduplication before walking transcripts: Rune's
+/// StreamMotion lease already covers the exact allocation backing each stream.
+/// Other allocations with identical content are still charged to their owners.
+pub fn stream_sources() -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    REGISTRY.with(|reg| {
+        let Ok(list) = reg.try_borrow() else { return };
+        for slot in list.iter().filter_map(Weak::upgrade) {
+            if let Ok(images) = slot.images.try_borrow() {
+                for e in images.values() {
+                    let p = &e.prepared;
+                    if p.thumb.owns_stream(&p.image) { seen.insert(p.bytes.as_ptr().addr()); }
+                }
+            }
+            if let Ok(refs) = slot.refs.try_borrow() {
+                for r in refs.values() {
+                    if let RefSlot::Decoded { image, thumb, bytes, .. } = r && thumb.owns_stream(image) {
+                        seen.insert(bytes.as_ptr().addr());
+                    }
+                }
+            }
+        }
+    });
+    seen
+}
+
 /// Sums decoded pixel bytes and encoded ref/markdown bytes across all live [`MediaStore`](super::MediaStore)s
 /// registered on this UI thread without mutating or evicting any cache.
 ///
@@ -526,10 +558,11 @@ pub fn total_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> MediaBy
             }
             if let Ok(refs) = slot.refs.try_borrow() {
                 for r in refs.values() {
-                    if let RefSlot::Decoded { image, .. } = r
-                        && seen_images.insert(image.id())
-                    {
-                        out.pixels = out.pixels.saturating_add(r.pixel_weight());
+                    if let RefSlot::Decoded { image, thumb, .. } = r {
+                        if seen_images.insert(image.id()) {
+                            out.pixels = out.pixels.saturating_add(r.pixel_weight());
+                        }
+                        if thumb.owns_stream(image) { continue; }
                     }
                     let bytes = r.bytes();
                     if !bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>().addr()) {
@@ -537,7 +570,7 @@ pub fn total_bytes(seen_bytes: &mut std::collections::HashSet<usize>) -> MediaBy
                     }
                 }
             }
-            let (md_px, md_b) = slot.markdown.measure_bytes();
+            let (md_px, md_b) = slot.markdown.export_bytes();
             out.md_pixels = out.md_pixels.saturating_add(md_px);
             out.md_bytes = out.md_bytes.saturating_add(md_b);
         }

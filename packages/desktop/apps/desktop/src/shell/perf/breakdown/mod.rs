@@ -78,7 +78,9 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         }
     };
 
-    let mut seen_bytes: HashSet<usize> = HashSet::new();
+    // StreamMotion leases the encoded source to rune.image.caches, even when
+    // a transcript, user attachment or promoted media ref shares that Arc.
+    let mut seen_bytes = session_view::images::stream_sources();
     let slots = &app.kernel.slots;
     let srv = collect_servers(app, now, &mut seen_bytes);
     push("app.transcripts", srv.transcripts);
@@ -101,10 +103,10 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.servers.stream_backlog", srv.stream_backlog);
     let picker_catalogs = srv.pickers;
 
+    // Rune already charges the shared decoded mip chains to rune.image.caches.
+    // Only deduplicated, non-leased encoded sources belong in additive app rows.
     let media = session_view::images::total_bytes(&mut seen_bytes);
-    push("app.media.pixels", media.pixels);
     push("app.media.ref_bytes", media.ref_bytes);
-    push("app.media.md_pixels", media.md_pixels);
     push("app.media.md_bytes", media.md_bytes);
     push("app.session_view.tls", session_view::tools::tls_cache_bytes());
     push("app.session_view.timeline_tls", session_view::timeline::tls_cache_bytes());

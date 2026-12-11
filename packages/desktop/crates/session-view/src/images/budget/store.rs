@@ -161,9 +161,13 @@ impl StoreSlot {
         );
     }
 
-    /// Whether `trim_on_tab_switch` can evict local pixels/`ref_bytes` or prune `Fetched::Ready`.
+    /// Whether tab-switch eviction needs pins for pixels, reload handles or encoded refs.
     pub(in crate::images) fn needs_tab_switch_pins(&self, media: &cache::Media) -> bool {
         if self.is_parked() { return false; }
+        #[cfg(not(target_arch = "wasm32"))]
+        if cache::reload_bytes(&self.images.borrow(), &self.refs.borrow()) > super::RELOAD_BYTES {
+            return true;
+        }
         let px = self.pixel_bytes();
         if px > cache::TAB_SWITCH_PIXEL_BUDGET
             || (px > 0 && metric_excess(Metric::Pixels(PeerScope::ParkedOnly), self.id, px, GLOBAL_TAB_SWITCH_PIXEL_BUDGET) > 0)
