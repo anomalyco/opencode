@@ -149,7 +149,7 @@ export const settings: Setting[] = [
     title: "Timestamps",
     category: "Session",
     path: ["session", "timestamps"],
-    description: "Whether messages show when they were sent or finished",
+    description: "Whether messages, thoughts, and tool runs show when they started or finished",
     default: false,
     values: [false, true],
     labels: ["off", "on"],
