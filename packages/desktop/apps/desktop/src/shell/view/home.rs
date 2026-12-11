@@ -288,7 +288,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
 
 fn new_session_row(p: &Pal, key: &'static str, px: f32, icon_color: Color, label_color: Color, label_font: TextStyle) -> El {
     row().key(key).role("button").label_static(t!("command.session.new")).h(28.0).px(px).gap(6.0).center_y().radius(6.0)
-        .hover(p.hover).press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+        .hover(p.hover).press(p.pressed).preserve_focus_on_press(true).on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .child(icon(&ic::EDIT, 16.0).color(icon_color))
         .child(text(t!("command.session.new")).font(label_font).color(label_color))
 }
