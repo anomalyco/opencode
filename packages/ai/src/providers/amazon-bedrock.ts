@@ -18,7 +18,6 @@ export type MessagesOptionsInput = AnthropicMessages.NativeOptionsInput
 
 const mantleMessages = {
   ...AnthropicMessages.api,
-  path: AnthropicMessages.PATH,
   protocol: {
     ...AnthropicMessages.protocol,
     // Mantle rejects mid-conversation `output_config` on Opus 5.0; support starts at 5.1+.
