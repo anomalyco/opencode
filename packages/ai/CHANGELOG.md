@@ -50,6 +50,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **WebSocket transport and pool lifecycle:** added idle timeout enforcement to direct WebSocket transports, removed `WebSocketPool` session entries after an idle close, ignored errors from rejected socket closes, and bounded oversized frame error payloads.
 - **Tools and testing:** forwarded `context.signal` to Promise tools in `ToolRuntime.dispatch`, fixed `AI.layerMiddleware` and Promise media method generic types, and served `generate` from a stubbed `stream` in `TestAI`.
 - **Provider edge cases:** downloaded Gemini Omni videos delivered as Files API URIs, reported blocked Gemini images as `AIError` (`ContentFilter`), surfaced withheld-image warnings on Gemini and xAI image responses, marked expired MiniMax videos as failed, accepted `n: 1` for Z.ai images, dropped blank text blocks in Amazon Bedrock Converse requests, and skipped reasoning-only empty assistant messages in OpenAI Chat Completions.
+- **`apiKey: false` on Azure and Google Vertex:** Azure keeps the caller's `authorization` header instead of removing it, and Google Vertex no longer throws, uses no Express Mode key or Application Default Credentials, and serves Chat, Responses, Messages and Mistral, so a bearer token in `headers` authenticates every API.
 
 ### Security
 
