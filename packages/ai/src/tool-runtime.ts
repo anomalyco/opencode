@@ -7,7 +7,7 @@ import {
   ToolResultValue,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
-import { compiled, executeOf, project, type AnyTool, type ToolExecute, type ToolExecuteContext } from "./tool.js"
+import { compiled, project, type AnyTool, type ToolExecuteContext } from "./tool.js"
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
@@ -31,7 +31,7 @@ export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Eff
         value: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
       }),
     )
-  const execute = executeOf(tool)
+  const execute = tool.execute as ExecuteFn | undefined
   if (!execute) return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
 
   return decodeAndExecute(tool, execute, call).pipe(
@@ -68,12 +68,10 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   "then" in value &&
   typeof value.then === "function"
 
+type ExecuteFn = (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown
+
 // `execute` may be a Promise tool's, which reads `context.signal`; it is aborted when the call is interrupted.
-const invoke = (
-  execute: (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown,
-  input: unknown,
-  context: ToolExecuteContext,
-): Effect.Effect<unknown, ToolFailure> =>
+const invoke = (execute: ExecuteFn, input: unknown, context: ToolExecuteContext): Effect.Effect<unknown, ToolFailure> =>
   Effect.suspend(() => {
     const controller = new AbortController()
     return Effect.try({
@@ -90,7 +88,7 @@ const invoke = (
     )
   })
 
-const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: ToolCallPart) => {
+const decodeAndExecute = (tool: AnyTool, execute: ExecuteFn, call: ToolCallPart) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
