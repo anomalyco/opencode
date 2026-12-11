@@ -80,7 +80,6 @@ export type {
   ModelOptions,
   Capabilities,
   ContentPartInput,
-  DeprecatedNative,
   GenerationOptionsFields,
   HttpOptions,
   RequestHttpOptions,

@@ -4,7 +4,9 @@ import { pathToFileURL } from "node:url"
 
 export type RuntimeModuleLoader = () => Record<string, unknown> | Promise<Record<string, unknown>>
 
-const runtimePackages = ["effect", "@opencode/plugin"] as const
+const runtimePackages = ["effect", "@opencode/plugin", "@opencode/ai"] as const
+// `@opencode/ai` shares only the entry points with its message and part constructors, which `runtime.ts` wraps.
+const sharedSubpaths: Partial<Record<string, readonly string[]>> = { "@opencode/ai": ["effect"] }
 
 export function resolveHostPackageRoots(from = import.meta.dir, packages: readonly string[] = runtimePackages) {
   return packages.flatMap((pkgName) => {
@@ -17,9 +19,7 @@ export function loadRuntimeModules(): Readonly<Record<string, RuntimeModuleLoade
   const entries = discoverPluginRuntimeSpecifiers()
   const effectEntry = entries.get("effect")
   if (effectEntry) require(effectEntry)
-  return Object.fromEntries(
-    [...entries.entries()].map(([specifier, resolved]) => [specifier, createLoader(resolved)]),
-  )
+  return Object.fromEntries([...entries.entries()].map(([specifier, resolved]) => [specifier, createLoader(resolved)]))
 }
 
 export function discoverPluginRuntimeSpecifiers(
@@ -38,6 +38,12 @@ export function discoverPluginRuntimeSpecifiers(
     const scanDir = relParts.length > 1 ? path.join(realDir, relParts[0]) : realDir
     const ext = path.extname(rootEntry) || ".js"
     entries.set(pkgName, toLoadPath(rootEntry))
+    const shared = sharedSubpaths[pkgName]
+    if (shared) {
+      for (const subpath of shared)
+        entries.set(`${pkgName}/${subpath}`, toLoadPath(Bun.resolveSync(`${pkgName}/${subpath}`, from)))
+      continue
+    }
     for (const file of new Bun.Glob(`**/*${ext}`).scanSync({ cwd: scanDir })) {
       const normalized = file.replaceAll("\\", "/")
       // The GUI SDK and its Vite preset (`gui/`) run in the desktop app and at build time, never in the server or the TUI.
@@ -64,6 +70,19 @@ export function discoverPluginRuntimeSpecifiers(
     }
   }
   return entries
+}
+
+/** `runtime-modules.ts` as the compiled binary bundles it: the same modules, as `require`s the bundler follows. */
+export function compiledRuntimeModulesSource(entries = discoverPluginRuntimeSpecifiers()) {
+  return [
+    "export const resolveHostPackageRoots = () => []",
+    "const modules = {",
+    ...[...entries.keys()].map(
+      (specifier) => `  ${JSON.stringify(specifier)}: ${pluginRuntimeLoaderCode(specifier, entries)},`,
+    ),
+    "}",
+    "export const loadRuntimeModules = () => modules",
+  ].join("\n")
 }
 
 export function pluginRuntimeLoaderCode(specifier: string, entries: ReadonlyMap<string, string>) {

@@ -5,6 +5,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
 import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
+import { withProviderMetadata } from "@opencode/plugin/runtime-ai"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -26,6 +27,9 @@ import { PluginTestLayer } from "./plugin/fixture"
 import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
+
+// These hooks run in-process, so they get `@opencode/ai` the way the plugin runtime gives it to plugins.
+const Plugin = withProviderMetadata({ AssistantMessage })
 
 const KINDS: ReadonlyArray<SessionRequestKind> = ["primary", "compaction", "title", "generate"]
 
@@ -304,7 +308,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         (messages: Array<SessionRequestMessage>) =>
           messages.map((message) =>
             message.role === "assistant"
-              ? new AssistantMessage({ ...message, content: [...message.content] })
+              ? new Plugin.AssistantMessage({ ...message, content: [...message.content] })
               : message,
           ),
       ]

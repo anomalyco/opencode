@@ -157,6 +157,15 @@ export const define = sdk.Plugin.define`
 if (!sdk) throw new Error("OpenCode Effect plugin SDK is unavailable")
 export const Error = sdk.Tool.Error
 `
+  // `@opencode/ai` with the constructors `src/node/plugin-runtime.ai.ts` wraps, named from the real module's exports.
+  const aiModule = (specifier: string) =>
+    [
+      `const __ocAI = (await globalThis[Symbol.for("opencode.ai")]?.())?.[${JSON.stringify(specifier)}]`,
+      `if (!__ocAI) throw new Error("OpenCode's ${specifier} is unavailable")`,
+      ...Object.keys(createRequire(path.join(dir, "../plugin/package.json"))(specifier))
+        .filter((name) => name !== "default")
+        .map((name) => `export const ${name} = __ocAI.${name}`),
+    ].join("\n")
   return `#!/usr/bin/env -S node ${nodeExecArgv.join(" ")}
 import __cjs_mod__ from "node:module"
 import { chmodSync as __ocChmod, existsSync as __ocExists, lstatSync as __ocLstat, mkdirSync as __ocMkdir, renameSync as __ocRename, rmSync as __ocRm, writeFileSync as __ocWrite } from "node:fs"
@@ -174,6 +183,8 @@ const __ocPluginModules = ${JSON.stringify({
     "@opencode/plugin/effect": "opencode:plugin-v2-effect",
     "@opencode/plugin/effect/plugin": "opencode:plugin-v2-effect-plugin",
     "@opencode/plugin/effect/tool": "opencode:plugin-v2-effect-tool",
+    "@opencode/ai": "opencode:ai",
+    "@opencode/ai/effect": "opencode:ai-effect",
   })}
 const __ocPluginSources = ${JSON.stringify({
     "opencode:plugin-v2": promiseModule,
@@ -182,6 +193,8 @@ const __ocPluginSources = ${JSON.stringify({
     "opencode:plugin-v2-effect": effectModule,
     "opencode:plugin-v2-effect-plugin": effectPluginModule,
     "opencode:plugin-v2-effect-tool": effectToolModule,
+    "opencode:ai": aiModule("@opencode/ai"),
+    "opencode:ai-effect": aiModule("@opencode/ai/effect"),
   })}
 __cjs_mod__.registerHooks({
   resolve(__ocSpecifier, __ocContext, __ocNextResolve) {

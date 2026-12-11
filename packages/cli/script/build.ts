@@ -9,7 +9,7 @@ import { embed } from "@opencode/script/highlights"
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import type { BunPlugin } from "bun"
 import pkg from "../package.json"
-import { discoverPluginRuntimeSpecifiers, pluginRuntimeLoaderCode } from "@opencode/plugin/runtime-modules"
+import { compiledRuntimeModulesSource } from "@opencode/plugin/runtime-modules"
 import { buildAppArchive } from "./app-assets"
 import { verifyArtifact, verifySimulationGraph } from "./verify-artifact"
 import { resolveOpencodePty } from "./opencode-pty"
@@ -93,16 +93,7 @@ export default () => readFileSync(archive)`,
     }))
   },
 }
-const pluginRuntimeEntries = discoverPluginRuntimeSpecifiers()
-const pluginRuntimeModulesSource = [
-  "export const resolveHostPackageRoots = () => []",
-  "const modules = {",
-  ...[...pluginRuntimeEntries.keys()].map(
-    (specifier) => `  ${JSON.stringify(specifier)}: ${pluginRuntimeLoaderCode(specifier, pluginRuntimeEntries)},`,
-  ),
-  "}",
-  "export const loadRuntimeModules = () => modules",
-].join("\n")
+const pluginRuntimeModulesSource = compiledRuntimeModulesSource()
 const pluginRuntimePlugin: BunPlugin = {
   name: "opencode-plugin-runtime",
   setup(build) {
