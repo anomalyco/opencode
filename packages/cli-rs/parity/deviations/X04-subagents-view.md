@@ -27,12 +27,15 @@
   `space fold  ctrl+d stop` on the right. A short list keeps room for six rows on a terminal of 20 rows or more. The
   queued dock stays under the popup.
 - **A subagent's chrome.** A subagent's session has no prompt (`subagents/chrome.rs`). A one-row breadcrumb heads it
-  (`Title`, `Parent › Title`, `… › Parent › Title` deeper; the parent clickable; `k/N` among its siblings), and a
+  (`Parent › Title` at depth 1, `… › Parent › Title` deeper; the parent clickable; `k/N` among its siblings), and a
   one-row strip stands in the prompt's place between the prompt box's half-cell caps, its bottom cap on the screen's
   last row: the state (a scanner while it works, `✓ done 0:12`, `✕ failed`, `■ stopped`, `! needs permission`), the
   model and provider, the root's own footer surface for this session, and `ctrl+d stop  esc back`. `esc` and `↑` go
   to the parent, `←` and `→` to its siblings, and `ctrl+d` twice stops it and what works below it. A dock that asks
   keeps `esc`, and the strip then says `esc reject`.
+- **Keys.** The popup and the child strip use fixed keys: `ctrl+d`, `space`, `←`/`→` and `Tab`/`Shift+Tab`. The native
+  client no longer reads the shared keymap's `composer.subagent.*`, `composer.shell.*`, `composer.script.*` and
+  `composer.terminal.*` keybind names, so rebinding them changes nothing.
 - **The footer.** One pill for the most pressing work and no key: `⠖ 3 working` while subagents work, else
   `⠖ 2 scripts`, else `⠖ 1 shell` (`plugins/prompt_footer.rs`). A click opens the popup on its tab. Its spinner and
   the popup's turn through `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line

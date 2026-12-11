@@ -348,7 +348,9 @@ fn view(model: &Model, session: &str) -> Node {
             // glyph, the gap before `3 working`. A click opens the popup on the pill's tab; `↓` opens it too.
             let label = text(vec![Span::new(label.clone())]).fg("text.muted").hover_fg("text.base");
             status.push(
-                Node::row(vec![Node::spinner(""), label]).on_click(Click::command("session.child.first").input(*tab)),
+                Node::row(vec![Node::spinner(""), label])
+                    .layout(Layout::default().shrink(false))
+                    .on_click(Click::command("session.child.first").input(*tab)),
             );
         }
         if let Some(goal) = &model.goal {

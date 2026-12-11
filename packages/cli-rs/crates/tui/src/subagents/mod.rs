@@ -99,13 +99,15 @@ impl<'a> Family<'a> {
             list.sort_by(|a, b| a.time.created.total_cmp(&b.time.created).then_with(|| a.id.0.cmp(&b.id.0)));
             list.dedup_by(|a, b| a.id == b.id);
         }
-        // The root's job tree, once: a subagent job is its child's work, any other job its owner's.
+        // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A background shell
+        // is nobody's: a finished subagent that leaves one running is done, not working forever.
         let owners = state
             .jobs(&SessionID(root.to_owned()))
             .into_iter()
-            .map(|job| match job {
-                JobInfo::Subagent(job) => job.child_session_id.as_str(),
-                _ => job.session_id(),
+            .filter_map(|job| match job {
+                JobInfo::Subagent(job) => Some(job.child_session_id.as_str()),
+                JobInfo::Shell(_) => None,
+                _ => Some(job.session_id()),
             })
             .collect();
         Self { root, children, owners }
@@ -130,7 +132,7 @@ impl<'a> Family<'a> {
         out
     }
 
-    /// Running itself, or running a job of its own (a script, a shell, the subagent it is).
+    /// Running itself, or running a job of its own (a script, the subagent it is), though not a background shell.
     pub fn working(&self, state: &State, id: &str) -> bool {
         state.status(id) == SessionStatus::Running || self.owners.contains(id)
     }

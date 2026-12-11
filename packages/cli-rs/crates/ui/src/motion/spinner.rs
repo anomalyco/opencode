@@ -150,8 +150,9 @@ impl Spinner {
     }
 
     pub fn set_label(&self, label: Option<String>) {
-        // A labeled spinner may shrink to wrap its text; a bare one must not round to zero width beside a sibling.
-        self.widget.shrink(if label.is_some() { 1.0 } else { 0.0 });
+        // A labeled spinner may shrink to wrap its text; a bare one, or one with an empty label, must not round to zero
+        // width beside a sibling.
+        self.widget.shrink(if label.as_deref().is_some_and(|label| !label.is_empty()) { 1.0 } else { 0.0 });
         self.widget.update(|view| view.label = label);
     }
 

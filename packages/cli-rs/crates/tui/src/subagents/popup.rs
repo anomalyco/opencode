@@ -786,7 +786,8 @@ impl Popup {
         let animations = opencode_ui::motion::enabled(tui.config().info.animations);
         // The low frames sit on the text's line, where the usual ones float above it.
         let frames = SPINNER_FRAMES_LOW;
-        let spinner = if animations { frames[self.frame.get() % frames.len()] } else { frames[0] };
+        // Held still, `⋯` as the footer's pill and the child strip show.
+        let spinner = if animations { frames[self.frame.get() % frames.len()] } else { "⋯" };
         let now = super::now();
         let mut state = self.state.borrow_mut();
         let selected = state.selected_index();

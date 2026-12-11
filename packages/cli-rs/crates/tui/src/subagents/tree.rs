@@ -1,6 +1,5 @@
 //! The `Subagents` tab's rows: the family as one indented tree, folded and filtered, from metadata alone.
 
-use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
@@ -325,21 +324,19 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
             _ => items.push(Item::Script { run, members }),
         }
     }
-    if cx.tree.show == Show::Failed {
-        // Newest first.
-        items.sort_by_cached_key(|item| {
-            let recent = item.members().iter().filter_map(|info| cx.fact(info)).map(|facts| facts.recent);
-            Reverse(recent.fold(0.0, f64::max) as i64)
-        });
-    } else {
-        items.sort_by_cached_key(|item| {
-            let facts: Vec<Facts> = item.members().iter().filter_map(|info| cx.fact(info)).collect();
-            let created = item.members().iter().map(|info| info.time.created).fold(f64::MAX, f64::min);
-            let recent = facts.iter().map(|facts| facts.recent).fold(0.0, f64::max);
-            let asking = facts.iter().any(|facts| facts.attention.is_some());
-            order(created, facts.iter().any(|facts| facts.active), asking, recent)
-        });
-    }
+    // A script's members sort as the level's items do, so an asking worker in a large batch leads it.
+    let rank = |members: &[&SessionInfo]| {
+        let facts: Vec<Facts> = members.iter().filter_map(|info| cx.fact(info)).collect();
+        let recent = facts.iter().map(|facts| facts.recent).fold(0.0, f64::max);
+        if cx.tree.show == Show::Failed {
+            // Newest first.
+            return (false, false, -(recent as i64));
+        }
+        let created = members.iter().map(|info| info.time.created).fold(f64::MAX, f64::min);
+        let asking = facts.iter().any(|facts| facts.attention.is_some());
+        order(created, facts.iter().any(|facts| facts.active), asking, recent)
+    };
+    items.sort_by_cached_key(|item| rank(item.members()));
     let session = |info: &'a SessionInfo, depth: usize, rows: &mut Vec<Row>, seen: &mut HashSet<&'a str>| {
         let Some(facts) = cx.fact(info) else { return };
         let key = Key::Session(info.id.clone());
@@ -356,7 +353,7 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
                     session(info, depth, rows, seen);
                 }
             }
-            Item::Script { run, members } => {
+            Item::Script { run, mut members } => {
                 if !members.iter().any(|info| cx.shown(info)) {
                     continue;
                 }
@@ -397,6 +394,7 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
                     ..Row::default()
                 });
                 if open {
+                    members.sort_by_cached_key(|info| (rank(std::slice::from_ref(info)), info.id.as_str()));
                     for info in members.into_iter().filter(|info| cx.shown(info)) {
                         session(info, depth + 1, rows, seen);
                     }

@@ -494,8 +494,8 @@ impl Inner {
         tui.app.request_redraw();
     }
 
-    /// Left: title at depth 1, `Parent › Title` at 2, `… › Parent › Title` deeper, ancestors dim and clickable, cut at
-    /// the end. Right: the sibling counter, which opens the popup.
+    /// Left: `Parent › Title` at depth 1, `… › Parent › Title` deeper, ancestors dim and clickable, cut at the end.
+    /// Right: the sibling counter, which opens the popup.
     fn render_header(self: &Rc<Self>, tui: &Tui, theme: &Theme, model: &Model, cols: usize) {
         let counter = (model.siblings.1 > 1).then(|| format!("{}/{}", model.siblings.0, model.siblings.1));
         self.counter
