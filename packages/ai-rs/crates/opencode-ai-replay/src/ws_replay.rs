@@ -23,21 +23,24 @@ use crate::redactor::{RedactOptions, Redactor};
 #[derive(Clone)]
 pub struct CassetteWebSocketConnector {
     name: String,
+    source: Option<(PathBuf, [u8; 32])>,
     interactions: Arc<Vec<WebSocketInteraction>>,
     next_index: Arc<Mutex<usize>>,
     redactor: Redactor,
 }
 
 impl CassetteWebSocketConnector {
+    /// Load a WebSocket cassette by relative name (without `.json`) strictly from
+    /// `packages/ai/test/fixtures/recordings/`.
     pub fn load(
         name: impl Into<String>,
-        directory: Option<PathBuf>,
         redact: RedactOptions,
     ) -> std::result::Result<Self, String> {
         let name = name.into();
-        let dir = directory.unwrap_or_else(crate::fixtures_dir);
-        let cassette = crate::load_cassette(&dir, &name)?;
-        Ok(Self::from_cassette(name, cassette, redact))
+        let loaded = crate::load_cassette(&name)?;
+        let mut connector = Self::from_cassette(name, loaded.cassette, redact);
+        connector.source = Some((loaded.path, loaded.sha256));
+        Ok(connector)
     }
 
     pub fn from_cassette(
@@ -56,13 +59,21 @@ impl CassetteWebSocketConnector {
         interactions.sort_by_key(|ws| ws.connection.as_ref().map_or(0, |c| c.sequence));
         Self {
             name: name.into(),
+            source: None,
             interactions: Arc::new(interactions),
             next_index: Arc::new(Mutex::new(0)),
             redactor: Redactor::new(redact),
         }
     }
 
+    /// Assert that every recorded WebSocket connection was consumed and the source recording
+    /// file on disk is bit-for-bit unchanged.
     pub fn assert_exhausted(&self) {
+        if let Some((path, expected_sha256)) = &self.source
+            && let Err(err) = crate::verify_cassette_unchanged(path, expected_sha256)
+        {
+            panic!("{err}");
+        }
         let used = *self.next_index.lock().expect("ws replay lock");
         assert_eq!(
             used,

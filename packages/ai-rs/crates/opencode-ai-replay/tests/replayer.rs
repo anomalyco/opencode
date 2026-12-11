@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use opencode_ai::transport::ws_trait::{WebSocketConnector, WebSocketFrame, WebSocketHandshake};
 use opencode_ai_replay::{
     CassetteWebSocketConnector, REDACTED, RedactOptions, Redactor, RequestSnapshot, WsDirection,
-    default_matcher, fixtures_dir, load_cassette, request_diff,
+    default_matcher, load_cassette, request_diff,
 };
 use serde_json::json;
 
@@ -98,12 +98,9 @@ async fn replays_real_openai_responses_websocket_cassettes_in_place() {
         "openai-responses-websocket/reconstructs-full-context-after-reconnect",
         "openai-responses-websocket/recovers-from-explicit-continuation-rejection",
     ];
-    let dir = fixtures_dir();
-
     for name in cassettes {
-        let raw = load_cassette(&dir, name).unwrap();
-        let connector =
-            CassetteWebSocketConnector::load(name, None, RedactOptions::default()).unwrap();
+        let raw = load_cassette(name).unwrap().cassette;
+        let connector = CassetteWebSocketConnector::load(name, RedactOptions::default()).unwrap();
         assert!(
             connector.connection_count() >= 1,
             "{name} should have WS connections"

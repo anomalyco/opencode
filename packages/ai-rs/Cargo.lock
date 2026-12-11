@@ -631,6 +631,7 @@ dependencies = [
  "futures-util",
  "opencode-ai",
  "regex",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",
