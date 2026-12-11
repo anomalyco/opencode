@@ -13,6 +13,8 @@ export const registry = {
   artifacts: "Enable experimental artifacts backed by pluggable providers.",
   console_watches:
     "Watch Slack threads, GitHub pull requests, issues, commits and Actions runs, and the workspace's MCP servers' events through OpenCode Console, and wake sessions when they change.",
+  widgets:
+    "Let agents show interactive widgets in a session (option cards, forms, confirmations) with the widget and widget_template tools. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=widgets or experimental.widgets: true.",
   model_promotions:
     "Send a model's promotion from models.dev with it (free, or a share off its price until a day), for the model picker to show what's on offer.",
   model_speeds:
@@ -60,7 +62,7 @@ export type Key = keyof typeof registry
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
 export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select"]
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "env_secrets", "model_speeds"])
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "widgets", "env_secrets", "model_speeds"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])

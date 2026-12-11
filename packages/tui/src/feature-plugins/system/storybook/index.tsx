@@ -9,6 +9,7 @@ import { oneCellSpinnerStory } from "./one-cell-spinner"
 import { linkClicksStory } from "./link-clicks"
 import { highlightsStory } from "./highlights"
 import { todoStory } from "./todo"
+import { widgetStory } from "./widget"
 import { mediaStory } from "./media"
 
 /**
@@ -29,6 +30,7 @@ const stories: Story[] = [
   linkClicksStory,
   highlightsStory,
   todoStory,
+  widgetStory,
   mediaStory,
 ]
 

@@ -1,0 +1,275 @@
+{
+  "name": "builtin-table",
+  "builtin": "table",
+  "source": "// A sortable data table on the native `table` node: clients draw it like their markdown tables (the TUI as aligned\n// text), a header press sorts by its column, and each row's `trend` shows as a text sparkline in a column of its own (a\n// table's cells hold text, not nodes). With `choose`, a row press selects a row and the Choose button submits it.\n\nconst SPARK = \"▁▂▃▄▅▆▇█\"\n\nfunction init(data) {\n  return { sort: null, desc: false, selected: null }\n}\n\nfunction view(state, data) {\n  const trend = data.rows.some((row) => row.trend)\n  // Row indices in display order; the table's rows are in this order, so a row press maps back through it.\n  const shown = order(state, data)\n  const picked = state.selected === null ? null : data.rows[state.selected]\n  return ui.column({ gap: 1, align: \"stretch\" }, [\n    ui.text(data.title, { style: \"title\" }),\n    ui.table(\n      [\n        ...data.columns.map((column, index) => ({\n          label: column.label,\n          align: numeric(data, index) ? \"end\" : \"start\",\n        })),\n        ...(trend ? [data.trendLabel ?? \"Trend\"] : []),\n      ],\n      shown.map((index) => [\n        ...data.columns.map((_, column) => text(data, column, data.rows[index].cells[column])),\n        ...(trend ? [spark(data.rows[index].trend)] : []),\n      ]),\n      {\n        sort: state.sort === null ? undefined : { column: state.sort, descending: state.desc },\n        selected: data.choose && state.selected !== null ? shown.indexOf(state.selected) : undefined,\n        // The trend column doesn't sort; numbers sort largest first, text A to Z, a second press the other way.\n        onSort: (state, column) =>\n          column >= data.columns.length\n            ? state\n            : state.sort === column\n              ? { ...state, desc: !state.desc }\n              : { ...state, sort: column, desc: numeric(data, column) },\n        onPress: data.choose\n          ? (state, row) => ({ ...state, selected: state.selected === shown[row] ? null : shown[row] })\n          : undefined,\n      },\n    ),\n    data.choose &&\n      ui.row({ gap: 1 }, [\n        ui.button(picked ? \"Choose \" + text(data, 0, picked.cells[0]) : \"Choose\", {\n          variant: \"primary\",\n          disabled: !picked,\n          onPress: (state) => choose(state, data),\n        }),\n      ]),\n  ])\n}\n\nfunction choose(state, data) {\n  if (state.selected === null) return state\n  const row = data.rows[state.selected]\n  return submit({\n    index: state.selected,\n    row: Object.fromEntries(data.columns.map((column, at) => [column.label, row.cells[at] ?? null])),\n  })\n}\n\n// A trend as block characters scaled to its own range, lowest ▁ to highest █; no trend is empty.\nfunction spark(values) {\n  if (!values || values.length === 0) return \"\"\n  const min = Math.min(...values)\n  const span = Math.max(...values) - min || 1\n  return values.map((value) => SPARK[Math.round(((value - min) / span) * (SPARK.length - 1))]).join(\"\")\n}\n\n// Row indices in display order: stable, numbers by value, text case-insensitively, empty cells last.\nfunction order(state, data) {\n  const indices = data.rows.map((_, index) => index)\n  if (state.sort === null) return indices\n  const key = (index) => {\n    const cell = data.rows[index].cells[state.sort]\n    return typeof cell === \"string\" ? cell.toLowerCase() : cell\n  }\n  return indices.sort((a, b) => {\n    const left = key(a)\n    const right = key(b)\n    if (left === right) return a - b\n    if (left === undefined || left === null) return 1\n    if (right === undefined || right === null) return -1\n    return (left < right ? -1 : 1) * (state.desc ? -1 : 1)\n  })\n}\n\nfunction numeric(data, column) {\n  return data.rows.every((row) => typeof (row.cells[column] ?? 0) === \"number\")\n}\n\nfunction text(data, index, cell) {\n  if (cell === undefined || cell === null) return \"–\"\n  if (typeof cell === \"string\") return cell\n  const column = data.columns[index]\n  const digits = column.digits ?? (Number.isInteger(cell) ? 0 : 2)\n  const [whole, fraction] = Math.abs(cell).toFixed(digits).split(\".\")\n  const number = (cell < 0 ? \"-\" : \"\") + whole.replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\") + (fraction ? \".\" + fraction : \"\")\n  const unit = column.unit\n  if (!unit) return number\n  if (/^[$€£¥]$/.test(unit)) return (cell < 0 ? \"-\" : \"\") + unit + number.replace(\"-\", \"\")\n  return unit.length > 1 && /^[a-z]/i.test(unit) ? number + \" \" + unit : number + unit\n}\n",
+  "input": {
+    "phase": "init",
+    "data": {
+      "title": "Top endpoints",
+      "trendLabel": "7d requests",
+      "choose": true,
+      "columns": [
+        {
+          "label": "Endpoint"
+        },
+        {
+          "label": "Requests"
+        },
+        {
+          "label": "p95",
+          "unit": "ms"
+        },
+        {
+          "label": "Errors",
+          "unit": "%",
+          "digits": 2
+        }
+      ],
+      "rows": [
+        {
+          "cells": [
+            "GET /users",
+            182400,
+            120,
+            0.12
+          ],
+          "trend": [
+            20,
+            22,
+            25,
+            24,
+            27,
+            30,
+            34
+          ]
+        },
+        {
+          "cells": [
+            "POST /orders",
+            64200,
+            340,
+            1.4
+          ],
+          "trend": [
+            12,
+            11,
+            13,
+            9,
+            8,
+            10,
+            7
+          ]
+        },
+        {
+          "cells": [
+            "GET /search",
+            120900,
+            210,
+            0.3
+          ],
+          "trend": [
+            15,
+            18,
+            16,
+            19,
+            21,
+            18,
+            23
+          ]
+        },
+        {
+          "cells": [
+            "PUT /profile",
+            8800,
+            95,
+            0.05
+          ],
+          "trend": [
+            3,
+            3,
+            4,
+            3,
+            2,
+            3,
+            3
+          ]
+        }
+      ]
+    }
+  },
+  "built": {
+    "gap": 1,
+    "align": "stretch",
+    "type": "column",
+    "children": [
+      {
+        "style": "title",
+        "type": "text",
+        "text": "Top endpoints"
+      },
+      {
+        "onSort": "$function",
+        "onPress": "$function",
+        "type": "table",
+        "columns": [
+          {
+            "label": "Endpoint",
+            "align": "start"
+          },
+          {
+            "label": "Requests",
+            "align": "end"
+          },
+          {
+            "label": "p95",
+            "align": "end"
+          },
+          {
+            "label": "Errors",
+            "align": "end"
+          },
+          {
+            "label": "7d requests"
+          }
+        ],
+        "rows": [
+          [
+            "GET /users",
+            "182,400",
+            "120 ms",
+            "0.12%",
+            "▁▂▄▃▅▆█"
+          ],
+          [
+            "POST /orders",
+            "64,200",
+            "340 ms",
+            "1.40%",
+            "▇▆█▃▂▅▁"
+          ],
+          [
+            "GET /search",
+            "120,900",
+            "210 ms",
+            "0.30%",
+            "▁▄▂▅▆▄█"
+          ],
+          [
+            "PUT /profile",
+            "8,800",
+            "95 ms",
+            "0.05%",
+            "▅▅█▅▁▅▅"
+          ]
+        ]
+      },
+      {
+        "gap": 1,
+        "type": "row",
+        "children": [
+          {
+            "variant": "primary",
+            "disabled": true,
+            "onPress": "$function",
+            "type": "button",
+            "label": "Choose"
+          }
+        ]
+      }
+    ]
+  },
+  "view": {
+    "gap": 1,
+    "align": "stretch",
+    "type": "column",
+    "children": [
+      {
+        "style": "title",
+        "type": "text",
+        "text": "Top endpoints"
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "label": "Endpoint",
+            "align": "start"
+          },
+          {
+            "label": "Requests",
+            "align": "end"
+          },
+          {
+            "label": "p95",
+            "align": "end"
+          },
+          {
+            "label": "Errors",
+            "align": "end"
+          },
+          {
+            "label": "7d requests"
+          }
+        ],
+        "rows": [
+          [
+            "GET /users",
+            "182,400",
+            "120 ms",
+            "0.12%",
+            "▁▂▄▃▅▆█"
+          ],
+          [
+            "POST /orders",
+            "64,200",
+            "340 ms",
+            "1.40%",
+            "▇▆█▃▂▅▁"
+          ],
+          [
+            "GET /search",
+            "120,900",
+            "210 ms",
+            "0.30%",
+            "▁▄▂▅▆▄█"
+          ],
+          [
+            "PUT /profile",
+            "8,800",
+            "95 ms",
+            "0.05%",
+            "▅▅█▅▁▅▅"
+          ]
+        ],
+        "id": "0/1",
+        "selectable": true,
+        "sortable": true
+      },
+      {
+        "gap": 1,
+        "type": "row",
+        "children": [
+          {
+            "variant": "primary",
+            "disabled": true,
+            "type": "button",
+            "label": "Choose",
+            "id": "0/2/0"
+          }
+        ]
+      }
+    ]
+  },
+  "handlers": {
+    "0/1": "press",
+    "0/2/0": "press"
+  },
+  "canvases": {},
+  "result": {
+    "state": {
+      "sort": null,
+      "desc": false,
+      "selected": null
+    }
+  }
+}

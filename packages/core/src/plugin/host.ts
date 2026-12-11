@@ -650,6 +650,16 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
+      message: {
+        get: (input) =>
+          sessions
+            .message(input)
+            .pipe(
+              Effect.flatMap((message) =>
+                message ? Effect.succeed(message) : Effect.fail(new Session.MessageNotFoundError(input)),
+              ),
+            ),
+      },
       form: {
         list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
         create: (input) =>

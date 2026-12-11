@@ -241,6 +241,7 @@ export type SessionDomain = Pick<
   | "update"
   | "move"
   | "context"
+  | "message"
   | "form"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
