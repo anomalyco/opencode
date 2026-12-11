@@ -1,5 +1,15 @@
 # AI Package Guide
 
+## Sync with `opencode-ai` (`packages/ai-rs`)
+
+`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai-rs/AGENTS.md` for the Rust side.
+
+- **Ship changes together.** Any change to public API, behavior, wire format, defaults, error reasons, options, providers, or models ships with the matching change in `packages/ai-rs`: in the same PR, or in a linked follow-up PR opened at the same time when the change is large. Never let them drift.
+- **Idiomatic per language, same behavior.** Each library uses its own idioms (TS Promise/Effect; Rust async and builders), while keeping the same capabilities, names where sensible, and behavior. Shared rules (one source of truth, plain data, models only from providers, one error type with a `reason` union, unknown `native` options passing through, strict decoders only where intended) apply to both.
+- **Shared cassettes.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Both libraries replay them exactly and in place; never copy, edit, or re-record a cassette for one side only. A cassette change means both test suites must pass. Rust never loosens matching to fit; fix the code.
+- **Mirrored examples.** Examples mirror each other (`packages/ai/examples/<topic>/<name>.ts` ↔ `packages/ai-rs/examples/<topic>/<name>.rs`) with the same `#region` ids and the same cassettes.
+- **Run both test suites.** Before finishing a change in either library, run `bun test` in `packages/ai` and `cargo test` in `packages/ai-rs`.
+
 ## Principles
 
 - **Forward compatibility.** Providers ship new models, options, and values constantly. Accept unknown pass-through values (`Known | (string & {})` for string options); use closed literals only when OpenCode branches on the value.
@@ -26,4 +36,4 @@
 
 - Use `testEffect(...)` from `test/lib/effect.ts` for tests that need Effect layers.
 - Provider tests replay cassettes: recorded HTTP exchanges stored as JSON in `test/fixtures/recordings/`, one file per scenario. Replay is the default and needs no API keys.
-- To record, unset `CI` and run with `RECORD=true` plus the provider's API key. Re-record only the cassette you are changing; recordings contain volatile IDs that create noisy diffs.
+- To record, unset `CI` and run with `RECORD=true` plus the provider's API key. Re-record only the cassette you are changing; recordings contain volatile IDs that create noisy diffs. Verify both `bun test` (in `packages/ai`) and `cargo test` (in `packages/ai-rs`) pass against the updated cassette.
