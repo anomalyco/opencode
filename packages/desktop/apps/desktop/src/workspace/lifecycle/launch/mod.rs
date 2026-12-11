@@ -25,6 +25,8 @@ pub use boot::start_first_reads;
 pub use saved::{catalog as saved_catalog, gutters as saved_gutters, list as saved_list};
 #[cfg(windows)]
 pub use boot::{leave_install_folder, warm_gpu_if_asked};
+#[cfg(target_os = "linux")]
+pub use boot::exit_after_appimage_install_if_asked;
 pub use boot::{Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title};
 #[cfg(not(target_arch = "wasm32"))]
 pub use boot::{apply_app_icon, attach_console, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};

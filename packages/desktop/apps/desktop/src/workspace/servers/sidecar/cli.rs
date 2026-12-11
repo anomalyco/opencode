@@ -312,6 +312,9 @@ fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {
     candidates.push(exe_dir.join(name));
     #[cfg(target_os = "linux")]
     if let Some(prefix) = exe_dir.parent() {
+        if build_channel() == "stable" {
+            candidates.push(prefix.join("share").join("opencode").join(name));
+        }
         candidates.push(prefix.join("share").join("opencode-rune").join(name));
     }
     candidates.into_iter().find(|p| p.is_file())
@@ -409,9 +412,11 @@ fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
 /// Looks up the user's installed opencode CLI (resolved PATH, standard install dirs, then
 /// official OpenCode Desktop's staged/bundled CLI).
 fn find_system_or_official_cli(env: &BTreeMap<String, String>) -> Option<Vec<String>> {
+    let current_exe = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok());
+    let current_exe = current_exe.as_deref();
     // 1. Search PATH (using the login-shell PATH loaded on Unix).
     if let Some(path_var) = env.get("PATH").or_else(|| env.get("Path"))
-        && let Some(cmd) = search_path(path_var)
+        && let Some(cmd) = search_path(path_var, current_exe)
     {
         return Some(cmd);
     }
@@ -434,7 +439,7 @@ fn find_system_or_official_cli(env: &BTreeMap<String, String>) -> Option<Vec<Str
         candidates.push(PathBuf::from("/usr/local/bin/opencode"));
         candidates.push(PathBuf::from("/usr/bin/opencode"));
     }
-    if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+    if let Some(found) = candidates.into_iter().find(|p| p.is_file() && !is_desktop_self_or_packaged_gui(p, current_exe)) {
         return Some(command_for_path(&found));
     }
 
@@ -447,12 +452,38 @@ fn find_system_or_official_cli(env: &BTreeMap<String, String>) -> Option<Vec<Str
     find_official_app_cli().map(|p| command_for_path(&p))
 }
 
-fn search_path(path_var: &str) -> Option<Vec<String>> {
+/// The desktop app's own executable, or the packaged desktop's `<prefix>/bin/opencode` (the Linux
+/// stable package, which always ships `<prefix>/share/opencode/apparmor-profile`, and its bundled
+/// CLI `<prefix>/share/opencode/opencode-cli` unless built without one): neither is a
+/// standalone CLI to start as the server. `current_exe` is already canonical.
+fn is_desktop_self_or_packaged_gui(path: &Path, current_exe: Option<&Path>) -> bool {
+    let canonical = std::fs::canonicalize(path).ok();
+    if let (Some(cur), Some(real)) = (current_exe, canonical.as_deref())
+        && real == cur
+    {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    for p in [Some(path), canonical.as_deref()].into_iter().flatten() {
+        if p.file_name().is_some_and(|n| n == "opencode")
+            && let Some(bin) = p.parent().filter(|b| b.file_name().is_some_and(|n| n == "bin"))
+            && let Some(prefix) = bin.parent()
+        {
+            let share = prefix.join("share").join("opencode");
+            if share.join("apparmor-profile").is_file() || share.join("opencode-cli").is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn search_path(path_var: &str, current_exe: Option<&Path>) -> Option<Vec<String>> {
     #[cfg(windows)]
     let mut fallback_cmd: Option<PathBuf> = None;
     for dir in std::env::split_paths(path_var) {
         let exe = dir.join(cli_binary_name());
-        if exe.is_file() {
+        if exe.is_file() && !is_desktop_self_or_packaged_gui(&exe, current_exe) {
             return Some(command_for_path(&exe));
         }
         #[cfg(windows)]

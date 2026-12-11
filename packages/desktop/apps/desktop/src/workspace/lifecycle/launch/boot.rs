@@ -64,6 +64,16 @@ pub fn warm_gpu_if_asked() {
     std::process::exit(code);
 }
 
+/// Linux: Electron's `AppImageUpdater` runs the new AppImage with `APPIMAGE_EXIT_AFTER_INSTALL`
+/// set after it installs an update, and expects it to integrate itself and exit at once. Nothing
+/// else of the app starts: no display, no instance claim, no server.
+#[cfg(target_os = "linux")]
+pub fn exit_after_appimage_install_if_asked() {
+    if std::env::var_os("APPIMAGE_EXIT_AFTER_INSTALL").is_some_and(|v| v == "true" || v == "1") {
+        std::process::exit(0);
+    }
+}
+
 /// Windows: the app does not keep its own install folder as its working folder.
 ///
 /// A process holds its working folder open, and so does every child that inherits it (the
