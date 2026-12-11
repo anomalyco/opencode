@@ -411,14 +411,29 @@ export function http(
   }
 }
 
+const defined = <A extends object>(value: A): Partial<A> =>
+  Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<A>
+
+const mergeRecord = <A extends Readonly<Record<string, string>>>(
+  base: A | undefined,
+  next: A | undefined,
+): A | undefined => {
+  if (next === undefined) return base
+  const clean = defined(next) as A
+  return base === undefined ? clean : ({ ...base, ...clean } as A)
+}
+
 // `with` copies `this`, so a spread variant keeps its own fields; each API's `with` is typed by its record.
 function withLanguage(this: Language, patch: LanguagePatch): Language {
   return {
     ...this,
-    ...patch,
+    ...defined(patch),
+    query: mergeRecord(this.query, patch.query),
     options: mergeByModel(this.options, patch.options, mergeRequestOptions),
     capabilities: mergeByModel(this.capabilities, patch.capabilities, mergeCapabilities),
-    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) => ({ ...base, ...next })),
+    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) =>
+      base === undefined || next === undefined ? (next ?? base) : { ...base, ...defined(next) },
+    ),
   }
 }
 
@@ -437,11 +452,9 @@ const mergeByModel = <A extends object>(
 function withMedia<A extends Media | Decision | Embedding>(this: A, patch: MediaPatch): A {
   return {
     ...this,
-    ...patch,
-    headers:
-      this.headers === undefined || patch.headers === undefined
-        ? (patch.headers ?? this.headers)
-        : { ...this.headers, ...patch.headers },
+    ...defined(patch),
+    query: mergeRecord(this.query, patch.query),
+    headers: mergeRecord(this.headers, patch.headers),
   }
 }
 

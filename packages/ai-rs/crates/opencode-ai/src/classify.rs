@@ -436,8 +436,8 @@ pub struct ProviderFailureInput {
     pub rate_limit: Option<HttpRateLimitDetails>,
 }
 
-/// Classify a provider HTTP or mid-stream failure into a structured [`AiErrorReason`].
-pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
+/// Classify a provider HTTP or mid-stream failure into a structured [`AiError`].
+pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::AiError {
     let body = input.raw_body.as_deref().unwrap_or("");
     let body_codes = provider_codes_from_str(body);
     let aws_header_shape = input
@@ -476,112 +476,56 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
         (true, true) => String::new(),
     };
     let client_scoped = input.status.is_none_or(|s| (400..500).contains(&s));
+    let retry_after = input.retry_after_ms.map(std::time::Duration::from_millis);
 
     let media_status = matches!(input.status, None | Some(400) | Some(413) | Some(422));
-    if media_status
+    let reason = if media_status
         && !has_code("throttlingexception")
         && (any_in(MEDIA_LIMIT_CODES) || is_media_limit(&text))
     {
-        return AiErrorReason::MediaLimit {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if input.status != Some(429)
+        AiErrorReason::MediaLimit
+    } else if input.status != Some(429)
         && !has_code("throttlingexception")
         && (has_code("request_too_large")
             || has_code("user_request_timeout")
             || is_payload_too_large(&text))
     {
-        return AiErrorReason::PayloadTooLarge {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if client_scoped
+        AiErrorReason::PayloadTooLarge
+    } else if client_scoped
         && (has_code("context_length_exceeded")
             || has_code("model_context_window_exceeded")
             || (input.status != Some(429)
                 && !has_code("throttlingexception")
                 && is_context_overflow_message(&text)))
     {
-        return AiErrorReason::ContextOverflow {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if input.status == Some(413) {
-        return AiErrorReason::PayloadTooLarge {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if client_scoped
+        AiErrorReason::ContextOverflow
+    } else if input.status == Some(413) {
+        AiErrorReason::PayloadTooLarge
+    } else if client_scoped
         && input.status != Some(429)
         && THINKING_SIGNATURE_TEXT
             .as_ref()
             .is_some_and(|re| re.is_match(&input.message))
     {
-        return AiErrorReason::InvalidReasoning {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if any_in(CONTENT_POLICY_CODES)
+        AiErrorReason::InvalidReasoning
+    } else if any_in(CONTENT_POLICY_CODES)
         || (client_scoped
             && CONTENT_POLICY_TEXT
                 .as_ref()
                 .is_some_and(|re| re.is_match(&input.message)))
     {
-        return AiErrorReason::ContentFilter {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if input.status == Some(402)
+        AiErrorReason::ContentFilter
+    } else if input.status == Some(402)
         || any_in(QUOTA_CODES)
         || (input.status == Some(429) && is_quota_text(&text))
     {
-        return AiErrorReason::QuotaExceeded {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-            retry_after_ms: input.retry_after_ms,
-        };
-    }
-
-    if matches!(input.status, Some(401) | Some(403))
+        AiErrorReason::QuotaExceeded { retry_after }
+    } else if matches!(input.status, Some(401) | Some(403))
         || any_in(AUTH_CODES)
         || (input.status == Some(400) && AUTH_TEXT.as_ref().is_some_and(|re| re.is_match(&text)))
     {
-        return AiErrorReason::Authentication {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-        };
-    }
-
-    if input.status == Some(429)
+        AiErrorReason::Authentication
+    } else if input.status == Some(429)
         || codes.iter().any(|c| {
             c.contains("rate_limit") || c == "too_many_requests" || c == "throttlingexception"
         })
@@ -589,17 +533,11 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
             .as_ref()
             .is_some_and(|re| re.is_match(&text))
     {
-        return AiErrorReason::RateLimit {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-            retry_after_ms: input.retry_after_ms,
+        AiErrorReason::RateLimit {
+            retry_after,
             rate_limit: input.rate_limit,
-        };
-    }
-
-    if matches!(input.status, Some(408) | Some(409))
+        }
+    } else if matches!(input.status, Some(408) | Some(409))
         || input.status.is_some_and(|s| s >= 500)
         || (input.status.is_none_or(|s| s < 400)
             && ((!any_in(INVALID_REQUEST_CODES)
@@ -612,36 +550,25 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
                         || c.contains("unavailable")
                 })))
     {
-        return AiErrorReason::Provider {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
+        AiErrorReason::Provider {
             problem: ProviderProblem::Internal,
-            retry_after_ms: input.retry_after_ms,
-        };
-    }
+            retry_after,
+        }
+    } else if any_in(INVALID_REQUEST_CODES) || input.status.is_some_and(|s| (400..500).contains(&s))
+    {
+        AiErrorReason::InvalidRequest { parameter: None }
+    } else {
+        AiErrorReason::Provider {
+            problem: ProviderProblem::Unknown,
+            retry_after: None,
+        }
+    };
 
-    if any_in(INVALID_REQUEST_CODES) || input.status.is_some_and(|s| (400..500).contains(&s)) {
-        return AiErrorReason::InvalidRequest {
-            message: input.message,
-            body: input.raw_body,
-            http: input.http,
-            code,
-            parameter: None,
-        };
-    }
-
-    AiErrorReason::Provider {
-        message: input.message,
-        body: input.raw_body,
-        http: input.http,
-        code,
-        problem: ProviderProblem::Unknown,
-        retry_after_ms: None,
-    }
+    crate::error::AiError::new(reason, input.message)
+        .with_body(input.raw_body)
+        .with_http(input.http)
+        .with_code(code)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,7 +583,7 @@ mod tests {
             status: s,
             headers,
         });
-        AiError::new(classify_provider_failure(ProviderFailureInput {
+        classify_provider_failure(ProviderFailureInput {
             message,
             status,
             raw_body: Some(body.to_owned()),
@@ -664,7 +591,7 @@ mod tests {
             http,
             retry_after_ms,
             rate_limit,
-        }))
+        })
     }
 
     #[test]
@@ -679,7 +606,10 @@ mod tests {
         );
         assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. }));
         assert!(err.is_retryable());
-        assert_eq!(err.retry_after_ms(), Some(2500));
+        assert_eq!(
+            err.retry_after(),
+            Some(std::time::Duration::from_millis(2500))
+        );
         assert_eq!(err.code(), Some("rate_limit_exceeded"));
     }
 
@@ -744,10 +674,7 @@ mod tests {
             r#"{"error":{"message":"messages.1.content.0: Invalid `signature` in `thinking` block"}}"#,
             BTreeMap::new(),
         );
-        assert!(matches!(
-            sig.reason(),
-            AiErrorReason::InvalidReasoning { .. }
-        ));
+        assert!(matches!(sig.reason(), AiErrorReason::InvalidReasoning));
     }
 
     #[test]

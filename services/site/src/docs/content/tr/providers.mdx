@@ -1,6 +1,6 @@
 ---
 title: "Sağlayıcılar"
-description: "OpenCode'u OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot ve Ollama gibi model sağlayıcılarına bağlayın veya özel bir sağlayıcı ekleyin."
+description: "OpenCode'u OpenCode Go, ChatGPT, bir Google AI Ultra planı, Amazon Bedrock, Google Vertex, GitHub Copilot ve Ollama gibi model sağlayıcılarına bağlayın veya özel bir sağlayıcı ekleyin."
 ---
 
 OpenCode, sağlayıcı ve model kataloğunu [models.dev](https://models.dev) üzerinden alır. Çoğu sağlayıcıda önce bir hesap
@@ -19,12 +19,11 @@ sağlayıcının modellerinden birini seçin.
 ## Go
 
 [OpenCode Go](/console/go), OpenCode ekibi tarafından test edilen kodlama modelleri için isteğe bağlı bir aboneliktir.
-[Console](https://opencode.ai/console) üzerinden abone olun, API anahtarınızı kopyalayın, ardından **OpenCode Go** olarak
-bağlayın.
+[Console](https://opencode.ai/console) üzerinden abone olun, ardından **OpenCode** hesabınızı bağlayın.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -79,6 +78,19 @@ Akıl yürütme düzeyleri `claude-agent/opus#high` gibi model varyantlarıyla b
 ```
 
 Ayrıntılar için [Claude Agent](/claude-agent) sayfasına bakın.
+
+## Google
+
+OpenCode, Google'ın Gemini modellerini bir Google AI Ultra planı veya Gemini API anahtarıyla destekler. `/connect`
+komutunu çalıştırın, Google AI Ultra plan seçeneğini belirleyip Sign in with Google (AI Ultra) seçeneğini seçin veya
+Gemini API key seçeneğini belirleyip [Google AI Studio](https://aistudio.google.com/apikey) üzerinden aldığınız anahtarı yapıştırın.
+
+Google AI Ultra planınızla oturum açma özelliği pilot aşamasındadır. Diğer Google uygulamalarındaki limitlerinizden ayrı
+olarak tüm Gemini modelleri arasında paylaşılan aylık bir kota içerir. Bu istekler Google'ın
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services) koşullarına tabidir: Google, insan
+incelemesi de dahil olmak üzere modellerini geliştirmek için promptları, kodu, araç çağrılarını ve yanıtları günlüğe
+kaydeder. Google'ın ücretli veri koşullarına ihtiyacınız varsa Gemini API anahtarı kullanın. Planınızı diğer
+uygulamalarda kullanma hakkında [daha fazla bilgi edinin](https://ai.dev/connect).
 
 ## Özel
 
@@ -188,12 +200,12 @@ ayarlayabilirsiniz.
 
 ## Zaman aşımları
 
-HTTP isteklerinde yanıt başlıkları en fazla beş dakika, akış hâlindeki yanıt parçaları arasında ise en fazla on beş
-dakika beklenir. Limiti değiştirmek için sağlayıcının `settings.headerTimeout` veya `settings.chunkTimeout` değerine
-milisaniye cinsinden bir sayı yazın. Limiti kaldırmak için `false` kullanın. `settings.timeout`, isteğin gönderilmesinden
-yanıtın tamamlanmasına kadar geçen süreyi sınırlar. Varsayılan değeri yoktur. Bu ayarlar model veya varyant başına değil,
-sağlayıcı genelinde geçerlidir. WebSocket bağlantılarında `chunkTimeout` çerçeveler arasındaki bekleme süresini sınırlar.
-Bu durumda varsayılan süre otuz dakikadır.
+HTTP isteklerinde yanıt başlıkları en fazla beş dakika (Gemini ve DeepSeek modellerinde on dakika), akış hâlindeki yanıt
+parçaları arasında ise en fazla on beş dakika beklenir. Limiti değiştirmek için sağlayıcının `settings.headerTimeout`
+veya `settings.chunkTimeout` değerine milisaniye cinsinden bir sayı yazın. Limiti kaldırmak için `false` kullanın.
+`settings.timeout`, isteğin gönderilmesinden yanıtın tamamlanmasına kadar geçen süreyi sınırlar. Varsayılan değeri yoktur.
+Bu ayarlar model veya varyant başına değil, sağlayıcı genelinde geçerlidir. WebSocket bağlantılarında `chunkTimeout`
+çerçeveler arasındaki bekleme süresini sınırlar. Bu durumda varsayılan süre otuz dakikadır.
 
 ```jsonc title="opencode.jsonc"
 {
@@ -554,6 +566,48 @@ Bağlı hesabın Copilot Chat erişimi olmalıdır. GitHub hesabınızın erişi
 veya kuruluşunuzdan hesabınıza Copilot lisansı atamasını isteyin. Ardından yeniden bağlanın. OpenCode, oturum açtığınızda
 ve etkin Copilot hesabı her değiştiğinde hesabın güncel model listesini alır.
 
+## Kong AI Gateway
+
+OpenCode'u varsayılan OpenAI biçiminde [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) veya AI Proxy Advanced
+eklentisini çalıştıran bir Kong rotasına yönlendirin. Rotanın URL'sini Kong'un sunduğu biçimde, `/chat/completions`
+olmadan kullanın. `/connect` komutunu çalıştırın, Kong AI Gateway'i seçin ve rota URL'siyle anahtarınızı girin;
+yapılandırma veya `KONG_BASE_URL` URL'yi ayarlıyorsa URL sorulmaz. OpenCode sunucusuna `KONG_API_KEY` de sağlayabilirsiniz.
+Anahtar, Kong'un [key-auth](https://developer.konghq.com/plugins/key-auth/) eklentisinin varsayılan olarak okuduğu
+`apikey` başlığında gönderilir. `key_names` ile başka bir başlık adı kullanan rotalarda anahtar kaydetmek yerine bu
+başlığı `headers` altında ayarlayın.
+
+Kong'un modelleri listeleyen bir endpoint'i yoktur. Bir rota, model listesine ihtiyaç duyan istemciler için Kong
+rehberlerinde yapılandırıldığı gibi `GET <route>/models` isteğine OpenAI model listesiyle yanıt verirse OpenCode bu
+modelleri ekler ve her 10 dakikada bir yeniler. Aksi hâlde model kimliklerini `models` altında listeleyin. AI Proxy'de
+tek bir modele sabitlenen rota yalnızca o kimliği kabul eder. models.dev'in tanıdığı `gpt-5.2` veya `openai/gpt-5.2`
+gibi modeller onun limitlerini, araç ve görüntü desteğini ve akıl yürütme düzeylerini alır; yapılandırılmış değerler
+önceliklidir.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Kodlama agent'ları büyük istekler gönderir. Rotadaki AI Proxy eklentisinin Kong 3.9'da varsayılan olarak 8 KB olan
+`max_request_body_size` değerini artırın. Bu değeri aşan bir istek "request body doesn't contain valid prompts"
+hatasıyla sonuçlanır.
+
+Keşif, sohbet istekleriyle aynı şekilde kimlik doğrular. Kong'un OpenID Connect eklentisinin arkasındaki bir rota için
+sağlayıcının `identity` değerini [kimliklerinizden](/enterprise#company-sign-in) birine ayarlayın. Böylece `/connect`
+yalnızca bu kimlikle oturum açmayı sunar, keşif ve sohbet de kimliğin tokenını gönderir. `headers` içindeki bir token da
+çalışır; örneğin `"Authorization": "Bearer {env:KONG_TOKEN}"`. Şirket hesabıyla oturum açılan Kong Konnect AI Gateway
+için [AI ağ geçitlerine](/enterprise#kong-ai-gateway) bakın.
+
 ## Ollama
 
 Ollama'yı başlatın ve bir model çekin. OpenCode `http://127.0.0.1:11434` adresini yoklar, tamamlama modellerini keşfeder ve
@@ -609,6 +663,63 @@ LM Studio dil modellerini `/api/v1/models` üzerinden listeler. OpenCode, vLLM i
 araçlar başlangıçta kapalıdır. Diğer OpenAI uyumlu çalışma zamanları için [özel sağlayıcı](#custom) örneğini kullanın
 ve modelleri yapılandırmada açıkça listeleyin.
 
+## Portkey
+
+<Callout type="warning">
+  Portkey desteği deneyseldir ve herhangi bir sürümde değişebilir. Geliştirme derlemelerinde etkindir; yayınlanan
+  sürümlerde `"experimental": { "portkey": true }` veya `OPENCODE_FLAGS=portkey` ile etkinleştirin.
+</Callout>
+
+`/connect` komutunu çalıştırın, Portkey'i seçin ve bir Portkey API anahtarı girin. OpenCode, bu çalışma alanının
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) içindeki modellerini `portkey/@openai-prod/gpt-4o`
+gibi tam kimlikleriyle listeler. Portkey Cloud için ağ geçidi URL'sini boş bırakın veya kendi barındırdığınız ya da
+hibrit ağ geçidinizin URL'sini `/v1` ile veya onsuz girin. OpenCode sunucusuna `PORTKEY_API_KEY` ve `PORTKEY_BASE_URL`
+de sağlayabilir ya da bunları yapılandırmada ayarlayabilirsiniz:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode anahtarı `x-portkey-api-key` içinde ve bearer token olarak gönderir. Keşif, `/v1/models` adresini sohbet
+istekleriyle aynı başlıklarla okur. Bu nedenle `headers` içinde ayarlanan bir anahtar veya JWT, `/connect` olmadan da
+çalışır. Bir config veya `x-portkey-provider` başlığı kullanıldığında Portkey bunun yerine ilgili sağlayıcının kendi
+modellerini [listeler](https://portkey.ai/docs/api-reference/inference-api/models/models). Kataloğun modellerini korumak
+için `"x-portkey-fetch-integrated-models": "true"` ekleyin. Anahtarın `models.list` veya `completions.write` kapsamına
+ihtiyacı vardır. Reddedilen bir anahtar `/connect` içinde yeni anahtar gerekiyor şeklinde gösterilir.
+
+Portkey Enterprise, kimlik sağlayıcınızdan alınan bir JWT'yi de anahtar olarak kabul eder. Kimliği `identities` altında
+tanımlayın ([şirket hesabıyla oturum açma](/enterprise#company-sign-in) bölümüne bakın), sağlayıcının `identity` değeri
+olarak bu kimliğin adını kullanın ve aşağıdaki gibi tokenı Portkey başlığına yerleştirin. Başlık olmadan token, Portkey'in
+de okuyabildiği bearer token olarak gönderilir. Keşif ve sohbet aynı tokenı gönderir, `/connect` yalnızca bu kimlik için
+**Sign in with** seçeneğini sunar ve oturum kapalıyken keşfedilen modeller gizlenir.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkey'in listesinde limit, yetenek veya fiyat bilgisi bulunmaz. Bu nedenle OpenCode bunları models.dev'deki aynı
+modelden alır ve tanıdığı gömme, görüntü ve ses modellerini dışarıda bırakır. models.dev'in tanımadığı bir modelde araç
+çağrıları açık kalır, yalnızca metin kabul edilir ve varsayılan limitler kullanılır. Claude modellerine Anthropic
+prompt önbelleği kesme noktaları eklenir. Liste her 10 dakikada bir ve anahtar ya da yapılandırma değiştiğinde yenilenir;
+kesinti sırasında son liste korunur. Bir modeli `models` altında geçersiz kılabilirsiniz. Sizin değerleriniz önceliklidir,
+kalan bilgiler keşiften gelir.
+
 ## Ağ geçitleri
 
 OpenRouter kendi çalışma zamanını ve kataloğunu kullanır. OpenCode sunucusuna `OPENROUTER_API_KEY` sağlayın veya bir
@@ -662,6 +773,85 @@ Yapılandırma anahtarı sağlayıcı öneki, her `models` anahtarı da seçileb
 }
 ```
 
+## LiteLLM
+
+Bir ekip için proxy URL'sini her makinedeki [sistem yapılandırmasına](/config#locations) ekleyin. Tek sağlayıcının
+LiteLLM olması gerekiyorsa [politikalar](/policies#providers) ekleyin:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Ardından her geliştirici `/connect` komutunu çalıştırır, LiteLLM'i seçer ve **Sign in with LiteLLM** seçeneğini belirler.
+Tarayıcı proxy'nin oturum açma sayfasını açar. LiteLLM'de SSO yapılandırılmışsa kimlik sağlayıcınız, aksi hâlde
+LiteLLM kullanıcı adı ve parolası kullanılır. Oturum açtıktan sonra bir ekip seçip onay verirler. OpenCode, kullanıcının
+ve ekibin kullanabildiği modelleri listeler ve oturumu kendisi yeniler. Böylece kimsenin anahtar yapıştırması veya her
+gün yeniden oturum açması gerekmez. Bağlantının kaldırılması proxy'deki oturumu da kapatır.
+
+Kullanıcıların bunun yerine LiteLLM'in JWT kimlik doğrulaması üzerinden şirketinizin kimlik sağlayıcısıyla oturum
+açmasını sağlamak için [AI ağ geçitlerine](/enterprise#litellm) bakın.
+
+Tarayıcıdan oturum açma için LiteLLM v1.99.0 veya daha yeni bir sürüm gerekir. Oturum anahtarının ne kadar süre geçerli
+olduğu dahil proxy tarafındaki ayrıntılar için LiteLLM'in
+[CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) belgelerine bakın. LiteLLM
+[SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso), 5 kullanıcıya kadar ücretsizdir; daha fazlası için LiteLLM
+Enterprise lisansı gerekir.
+
+Sistem yapılandırması yoksa `/connect` önce proxy URL'sini sorar. Tek bir makine, CI veya eski bir proxy için bunun
+yerine **LiteLLM API key** seçeneğini belirleyip LiteLLM anahtarını girin. Sanal anahtar yalnızca çağırabildiği modelleri
+listeler. OpenCode sunucusuna `LITELLM_API_KEY` (veya `LITELLM_PROXY_API_KEY`) ile `LITELLM_BASE_URL` (veya
+`LITELLM_PROXY_URL`) da sağlayabilir ya da bunları yapılandırmada ayarlayabilirsiniz. URL `/v1` ile veya onsuz çalışır.
+Keşif, sohbet istekleriyle aynı şekilde kimlik doğrular: oturum veya kayıtlı anahtar, sağlayıcının `env` değişkenleri
+ya da `settings.apiKey` değeri ve sağlayıcıda ayarlanan tüm `headers` değerleri kullanılır.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode proxy'nin `/v1/model/info` adresini okur ve sohbet modellerini bağlam ve çıktı limitleri, araç çağrısı, görüntü
+ve PDF girdisi, akıl yürütme düzeyleri ve fiyatlarıyla birlikte ekler. Gömme, görüntü, ses ve diğer sohbet dışı modeller
+dışarıda bırakılır. LiteLLM bildirmediği sürece araçlar ve görüntüler bir model için kapalı kalır. Claude modellerine
+Anthropic prompt önbelleği kesme noktaları eklenir. Bir model adının birden fazla dağıtımı varsa OpenCode bunlar arasındaki
+en küçük limitleri kullanır. Model bilgilerini okuma izni olmayan bir anahtarda, limitleri veren ancak yetenekleri
+vermeyen `/v1/models` kullanılır. Önbellek fiyatı yoksa önbelleğe alınmış tokenlar girdi olarak fiyatlandırılır. Liste
+her 10 dakikada bir ve anahtar ya da yapılandırma değiştiğinde yenilenir; kesinti sırasında son liste korunur.
+
+Keşfedilen bir modeli `models` altında geçersiz kılabilirsiniz. Sizin değerleriniz önceliklidir, kalan bilgiler LiteLLM'den
+gelir. LiteLLM bazı görüntü modellerinin türünü bildirmez. Sohbet modeli olarak görünen bir modeli şu şekilde devre dışı
+bırakın:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Hatalar
 
 Sağlayıcı ve model hataları genellikle başarısız aşamayı belirtir. Paketleri değiştirmeden önce sunucu süreci ortamını ve tam
@@ -676,6 +866,7 @@ model kimliğini denetleyin.
 | Vertex görünmüyor | Sağlayıcı ayarlarında veya desteklenen bir proje değişkeninde çözümlenebilir bir proje ayarlayın. Tek başına ADC sağlayıcıyı etkinleştirmez. |
 | Bedrock görünmüyor | Bir profil veya desteklenen başka bir AWS kimlik bilgisi zinciri girdisi sağlayın. `AWS_REGION` tek başına yalnızca bir bölge seçer. |
 | Ollama'da model yok | Sunucunun `baseURL` üzerinden türetilen yolda `/api/tags` ve `/api/show` sunduğunu ve `/api/show` yanıtının `completion` yeteneğini bildirdiğini doğrulayın. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Planın bağlı olduğu Google Account ile oturum açın veya planı [ai.dev/ultra](https://ai.dev/ultra) adresinden kontrol edin. |
 | Copilot'ta model yok | Etkin OAuth hesabının Copilot Chat erişimine sahip olduğunu doğrulayın. Başarısız bir model eşitlemesi `failed to sync GitHub Copilot models` olarak günlüğe yazılır. |
 | `Claude Code is not installed` | Claude Code'u kurun veya `OPENCODE_CLAUDE_PATH` değerini onun yoluna ayarlayın. |
 | `Claude Code is not logged in` | `claude auth login` çalıştırın, ardından Claude Agent'ı yeniden bağlayın. `configDir` kullanıyorsanız hatanın o klasör için gösterdiği komutu çalıştırın. |

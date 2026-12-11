@@ -219,7 +219,7 @@ pub(crate) fn emit_hosted_tool_done(
         Some(r) => r,
         None => {
             if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-                ToolResultValue::Error { value: err.clone() }
+                ToolResultValue::error_from_value(err.clone())
             } else {
                 ToolResultValue::Json {
                     value: Value::Object(item.clone()),
@@ -504,7 +504,7 @@ fn encode_request_inner(
         request
             .tool_choice
             .as_ref()
-            .and_then(|c| c.disable_parallel_tool_use().map(|d| !d))
+            .and_then(|c| c.parallel_tool_use_disabled().map(|d| !d))
     });
     if let Some(p) = parallel {
         body.insert("parallel_tool_calls".into(), Value::Bool(p));
@@ -526,18 +526,21 @@ fn encode_request_inner(
         body.insert("tools".into(), Value::Array(lowered));
     }
 
-    if let Some((mode, names)) = options.allowed_tools {
-        let tools_arr: Vec<Value> = names.iter().map(|name| named_tool(name, &custom)).collect();
-        body.insert(
-            "tool_choice".into(),
-            json!({
-                "type": "allowed_tools",
-                "mode": mode,
-                "tools": tools_arr,
-            }),
-        );
-    } else if let Some(choice) = &request.tool_choice {
-        body.insert("tool_choice".into(), lower_tool_choice(choice, &custom));
+    if !definitions.is_empty() {
+        if let Some((mode, names)) = options.allowed_tools {
+            let tools_arr: Vec<Value> =
+                names.iter().map(|name| named_tool(name, &custom)).collect();
+            body.insert(
+                "tool_choice".into(),
+                json!({
+                    "type": "allowed_tools",
+                    "mode": mode,
+                    "tools": tools_arr,
+                }),
+            );
+        } else if let Some(choice) = &request.tool_choice {
+            body.insert("tool_choice".into(), lower_tool_choice(choice, &custom));
+        }
     }
 
     Ok(body)
@@ -585,10 +588,7 @@ fn lower_tool(
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "parameters".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("parameters".into(), tool.input_schema.clone());
     obj.insert("strict".into(), Value::Bool(false));
     Ok(Value::Object(obj))
 }
@@ -1054,7 +1054,7 @@ fn lower_messages(
                         }
                         AssistantContentPart::Compaction(c) => {
                             flush_text(&mut text_buf, input, called_tool);
-                            let Some(encrypted) = &c.encrypted else {
+                            let Some(encrypted) = c.encrypted_data() else {
                                 return Err(AiError::invalid_request(
                                     "Compaction state must include encrypted content",
                                 ));
@@ -1063,7 +1063,7 @@ fn lower_messages(
                             obj.insert("type".into(), Value::String("compaction".into()));
                             obj.insert(
                                 "encrypted_content".into(),
-                                Value::String(encrypted.clone()),
+                                Value::String(encrypted.to_owned()),
                             );
                             input.push(Value::Object(obj));
                         }
@@ -1985,7 +1985,7 @@ impl ParserState {
             let native = Some(self.meta(inner));
             let input = (def.input)(item);
             let result = if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-                ToolResultValue::Error { value: err.clone() }
+                ToolResultValue::error_from_value(err.clone())
             } else {
                 let mut item_with_id = item.clone();
                 item_with_id.insert("id".into(), Value::String(item_id.to_owned()));
@@ -2367,17 +2367,18 @@ impl ParserState {
             && summary.is_none()
             && status.is_none()
         {
-            return AiError::new(AiErrorReason::Provider {
+            return AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Internal,
+                    retry_after: None,
+                },
                 message,
-                body: Some(raw_str.to_owned()),
-                http: None,
-                code: reported_code(Some(raw_str), None),
-                problem: ProviderProblem::Internal,
-                retry_after_ms: None,
-            });
+            )
+            .with_body(Some(raw_str.to_owned()))
+            .with_code(reported_code(Some(raw_str), None));
         }
 
-        AiError::new(classify_provider_failure(ProviderFailureInput {
+        classify_provider_failure(ProviderFailureInput {
             message,
             status,
             raw_body: Some(raw_str.to_owned()),
@@ -2385,7 +2386,7 @@ impl ParserState {
             http: None,
             retry_after_ms: None,
             rate_limit: None,
-        }))
+        })
     }
 }
 
@@ -2645,17 +2646,16 @@ fn decode_stream_inner(
                     st.phase = StreamPhase::Done;
                     if !st.parser.finished {
                         return Some((
-                            Err(AiError::new(AiErrorReason::Provider {
-                                message: format!(
+                            Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                format!(
                                     "{} stream ended without response.completed",
                                     st.parser.adapter.name()
                                 ),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            })),
+                            )),
                             st,
                         ));
                     }
@@ -2665,4 +2665,36 @@ fn decode_stream_inner(
     });
 
     EventStream::new(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{AuthSource, Provider};
+    use crate::schema::tools::ToolChoice;
+
+    #[test]
+    fn omits_tool_choice_and_allowed_tools_without_tools() {
+        let provider = Provider::builder("fixture")
+            .base_url("https://responses.test/v1")
+            .auth(AuthSource::bearer("test"))
+            .api(api())
+            .build()
+            .expect("provider");
+        let model = provider.try_model("model").expect("model");
+
+        let req_required = Request::prompt(model.clone(), "Hi").tool_choice(ToolChoice::required());
+        let body_required =
+            encode_request_inner(&req_required, &BaseAdapter, &|_| None).expect("body");
+        assert!(body_required.get("tool_choice").is_none());
+
+        let mut req_allowed = Request::prompt(model, "Hi");
+        req_allowed.native.insert(
+            "allowedTools".into(),
+            json!({ "mode": "required", "toolNames": ["lookup"] }),
+        );
+        let body_allowed =
+            encode_request_inner(&req_allowed, &BaseAdapter, &|_| None).expect("body");
+        assert!(body_allowed.get("tool_choice").is_none());
+    }
 }

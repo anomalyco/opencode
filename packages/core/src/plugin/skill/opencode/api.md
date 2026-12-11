@@ -44,6 +44,8 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 - POST /api/experimental/generate/text (experimental): Generate text
 - POST /api/experimental/generate/image (experimental): Generate images
+- POST /api/experimental/generate/speech (experimental): Generate speech
+- POST /api/experimental/generate/transcription (experimental): Transcribe audio
 - POST /api/experimental/generate/video (experimental): Create a video generation
 - GET /api/experimental/generate/video/{id} (experimental): Read a video generation
 - POST /api/experimental/generate/decisions (experimental): Generate decisions

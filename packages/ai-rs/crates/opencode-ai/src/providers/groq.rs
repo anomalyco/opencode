@@ -1,4 +1,4 @@
-//! Groq inference provider (`groq::provider()`).
+//! Groq inference provider ([`Groq`]).
 //!
 //! Port of `packages/ai/src/providers/groq.ts`: defaults non-GPT-OSS models to
 //! `reasoning_format: "parsed"`, forwards `include_reasoning` on `openai/gpt-oss-*`,
@@ -18,7 +18,7 @@ use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, Native
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
 
 const GROQ_NATIVE_KEYS: &[&str] = &[
     "store",
@@ -42,37 +42,69 @@ const GROQ_NATIVE_KEYS: &[&str] = &[
     "user",
 ];
 
-/// Typed native options helper for Groq requests.
-#[derive(Debug, Clone, Default)]
+/// Typed options for Groq Chat Completions requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct GroqOptions {
+    #[serde(
+        rename = "includeReasoning",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Whether to include reasoning tokens in the response.
     pub include_reasoning: Option<bool>,
+    /// Reasoning effort level (`"default"`, `"none"`, `"low"`, `"medium"`, `"high"`).
+    #[serde(
+        rename = "reasoningEffort",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reasoning_effort: Option<String>,
+    /// Whether the model may invoke tools in parallel.
+    #[serde(
+        rename = "parallelToolCalls",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parallel_tool_calls: Option<bool>,
-    pub service_tier: Option<String>,
+    /// Service tier (`"auto"`, `"flex"`, `"on_demand"`, `"performance"`).
+    #[serde(
+        rename = "serviceTier",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// User.
     pub user: Option<String>,
 }
 
 impl GroqOptions {
+    /// Set include reasoning.
     pub fn include_reasoning(mut self, value: bool) -> Self {
         self.include_reasoning = Some(value);
         self
     }
 
+    /// Set reasoning effort.
     pub fn reasoning_effort(mut self, effort: impl Into<String>) -> Self {
         self.reasoning_effort = Some(effort.into());
         self
     }
 
+    /// Set parallel tool calls.
     pub fn parallel_tool_calls(mut self, enabled: bool) -> Self {
         self.parallel_tool_calls = Some(enabled);
         self
     }
 
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Groq service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set user.
     pub fn user(mut self, user: impl Into<String>) -> Self {
         self.user = Some(user.into());
         self
@@ -92,7 +124,7 @@ impl From<GroqOptions> for NativeOptions {
             map.insert("parallelToolCalls".into(), Value::Bool(v));
         }
         if let Some(v) = opts.service_tier {
-            map.insert("serviceTier".into(), Value::String(v));
+            map.insert("serviceTier".into(), Value::String(v.as_str().to_owned()));
         }
         if let Some(v) = opts.user {
             map.insert("user".into(), Value::String(v));
@@ -173,6 +205,16 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Groq provider handle serving Chat Completions.
+    pub struct Groq;
+}
+impl_provider_default_from_env!(Groq);
+impl_provider_language!(Groq);
+
+impl Groq {
+    /// Build the Groq provider reading `GROQ_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

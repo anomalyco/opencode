@@ -33,41 +33,42 @@ pub const SSE_PATH: &str = "/tts/sse";
 const DEFAULT_SAMPLE_RATE: u32 = 44100;
 const DEFAULT_BIT_RATE: u32 = 128000;
 
-/// Typed provider-native options for Cartesia Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for Cartesia Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CartesiaSpeechOptions {
+    /// Sample rate.
     #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
+    /// Bit rate.
     #[serde(rename = "bitRate", skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u32>,
+    /// Encoding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// Generation config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<Value>,
+    /// Pronunciation dict ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pronunciation_dict_id: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl CartesiaSpeechOptions {
+    /// Set sample rate.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = Some(rate);
         self
     }
 
+    /// Set bit rate.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
         self
     }
 
+    /// Set encoding.
     pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
         self.encoding = Some(encoding.into());
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -141,7 +142,8 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     let sse = uses_sse(request, mode);
     let format = request
         .format
-        .as_deref()
+        .as_ref()
+        .map(|f| f.as_str())
         .unwrap_or(if sse { "pcm" } else { "mp3" });
 
     let container_name = match format {
@@ -286,7 +288,7 @@ fn parse_cartesia_frame(route_id: &str, frame: &str) -> Result<CartesiaFrame> {
                 retry_after_ms: None,
                 rate_limit: None,
             });
-            Ok(CartesiaFrame::Error(AiError::new(reason)))
+            Ok(CartesiaFrame::Error(reason))
         }
         _ => Ok(CartesiaFrame::Unknown),
     }
@@ -363,7 +365,7 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

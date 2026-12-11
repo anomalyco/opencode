@@ -1,4 +1,4 @@
-//! Cerebras inference provider (`cerebras::provider()`).
+//! Cerebras inference provider ([`Cerebras`]).
 
 use std::sync::LazyLock;
 
@@ -6,9 +6,8 @@ use crate::protocols::openai_chat;
 use crate::provider::{AuthSource, Provider};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.cerebras.ai/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.cerebras.ai/v1";
 
-/// Build the Cerebras provider reading `CEREBRAS_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     Provider::builder("cerebras")
         .base_url(DEFAULT_BASE_URL)
@@ -27,6 +26,16 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Cerebras provider handle serving Chat Completions.
+    pub struct Cerebras;
+}
+impl_provider_default_from_env!(Cerebras);
+impl_provider_language!(Cerebras);
+
+impl Cerebras {
+    /// Build the Cerebras provider reading `CEREBRAS_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

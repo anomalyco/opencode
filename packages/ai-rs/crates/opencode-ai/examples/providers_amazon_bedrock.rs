@@ -9,14 +9,14 @@
 mod example {
     use std::collections::BTreeMap;
 
-    use opencode_ai::auth::aws_sigv4::AwsCredentials;
-    use opencode_ai::protocols::bedrock_converse::{BedrockConverseOptions, BedrockThinking};
-    use opencode_ai::providers::amazon_bedrock;
+    use opencode_ai::providers::amazon_bedrock::{
+        self, AwsCredentials, BedrockConverseOptions, BedrockThinking,
+    };
     use opencode_ai::{CachePolicy, Client, ReasoningEffort, Request};
 
     pub async fn run_converse(client: &Client) -> opencode_ai::Result<String> {
         // #region amazon-bedrock
-        let provider = amazon_bedrock::builder()
+        let provider = amazon_bedrock::AmazonBedrock::builder()
             .credentials(AwsCredentials::new(
                 std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into()),
                 std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "fixture".into()),
@@ -43,10 +43,10 @@ mod example {
         let mut metadata = BTreeMap::new();
         metadata.insert("suite".into(), "opencode-ai".into());
 
-        let provider = amazon_bedrock::builder()
+        let provider = amazon_bedrock::AmazonBedrock::builder()
             .api_key(std::env::var("AWS_BEARER_TOKEN_BEDROCK").unwrap_or_else(|_| "fixture".into()))
             .region("us-east-1")
-            .native_defaults(
+            .converse_options(
                 BedrockConverseOptions::new()
                     .effort(ReasoningEffort::High)
                     .thinking(BedrockThinking::adaptive_display("summarized"))

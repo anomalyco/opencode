@@ -44,6 +44,33 @@ pub fn ai_v1_base_url(account_id: Option<&str>, base_url: Option<&str>) -> Optio
     ))
 }
 
+/// Derive the Cloudflare Run API (`/ai/run`) base URL from `account_id` or a `/ai/v1` `base_url`.
+#[cfg(any(feature = "image", feature = "decision"))]
+pub fn run_base_url(
+    account_id: Option<&str>,
+    base_url: Option<&str>,
+    name: &str,
+) -> std::result::Result<String, String> {
+    let ai_v1 = match (base_url, account_id) {
+        (Some(url), _) => url.trim_end_matches('/').to_owned(),
+        (None, Some(account)) if !account.trim().is_empty() => format!(
+            "https://api.cloudflare.com/client/v4/accounts/{}/ai/v1",
+            encode_path_segment(account)
+        ),
+        (None, _) => {
+            return Err(format!(
+                "{name}.configure requires accountId unless baseURL is supplied"
+            ));
+        }
+    };
+    let Some(prefix) = ai_v1.strip_suffix("/ai/v1") else {
+        return Err(format!(
+            "{name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base"
+        ));
+    };
+    Ok(format!("{prefix}/ai/run"))
+}
+
 /// Workers AI rejects `content: null` on replayed tool-call-only assistant messages.
 pub fn workers_ai_compatibility() -> Compatibility {
     Compatibility {

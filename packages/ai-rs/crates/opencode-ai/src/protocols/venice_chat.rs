@@ -402,17 +402,15 @@ impl VeniceParserState {
                     }
                 }
             }
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: parts.join("; "),
-                    status: None,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: parts.join("; "),
+                status: None,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         let mut normalized = raw.clone();

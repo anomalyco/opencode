@@ -81,10 +81,16 @@ type DialogMeta = {
 }
 
 export type ProviderDialogState =
-  | (DialogMeta & { readonly status: "picker" })
+  | (DialogMeta & {
+      readonly status: "picker"
+      /** Narrows the list to this provider's own sign-in and the providers listed under it. */
+      readonly group?: string
+    })
   | (DialogMeta & {
       readonly status: "provider"
       readonly provider: string
+      /** The group the provider was picked from, which Back returns to. */
+      readonly group?: string
       readonly accounts: ProviderAccounts
       readonly step: ProviderDialogStep
       /** The dialog is closing: the last step stays visible while it animates out, and input is ignored. */
@@ -108,6 +114,7 @@ export type ProviderDialogEvent =
       readonly accounts: ProviderAccounts
     }
   | { readonly type: "provider.cleared" }
+  | { readonly type: "group.selected"; readonly provider: string }
   /** User input for the sign-in of the current step. */
   | { readonly type: "connect.input"; readonly event: ProviderConnectEvent }
   /** An async sign-in result. `catalog` comes with `refresh.succeeded`. */
@@ -140,7 +147,7 @@ export type ProviderDialogEvent =
     }
   | { readonly type: "link.copied"; readonly session: number; readonly attemptID: string; readonly copied: boolean }
   | { readonly type: "model.confirmed"; readonly selection: ModelChoice }
-  /** A breadcrumb in the header: the provider list, or the provider's accounts or sign-in methods. */
+  /** A breadcrumb in the header: the provider list, the provider's group, or its accounts or sign-in methods. */
   | { readonly type: "navigate"; readonly target: ProviderBackTarget }
   | { readonly type: "disposed" }
 
@@ -233,6 +240,7 @@ export function transitionProviderDialog(
         status: "provider",
         session,
         provider: event.provider,
+        group: state.status === "picker" ? state.group : undefined,
         accounts: event.accounts,
         step: entry(event.provider, event.fromPicker, event.accounts, start.state),
         closed: false,
@@ -245,12 +253,21 @@ export function transitionProviderDialog(
     }
   }
 
-  if (state.status === "picker") return unchanged(state)
+  if (state.status === "picker") {
+    if (event.type === "group.selected") return unchanged({ ...state, group: event.provider })
+
+    // The header's root leads from a group back to every provider.
+    if (event.type === "navigate" && event.target === "picker") return unchanged({ ...state, group: undefined })
+
+    return unchanged(state)
+  }
 
   if (event.type === "provider.cleared") return toPicker(state)
 
   if (event.type === "navigate") {
     if (event.target === "picker") return toPicker(state)
+
+    if (event.target === "group") return toPicker(state, state.group)
 
     return event.target === providerBackTarget(state) ? back(state) : unchanged(state)
   }
@@ -288,7 +305,7 @@ export function transitionProviderDialog(
   return unchanged({ ...state, step: { ...step, copy: { attemptID: event.attemptID, copied: event.copied } } })
 }
 
-export type ProviderBackTarget = "accounts" | "methods" | "picker"
+export type ProviderBackTarget = "accounts" | "methods" | "group" | "picker"
 
 /** Where Back goes from the current step; undefined when there is nowhere to go. */
 export function providerBackTarget(state: ProviderDialogState): ProviderBackTarget | undefined {
@@ -298,7 +315,7 @@ export function providerBackTarget(state: ProviderDialogState): ProviderBackTarg
 
   if (step.kind === "models") return
 
-  const picker = state.standalone ? undefined : "picker"
+  const picker = state.standalone ? undefined : state.group ? "group" : "picker"
 
   if (step.kind === "accounts") return picker
 
@@ -327,7 +344,8 @@ export type ProviderDialogFrame = "picker" | "models" | "accounts" | "provider"
 /** The header path of a provider step: the provider list, then the provider. A crumb with a `target` links back. */
 export type ProviderDialogCrumb =
   | { readonly kind: "root"; readonly target?: "picker" }
-  | { readonly kind: "provider"; readonly target?: "accounts" | "methods" }
+  | { readonly kind: "group"; readonly target?: "group" }
+  | { readonly kind: "provider"; readonly target?: "accounts" | "methods" | "group" }
 
 export type ProviderDialogBody =
   | { readonly kind: "picker" }
@@ -363,6 +381,7 @@ export function selectProviderDialogView(state: ProviderDialogState) {
 
   return {
     provider: provider?.provider,
+    group: state.status === "disposed" ? undefined : state.group,
     frame,
     connect,
     body,
@@ -377,11 +396,17 @@ export function selectProviderDialogView(state: ProviderDialogState) {
 export type ProviderDialogView = ReturnType<typeof selectProviderDialogView>
 
 function crumbs(state: ProviderDialogState, target: ProviderBackTarget | undefined): readonly ProviderDialogCrumb[] {
+  if (state.status === "picker" && state.group) return [{ kind: "root", target: "picker" }, { kind: "group" }]
+
   if (state.status !== "provider" || state.step.kind === "models") return []
+
+  // The provider's own sign-in is picked from its group, so its crumb names the group and leads back to it.
+  const own = state.group === state.provider
 
   return [
     { kind: "root", target: state.standalone ? undefined : "picker" },
-    { kind: "provider", target: target === "picker" ? undefined : target },
+    ...(state.group && !own ? [{ kind: "group", target: "group" } as const] : []),
+    { kind: "provider", target: target === "picker" || (target === "group" && !own) ? undefined : target },
   ]
 }
 
@@ -806,11 +831,11 @@ function connected(
   return connectTransition(state, step, transitionProviderConnect(step.connect, input), event.catalog)
 }
 
-function toPicker(state: ProviderState): ProviderDialogTransition {
+function toPicker(state: ProviderState, group?: string): ProviderDialogTransition {
   if (state.standalone) return unchanged(state)
 
   return {
-    state: { ...meta(state), status: "picker", session: state.session + 1 },
+    state: { ...meta(state), status: "picker", session: state.session + 1, group },
     effects: [...leave(state), { type: "controller.sync", provider: undefined }],
   }
 }

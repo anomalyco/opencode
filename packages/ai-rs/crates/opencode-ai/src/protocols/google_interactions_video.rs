@@ -23,7 +23,6 @@ use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const PATH: &str = "/interactions";
 
 const ROUTE: MediaIdentity = MediaIdentity::new(
@@ -69,18 +68,21 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
 /// Typed native options for Google Interactions Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVideoOptions {
+    /// Previous interaction ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_interaction_id: Option<String>,
+    /// Generation config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<Value>,
+    /// Response format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<Value>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Webhook config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_config: Option<Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleVideoOptions> for NativeOptions {
@@ -288,13 +290,22 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
         if let Some(aspect) = &request.aspect
             && aspect != "auto"
         {
-            rf.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            rf.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
-            rf.insert("resolution".into(), Value::String(res.to_ascii_lowercase()));
+            rf.insert(
+                "resolution".into(),
+                Value::String(res.as_str().to_ascii_lowercase()),
+            );
         }
         if let Some(dur) = request.duration {
-            rf.insert("duration".into(), Value::String(format_seconds_tag(dur)));
+            rf.insert(
+                "duration".into(),
+                Value::String(format_seconds_tag(dur.as_secs_f64())),
+            );
         }
 
         let frames = request.start.is_some() || request.end.is_some();
@@ -334,7 +345,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))
@@ -420,8 +431,9 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
                                     .with_download_middlewares(creds.middlewares)
                             } else {
                                 match mt {
-                                    Some(m) => MediaAsset::provider_ref(ROUTE.provider, uri, m),
-                                    None => MediaAsset::provider_ref_only(ROUTE.provider, uri),
+                                    Some(m) => MediaAsset::from_provider_ref(ROUTE.provider, uri)
+                                        .media_type(m),
+                                    None => MediaAsset::from_provider_ref(ROUTE.provider, uri),
                                 }
                             }
                         } else {

@@ -236,17 +236,15 @@ const step = Effect.fnUntraced(function* (state: ParserState, input: OpenRespons
   return [{ ...result[0], completedItems }, [...events, ...result[1]]] as const
 })
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenResponses.protocol, {
   id: ADAPTER,
-  body: { from: fromRequest },
-  nativeKeys: OpenResponses.nativeKeys,
+  from: fromRequest,
   stream: {
     event: OpenResponses.protocol.stream.event,
     initial: (request): ParserState => ({ ...OpenResponses.initial(request, adapter), completedItems: new Set() }),
     step,
     terminal: OpenResponses.terminal,
   },
-  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })
 
 export const httpTransport = OpenResponses.httpTransport

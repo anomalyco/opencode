@@ -11,21 +11,21 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
-use opencode_ai::transport::websocket::{
-    ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
-    WebSocketChannelExchange, to_websocket_url,
+use crate::transport::websocket::{
+    ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, EXCHANGE_FRAME_BUFFER,
+    WebSocketChannelDriver, WebSocketChannelExchange, to_websocket_url,
 };
-use opencode_ai::transport::ws_trait::{
+use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
     WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream, WsBoxFuture,
 };
-use opencode_ai::{
+use crate::{
     AiError, AiErrorReason, HttpContext, NetworkDelivery, NetworkPhase, NetworkRecovery, Timeout,
     TransportOperation, TransportType, WebSocketEventType, WebSocketFallback, WebSocketPool,
     WebSocketPoolSettings,
 };
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -41,7 +41,8 @@ struct RecordedSocket {
     headers: BTreeMap<String, String>,
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
-    inbound_tx: mpsc::UnboundedSender<opencode_ai::Result<Option<WebSocketFrame>>>,
+    read: Arc<AtomicUsize>,
+    inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
 }
 
 impl RecordedSocket {
@@ -95,13 +96,13 @@ struct DuplexChannel {
 }
 
 impl WebSocketChannel for DuplexChannel {
-    fn send(&mut self, _: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn send(&mut self, _: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+    fn recv(&mut self) -> WsBoxFuture<'_, crate::Result<Option<WebSocketFrame>>> {
         Box::pin(async { Ok(None) })
     }
-    fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
         Box::pin(async { Ok(()) })
     }
     fn http(&self) -> Option<&HttpContext> {
@@ -115,13 +116,13 @@ impl WebSocketChannel for DuplexChannel {
 struct MockSink {
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
-    inbound_tx: mpsc::UnboundedSender<opencode_ai::Result<Option<WebSocketFrame>>>,
+    inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
     auto_reply: bool,
     send_error: Option<Arc<dyn Fn() -> AiError + Send + Sync>>,
 }
 
 impl WebSocketSink for MockSink {
-    fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
         let WebSocketFrame::Text(text) = frame else {
             return Box::pin(async { Ok(()) });
         };
@@ -138,7 +139,7 @@ impl WebSocketSink for MockSink {
         Box::pin(async { Ok(()) })
     }
 
-    fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
         self.closed.fetch_add(1, Ordering::SeqCst);
         let _ = self.inbound_tx.send(Ok(None));
         Box::pin(async { Ok(()) })
@@ -146,14 +147,18 @@ impl WebSocketSink for MockSink {
 }
 
 struct MockStream {
-    rx: mpsc::UnboundedReceiver<opencode_ai::Result<Option<WebSocketFrame>>>,
+    rx: mpsc::UnboundedReceiver<crate::Result<Option<WebSocketFrame>>>,
+    read: Arc<AtomicUsize>,
 }
 
 impl WebSocketStream for MockStream {
-    fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+    fn recv(&mut self) -> WsBoxFuture<'_, crate::Result<Option<WebSocketFrame>>> {
         Box::pin(async move {
             match self.rx.recv().await {
-                Some(item) => item,
+                Some(item) => {
+                    self.read.fetch_add(1, Ordering::SeqCst);
+                    item
+                }
                 None => Ok(None),
             }
         })
@@ -165,7 +170,7 @@ impl WebSocketConnector for DuplexMockConnector {
         &self,
         session: &str,
         handshake: WebSocketHandshake,
-    ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+    ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
         let session = session.to_owned();
         let delay = self.connect_delay;
         let connect_error = self.connect_error.clone();
@@ -184,12 +189,14 @@ impl WebSocketConnector for DuplexMockConnector {
             let (tx, rx) = mpsc::unbounded_channel();
             let sent = Arc::new(Mutex::new(Vec::new()));
             let closed = Arc::new(AtomicUsize::new(0));
+            let read = Arc::new(AtomicUsize::new(0));
             opened.lock().unwrap().push(RecordedSocket {
                 session,
                 url: handshake.url,
                 headers: handshake.headers,
                 sent: sent.clone(),
                 closed: closed.clone(),
+                read: read.clone(),
                 inbound_tx: tx.clone(),
             });
             let split = SplitWebSocketChannel {
@@ -200,7 +207,7 @@ impl WebSocketConnector for DuplexMockConnector {
                     auto_reply,
                     send_error,
                 }),
-                stream: Box::new(MockStream { rx }),
+                stream: Box::new(MockStream { rx, read }),
                 http: http.clone(),
             };
             Ok(Box::new(DuplexChannel {
@@ -220,10 +227,7 @@ struct TestDriver {
 }
 
 impl WebSocketChannelDriver for TestDriver {
-    fn create(
-        &mut self,
-        checkpoint: Option<&ChannelCheckpoint>,
-    ) -> opencode_ai::Result<ChannelCreate> {
+    fn create(&mut self, checkpoint: Option<&ChannelCheckpoint>) -> crate::Result<ChannelCreate> {
         if let Some(log) = &self.checkpoints {
             log.lock().unwrap().push(checkpoint.cloned());
         }
@@ -241,7 +245,7 @@ impl WebSocketChannelDriver for TestDriver {
         &mut self,
         _create: &ChannelCreate,
         frame: &str,
-    ) -> opencode_ai::Result<ChannelObservation> {
+    ) -> crate::Result<ChannelObservation> {
         if let Some(f) = &self.observe_override {
             return Ok(f(frame));
         }
@@ -275,7 +279,7 @@ fn make_exchange(
                 Ok(Box::pin(futures_util::stream::once(async move {
                     Ok(format!("fallback:{fb_id}"))
                 }))
-                    as opencode_ai::transport::websocket::FrameStream)
+                    as crate::transport::websocket::FrameStream)
             })
         }),
         driver: Box::new(TestDriver {
@@ -292,7 +296,7 @@ async fn run_pool(
     session: &str,
     exchange: WebSocketChannelExchange,
     idle_timeout: Option<Timeout>,
-) -> opencode_ai::Result<Vec<String>> {
+) -> crate::Result<Vec<String>> {
     let mut opts = WebSocketOptions::session(session);
     opts.idle_timeout = idle_timeout;
     let mut exec = pool.execute(&opts, exchange).await?;
@@ -305,18 +309,18 @@ async fn run_pool(
 }
 
 fn refused_err() -> AiError {
-    AiError::new(AiErrorReason::Network {
-        message: "refused".into(),
-        body: None,
-        http: None,
-        code: Some("ECONNREFUSED".into()),
-        transport: TransportType::Websocket,
-        operation: TransportOperation::Request,
-        url: None,
-        phase: Some(NetworkPhase::Connect),
-        delivery: Some(NetworkDelivery::NotSent),
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Websocket,
+            operation: TransportOperation::Request,
+            url: None,
+            phase: Some(NetworkPhase::Connect),
+            delivery: Some(NetworkDelivery::NotSent),
+            recovery: None,
+        },
+        "refused",
+    )
+    .with_code(Some("ECONNREFUSED".into()))
 }
 
 // =============================================================================
@@ -476,18 +480,17 @@ async fn retries_rejected_continuation_in_full_on_new_socket() {
                 Some(checkpoints.clone()),
                 Some(Box::new(move |_| ChannelObservation::Rejected {
                     recovery,
-                    error: AiError::new(AiErrorReason::Network {
-                        message: "rejected".into(),
-                        body: None,
-                        http: None,
-                        code: None,
-                        transport: TransportType::Websocket,
-                        operation: TransportOperation::Read,
-                        url: None,
-                        phase: Some(NetworkPhase::Receive),
-                        delivery: Some(NetworkDelivery::Rejected),
-                        recovery: Some(recovery),
-                    }),
+                    error: AiError::new(
+                        AiErrorReason::Network {
+                            transport: TransportType::Websocket,
+                            operation: TransportOperation::Read,
+                            url: None,
+                            phase: Some(NetworkPhase::Receive),
+                            delivery: Some(NetworkDelivery::Rejected),
+                            recovery: Some(recovery),
+                        },
+                        "rejected",
+                    ),
                 })),
             ),
             None,
@@ -760,18 +763,20 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
         )
         .await
         .unwrap();
-    conn.opened.lock().unwrap()[0].push_err(AiError::new(AiErrorReason::Network {
-        message: "WebSocket closed with code 1009".into(),
-        body: None,
-        http: None,
-        code: Some("1009".into()),
-        transport: TransportType::Websocket,
-        operation: TransportOperation::Read,
-        url: None,
-        phase: Some(NetworkPhase::Close),
-        delivery: None,
-        recovery: None,
-    }));
+    conn.opened.lock().unwrap()[0].push_err(
+        AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Close),
+                delivery: None,
+                recovery: None,
+            },
+            "WebSocket closed with code 1009",
+        )
+        .with_code(Some("1009".into())),
+    );
     let got = exec.frames.next().await.unwrap().unwrap();
     assert_eq!(got, "fallback:huge");
     // Sticky: next call also uses HTTP without opening another socket.
@@ -845,18 +850,20 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
             )
             .await
             .unwrap();
-        conn4.opened.lock().unwrap()[i].push_err(AiError::new(AiErrorReason::Network {
-            message: "socket died".into(),
-            body: None,
-            http: None,
-            code: Some("1006".into()),
-            transport: TransportType::Websocket,
-            operation: TransportOperation::Read,
-            url: None,
-            phase: Some(NetworkPhase::Close),
-            delivery: None,
-            recovery: None,
-        }));
+        conn4.opened.lock().unwrap()[i].push_err(
+            AiError::new(
+                AiErrorReason::Network {
+                    transport: TransportType::Websocket,
+                    operation: TransportOperation::Read,
+                    url: None,
+                    phase: Some(NetworkPhase::Close),
+                    delivery: None,
+                    recovery: None,
+                },
+                "socket died",
+            )
+            .with_code(Some("1006".into())),
+        );
         assert!(exec.frames.next().await.unwrap().is_err());
     }
     // 6th call falls back directly to HTTP!
@@ -890,7 +897,7 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
 #[cfg(feature = "websocket")]
 #[tokio::test]
 async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_rejected_upgrade() {
-    use opencode_ai::TungsteniteConnector;
+    use crate::TungsteniteConnector;
     use tokio_tungstenite::tungstenite::Message as WsMsg;
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HsReq, Response as HsResp};
 
@@ -967,7 +974,7 @@ async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_
                     Ok(Box::pin(futures_util::stream::once(async move {
                         Ok(format!("fallback:{fb_id}"))
                     }))
-                        as opencode_ai::transport::websocket::FrameStream)
+                        as crate::transport::websocket::FrameStream)
                 })
             }),
             driver: Box::new(TestDriver {
@@ -1038,7 +1045,7 @@ async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_
                 Ok(Box::pin(futures_util::stream::once(async {
                     Ok("http-fallback-ok".to_owned())
                 }))
-                    as opencode_ai::transport::websocket::FrameStream)
+                    as crate::transport::websocket::FrameStream)
             })
         }),
         driver: Box::new(TestDriver {
@@ -1169,18 +1176,18 @@ async fn serializes_concurrent_calls_commits_only_on_outer_completion_and_expose
         connect_delay: None,
         connect_error: None,
         send_error: Some(Arc::new(|| {
-            AiError::new(AiErrorReason::Network {
-                message: "not open".into(),
-                body: None,
-                http: None,
-                code: Some("closed".into()),
-                transport: TransportType::Websocket,
-                operation: TransportOperation::Write,
-                url: None,
-                phase: Some(NetworkPhase::Send),
-                delivery: Some(NetworkDelivery::NotSent),
-                recovery: None,
-            })
+            AiError::new(
+                AiErrorReason::Network {
+                    transport: TransportType::Websocket,
+                    operation: TransportOperation::Write,
+                    url: None,
+                    phase: Some(NetworkPhase::Send),
+                    delivery: Some(NetworkDelivery::NotSent),
+                    recovery: None,
+                },
+                "not open",
+            )
+            .with_code(Some("closed".into()))
         })),
         http_meta: None,
     });
@@ -1205,6 +1212,55 @@ async fn serializes_concurrent_calls_commits_only_on_outer_completion_and_expose
     pool2.close_all().await;
     pool3.close_all().await;
     pool4.close_all().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_consumer_pauses_socket_reads_at_the_frame_buffer() {
+    let conn = DuplexMockConnector::manual();
+    let pool = WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+    let mut exec = pool
+        .execute(
+            &WebSocketOptions::session("slow").no_idle_timeout(),
+            make_exchange("slow", None, None, None),
+        )
+        .await
+        .unwrap();
+    let socket = conn.opened.lock().unwrap()[0].clone();
+    let total = EXCHANGE_FRAME_BUFFER * 4;
+    (0..total).for_each(|i| socket.push_text(format!("frame:{i}")));
+    socket.push_text("completed:slow");
+
+    // The paused clock only advances once every task is blocked, so the reader has gone as far as it can.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The reader holds at most one frame beyond the buffer while it waits for a credit.
+    assert_eq!(
+        socket.read.load(Ordering::SeqCst),
+        EXCHANGE_FRAME_BUFFER + 1
+    );
+
+    for i in 0..10 {
+        assert_eq!(
+            exec.frames.next().await.unwrap().unwrap(),
+            format!("frame:{i}")
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        socket.read.load(Ordering::SeqCst),
+        EXCHANGE_FRAME_BUFFER + 11
+    );
+
+    let mut rest = Vec::new();
+    while let Some(frame) = exec.frames.next().await {
+        rest.push(frame.unwrap());
+    }
+    let expected: Vec<String> = (10..total)
+        .map(|i| format!("frame:{i}"))
+        .chain(["completed:slow".to_owned()])
+        .collect();
+    assert_eq!(rest, expected);
+    exec.commit();
+    pool.close_all().await;
 }
 
 #[tokio::test(start_paused = true)]

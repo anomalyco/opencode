@@ -11,21 +11,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
-use opencode_ai::LanguageProtocol;
 use opencode_ai::providers::openai::{
     self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, ReasoningContext,
     ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
 };
 use opencode_ai::providers::openai_compatible;
-use opencode_ai::transport::websocket::{ChannelMode, ChannelObservation};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
     FinishReason, Freeform, HttpOptions, Message, MessagePhase, ModelDefinition, NativeMetadata,
-    NetworkRecovery, ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent,
-    TextPart, ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry,
-    ToolNamespace, ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent, TextPart,
+    ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace,
+    ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
 };
 use serde_json::{Map, Value, json};
 
@@ -75,11 +72,11 @@ fn schema_obj(v: Value) -> Map<String, Value> {
 }
 
 fn openai_model(id: &str) -> opencode_ai::Model {
-    openai::provider().api_key("test").model(id)
+    openai::OpenAi::from_env().api_key("test").model(id)
 }
 
 fn open_responses_model(provider: &str, id: &str) -> opencode_ai::Model {
-    openai_compatible::provider_with_id(provider, "https://compat.example/v1")
+    openai_compatible::OpenAiCompatible::with_id(provider, "https://compat.example/v1")
         .api_key("test")
         .model_with(id, ModelDefinition::api("responses"))
         .unwrap()
@@ -119,7 +116,7 @@ async fn error_frames_untyped_envelopes_and_classification() {
         .await
         .unwrap_err();
     assert!(err.message().contains("upstream overloaded"));
-    assert!(err.reason().body().is_some());
+    assert!(err.body().is_some());
 
     // Bare `{ "type": "error" }` classifies as Provider Internal rather than crashing.
     let client = client_sse(vec![json!({ "type": "error" })]);
@@ -284,11 +281,12 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         events.push(ev);
     }
     assert!(saw_tool_start && saw_tool_end);
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    for ev in events {
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let res = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(Ok),
+    )))
+    .collect_response()
+    .await
+    .unwrap();
     assert_eq!(res.message.reasoning(), "thought");
     assert_eq!(res.message.tool_calls().len(), 1);
     assert_eq!(res.finish.reason, FinishReason::ToolCalls);
@@ -357,7 +355,7 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
     bad_native.insert("openai".into(), bad_fields);
     let bad_msg = Message::Assistant(
         AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("hi"))])
-            .with_native(bad_native),
+            .native(bad_native),
     );
     let err = client
         .compile_request(&Request::messages(openai_model("gpt-5.4"), [bad_msg]))
@@ -375,7 +373,7 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
 
     let msg = Message::assistant_parts([
         AssistantContentPart::ToolCall(ToolCallPart::new("c1", "lookup", json!({}))),
-        AssistantContentPart::Text(TextPart::new("working...").with_native(comment_native)),
+        AssistantContentPart::Text(TextPart::new("working...").native(comment_native)),
     ]);
 
     let openai_compiled = client
@@ -405,10 +403,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let client = Client::builder().build().unwrap();
 
     // 1. Auth + organization + project headers.
-    let provider = openai::with_project(
-        openai::with_organization(openai::provider().api_key("sk-test"), "org_123"),
-        "proj_456",
-    );
+    let provider = openai::OpenAi::from_env()
+        .api_key("sk-test")
+        .organization("org_123")
+        .project("proj_456");
     let model = provider.model("gpt-4.1-mini");
     let compiled = client
         .compile_request(&Request::prompt(model.clone(), "hello"))
@@ -449,10 +447,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let req = Request::prompt(model.clone(), "hello")
         .affinity("a".repeat(80)) // clamped to 64 chars
         .cache(CachePolicy::Custom(opencode_ai::CachePolicyObject {
-            ttl: Some("24h".into()),
+            ttl: Some(std::time::Duration::from_secs(86_400)),
             ..Default::default()
         }))
-        .native(
+        .provider_options(
             OpenAiResponsesOptions::default()
                 .reasoning_effort(ReasoningEffort::Other("custom_effort".into()))
                 .reasoning_mode(ReasoningMode::Pro)
@@ -465,11 +463,13 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
                 .stream_options(StreamOptions {
                     include_obfuscation: Some(true),
                 })
-                .extra("future_openai_flag", json!({ "v": 1 })),
+                .top_logprobs(99),
         )
-        // Malformed topLogprobs (>20) is dropped leniently without breaking valid siblings!
-        .native_entry("topLogprobs", 99)
-        .http(HttpOptions::default().body(overlay));
+        .http(
+            HttpOptions::default()
+                .body(Value::Object(overlay))
+                .body(json!({ "future_openai_flag": { "v": 1 } })),
+        );
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(
         compiled.body["prompt_cache_key"].as_str().unwrap().len(),
@@ -493,7 +493,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         .compile_request(
             &Request::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
                 opencode_ai::CachePolicyObject {
-                    ttl: Some("1h".into()),
+                    ttl: Some(std::time::Duration::from_secs(3_600)),
                     ..Default::default()
                 },
             )),
@@ -569,7 +569,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             Message::user("second"),
         ],
     )
-    .native_entry("reasoningEffort", "high");
+    .reasoning_effort(opencode_ai::ReasoningEffort::High);
     let compiled_eff = client.compile_request(&effort_req).unwrap();
     assert_eq!(compiled_eff.body["reasoning"]["effort"], "low");
     assert!(
@@ -581,9 +581,12 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 
     // Suppressed in pro mode.
-    let pro_eff = client
-        .compile_request(&effort_req.native_entry("reasoningMode", "pro"))
-        .unwrap();
+    let pro_eff =
+        client
+            .compile_request(&effort_req.provider_options(
+                OpenAiResponsesOptions::default().reasoning_mode(ReasoningMode::Pro),
+            ))
+            .unwrap();
     assert!(
         !pro_eff.body["input"]
             .as_array()
@@ -634,7 +637,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             "A",
             schema_obj(json!({ "type": "object", "properties": {} })),
         )])
-        .native(
+        .provider_options(
             OpenAiResponsesOptions::default().allowed_tools(AllowedTools {
                 tool_names: vec!["a".into()],
                 mode: Some("required".into()),
@@ -645,116 +648,6 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         compiled_at.body["tool_choice"],
         json!({ "type": "allowed_tools", "mode": "required", "tools": [{ "type": "function", "name": "a" }] })
     );
-}
-
-#[test]
-fn websocket_continuation_driver_edge_cases() {
-    let ws_support = opencode_ai::protocols::openai_responses::OpenAiResponsesProtocol
-        .websocket_support()
-        .unwrap();
-
-    // 1. Out-of-order event before `response.created`, duplicate `response.created`, mismatched response ID,
-    //    keepalive before `response.created`, and `websocket_connection_limit_reached` -> RotateAndRetryFull.
-    let body = schema_obj(json!({
-        "model": "gpt-5.4",
-        "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }],
-        "max_output_tokens": 100
-    }));
-    let mut driver = (ws_support.make_driver)(&body).unwrap();
-    let create = driver.create(None).unwrap();
-    assert_eq!(create.mode, ChannelMode::Full);
-
-    // Keepalive before response.created is tolerated.
-    let obs = driver.observe(&create, r#"{"type":"keepalive"}"#).unwrap();
-    assert!(matches!(obs, ChannelObservation::Frame { .. }));
-
-    // Response event before response.created is rejected.
-    let err = driver
-        .observe(
-            &create,
-            r#"{"type":"response.output_text.delta","delta":"x"}"#,
-        )
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-
-    // Fresh driver: duplicate response.created rejected.
-    let mut driver2 = (ws_support.make_driver)(&body).unwrap();
-    let c2 = driver2.create(None).unwrap();
-    driver2
-        .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
-        .unwrap();
-    let err = driver2
-        .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-
-    // Mismatched response ID rejected.
-    let err = driver2
-        .observe(
-            &c2,
-            r#"{"type":"response.completed","response":{"id":"r2"}}"#,
-        )
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-
-    // Connection limit reached -> RotateAndRetryFull.
-    let mut driver3 = (ws_support.make_driver)(&body).unwrap();
-    let c3 = driver3.create(None).unwrap();
-    let obs = driver3
-        .observe(
-            &c3,
-            r#"{"type":"error","error":{"code":"websocket_connection_limit_reached","message":"60m limit"}}"#,
-        )
-        .unwrap();
-    assert!(matches!(
-        obs,
-        ChannelObservation::Rejected {
-            recovery: NetworkRecovery::RotateAndRetryFull,
-            ..
-        }
-    ));
-
-    // Continuation allows changing `max_output_tokens` value, but removing it forces Full.
-    let mut d4 = (ws_support.make_driver)(&body).unwrap();
-    let c4 = d4.create(None).unwrap();
-    d4.observe(
-        &c4,
-        r#"{"type":"response.created","response":{"id":"resp_a"}}"#,
-    )
-    .unwrap();
-    let cp = match d4
-        .observe(
-            &c4,
-            r#"{"type":"response.completed","response":{"id":"resp_a"}}"#,
-        )
-        .unwrap()
-    {
-        ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
-        other => panic!("expected Completed, got {other:?}"),
-    };
-
-    let body_bigger_budget = schema_obj(json!({
-        "model": "gpt-5.4",
-        "input": [
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
-        ],
-        "max_output_tokens": 200
-    }));
-    let mut d5 = (ws_support.make_driver)(&body_bigger_budget).unwrap();
-    let c5 = d5.create(Some(&cp)).unwrap();
-    assert_eq!(c5.mode, ChannelMode::Incremental);
-
-    let body_no_budget = schema_obj(json!({
-        "model": "gpt-5.4",
-        "input": [
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
-        ]
-    }));
-    let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
-    let c6 = d6.create(Some(&cp)).unwrap();
-    assert_eq!(c6.mode, ChannelMode::Full);
 }
 
 // =============================================================================
@@ -816,7 +709,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
         }),
         ..Default::default()
     };
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with(
             "gpt-5.4-mini",
@@ -838,7 +731,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
             "required": ["code"]
         })),
     )
-    .with_freeform(Freeform::Text);
+    .freeform(Freeform::Text);
 
     let client = Client::builder().build().unwrap();
     let compiled = client
@@ -905,7 +798,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     assert_eq!(input[2]["type"], "custom_tool_call_output");
 
     // 4. Switching to a model without freeform capabilities replays as `function_call` and drops `ctc_1` item id!
-    let plain_model = openai::provider()
+    let plain_model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with("gpt-4.1-mini", ModelDefinition::api("responses"))
         .unwrap();
@@ -948,7 +841,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
                     "required": ["code"]
                 })),
             )
-            .with_freeform(Freeform::Text)]),
+            .freeform(Freeform::Text)]),
         )
         .await
         .unwrap();

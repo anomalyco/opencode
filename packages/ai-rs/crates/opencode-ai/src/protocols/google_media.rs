@@ -255,12 +255,14 @@ pub fn check_blocked<P>(name: &str, chunk: &GeminiChunk<P>, frame: &str) -> Opti
         .block_reason_message
         .as_deref()
         .map_or_else(String::new, |m| format!(": {m}"));
-    Some(AiError::new(AiErrorReason::ContentFilter {
-        message: format!("{name} blocked the request ({reason}){detail}"),
-        body: Some(frame.to_owned()),
-        http: None,
-        code: reported_code(Some(frame), None),
-    }))
+    Some(
+        AiError::new(
+            AiErrorReason::ContentFilter,
+            format!("{name} blocked the request ({reason}){detail}"),
+        )
+        .with_body(Some(frame.to_owned()))
+        .with_code(reported_code(Some(frame), None)),
+    )
 }
 
 pub fn check_stopped<P>(
@@ -271,25 +273,28 @@ pub fn check_stopped<P>(
 ) -> Option<AiError> {
     let finish_reason = chunk.first_finish_reason()?;
     if CONTENT_FILTER_REASONS.contains(&finish_reason) {
-        return Some(AiError::new(AiErrorReason::ContentFilter {
-            message: format!("{name} withheld its output ({finish_reason})"),
-            body: Some(frame.to_owned()),
-            http: None,
-            code: reported_code(Some(frame), None),
-        }));
+        return Some(
+            AiError::new(
+                AiErrorReason::ContentFilter,
+                format!("{name} withheld its output ({finish_reason})"),
+            )
+            .with_body(Some(frame.to_owned()))
+            .with_code(reported_code(Some(frame), None)),
+        );
     }
     if finish_reason == "MAX_TOKENS" {
         return Some(
-            AiError::new(AiErrorReason::Incomplete {
-                message: format!("{name} stopped at its output token limit ({finish_reason})"),
-                body: Some(frame.to_owned()),
-                http: None,
-                finish: FinishDetails {
-                    reason: FinishReason::Length,
-                    detail: None,
-                    raw: Some(finish_reason.to_owned()),
+            AiError::new(
+                AiErrorReason::Incomplete {
+                    finish: FinishDetails {
+                        reason: FinishReason::Length,
+                        detail: None,
+                        raw: Some(finish_reason.to_owned()),
+                    },
                 },
-            })
+                format!("{name} stopped at its output token limit ({finish_reason})"),
+            )
+            .with_body(Some(frame.to_owned()))
             .with_partial(Some(PartialResponse {
                 text: partial.to_owned(),
             })),

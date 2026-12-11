@@ -7,70 +7,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Number, Value};
 
-use crate::api::LanguageProtocol;
 use crate::error::{AiError, Result};
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::{
-    AssistantContentPart, AssistantMessage, EffortPart, Message, SystemPart, ToolCallPart,
-    ToolMessage, ToolResultPart,
-};
+use crate::schema::messages::{EffortPart, Message, SystemPart, ToolResultPart};
 use crate::schema::options::{
     NativeMetadata, NativeOptions, ReasoningEffort, ToolSchemaSanitizer, ToolUpdateKind,
     deep_merge_json,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::{
-    ToolChanges, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultValue,
+    ToolChanges, ToolDefinition, ToolEntry, ToolNamespace, ToolResultValue,
 };
 
-const EMPTY_TOOL_OUTPUT: &str = "(no tool output)";
-const MISSING_TOOL_RESULT: &str = "Tool result missing";
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Mint a deterministic-format unique item ID (`<prefix>_<hex>`) without external crates.
 pub fn mint_item_id(prefix: &str) -> String {
     let seq = MINTED_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}_{seq:016x}")
-}
-
-/// Merge unknown `native` keys under the protocol-encoded request body (`Protocol.withNative`).
-///
-/// Keys listed in `typed_keys` are owned by the protocol's encoder and are not copied blindly;
-/// every other key in `native` passes through unchanged to the provider wire body.
-pub fn with_native(
-    encoded: Map<String, Value>,
-    native: &NativeOptions,
-    typed_keys: &[&str],
-    native_field: Option<&str>,
-) -> Map<String, Value> {
-    if native.is_empty() {
-        return encoded;
-    }
-    let mut extras = Map::new();
-    for (k, v) in native {
-        if !typed_keys.contains(&k.as_str()) {
-            extras.insert(k.clone(), v.clone());
-        }
-    }
-    if extras.is_empty() {
-        return encoded;
-    }
-    if let Some(field) = native_field {
-        let mut out = encoded;
-        let mut merged = extras;
-        if let Some(Value::Object(existing)) = out.remove(field) {
-            deep_merge_json(&mut merged, existing);
-        }
-        out.insert(field.to_owned(), Value::Object(merged));
-        return out;
-    }
-    // Unknown native keys merge under the protocol-built body so protocol fields win on conflicts;
-    // callers wanting to override protocol fields use `http.body`.
-    let mut out = extras;
-    deep_merge_json(&mut out, encoded);
-    out
 }
 
 /// Flatten nested [`ToolEntry`] namespaces into a flat list of [`ToolDefinition`]s,
@@ -149,7 +105,9 @@ pub(crate) fn project_tool_schemas(
 fn project_tool_entry(entry: ToolEntry, sanitizer: Option<ToolSchemaSanitizer>) -> ToolEntry {
     match entry {
         ToolEntry::Tool(mut def) => {
-            def.input_schema = project_schema(&def.input_schema, sanitizer);
+            if let Some(map) = def.input_schema.as_object() {
+                def.input_schema = Value::Object(project_schema(map, sanitizer));
+            }
             ToolEntry::Tool(def)
         }
         ToolEntry::Namespace(ns) => ToolEntry::Namespace(ToolNamespace {
@@ -502,42 +460,6 @@ pub(crate) fn moonshot_json_schema_normalize(schema: &Map<String, Value>) -> Map
         Value::Object(m) => m,
         _ => Map::new(),
     }
-}
-
-/// All forceable tool names (both `ns.tool` dotted paths and `ns_tool` flattened names),
-/// including tools added by mid-conversation `Message::tools(...)` markers.
-pub fn forceable_tool_names(request: &Request) -> HashSet<String> {
-    fn walk(entries: &[ToolEntry], path: &[&str], out: &mut HashSet<String>) {
-        for entry in entries {
-            match entry {
-                ToolEntry::Tool(def) => {
-                    if path.is_empty() {
-                        out.insert(def.name.clone());
-                    } else {
-                        let mut parts = path.to_vec();
-                        parts.push(&def.name);
-                        out.insert(parts.join("."));
-                        out.insert(parts.join("_"));
-                    }
-                }
-                ToolEntry::Namespace(ns) => {
-                    let mut next = path.to_vec();
-                    next.push(&ns.name);
-                    walk(&ns.tools, &next, out);
-                }
-            }
-        }
-    }
-    let mut out = HashSet::new();
-    walk(&request.tools, &[], &mut out);
-    for msg in &request.messages {
-        if let Message::System(sys) = msg
-            && let Some(changes) = &sys.tools
-        {
-            walk(&changes.add, &[], &mut out);
-        }
-    }
-    out
 }
 
 /// Join `base_url` and `path` cleanly and append `query` parameters.
@@ -899,10 +821,7 @@ pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
         ToolResultValue::Json { value } => {
             serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
         }
-        ToolResultValue::Text { value } | ToolResultValue::Error { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
+        ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
         ToolResultValue::Content { value } => value
             .iter()
             .filter_map(|item| match item {
@@ -919,21 +838,21 @@ pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
 #[cfg(feature = "google")]
 pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> MediaAsset {
     if let Some(b64) = data {
-        return MediaAsset::base64(b64, mime);
+        return MediaAsset::from_base64(b64, mime);
     }
     let Some(uri) = uri else {
-        return MediaAsset::base64("", mime);
+        return MediaAsset::from_base64("", mime);
     };
     if mime.to_ascii_lowercase().starts_with("video/") && uri.starts_with("gs://") {
-        return MediaAsset::provider_ref("google", uri, mime);
+        return MediaAsset::from_provider_ref("google", uri).media_type(mime);
     }
-    if let Some(parsed) = MediaAsset::from_data_url(uri) {
-        return MediaAsset::base64(parsed.inline_base64().unwrap_or_default(), mime);
+    if let Some(parsed) = MediaAsset::parse_data_url(uri) {
+        return MediaAsset::from_base64(parsed.inline_base64().unwrap_or_default(), mime);
     }
     if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("gs://") {
-        return MediaAsset::url(uri, mime);
+        return MediaAsset::from_url(uri).media_type(mime);
     }
-    MediaAsset::base64(uri, mime)
+    MediaAsset::from_base64(uri, mime)
 }
 
 /// Finish reasons for which Gemini / Interactions stop output on safety or policy grounds.
@@ -1042,8 +961,8 @@ impl CacheControlBudget {
         self.remaining -= 1;
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("ephemeral".into()));
-        if let Some(ttl) = &hint.ttl {
-            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        if let Some(ttl) = hint.ttl_wire() {
+            obj.insert("ttl".into(), Value::String(ttl));
         }
         Some(Value::Object(obj))
     }
@@ -1069,10 +988,10 @@ pub(crate) fn gateway_cache(
 }
 
 /// Requested cache lifetime for routes that send it as a request-level option instead of inline markers.
-pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<&str> {
-    use crate::schema::options::CachePolicy;
+pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<String> {
+    use crate::schema::options::{CachePolicy, format_cache_ttl};
     match request.cache.as_ref()? {
-        CachePolicy::Custom(obj) => obj.ttl.as_deref(),
+        CachePolicy::Custom(obj) => obj.ttl.map(format_cache_ttl),
         CachePolicy::Auto | CachePolicy::None => None,
     }
 }
@@ -1127,11 +1046,6 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 // Request preparation: async tools, tool history, tool updates, effort updates
 // =============================================================================
 
-/// Whether the request's protocol and model both support async tools.
-pub fn async_tools_enabled(request: &Request, protocol: &dyn LanguageProtocol) -> bool {
-    protocol.supports_async_tools() && request.model.capabilities().async_tools()
-}
-
 /// Whether a system message is a pure reasoning-effort update marker.
 pub fn effort_update(message: &Message) -> Option<&EffortPart> {
     match message {
@@ -1181,227 +1095,6 @@ pub fn resolve_effort_updates(
     (request.clone(), initial_effort)
 }
 
-/// Fold async tool declarations and running results into ordinary calls when async tools are disabled.
-pub fn apply_async_tools(request: Request, enabled: bool) -> Request {
-    if enabled {
-        return request;
-    }
-    let messages = fold_async_results(request.messages);
-    let tools = strip_async_flag_entries(request.tools);
-    let messages = messages
-        .into_iter()
-        .map(|msg| match msg {
-            Message::System(mut sys) if sys.tools.is_some() => {
-                if let Some(changes) = sys.tools.as_mut() {
-                    changes.add = strip_async_flag_entries(std::mem::take(&mut changes.add));
-                }
-                Message::System(sys)
-            }
-            other => other,
-        })
-        .collect();
-    Request {
-        tools,
-        messages,
-        ..request
-    }
-}
-
-fn strip_async_flag_entries(entries: Vec<ToolEntry>) -> Vec<ToolEntry> {
-    entries
-        .into_iter()
-        .map(|entry| match entry {
-            ToolEntry::Tool(mut def) => {
-                def.is_async = None;
-                ToolEntry::Tool(def)
-            }
-            ToolEntry::Namespace(mut ns) => {
-                ns.tools = strip_async_flag_entries(ns.tools);
-                ToolEntry::Namespace(ns)
-            }
-        })
-        .collect()
-}
-
-fn fold_async_results(messages: Vec<Message>) -> Vec<Message> {
-    let mut running = HashSet::new();
-    let mut finals: HashMap<String, ToolResultPart> = HashMap::new();
-    for msg in &messages {
-        if let Message::Tool(tm) = msg {
-            for part in &tm.content {
-                if part.running == Some(true) {
-                    running.insert(part.id.clone());
-                } else if running.contains(&part.id) && !finals.contains_key(&part.id) {
-                    finals.insert(part.id.clone(), part.clone());
-                }
-            }
-        }
-    }
-    if running.is_empty() {
-        return messages;
-    }
-    let mut placed = HashSet::new();
-    let mut folded: Vec<Message> = Vec::with_capacity(messages.len());
-    let mut dropped = false;
-    for msg in messages {
-        match msg {
-            Message::Assistant(am) => {
-                if dropped && let Some(Message::Assistant(prev)) = folded.last_mut() {
-                    prev.content.extend(am.content);
-                } else {
-                    folded.push(Message::Assistant(am));
-                }
-                dropped = false;
-            }
-            Message::Tool(tm) => {
-                let mut content = Vec::new();
-                for part in tm.content {
-                    if !running.contains(&part.id) {
-                        content.push(part);
-                        continue;
-                    }
-                    if !placed.insert(part.id.clone()) {
-                        continue;
-                    }
-                    let mut chosen = finals.get(&part.id).cloned().unwrap_or(part);
-                    chosen.running = None;
-                    content.push(chosen);
-                }
-                if content.is_empty() {
-                    dropped = true;
-                } else {
-                    folded.push(Message::Tool(ToolMessage { content }));
-                    dropped = false;
-                }
-            }
-            other => {
-                folded.push(other);
-                dropped = false;
-            }
-        }
-    }
-    folded
-}
-
-/// Normalize tool history (synthesizing missing tool results, normalizing empty tool outputs,
-/// and deferring interleaved system updates until pending tool calls are answered).
-pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
-    let mut normalized: Vec<Message> = Vec::with_capacity(messages.len());
-    let mut pending: BTreeMap<usize, ToolCallPart> = BTreeMap::new();
-    let mut pending_by_id: HashMap<String, usize> = HashMap::new();
-    let mut next_order = 0usize;
-    let mut held: Vec<Message> = Vec::new();
-
-    let release_held = |normalized: &mut Vec<Message>,
-                        held: &mut Vec<Message>,
-                        pending: &BTreeMap<usize, ToolCallPart>| {
-        if pending.is_empty() {
-            normalized.append(held);
-        }
-    };
-
-    let append_missing = |normalized: &mut Vec<Message>,
-                          held: &mut Vec<Message>,
-                          pending: &mut BTreeMap<usize, ToolCallPart>,
-                          pending_by_id: &mut HashMap<String, usize>| {
-        if !pending.is_empty() {
-            let content = pending
-                .values()
-                .map(|call| {
-                    let mut p = ToolResultPart::new(
-                        call.id.clone(),
-                        call.name.clone(),
-                        ToolResultValue::error(MISSING_TOOL_RESULT),
-                    );
-                    p.namespace = call.namespace.clone();
-                    p
-                })
-                .collect();
-            normalized.push(Message::Tool(ToolMessage { content }));
-            pending.clear();
-            pending_by_id.clear();
-        }
-        release_held(normalized, held, pending);
-    };
-
-    for msg in messages {
-        match &msg {
-            Message::User(_) | Message::Assistant(_) => {
-                append_missing(&mut normalized, &mut held, &mut pending, &mut pending_by_id);
-            }
-            Message::Tool(_) => {
-                if let Message::Tool(tm) = msg {
-                    let content: Vec<ToolResultPart> = tm
-                        .content
-                        .into_iter()
-                        .map(|mut part| {
-                            if part.provider_executed == Some(true) {
-                                return part;
-                            }
-                            if let Some(order) = pending_by_id.remove(&part.id)
-                                && let Some(call) = pending.remove(&order)
-                            {
-                                part.name = call.name;
-                                part.namespace = call.namespace;
-                            }
-                            normalize_tool_result(part)
-                        })
-                        .collect();
-                    if !content.is_empty() {
-                        normalized.push(Message::Tool(ToolMessage { content }));
-                    }
-                }
-                release_held(&mut normalized, &mut held, &pending);
-                continue;
-            }
-            Message::System(_) if !pending.is_empty() => {
-                held.push(msg);
-                continue;
-            }
-            Message::System(_) => {}
-        }
-
-        if let Message::Assistant(ref am) = msg {
-            for part in &am.content {
-                if let AssistantContentPart::ToolCall(call) = part
-                    && call.provider_executed != Some(true)
-                {
-                    let ord = next_order;
-                    next_order += 1;
-                    pending_by_id.insert(call.id.clone(), ord);
-                    pending.insert(ord, call.clone());
-                }
-            }
-        }
-        normalized.push(msg);
-    }
-
-    append_missing(&mut normalized, &mut held, &mut pending, &mut pending_by_id);
-    normalized
-}
-
-fn normalize_tool_result(mut part: ToolResultPart) -> ToolResultPart {
-    match &mut part.result {
-        ToolResultValue::Text { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
-        }
-        ToolResultValue::Error { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
-        }
-        ToolResultValue::Content { value } => {
-            value.retain(
-                |item| !matches!(item, ToolResultContentPart::Text { text } if text.is_empty()),
-            );
-            if value.is_empty() {
-                part.result = ToolResultValue::text(EMPTY_TOOL_OUTPUT);
-            }
-        }
-        _ => {}
-    }
-    part
-}
-
-/// Apply one tool-update change: removals first, then additions replace same-named entries in place or append.
 pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> Vec<ToolEntry> {
     let added_map: HashMap<&str, &ToolEntry> = add.iter().map(|t| (t.name(), t)).collect();
     let mut kept: Vec<ToolEntry> = tools
@@ -1435,25 +1128,6 @@ fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String> {
 /// Fold every `Message::tools(...)` marker into the request's top-level `tools`.
 pub fn fold_tool_updates(request: Request) -> Request {
     plan_tool_updates_with(request, &[], |_| true, |_, _| true)
-}
-
-/// Plan mid-conversation tool updates according to the protocol & model capabilities.
-pub fn plan_tool_updates(request: Request, protocol: &dyn LanguageProtocol) -> Request {
-    let proto_kinds = protocol.tool_update_kinds();
-    let supported: Vec<ToolUpdateKind> = request
-        .model
-        .capabilities()
-        .tool_updates()
-        .iter()
-        .copied()
-        .filter(|k| proto_kinds.contains(k))
-        .collect();
-    plan_tool_updates_with(
-        request,
-        &supported,
-        |entry| protocol.tool_update_declarable(entry),
-        |req, idx| protocol.tool_update_placeable(req, idx),
-    )
 }
 
 fn plan_tool_updates_with(
@@ -1569,43 +1243,4 @@ fn plan_tool_updates_with(
         messages: next_messages,
         ..request
     }
-}
-
-/// Apply canonical request preparation (async tool folding, tool history normalization,
-/// sampling knob capability filtering, tool update planning, and effort update filtering).
-pub fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
-    let mut resolved = request.clone();
-    // Merge model native defaults under caller native options.
-    if !request.model.native_defaults().is_empty() {
-        let mut effective = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective, request.native.clone());
-        resolved.native = effective;
-    }
-    // Drop sampling knobs that the bundled catalog marks unsupported.
-    let caps = resolved.model.capabilities();
-    if caps.temperature == Some(false) {
-        resolved.temperature = None;
-    }
-    if caps.top_p == Some(false) {
-        resolved.top_p = None;
-    }
-    if caps.top_k == Some(false) {
-        resolved.top_k = None;
-    }
-
-    let async_enabled = async_tools_enabled(&resolved, protocol);
-    resolved = apply_async_tools(resolved, async_enabled);
-    resolved.messages = normalize_tool_history(resolved.messages);
-    resolved = plan_tool_updates(resolved, protocol);
-    if !protocol.supports_effort_updates(&resolved) {
-        resolved = strip_effort_updates(&resolved);
-    }
-    resolved
-}
-
-/// Helper to construct an [`AssistantMessage`] with a single text part (re-exported for protocols).
-pub fn assistant_text_message(text: String) -> AssistantMessage {
-    AssistantMessage::new(vec![AssistantContentPart::Text(
-        crate::schema::messages::TextPart::new(text),
-    )])
 }

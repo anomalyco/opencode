@@ -216,6 +216,30 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("names a model the way other providers do, and leaves raw IDs and custom names alone", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      const bedrock = "us.anthropic.claude-opus-4-6-v1"
+      yield* store.set("models", {
+        models: [
+          { id: "opus", name: "Opus 5.5", efforts: [] },
+          { id: "fable", name: "Fable", efforts: [] },
+          { id: "sonnet[1m]", name: "Sonnet 4.6 (1M context)", efforts: [] },
+          { id: bedrock, name: bedrock, efforts: [] },
+          { id: "work", name: "Work model", efforts: [] },
+        ],
+      })
+      yield* connect
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const models = yield* claudeModels
+      expect(find(models, "opus").name).toBe("Claude Opus 5.5")
+      expect(find(models, "fable").name).toBe("Claude Fable")
+      expect(find(models, "sonnet[1m]").name).toBe("Claude Sonnet 4.6 (1M context)")
+      expect(find(models, bedrock).name).toBe(bedrock)
+      expect(find(models, "work").name).toBe("Work model")
+    }),
+  )
+
   it.live("shows no cost for a subscription", () =>
     Effect.gen(function* () {
       yield* listPrice(Provider.ID.anthropic, "claude-sonnet-5-5")

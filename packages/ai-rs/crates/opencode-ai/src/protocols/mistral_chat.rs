@@ -161,7 +161,7 @@ impl LanguageProtocol for MistralChatProtocol {
             request
                 .tool_choice
                 .as_ref()
-                .and_then(|c| (c.disable_parallel_tool_use() == Some(true)).then_some(false))
+                .and_then(|c| (c.parallel_tool_use_disabled() == Some(true)).then_some(false))
         });
         if let Some(p) = parallel {
             body.insert("parallel_tool_calls".into(), Value::Bool(p));
@@ -1005,17 +1005,15 @@ impl MistralParserState {
                 .get("code")
                 .and_then(Value::as_u64)
                 .and_then(|c| u16::try_from(c).ok());
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: msg.to_owned(),
-                    status,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: msg.to_owned(),
+                status,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         if let Some(usage_val) = obj.get("usage").filter(|v| !v.is_null())
@@ -1064,18 +1062,19 @@ impl MistralParserState {
         {
             let reason = map_finish_reason(raw_reason);
             if reason == FinishReason::Error {
-                return Err(AiError::new(AiErrorReason::Provider {
-                    message: format!("Mistral Chat stopped with {raw_reason}"),
-                    body: Some(raw_str.to_owned()),
-                    http: None,
-                    code: reported_code(Some(raw_str), None),
-                    problem: if raw_reason == "network_error" {
-                        ProviderProblem::Internal
-                    } else {
-                        ProviderProblem::Unknown
+                return Err(AiError::new(
+                    AiErrorReason::Provider {
+                        problem: if raw_reason == "network_error" {
+                            ProviderProblem::Internal
+                        } else {
+                            ProviderProblem::Unknown
+                        },
+                        retry_after: None,
                     },
-                    retry_after_ms: None,
-                }));
+                    format!("Mistral Chat stopped with {raw_reason}"),
+                )
+                .with_body(Some(raw_str.to_owned()))
+                .with_code(reported_code(Some(raw_str), None)));
             }
             let incomplete = matches!(reason, FinishReason::Length | FinishReason::ContentFilter);
             if !incomplete && !self.pending_tools.is_empty() {
@@ -1117,14 +1116,13 @@ impl MistralParserState {
         }
         self.finalized = true;
         let Some(mut finish) = self.finish.take() else {
-            return Err(AiError::new(AiErrorReason::Provider {
-                message: "Mistral Chat stream ended without finish_reason".into(),
-                body: None,
-                http: None,
-                code: None,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Mistral Chat stream ended without finish_reason",
+            ));
         };
         let mut events = Vec::new();
         self.close_active(&mut events);
@@ -1249,4 +1247,18 @@ fn map_usage(value: &Value) -> Option<Usage> {
         native: Some(native),
         ..Usage::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mistral_tool_id_validation_and_hashing() {
+        assert!(is_valid_mistral_tool_id("abcDEF123"));
+        assert!(!is_valid_mistral_tool_id("call_123456"));
+        let hashed = hash_mistral_tool_id("call_123456");
+        assert!(is_valid_mistral_tool_id(&hashed));
+        assert_eq!(hashed, hash_mistral_tool_id("call_123456"));
+    }
 }

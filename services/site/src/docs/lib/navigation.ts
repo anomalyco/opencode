@@ -192,6 +192,7 @@ export const docsSections: DocsSection[] = [
           { title: "AI SDK", slug: "console/api/ai-sdk" },
           { title: "Providers", slug: "console/api/providers" },
           { title: "Usage export", slug: "console/api/usage-export" },
+          { title: "Management", slug: "console/api/management" },
         ],
       },
       {

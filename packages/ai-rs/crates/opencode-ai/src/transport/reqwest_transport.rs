@@ -14,7 +14,9 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 #[cfg(feature = "rustls-ring")]
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
-use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+use crate::transport::{
+    BoxFuture, HttpRequest, HttpResponse, RedirectMode, Transport, TransportError,
+};
 
 const IDLE_CONNECTIONS_PER_HOST: usize = 8;
 
@@ -22,37 +24,47 @@ const IDLE_CONNECTIONS_PER_HOST: usize = 8;
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    manual_redirect_client: reqwest::Client,
 }
 
 impl ReqwestTransport {
+    /// Send requests through `client`. Requests with [`RedirectMode::Manual`] (credentialed media downloads) go
+    /// through the crate's default client that doesn't follow redirects, because `client` would forward their
+    /// credentials to every redirect target. If `client` sets a proxy, root certificates or other options those
+    /// downloads need, pass a matching client built with `redirect(reqwest::redirect::Policy::none())` to
+    /// [`Self::with_manual_redirect_client`].
     pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+        static MANUAL_REDIRECT_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+            client_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("reqwest client builds")
+        });
+        Self {
+            client,
+            manual_redirect_client: MANUAL_REDIRECT_CLIENT.clone(),
+        }
+    }
+
+    /// Use `client` for requests with [`RedirectMode::Manual`]. It must not follow redirects.
+    pub fn with_manual_redirect_client(mut self, client: reqwest::Client) -> Self {
+        self.manual_redirect_client = client;
+        self
     }
 
     /// Build a `reqwest::Client` using the crate's configured TLS backend.
     pub fn default_client() -> reqwest::Client {
-        #[cfg(feature = "rustls-ring")]
-        {
-            static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-                reqwest::Client::builder()
-                    .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls_config()))
-                    .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
-                    .build()
-                    .expect("reqwest client with preconfigured rustls builds")
-            });
-            CLIENT.clone()
-        }
-        #[cfg(not(feature = "rustls-ring"))]
-        {
-            static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-                reqwest::Client::builder()
-                    .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
-                    .build()
-                    .expect("reqwest client builds")
-            });
-            CLIENT.clone()
-        }
+        static CLIENT: LazyLock<reqwest::Client> =
+            LazyLock::new(|| client_builder().build().expect("reqwest client builds"));
+        CLIENT.clone()
     }
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder().pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST);
+    #[cfg(feature = "rustls-ring")]
+    let builder = builder.tls_backend_preconfigured(rustls::ClientConfig::clone(&tls_config()));
+    builder
 }
 
 impl Default for ReqwestTransport {
@@ -70,7 +82,11 @@ impl Transport for ReqwestTransport {
             let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| {
                 TransportError::new(format!("Invalid HTTP method {}: {e}", request.method))
             })?;
-            let mut builder = self.client.request(method, &request.url);
+            let client = match request.redirect {
+                RedirectMode::Follow => &self.client,
+                RedirectMode::Manual => &self.manual_redirect_client,
+            };
+            let mut builder = client.request(method, &request.url);
             for (name, value) in &request.headers {
                 builder = builder.header(name, value);
             }

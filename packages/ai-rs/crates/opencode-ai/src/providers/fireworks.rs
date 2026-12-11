@@ -1,4 +1,4 @@
-//! Fireworks AI inference provider (`fireworks::provider()`).
+//! Fireworks AI inference provider ([`Fireworks`]).
 
 use std::sync::LazyLock;
 
@@ -6,11 +6,10 @@ use crate::protocols::openai_chat;
 use crate::provider::{AuthSource, Provider};
 use crate::schema::options::Capabilities;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
 
-/// Build the Fireworks provider reading `FIREWORKS_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
-    Provider::builder("fireworks")
+    let mut pb = Provider::builder("fireworks")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["FIREWORKS_API_KEY"]))
         .api(openai_chat::api().with(|o| {
@@ -18,10 +17,25 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 affinity: Some(true),
                 ..Capabilities::default()
             };
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api());
+    }
+    pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Fireworks AI provider handle serving Chat Completions and embeddings.
+    pub struct Fireworks;
+}
+impl_provider_default_from_env!(Fireworks);
+impl_provider_language!(Fireworks);
+impl_provider_embedding!(Fireworks);
+
+impl Fireworks {
+    /// Build the Fireworks AI provider reading `FIREWORKS_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

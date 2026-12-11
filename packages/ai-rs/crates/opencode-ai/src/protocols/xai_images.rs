@@ -19,7 +19,6 @@ use crate::schema::media::MediaAsset;
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 pub const PATH: &str = "/images/generations";
 pub const EDIT_PATH: &str = "/images/edits";
 
@@ -28,10 +27,9 @@ const ROUTE: MediaIdentity = MediaIdentity::new("xai-images", "xAI Images", "xai
 /// Typed native options for xAI Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct XaiImageOptions {
+    /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<XaiImageOptions> for NativeOptions {
@@ -114,9 +112,12 @@ impl ImageRouteProtocol for XaiImagesProtocol {
             body.insert("n".into(), json!(n.get()));
         }
         if let Some(aspect) = &request.aspect {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
-        if let Some(res) = resolution(request.resolution.as_deref()) {
+        if let Some(res) = resolution(request.resolution.as_ref().map(|r| r.as_str())) {
             body.insert("resolution".into(), Value::String(res.to_owned()));
         }
 
@@ -140,7 +141,7 @@ impl ImageRouteProtocol for XaiImagesProtocol {
         }
         deep_merge_json(&mut body, native_out);
 
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

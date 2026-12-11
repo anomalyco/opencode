@@ -6,7 +6,7 @@ Effect version (`<name>.effect.ts`) wherever the API exists on both entry points
 
 | Topic                    | Examples                                                                                                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [basics](basics)         | `text`, `generate`, `object`, `stream` and `collect`, conversations, finish reasons, raw events, the message model                                                                   |
+| [basics](basics)         | `text`, `generate`, `stream` and `collect`, conversations, finish reasons, raw events, the message model                                                                             |
 | [tools](tools)           | `ai.loop`, tool calls you run yourself, Zod / Valibot / JSON Schema tools, freeform tools, async tools                                                                               |
 | [media](media)           | images (and previews, and jobs), speech, transcription (and jobs), video (polled, streamed, jobs), embeddings, decisions, `Media` inputs and asset helpers, media `request` builders |
 | [providers](providers)   | built-in providers and package paths, every provider and wire API, `Provider.make`, custom `Api.make`                                                                                |
@@ -53,6 +53,19 @@ one file join, so a snippet can include the imports. Then:
   for the docs site to read.
 - A block in `README.md` preceded by `<!-- example: <topic>/<file>#<id> -->` is that region;
   `bun script/examples.ts readme` refreshes them and the test fails when one is stale.
+
+## Parity with `opencode-ai` (Rust)
+
+Every Promise example here has a Rust twin in `packages/ai-rs/crates/opencode-ai/examples/<topic>_<name>.rs` with the
+same `#region` ids and shared cassettes. Intentional differences:
+
+- **TypeScript-only:** `testing/test-ai.effect.ts`, `testing/test-llm.effect.ts` (Effect-only test doubles), and
+  `tutorial.ts` (interactive Effect walkthrough).
+- **Rust-only:** 14 provider-focused examples (`providers_alibaba.rs`, `providers_amazon_bedrock.rs`,
+  `providers_anthropic.rs`, `providers_anthropic_cache.rs`, `providers_anthropic_compatible.rs`,
+  `providers_anthropic_pdf.rs`, `providers_azure.rs`, `providers_google.rs`, `providers_google_vertex.rs`,
+  `providers_meta.rs`, `providers_minimax.rs`, `providers_moonshot.rs`, `providers_tier1_fleet.rs`, and
+  `providers_zai.rs`) demonstrating typed Rust provider handles and per-provider option structs.
 
 ## Every export
 

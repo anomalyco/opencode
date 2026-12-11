@@ -8,7 +8,6 @@ import {
   Message,
   type MediaPart,
   type TextPart,
-  mergeJsonRecords,
 } from "../../schema/index.js"
 import { endpoint, type CompactOperation } from "../../route/client.js"
 import { Protocol } from "../../route/protocol.js"
@@ -19,6 +18,8 @@ import { RequestExecutor } from "../../route/executor.js"
 import { HttpTransport } from "../../route/transport/http.js"
 import { OpenResponses } from "../open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "../shared.js"
+import { requestTTL } from "../../cache-policy.js"
+import { openAIRequestTTL } from "./cache.js"
 import { OpenResponsesOptions } from "./open-responses-options.js"
 import { Media } from "../../media.js"
 import { reportedCode } from "../../utils/provider-codes.js"
@@ -101,28 +102,24 @@ export const make = (
     const native = yield* OpenResponses.lowerConversation(folded, adapter)
     const generation = OpenResponses.lowerGeneration(request)
     const tools = folded.tools.length === 0 ? undefined : yield* lowerTools(folded)
-    const decoded = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
-      mergeJsonRecords(
-        {
-          ...native,
-          service_tier: generation.service_tier,
-          reasoning: generation.reasoning,
-          text: generation.text,
-          include: generation.include,
-          parallel_tool_calls: generation.parallel_tool_calls,
-          tools,
-          prompt_cache_key: generation.prompt_cache_key,
-        },
-        request.http?.body,
-      ),
-    )
+    const decoded = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))({
+      ...native,
+      service_tier: generation.service_tier,
+      reasoning: generation.reasoning,
+      text: generation.text,
+      include: generation.include,
+      parallel_tool_calls: generation.parallel_tool_calls,
+      tools,
+      prompt_cache_key: generation.prompt_cache_key,
+      ...openAIRequestTTL(requestTTL(request)),
+    })
     const body = Protocol.withNative(api.protocol, request, decoded)
     const url = yield* Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({
       request: {
         ...request,
-        http: request.http === undefined ? undefined : { ...request.http, body: undefined },
+        http: request.http === undefined ? undefined : { ...request.http, body: compactOverlay(request.http.body) },
       },
       body,
       endpoint: Endpoint.path(url.toString()),
@@ -163,6 +160,13 @@ export const make = (
       usage: OpenResponses.mapUsage(result.usage, OpenResponses.metadataKey(request.model)),
     })
   })
+
+// Shared generation/compaction requests often carry `stream` or `store` in `http.body`, which `/compact` rejects.
+const compactOverlay = (body: Record<string, unknown> | undefined) => {
+  if (body === undefined) return undefined
+  const entries = Object.entries(body).filter(([key]) => key !== "stream" && key !== "store")
+  return entries.length === 0 ? undefined : Object.fromEntries(entries)
+}
 
 type Output = Exclude<(typeof Response.Type.output)[number], { readonly role: "developer" }>
 

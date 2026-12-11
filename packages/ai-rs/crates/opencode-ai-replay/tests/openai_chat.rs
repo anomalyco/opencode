@@ -42,9 +42,10 @@ async fn replays_togetherai_streams_text() {
         ReplayOptions::default(),
     );
 
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Reply with exactly: Hello!")
         .system("You are concise.")
@@ -67,9 +68,10 @@ async fn replays_togetherai_streams_tool_call() {
         ReplayOptions::default(),
     );
 
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
@@ -94,7 +96,7 @@ async fn replays_gemini_parallel_tool_signatures_two_step_loop() {
         ReplayOptions::default(),
     );
 
-    let model = openai_compatible::provider_with_id(
+    let model = openai_compatible::OpenAiCompatible::with_id(
         "google",
         "https://generativelanguage.googleapis.com/v1beta/openai",
     )
@@ -163,7 +165,7 @@ async fn replays_opencode_answers_over_chat_completions() {
         ReplayOptions::default(),
     );
 
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
     let text = client
@@ -184,9 +186,10 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
             ..ReplayOptions::default()
         },
     );
-    let model = openai_compatible::provider_with_id("cerebras", "https://api.cerebras.ai/v1")
-        .api_key("fixture")
-        .model("gpt-oss-120b");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("cerebras", "https://api.cerebras.ai/v1")
+            .api_key("fixture")
+            .model("gpt-oss-120b");
     let res = client
         .generate(
             Request::prompt(model, "Reply exactly with: Hello!")
@@ -204,14 +207,19 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
         "deepinfra-chat/deepinfra-llama-3-3-70b-text",
         ReplayOptions::default(),
     );
-    let model =
-        openai_compatible::provider_with_id("deepinfra", "https://api.deepinfra.com/v1/openai")
-            .api_key("fixture")
-            .compatibility(Compatibility {
-                max_tokens_field: Some(MaxTokensField::MaxTokens),
-                ..Compatibility::default()
-            })
-            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model = openai_compatible::OpenAiCompatible::with_id(
+        "deepinfra",
+        "https://api.deepinfra.com/v1/openai",
+    )
+    .api_key("fixture")
+    .model_with(
+        "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+            max_tokens_field: Some(MaxTokensField::MaxTokens),
+            ..Compatibility::default()
+        }),
+    )
+    .unwrap();
     let res = client
         .generate(
             Request::prompt(model, "Reply exactly with: Hello!")
@@ -237,24 +245,23 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
         .transport(Arc::new(transport))
         .build()
         .unwrap();
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
 
-    let mut overlay = Map::new();
-    overlay.insert("max_completion_tokens".into(), json!(9999));
-    overlay.insert("custom_overlay".into(), json!({ "flag": true }));
-
     let req = Request::prompt(model, "hi")
         .max_tokens(100)
-        .native_entry("reasoningEffort", "high")
-        .native_entry("future_native_param", json!({ "enabled": true }))
-        .http(HttpOptions::default().body(overlay));
+        .reasoning_effort(opencode_ai::ReasoningEffort::High)
+        .http(HttpOptions::default().body(json!({
+            "max_completion_tokens": 9999,
+            "custom_overlay": { "flag": true },
+            "future_wire_param": { "enabled": true }
+        })));
 
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(compiled.body["reasoning_effort"], "high");
     assert_eq!(
-        compiled.body["future_native_param"],
+        compiled.body["future_wire_param"],
         json!({ "enabled": true })
     );
     assert_eq!(compiled.body["max_completion_tokens"], 9999);
@@ -287,9 +294,10 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
         .build()
         .unwrap();
 
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
@@ -306,7 +314,7 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
         }
     }));
 
-    let err = client.text_with(req, opts).await.unwrap_err();
+    let err = client.text(req).run_options(opts).await.unwrap_err();
     assert_eq!(client_hits.load(Ordering::SeqCst), 1);
     assert_eq!(call_hits.load(Ordering::SeqCst), 1);
     assert!(
@@ -317,59 +325,62 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 }
 
 #[tokio::test]
-async fn merges_model_native_defaults_before_protocol_encoding() {
-    let transport = CassetteTransport::load(
-        "opencode/answers-over-chat-completions",
-        ReplayOptions::default(),
-    )
-    .unwrap();
-    let client = Client::builder()
-        .transport(Arc::new(transport))
-        .build()
-        .unwrap();
-
-    let mut defaults = Map::new();
-    defaults.insert("reasoningEffort".into(), json!("medium"));
-    defaults.insert("serviceTier".into(), json!("priority"));
-    defaults.insert("provider_default_extra".into(), json!(42));
-
-    let def = opencode_ai::ModelDefinition {
-        native_defaults: defaults,
-        ..Default::default()
-    };
-    let model = opencode::provider()
+async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
+    let client = Client::builder().build().unwrap();
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
-        .model_with("deepseek-v4.1-flash", def)
-        .unwrap();
+        .model("deepseek-v4.1-flash");
 
-    // Model-level typed and unknown defaults both reach the encoded body.
-    let compiled_default = client
-        .compile_request(&Request::prompt(model.clone(), "hi"))
+    let compiled = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiChatOptions::new()
+                        .service_tier("priority"),
+                )
+                .http(HttpOptions::default().body(json!({ "provider_extra": 42 }))),
+        )
         .unwrap();
-    assert_eq!(compiled_default.body["reasoning_effort"], "medium");
-    assert_eq!(compiled_default.body["service_tier"], "priority");
-    assert_eq!(compiled_default.body["provider_default_extra"], 42);
-    assert!(compiled_default.body.get("reasoningEffort").is_none());
+    assert_eq!(compiled.body["reasoning_effort"], "low");
+    assert_eq!(compiled.body["service_tier"], "priority");
+    assert_eq!(compiled.body["provider_extra"], 42);
+    assert!(compiled.body.get("reasoningEffort").is_none());
 
-    // Request-level native options override matching defaults while keeping others intact.
-    let compiled_override = client
-        .compile_request(&Request::prompt(model, "hi").native_entry("reasoningEffort", "high"))
-        .unwrap();
-    assert_eq!(compiled_override.body["reasoning_effort"], "high");
-    assert_eq!(compiled_override.body["service_tier"], "priority");
-    assert_eq!(compiled_override.body["provider_default_extra"], 42);
+    // Passing Anthropic options to an OpenAI Chat model is rejected with InvalidRequest.
+    let mismatch = client
+        .compile_request(
+            &Request::prompt(model.clone(), "hi")
+                .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        mismatch.reason(),
+        opencode_ai::AiErrorReason::InvalidRequest { .. }
+    ));
+
+    // Non-object http.body is rejected with InvalidRequest.
+    let bad_body = client
+        .compile_request(
+            &Request::prompt(model, "hi").http(HttpOptions::default().body(json!([1, 2, 3]))),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        bad_body.reason(),
+        opencode_ai::AiErrorReason::InvalidRequest { .. }
+    ));
 }
 
 #[tokio::test]
 async fn stream_emits_raw_events_when_include_raw_is_enabled() {
-    use futures_util::StreamExt;
     let (client, transport) = client_for(
         "openai-compatible-chat/togetherai-streams-text",
         ReplayOptions::default(),
     );
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Reply with exactly: Hello!")
         .system("You are concise.")

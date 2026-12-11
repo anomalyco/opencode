@@ -1,5 +1,5 @@
 import { internal } from "./api-internal.js"
-import { Context, Effect } from "effect"
+import { Context, Effect, Option } from "effect"
 import type {
   DecisionAnswer,
   DecisionModel,
@@ -14,7 +14,7 @@ import type {
 import { MediaIO } from "./media-io.js"
 import { inlineRouteOf } from "./media-model.js"
 import { RequestExecutor } from "./route/executor.js"
-import { AIError, decodeTimeouts, mergeTransport, type Timeouts } from "./schema/index.js"
+import { AIError, mergeTransport, parseTimeouts, type Timeouts } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -29,7 +29,18 @@ export const make = (execute: Execute, http: Context.Context<RequestExecutor.Htt
     const api = internal(request.model.api)
     const route = inlineRouteOf<DecisionRequest, DecisionResponse>(request.model, api, request.apiKey)
     const timeout = mergeTransport(request.model.options, request).http?.timeout
-    const timeouts = timeout === undefined ? undefined : decodeTimeouts(timeout)
+    const timeouts =
+      timeout === undefined
+        ? undefined
+        : yield* Option.match(parseTimeouts(timeout), {
+            onNone: () =>
+              Effect.fail(
+                new AIError({
+                  reason: new AIError.InvalidRequest({ message: "http.timeout is not a valid timeout" }),
+                }),
+              ),
+            onSome: Effect.succeed,
+          })
     const input = api.protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) => materialize(part, http, timeouts))
       : request.input

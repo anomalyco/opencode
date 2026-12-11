@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 use crate::provider::ModelDefinition;
-use crate::schema::options::{Capabilities, Compatibility, ModelLimits, ModelModalities};
+use crate::schema::options::{
+    Capabilities, Compatibility, ModelCost, ModelLimits, ModelModalities,
+};
+use serde::{Deserialize, Serialize};
 
 /// One model's bundled metadata from models.dev.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -19,7 +19,7 @@ pub(crate) struct CatalogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<ModelLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost: Option<Value>,
+    pub cost: Option<ModelCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modalities: Option<ModelModalities>,
 }

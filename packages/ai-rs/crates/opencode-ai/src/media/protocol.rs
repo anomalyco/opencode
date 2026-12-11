@@ -55,6 +55,7 @@ pub enum MediaBody {
         query: Vec<(String, String)>,
     },
     Multipart(MultipartForm),
+    #[allow(dead_code)]
     Binary {
         value: Bytes,
         content_type: String,
@@ -70,6 +71,7 @@ impl MediaBody {
         }
     }
 
+    #[allow(dead_code)]
     pub fn json_with_query(value: Map<String, Value>, query: Vec<(String, String)>) -> Self {
         Self::Json { value, query }
     }
@@ -78,6 +80,7 @@ impl MediaBody {
         Self::Multipart(form)
     }
 
+    #[allow(dead_code)]
     pub fn binary(value: impl Into<Bytes>, content_type: impl Into<String>) -> Self {
         Self::Binary {
             value: value.into(),
@@ -118,34 +121,36 @@ impl MediaIdentity {
     }
 
     pub fn unsupported(&self, operation: impl Into<String>, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::Unsupported {
-            message: message.into(),
-            operation: operation.into(),
-            provider: Some(self.provider.into()),
-            route: Some(self.id.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::Unsupported {
+                operation: operation.into(),
+                provider: Some(self.provider.into()),
+                route: Some(self.id.to_owned()),
+            },
+            message.into(),
+        )
     }
 
     pub fn frame_error(&self, message: impl Into<String>, body: Option<String>) -> AiError {
         let code = reported_code(body.as_deref(), None);
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body,
-            http: None,
-            code,
-            route: Some(self.id.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.id.to_owned()),
+            },
+            message.into(),
+        )
+        .with_body(body)
+        .with_code(code)
     }
 
     pub fn incomplete(&self) -> AiError {
-        AiError::new(AiErrorReason::Provider {
-            message: "The provider response ended unexpectedly.".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::IncompleteStream,
-            retry_after_ms: None,
-        })
+        AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                retry_after: None,
+            },
+            "The provider response ended unexpectedly.",
+        )
     }
 
     /// Read an HTTP response as UTF-8 text while retaining its raw body and HTTP context for errors.
@@ -176,6 +181,7 @@ impl MediaIdentity {
     }
 
     /// Deserialize a single JSON stream frame, retaining the raw frame on `reason.body`.
+    #[allow(dead_code)]
     pub fn decode_frame<T: DeserializeOwned>(&self, frame: &str) -> Result<T> {
         serde_json::from_str::<T>(frame).map_err(|err| {
             self.frame_error(
@@ -198,77 +204,52 @@ pub struct TextOutput {
 
 impl TextOutput {
     pub fn invalid(&self, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-            code: self.code.clone(),
-            route: Some(self.identity.id.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.identity.id.to_owned()),
+            },
+            message.into(),
+        )
+        .with_body(Some(self.body.clone()))
+        .with_http(Some(self.http.clone()))
+        .with_code(self.code.clone())
     }
 
     pub fn failed(&self, message: impl Into<String>, failure: FailureKind) -> AiError {
-        let message = message.into();
-        let body = Some(self.body.clone());
-        let http = Some(self.http.clone());
-        let code = self.code.clone();
         let reason = match failure {
-            FailureKind::InvalidRequest => AiErrorReason::InvalidRequest {
-                message,
-                body,
-                http,
-                code,
-                parameter: None,
-            },
-            FailureKind::Authentication => AiErrorReason::Authentication {
-                message,
-                body,
-                http,
-                code,
-            },
+            FailureKind::InvalidRequest => AiErrorReason::InvalidRequest { parameter: None },
+            FailureKind::Authentication => AiErrorReason::Authentication,
             FailureKind::RateLimit => AiErrorReason::RateLimit {
-                message,
-                body,
-                http,
-                code,
-                retry_after_ms: None,
+                retry_after: None,
                 rate_limit: None,
             },
-            FailureKind::ContentFilter => AiErrorReason::ContentFilter {
-                message,
-                body,
-                http,
-                code,
-            },
+            FailureKind::ContentFilter => AiErrorReason::ContentFilter,
             FailureKind::Provider => AiErrorReason::Provider {
-                message,
-                body,
-                http,
-                code,
                 problem: ProviderProblem::Internal,
-                retry_after_ms: None,
+                retry_after: None,
             },
         };
-        AiError::new(reason)
+        AiError::new(reason, message)
+            .with_body(Some(self.body.clone()))
+            .with_http(Some(self.http.clone()))
+            .with_code(self.code.clone())
     }
 
     pub fn quota_exceeded(&self, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::QuotaExceeded {
-            message: message.into(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-            code: self.code.clone(),
-            retry_after_ms: None,
-        })
+        AiError::new(
+            AiErrorReason::QuotaExceeded { retry_after: None },
+            message.into(),
+        )
+        .with_body(Some(self.body.clone()))
+        .with_http(Some(self.http.clone()))
+        .with_code(self.code.clone())
     }
 
     pub fn content_policy(&self, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::ContentFilter {
-            message: message.into(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-            code: self.code.clone(),
-        })
+        AiError::new(AiErrorReason::ContentFilter, message.into())
+            .with_body(Some(self.body.clone()))
+            .with_http(Some(self.http.clone()))
+            .with_code(self.code.clone())
     }
 
     /// Map a provider job status string through `table`, rejecting unknown statuses as `InvalidOutput`.
@@ -336,13 +317,15 @@ impl TextOutput {
             Some(d) if !d.is_empty() => format!(": {d}"),
             _ => String::new(),
         };
-        AiError::new(AiErrorReason::JobIncomplete {
-            message: format!("{} generation {job_id} {ended}{suffix}", self.identity.name),
-            state,
-            job_id: job_id.to_owned(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-        })
+        AiError::new(
+            AiErrorReason::JobIncomplete {
+                state,
+                job_id: job_id.to_owned(),
+            },
+            format!("{} generation {job_id} {ended}{suffix}", self.identity.name),
+        )
+        .with_body(Some(self.body.clone()))
+        .with_http(Some(self.http.clone()))
     }
 }
 
@@ -434,6 +417,7 @@ impl PollContext {
 /// Wire protocol implemented by image APIs.
 #[cfg(feature = "image")]
 pub trait ImageRouteProtocol: Send + Sync {
+    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -530,6 +514,7 @@ pub trait ImageRouteProtocol: Send + Sync {
 /// Wire protocol implemented by video APIs.
 #[cfg(feature = "video")]
 pub trait VideoRouteProtocol: Send + Sync {
+    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -589,14 +574,16 @@ pub(crate) fn resolve_exchange(
     options: &RunOptions,
 ) -> Result<ResolvedExchange> {
     let base_url = base_url_override.ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 model.provider(),
                 model.api().name()
             ),
-            provider: model.provider().to_owned(),
-        })
+        )
     })?;
 
     let merged_http = match request_http {
@@ -681,7 +668,7 @@ pub(crate) async fn submit_media_body(
 
     let timeouts = exchange.http.timeout.unwrap_or_default();
     client
-        .executor()
+        .executor()?
         .execute(req, timeouts, &exchange.call_middlewares)
         .await
 }
@@ -709,7 +696,7 @@ pub(crate) async fn call_followup(
         .apply_custom(&mut req, exchange.api_key.as_ref())?;
     let timeouts = exchange.http.timeout.unwrap_or_default();
     client
-        .executor()
+        .executor()?
         .execute(req, timeouts, &exchange.call_middlewares)
         .await
 }
@@ -733,15 +720,13 @@ pub(crate) async fn call_get_with_retry(
                 let base_delay = Duration::from_secs(exp_secs).min(READ_RETRY_MAX_DELAY);
                 let delay = match err.reason() {
                     AiErrorReason::RateLimit {
-                        retry_after_ms: Some(ms),
+                        retry_after: Some(d),
                         ..
                     }
                     | AiErrorReason::Provider {
-                        retry_after_ms: Some(ms),
+                        retry_after: Some(d),
                         ..
-                    } => base_delay
-                        .max(Duration::from_millis(*ms))
-                        .min(READ_RETRY_MAX_DELAY),
+                    } => base_delay.max(*d).min(READ_RETRY_MAX_DELAY),
                     _ => base_delay,
                 };
                 attempt += 1;
@@ -990,7 +975,7 @@ pub fn image_output(
         && !raw_url.is_empty()
     {
         if raw_url.starts_with("data:") {
-            let mut asset = MediaAsset::from_data_url(raw_url)
+            let mut asset = MediaAsset::parse_data_url(raw_url)
                 .ok_or_else(|| invalid(format!("{label} has an invalid data URL")))?;
             if let Some(info) = info {
                 asset = asset.with_info(info);
@@ -1143,6 +1128,7 @@ pub fn total_tokens(
 }
 
 /// Helper for merging JSON objects while skipping `Value::Null` entries unless explicitly preserved.
+#[allow(dead_code)]
 pub fn merge_defined(
     base: Map<String, Value>,
     overlay: Option<&Map<String, Value>>,
@@ -1162,16 +1148,18 @@ pub fn merge_defined(
 
 /// Build an `Unsupported` error when a job verb is called on a non-queued route.
 pub fn not_queued_error(modality: &str, model: &Model, operation: &str) -> AiError {
-    AiError::new(AiErrorReason::Unsupported {
-        message: format!(
+    AiError::new(
+        AiErrorReason::Unsupported {
+            operation: format!("{modality}.{operation}"),
+            provider: Some(model.provider().to_owned()),
+            route: Some(model.api().name().to_owned()),
+        },
+        format!(
             "{}/{} is not a queued route; use generate or stream",
             model.provider(),
             model.api().name()
         ),
-        operation: format!("{modality}.{operation}"),
-        provider: Some(model.provider().to_owned()),
-        route: Some(model.api().name().to_owned()),
-    })
+    )
 }
 
 const GEMINI_CONTENT_FILTER_REASONS: &[&str] = &[

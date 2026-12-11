@@ -94,15 +94,20 @@ const OPENAI_TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 // Public Typed Options (open pass-through via `extra`)
 // =============================================================================
 
+/// Reasoning mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningMode {
+    /// Standard variant.
     Standard,
+    /// Pro variant.
     Pro,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningMode {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Standard => "standard",
@@ -134,16 +139,22 @@ impl<'de> Deserialize<'de> for ReasoningMode {
     }
 }
 
+/// Reasoning context.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningContext {
+    /// Auto variant.
     Auto,
+    /// Current turn variant.
     CurrentTurn,
+    /// All turns variant.
     AllTurns,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningContext {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Auto => "auto",
@@ -177,16 +188,22 @@ impl<'de> Deserialize<'de> for ReasoningContext {
     }
 }
 
+/// Text verbosity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextVerbosity {
+    /// Low variant.
     Low,
+    /// Medium variant.
     Medium,
+    /// High variant.
     High,
+    /// Other variant.
     Other(String),
 }
 
 impl TextVerbosity {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Low => "low",
@@ -220,76 +237,30 @@ impl<'de> Deserialize<'de> for TextVerbosity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ServiceTier {
-    Auto,
-    Default,
-    Flex,
-    Priority,
-    Scale,
-    Fast,
-    Ultrafast,
-    Other(String),
-}
+pub use crate::schema::options::ServiceTier;
 
-impl ServiceTier {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Auto => "auto",
-            Self::Default => "default",
-            Self::Flex => "flex",
-            Self::Priority => "priority",
-            Self::Scale => "scale",
-            Self::Fast => "fast",
-            Self::Ultrafast => "ultrafast",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl From<&str> for ServiceTier {
-    fn from(s: &str) -> Self {
-        match s {
-            "auto" => Self::Auto,
-            "default" => Self::Default,
-            "flex" => Self::Flex,
-            "priority" => Self::Priority,
-            "scale" => Self::Scale,
-            "fast" => Self::Fast,
-            "ultrafast" => Self::Ultrafast,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-}
-
-impl Serialize for ServiceTier {
-    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for ServiceTier {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        String::deserialize(d).map(|s| Self::from(s.as_str()))
-    }
-}
-
+/// Truncation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Truncation {
+    /// Auto variant.
     Auto,
+    /// Disabled variant.
     Disabled,
 }
 
+/// Allowed tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowedTools {
+    /// Tool names.
     #[serde(rename = "toolNames")]
     pub tool_names: Vec<String>,
+    /// Mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
 
+/// Typed provider options for stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamOptions {
     #[serde(
@@ -297,12 +268,14 @@ pub struct StreamOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Include obfuscation.
     pub include_obfuscation: Option<bool>,
 }
 
 /// In-band automatic compaction entry (`contextManagement` native option).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextManagementEntry {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(
@@ -310,10 +283,12 @@ pub struct ContextManagementEntry {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Compact threshold.
     pub compact_threshold: Option<u64>,
 }
 
 impl ContextManagementEntry {
+    /// Compaction.
     pub fn compaction(compact_threshold: Option<u64>) -> Self {
         Self {
             kind: "compaction".into(),
@@ -322,11 +297,14 @@ impl ContextManagementEntry {
     }
 }
 
-/// Typed OpenAI Responses native options with unknown pass-through via `extra`.
+/// Typed OpenAI Responses options. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiResponsesOptions {
+    /// Store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     #[serde(
@@ -334,43 +312,51 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Safety identifier.
     pub safety_identifier: Option<String>,
     #[serde(
         rename = "streamOptions",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Stream options.
     pub stream_options: Option<StreamOptions>,
     #[serde(
         rename = "topLogprobs",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Top logprobs.
     pub top_logprobs: Option<u64>,
     #[serde(
         rename = "reasoningEffort",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning effort.
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(
         rename = "reasoningSummary",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning summary.
     pub reasoning_summary: Option<String>,
     #[serde(
         rename = "reasoningMode",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning mode.
     pub reasoning_mode: Option<ReasoningMode>,
     #[serde(
         rename = "reasoningContext",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning context.
     pub reasoning_context: Option<ReasoningContext>,
+    /// Include.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
     #[serde(
@@ -378,13 +364,16 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Text verbosity.
     pub text_verbosity: Option<TextVerbosity>,
     #[serde(
         rename = "serviceTier",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Service tier.
     pub service_tier: Option<ServiceTier>,
+    /// Truncation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation: Option<Truncation>,
     #[serde(
@@ -392,103 +381,119 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Allowed tools.
     pub allowed_tools: Option<AllowedTools>,
     #[serde(
         rename = "maxToolCalls",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Max tool calls.
     pub max_tool_calls: Option<u64>,
     #[serde(
         rename = "parallelToolCalls",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Parallel tool calls.
     pub parallel_tool_calls: Option<bool>,
     #[serde(
         rename = "contextManagement",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Context management.
     pub context_management: Option<Vec<ContextManagementEntry>>,
-    /// Unknown provider-native options pass through unchanged to the wire body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl OpenAiResponsesOptions {
+    /// Set store.
     pub fn store(mut self, store: bool) -> Self {
         self.store = Some(store);
         self
     }
 
+    /// Number of top token log-probabilities to return per position.
+    pub fn top_logprobs(mut self, top_logprobs: u64) -> Self {
+        self.top_logprobs = Some(top_logprobs);
+        self
+    }
+
+    /// Set reasoning effort.
     pub fn reasoning_effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
         self.reasoning_effort = Some(effort.into());
         self
     }
 
+    /// Set reasoning summary.
     pub fn reasoning_summary(mut self, summary: impl Into<String>) -> Self {
         self.reasoning_summary = Some(summary.into());
         self
     }
 
+    /// Set reasoning mode.
     pub fn reasoning_mode(mut self, mode: ReasoningMode) -> Self {
         self.reasoning_mode = Some(mode);
         self
     }
 
+    /// Set reasoning context.
     pub fn reasoning_context(mut self, ctx: ReasoningContext) -> Self {
         self.reasoning_context = Some(ctx);
         self
     }
 
+    /// Set include.
     pub fn include(mut self, items: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.include = Some(items.into_iter().map(Into::into).collect());
         self
     }
 
+    /// Set text verbosity.
     pub fn text_verbosity(mut self, verbosity: TextVerbosity) -> Self {
         self.text_verbosity = Some(verbosity);
         self
     }
 
-    pub fn service_tier(mut self, tier: ServiceTier) -> Self {
-        self.service_tier = Some(tier);
+    /// Set OpenAI Responses service tier.
+    pub fn service_tier(mut self, tier: impl Into<ServiceTier>) -> Self {
+        self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set truncation.
     pub fn truncation(mut self, truncation: Truncation) -> Self {
         self.truncation = Some(truncation);
         self
     }
 
+    /// Set allowed tools.
     pub fn allowed_tools(mut self, allowed: AllowedTools) -> Self {
         self.allowed_tools = Some(allowed);
         self
     }
 
+    /// Set max tool calls.
     pub fn max_tool_calls(mut self, max: u64) -> Self {
         self.max_tool_calls = Some(max);
         self
     }
 
+    /// Set parallel tool calls.
     pub fn parallel_tool_calls(mut self, parallel: bool) -> Self {
         self.parallel_tool_calls = Some(parallel);
         self
     }
 
+    /// Set stream options.
     pub fn stream_options(mut self, stream_options: StreamOptions) -> Self {
         self.stream_options = Some(stream_options);
         self
     }
 
+    /// Set context management.
     pub fn context_management(mut self, entries: Vec<ContextManagementEntry>) -> Self {
         self.context_management = Some(entries);
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -828,10 +833,7 @@ fn lower_function_tool(protocol_name: &str, tool: &ToolDefinition) -> Result<Val
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "parameters".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("parameters".into(), tool.input_schema.clone());
     obj.insert("strict".into(), Value::Bool(false));
     if tool.is_async == Some(true) {
         obj.insert("async".into(), Value::Bool(true));
@@ -1183,15 +1185,15 @@ fn tool_file_to_media_part(
     filename: Option<&str>,
 ) -> MediaPart {
     let asset = if let Some(u) = uri {
-        if let Some(parsed) = MediaAsset::from_data_url(u) {
+        if let Some(parsed) = MediaAsset::parse_data_url(u) {
             parsed
         } else {
-            MediaAsset::url(u, mime)
+            MediaAsset::from_url(u).media_type(mime)
         }
     } else if let Some(d) = data {
-        MediaAsset::base64(d, mime)
+        MediaAsset::from_base64(d, mime)
     } else {
-        MediaAsset::base64("", mime)
+        MediaAsset::from_base64("", mime)
     };
     let mut part = MediaPart::new(asset);
     if let Some(f) = filename {
@@ -1577,8 +1579,7 @@ pub(crate) fn lower_conversation(
                                 .provider
                                 .as_deref()
                                 .is_some_and(|p| p == request.model.provider());
-                            let Some(encrypted) =
-                                cp.encrypted.as_deref().filter(|_| provider_matches)
+                            let Some(encrypted) = cp.encrypted_data().filter(|_| provider_matches)
                             else {
                                 return Err(AiError::invalid_request(
                                     "Compaction state must be replayed to its originating provider and API",
@@ -1868,7 +1869,7 @@ pub(crate) fn insert_generation_fields(
         request
             .tool_choice
             .as_ref()
-            .and_then(ToolChoice::disable_parallel_tool_use)
+            .and_then(ToolChoice::parallel_tool_use_disabled)
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {
@@ -1925,13 +1926,12 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
     );
     body.insert("input".into(), Value::Array(input));
     insert_generation_fields(&mut body, &updated_req, &options, true, true);
-    apply_openai_request_ttl(
-        updated_req
-            .cache
-            .as_ref()
-            .and_then(crate::schema::options::CachePolicy::ttl),
-        &mut body,
-    );
+    let ttl = updated_req
+        .cache
+        .as_ref()
+        .and_then(crate::schema::options::CachePolicy::ttl)
+        .map(crate::schema::options::format_cache_ttl);
+    apply_openai_request_ttl(ttl.as_deref(), &mut body);
 
     if let Some(edits) = management {
         body.insert("context_management".into(), Value::Array(edits));
@@ -2670,7 +2670,7 @@ impl ResponsesParser {
                 }],
             }
         } else if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-            ToolResultValue::Error { value: err.clone() }
+            ToolResultValue::error_from_value(err.clone())
         } else {
             let mut full = item.clone();
             full.insert("id".into(), Value::String(item_id.to_owned()));
@@ -3618,17 +3618,18 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         && status.is_none();
 
     if is_bare_error {
-        return AiError::new(AiErrorReason::Provider {
+        return AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
             message,
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        });
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None));
     }
 
-    AiError::new(classify_provider_failure(ProviderFailureInput {
+    classify_provider_failure(ProviderFailureInput {
         message,
         status,
         raw_body: Some(body.to_owned()),
@@ -3636,7 +3637,7 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         http: None,
         retry_after_ms: None,
         rate_limit: None,
-    }))
+    })
 }
 
 fn decode_sse_stream(
@@ -3679,14 +3680,13 @@ fn decode_sse_stream(
                     None => {
                         ended = true;
                         if !parser.is_finished() {
-                            let err = AiError::new(AiErrorReason::Provider {
-                                message: "The provider response ended unexpectedly.".into(),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            });
+                            let err = AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                "The provider response ended unexpectedly.",
+                            );
                             return Some((Err(err), (sse, parser, pending, ended)));
                         }
                         return None;
@@ -3699,7 +3699,7 @@ fn decode_sse_stream(
     EventStream::new(stream)
 }
 
-fn decode_ws_frame_stream(
+pub(crate) fn decode_ws_frame_stream(
     request: &Request,
     execution: WebSocketChannelExecution,
     is_openai: bool,
@@ -3755,14 +3755,13 @@ fn decode_ws_frame_stream(
                         ended = true;
                         if !parser.is_finished() {
                             commit.take();
-                            let err = AiError::new(AiErrorReason::Provider {
-                                message: "The provider response ended unexpectedly.".into(),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            });
+                            let err = AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                "The provider response ended unexpectedly.",
+                            );
                             return Some((Err(err), (frames, parser, pending, commit, ended)));
                         }
                         if let Some(c) = commit.take() {
@@ -4119,22 +4118,23 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
 
 fn rejected_observation(error: AiError, recovery: NetworkRecovery) -> ChannelObservation {
     let message = error.message().to_owned();
-    let body = error.reason().body().map(str::to_owned);
-    let http = error.reason().http().cloned();
+    let body = error.body().map(str::to_owned);
+    let http = error.http().cloned();
     ChannelObservation::Rejected {
         recovery,
-        error: AiError::new(AiErrorReason::Network {
+        error: AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Receive),
+                delivery: Some(NetworkDelivery::Rejected),
+                recovery: Some(recovery),
+            },
             message,
-            body,
-            http,
-            code: None,
-            transport: TransportType::Websocket,
-            operation: TransportOperation::Read,
-            url: None,
-            phase: Some(NetworkPhase::Receive),
-            delivery: Some(NetworkDelivery::Rejected),
-            recovery: Some(recovery),
-        }),
+        )
+        .with_body(body)
+        .with_http(http),
     }
 }
 
@@ -4300,4 +4300,127 @@ fn incremental_delta(
         }
     }
     Some(input[baseline.len()..].to_vec())
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod ws_driver_unit_tests {
+    use serde_json::{Map, Value, json};
+
+    use crate::api::LanguageProtocol;
+    use crate::transport::websocket::{ChannelMode, ChannelObservation};
+    use crate::{AiErrorReason, NetworkRecovery};
+
+    fn schema_obj(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn websocket_continuation_driver_edge_cases() {
+        let ws_support = crate::protocols::openai_responses::OpenAiResponsesProtocol
+            .websocket_support()
+            .unwrap();
+
+        // 1. Out-of-order event before `response.created`, duplicate `response.created`, mismatched response ID,
+        //    keepalive before `response.created`, and `websocket_connection_limit_reached` -> RotateAndRetryFull.
+        let body = schema_obj(json!({
+            "model": "gpt-5.4",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }],
+            "max_output_tokens": 100
+        }));
+        let mut driver = (ws_support.make_driver)(&body).unwrap();
+        let create = driver.create(None).unwrap();
+        assert_eq!(create.mode, ChannelMode::Full);
+
+        // Keepalive before response.created is tolerated.
+        let obs = driver.observe(&create, r#"{"type":"keepalive"}"#).unwrap();
+        assert!(matches!(obs, ChannelObservation::Frame { .. }));
+
+        // Response event before response.created is rejected.
+        let err = driver
+            .observe(
+                &create,
+                r#"{"type":"response.output_text.delta","delta":"x"}"#,
+            )
+            .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Fresh driver: duplicate response.created rejected.
+        let mut driver2 = (ws_support.make_driver)(&body).unwrap();
+        let c2 = driver2.create(None).unwrap();
+        driver2
+            .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
+            .unwrap();
+        let err = driver2
+            .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
+            .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Mismatched response ID rejected.
+        let err = driver2
+            .observe(
+                &c2,
+                r#"{"type":"response.completed","response":{"id":"r2"}}"#,
+            )
+            .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Connection limit reached -> RotateAndRetryFull.
+        let mut driver3 = (ws_support.make_driver)(&body).unwrap();
+        let c3 = driver3.create(None).unwrap();
+        let obs = driver3
+        .observe(
+            &c3,
+            r#"{"type":"error","error":{"code":"websocket_connection_limit_reached","message":"60m limit"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            obs,
+            ChannelObservation::Rejected {
+                recovery: NetworkRecovery::RotateAndRetryFull,
+                ..
+            }
+        ));
+
+        // Continuation allows changing `max_output_tokens` value, but removing it forces Full.
+        let mut d4 = (ws_support.make_driver)(&body).unwrap();
+        let c4 = d4.create(None).unwrap();
+        d4.observe(
+            &c4,
+            r#"{"type":"response.created","response":{"id":"resp_a"}}"#,
+        )
+        .unwrap();
+        let cp = match d4
+            .observe(
+                &c4,
+                r#"{"type":"response.completed","response":{"id":"resp_a"}}"#,
+            )
+            .unwrap()
+        {
+            ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
+            other => panic!("expected Completed, got {other:?}"),
+        };
+
+        let body_bigger_budget = schema_obj(json!({
+            "model": "gpt-5.4",
+            "input": [
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
+            ],
+            "max_output_tokens": 200
+        }));
+        let mut d5 = (ws_support.make_driver)(&body_bigger_budget).unwrap();
+        let c5 = d5.create(Some(&cp)).unwrap();
+        assert_eq!(c5.mode, ChannelMode::Incremental);
+
+        let body_no_budget = schema_obj(json!({
+            "model": "gpt-5.4",
+            "input": [
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
+            ]
+        }));
+        let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
+        let c6 = d6.create(Some(&cp)).unwrap();
+        assert_eq!(c6.mode, ChannelMode::Full);
+    }
 }

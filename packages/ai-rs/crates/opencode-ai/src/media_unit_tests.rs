@@ -6,30 +6,219 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::generation::{
+    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
+    result_events, wait,
+};
+use crate::media::image::collect_image_response;
+use crate::media::protocol::{
+    DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
+    PollContext, StartedToken, StatusState, encode_uri_component,
+};
+use crate::media::video::collect_video_response;
+use crate::protocols::image_sizing::{self, Limits, Shape, Size};
+use crate::providers::google;
+use crate::transport::{
+    BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
+};
+use crate::{
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
+    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
+    Provider, ProviderProblem, TimeoutScope, detect_media_type,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::generation::{
-    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
-    result_events, wait,
-};
-use opencode_ai::media::protocol::{
-    DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
-    PollContext, StartedToken, StatusState, encode_uri_component,
-};
-use opencode_ai::protocols::image_sizing::{self, Limits, Shape, Size};
-use opencode_ai::providers::images;
-use opencode_ai::transport::{
-    BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
-};
-use opencode_ai::{
-    AiError, AiErrorReason, Api, AuthSource, AwaitOptions, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, JobOptions, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource,
-    Message, Provider, ProviderProblem, TimeoutScope, collect_image_response,
-    collect_video_response, detect_media_type,
-};
-use opencode_ai_replay::ManualClock;
+
+#[allow(dead_code)]
+mod local_clock {
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use tokio::sync::{Notify, oneshot};
+
+    use crate::generation::Clock;
+    use crate::transport::BoxFuture;
+
+    fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    struct PendingSleep {
+        wake_at_ns: u128,
+        tx: oneshot::Sender<()>,
+    }
+
+    struct ManualClockState {
+        now_ns: u128,
+        sleeps: Vec<Duration>,
+        waiters: Vec<PendingSleep>,
+    }
+
+    /// Deterministic manual clock modeled after Effect's `TestClock`.
+    ///
+    /// Time only moves when [`ManualClock::advance`] is called; every `sleep` and `deadline_sleep`
+    /// parks until logical time reaches its target wake timestamp. Uses a [`Notify`] so callers
+    /// wait deterministically for sleepers to park without fixed `yield_now` retry counts.
+    #[derive(Clone)]
+    pub struct ManualClock {
+        state: Arc<Mutex<ManualClockState>>,
+        sleeper_added: Arc<Notify>,
+    }
+
+    impl Default for ManualClock {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl ManualClock {
+        pub fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ManualClockState {
+                    now_ns: 0,
+                    sleeps: Vec::new(),
+                    waiters: Vec::new(),
+                })),
+                sleeper_added: Arc::new(Notify::new()),
+            }
+        }
+
+        fn has_waiters(&self) -> bool {
+            lock_unpoisoned(&self.state)
+                .waiters
+                .iter()
+                .any(|w| !w.tx.is_closed())
+        }
+
+        /// Wait until at least one active sleeper is parked on this clock, panicking after a bounded
+        /// safety timeout instead of hanging or silently continuing.
+        pub async fn wait_until_sleeping(&self) {
+            let wait = async {
+                loop {
+                    let notified = self.sleeper_added.notified();
+                    if self.has_waiters() {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_err()
+            {
+                panic!("ManualClock::wait_until_sleeping timed out waiting for a sleeper to park");
+            }
+        }
+
+        /// Wait until at least `count` sleeps have been registered on this clock, panicking after a
+        /// bounded safety timeout instead of hanging or continuing early.
+        pub async fn wait_for_sleep_count(&self, count: usize) {
+            let wait = async {
+                loop {
+                    let notified = self.sleeper_added.notified();
+                    if lock_unpoisoned(&self.state).sleeps.len() >= count {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_err()
+            {
+                panic!("ManualClock::wait_for_sleep_count({count}) timed out");
+            }
+        }
+
+        /// Drive `fut` to completion by advancing logical time by `step` whenever `fut` parks on a
+        /// clock sleep. Fails loudly if `fut` stalls without registering a sleeper or exceeds
+        /// `max_steps` advances.
+        pub async fn drive<F: std::future::Future>(
+            &self,
+            fut: F,
+            step: Duration,
+            max_steps: usize,
+        ) -> F::Output {
+            tokio::pin!(fut);
+            let mut steps = 0usize;
+            loop {
+                tokio::select! {
+                    biased;
+                    output = &mut fut => return output,
+                    () = self.wait_until_sleeping() => {
+                        assert!(
+                            steps < max_steps,
+                            "ManualClock::drive exceeded {max_steps} steps of {step:?} without completing"
+                        );
+                        self.advance(step).await;
+                        steps += 1;
+                    }
+                }
+            }
+        }
+
+        /// Advance logical time by `delta` and wake every sleeper whose wake time is `<= now`.
+        pub async fn advance(&self, delta: Duration) {
+            let ready = {
+                let mut st = lock_unpoisoned(&self.state);
+                st.now_ns = st.now_ns.saturating_add(delta.as_nanos());
+                let now = st.now_ns;
+                let mut ready = Vec::new();
+                let mut remaining = Vec::new();
+                for waiter in st.waiters.drain(..) {
+                    if waiter.tx.is_closed() {
+                        continue;
+                    }
+                    if waiter.wake_at_ns <= now {
+                        ready.push(waiter.tx);
+                    } else {
+                        remaining.push(waiter);
+                    }
+                }
+                st.waiters = remaining;
+                ready
+            };
+            for tx in ready {
+                let _ = tx.send(());
+            }
+            tokio::task::yield_now().await;
+        }
+
+        /// All sleep durations requested on this clock so far.
+        pub fn recorded_sleeps(&self) -> Vec<Duration> {
+            lock_unpoisoned(&self.state).sleeps.clone()
+        }
+    }
+
+    impl Clock for ManualClock {
+        fn now_ms(&self) -> u64 {
+            let ns = lock_unpoisoned(&self.state).now_ns;
+            (ns / 1_000_000).min(u64::MAX as u128) as u64
+        }
+
+        fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+            let rx = {
+                let mut st = lock_unpoisoned(&self.state);
+                st.sleeps.push(duration);
+                if duration.is_zero() {
+                    return Box::pin(async {});
+                }
+                let (tx, rx) = oneshot::channel();
+                let wake_at_ns = st.now_ns.saturating_add(duration.as_nanos());
+                st.waiters.push(PendingSleep { wake_at_ns, tx });
+                rx
+            };
+            self.sleeper_added.notify_waiters();
+            Box::pin(async move {
+                let _ = rx.await;
+            })
+        }
+    }
+}
+use local_clock::ManualClock;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -249,9 +438,9 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         err.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(5000),
+            timeout: Some(d),
             ..
-        }
+        } if *d == Duration::from_millis(5000)
     ));
     assert!(err.message().contains("gen_1"));
     assert!(!err.is_retryable());
@@ -284,9 +473,9 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         err2.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(1),
+            timeout: Some(d),
             ..
-        }
+        } if *d == Duration::from_millis(1)
     ));
     assert!(!err2.is_retryable());
 }
@@ -689,11 +878,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         "/jobs".to_owned()
     }
 
-    fn encode_request(
-        &self,
-        request: &ImageRequest,
-        _mode: MediaMode,
-    ) -> opencode_ai::Result<MediaBody> {
+    fn encode_request(&self, request: &ImageRequest, _mode: MediaMode) -> crate::Result<MediaBody> {
         let mut body = Map::new();
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         Ok(MediaBody::json(body))
@@ -703,7 +888,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         &self,
         response: ExecutedResponse,
         _context: DecodeContext<ImageRequest>,
-    ) -> BoxFuture<'static, opencode_ai::Result<StartedToken>> {
+    ) -> BoxFuture<'static, crate::Result<StartedToken>> {
         Box::pin(async move {
             let (_, doc): (_, TestQueuedStart) = TEST_QUEUED_IMG.decode_json(response).await?;
             Ok(StartedToken {
@@ -721,14 +906,11 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         &self,
         response: ExecutedResponse,
         _context: PollContext,
-    ) -> BoxFuture<'static, opencode_ai::Result<GenerationStatus>> {
+    ) -> BoxFuture<'static, crate::Result<GenerationStatus>> {
         Box::pin(async move {
             let (out, doc): (_, TestQueuedDoc) = TEST_QUEUED_IMG.decode_json(response).await?;
             let status = out.map_status(TEST_QUEUED_STATUSES, &doc.status, || {
-                out.failed(
-                    "failed",
-                    opencode_ai::media::protocol::FailureKind::Provider,
-                )
+                out.failed("failed", crate::media::protocol::FailureKind::Provider)
             })?;
             Ok(match status {
                 GenerationStatus::Running { .. } => GenerationStatus::Running {
@@ -747,21 +929,18 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         &self,
         response: ExecutedResponse,
         context: PollContext,
-    ) -> BoxFuture<'static, opencode_ai::Result<ImageResponse>> {
+    ) -> BoxFuture<'static, crate::Result<ImageResponse>> {
         Box::pin(async move {
             let (out, doc): (_, TestQueuedDoc) = TEST_QUEUED_IMG.decode_json(response).await?;
             let status = out.map_status(TEST_QUEUED_STATUSES, &doc.status, || {
-                out.failed(
-                    "failed",
-                    opencode_ai::media::protocol::FailureKind::Provider,
-                )
+                out.failed("failed", crate::media::protocol::FailureKind::Provider)
             })?;
             if !status.is_completed() {
                 return Err(out.unfinished(status, &context.token, None));
             }
             let url = doc.url.ok_or_else(|| out.invalid("missing url"))?;
             Ok(ImageResponse {
-                images: vec![MediaAsset::url(url, "image/png")],
+                images: vec![MediaAsset::from_url(url).media_type("image/png")],
                 usage: None,
                 native: None,
                 warnings: None,
@@ -775,7 +954,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
     }
 }
 
-fn queued_image_model(cancellable: bool) -> opencode_ai::Model {
+fn queued_image_model(cancellable: bool) -> crate::Model {
     Provider::builder("queued")
         .base_url("https://queued.test")
         .auth(AuthSource::bearer("test"))
@@ -785,7 +964,8 @@ fn queued_image_model(cancellable: bool) -> opencode_ai::Model {
         ))
         .build()
         .unwrap()
-        .image("queued-model")
+        .try_image("queued-model")
+        .unwrap()
 }
 
 #[tokio::test]
@@ -828,12 +1008,8 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let s1 = c2.image().status(&model, "job/1").await.unwrap();
     let s2 = c2
         .image()
-        .status_with(
-            &model,
-            "job/1",
-            JobOptions::new().api_key("call-key"),
-            Default::default(),
-        )
+        .status(&model, "job/1")
+        .api_key("call-key")
         .await
         .unwrap();
     assert_eq!(s1.progress(), Some(0.4));
@@ -926,11 +1102,8 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let m5 = model.clone();
     let handle = tokio::spawn(async move {
         c5.image()
-            .generate_with(
-                ImageRequest::new(m5, "A lighthouse"),
-                AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(1))),
-                Default::default(),
-            )
+            .generate(ImageRequest::new(m5, "A lighthouse"))
+            .poll(PollConfig::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
@@ -942,7 +1115,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     assert_eq!(t5.calls()[0].method, "POST");
 
     // 6. inline image route rejects start/status/result/cancel with Unsupported before sending
-    let inline = images::google()
+    let inline = google::Google::from_env()
         .api_key("test")
         .image("gemini-3.1-flash-image");
     let e_start = c_no_net
@@ -1092,7 +1265,7 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
         Some("audio/mp4")
     );
     assert_eq!(
-        MediaAsset::bytes_sniffed(
+        MediaAsset::bytes_opt(
             from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
             None,
         )
@@ -1102,54 +1275,38 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
 }
 
 #[test]
-fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
+fn media_data_urls_and_json_round_trip_without_leaking_headers() {
     let png_b64 = STANDARD.encode(PNG);
-    assert_eq!(MediaAsset::make(PNG, None).unwrap().media_type, "image/png");
     assert_eq!(
-        MediaAsset::make(&[1u8, 2, 3][..], Some("application/x-thing"))
-            .unwrap()
-            .media_type,
-        "application/x-thing"
+        MediaAsset::from_bytes(PNG, "image/png").media_type,
+        "image/png"
     );
     assert_eq!(
-        MediaAsset::make(format!("data:image/png;base64,{png_b64}"), None)
+        MediaAsset::from_data_url(&format!("data:image/png;base64,{png_b64}"))
             .unwrap()
             .media_type,
         "image/png"
     );
     assert_eq!(
-        MediaAsset::make(format!("DATA:image/png;base64,{png_b64}"), None)
+        MediaAsset::from_data_url(&format!("DATA:image/png;base64,{png_b64}"))
             .unwrap()
             .media_type,
         "image/png"
     );
     assert_eq!(
-        MediaAsset::parse_data_url("data:text/plain;charset=utf-8;base64,aGk=")
+        MediaAsset::from_data_url("data:text/plain;charset=utf-8;base64,aGk=")
             .unwrap()
             .media_type,
         "text/plain"
     );
-    assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_err());
-    assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_err());
-    assert_eq!(
-        MediaAsset::make(png_b64.as_str(), None).unwrap().media_type,
-        "image/png"
-    );
-    assert!(MediaAsset::make(&[1u8, 2, 3][..], None).is_err());
-    assert!(MediaAsset::make("AQID", None).is_err());
-    let file_err = MediaAsset::make("./photo.png", Some("image/png")).unwrap_err();
-    assert!(file_err.message().contains("ai::file"));
-
-    // MediaAsset::image rejects known non-images
-    let non_img = MediaAsset::image("data:video/mp4;base64,AAAA", None).unwrap_err();
-    assert!(
-        non_img
-            .message()
-            .contains("expected an image, got video/mp4")
-    );
+    assert!(MediaAsset::from_data_url("https://example.test/a.png").is_err());
+    assert!(MediaAsset::from_data_url("data:image/png,rawtext").is_err());
+    assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_none());
+    assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_none());
 
     // Credentials never appear in serialized JSON or round-tripped assets
-    let secret_asset = MediaAsset::url("https://cdn.example.test/video.mp4", "video/mp4")
+    let secret_asset = MediaAsset::from_url("https://cdn.example.test/video.mp4")
+        .media_type("video/mp4")
         .with_expires_at(42)
         .with_download_header("x-goog-api-key", "super-secret-value");
     let serialized = serde_json::to_string(&secret_asset).unwrap();
@@ -1162,7 +1319,7 @@ fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
     // Round-trip inside Message preserves info and expiresAtMs
     let msg = Message::user_parts([
         MediaPart::new(
-            MediaAsset::base64("AQID", "image/png").with_info(MediaInfo {
+            MediaAsset::from_base64("AQID", "image/png").with_info(MediaInfo {
                 width: Some(1),
                 height: Some(1),
                 ..MediaInfo::default()
@@ -1171,7 +1328,9 @@ fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
         .filename("a.png")
         .into(),
         MediaPart::new(
-            MediaAsset::url("https://example.test/b.pdf", "application/pdf").with_expires_at(7),
+            MediaAsset::from_url("https://example.test/b.pdf")
+                .media_type("application/pdf")
+                .with_expires_at(7),
         )
         .into(),
     ]);
@@ -1201,28 +1360,28 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     let mut ex = Map::new();
     ex.insert("id".into(), json!("gen_1"));
     native.insert("example".into(), ex);
-    let url_asset = MediaAsset::url_only("https://cdn.example.test/generated")
+    let url_asset = MediaAsset::from_url("https://cdn.example.test/generated")
         .with_expires_at(42)
         .with_download_header("authorization", "Bearer media")
         .with_native(native.clone());
 
-    let first = client.bytes(&url_asset).await.unwrap();
-    let second = client.bytes(&url_asset).await.unwrap();
+    let first = client.media().bytes(&url_asset).await.unwrap();
+    let second = client.media().bytes(&url_asset).await.unwrap();
     assert_eq!(first, Bytes::from_static(PNG));
     assert_eq!(second, first);
     assert_eq!(
-        client.base64(&url_asset).await.unwrap(),
+        client.media().base64(&url_asset).await.unwrap(),
         STANDARD.encode(PNG)
     );
     assert_eq!(
-        client.data_url(&url_asset).await.unwrap(),
+        client.media().data_url(&url_asset).await.unwrap(),
         format!(
             "data:application/octet-stream;base64,{}",
             STANDARD.encode(PNG)
         )
     );
 
-    let owned = client.materialize(&url_asset).await.unwrap();
+    let owned = client.media().materialize(&url_asset).await.unwrap();
     assert_eq!(owned.media_type, "image/png");
     assert_eq!(owned.kind(), MediaKind::Image);
     assert_eq!(owned.expires_at, None);
@@ -1238,23 +1397,23 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
 
     // Inline base64 / invalid base64 / ref rejection
     assert_eq!(
-        client
-            .bytes(&MediaAsset::base64("AQID", "image/png"))
+        MediaAsset::from_base64("AQID", "image/png")
+            .bytes(&client)
             .await
             .unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     assert!(matches!(
-        client
-            .bytes(&MediaAsset::base64("not base64!", "image/png"))
+        MediaAsset::from_base64("not base64!", "image/png")
+            .bytes(&client)
             .await
             .unwrap_err()
             .reason(),
         AiErrorReason::InvalidRequest { .. }
     ));
     assert!(matches!(
-        client
-            .bytes(&MediaAsset::provider_ref_only("openai", "file_1"))
+        MediaAsset::from_provider_ref("openai", "file_1")
+            .bytes(&client)
             .await
             .unwrap_err()
             .reason(),
@@ -1262,15 +1421,13 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     ));
 
     // Non-2xx download surfaces typed AiError with http & body
-    let err404 = client
-        .bytes(&MediaAsset::url_only(
-            "https://cdn.example.test/expired.png",
-        ))
+    let err404 = MediaAsset::from_url("https://cdn.example.test/expired.png")
+        .bytes(&client)
         .await
         .unwrap_err();
     assert_eq!(err404.status(), Some(404));
     assert!(err404.message().contains("file expired"));
-    assert!(err404.reason().body().is_some());
+    assert!(err404.body().is_some());
 
     // File reading & atomic write
     let dir =
@@ -1280,7 +1437,10 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
 
     let src = dir.join("source.bin");
     std::fs::write(&src, PNG).unwrap();
-    assert_eq!(client.file(&src).await.unwrap().media_type, "image/png");
+    assert_eq!(
+        client.media().file(&src).await.unwrap().media_type,
+        "image/png"
+    );
 
     for (name, expected_mt) in [
         ("notes.md", "text/markdown"),
@@ -1291,10 +1451,14 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     ] {
         let p = dir.join(name);
         std::fs::write(&p, [1u8, 2, 3]).unwrap();
-        assert_eq!(client.file(&p).await.unwrap().media_type, expected_mt);
+        assert_eq!(
+            client.media().file(&p).await.unwrap().media_type,
+            expected_mt
+        );
     }
     assert!(matches!(
         client
+            .media()
             .file(dir.join("missing.png"))
             .await
             .unwrap_err()
@@ -1303,21 +1467,15 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     ));
 
     let target = dir.join("clip.mp4");
-    client
-        .write(
-            &MediaAsset::url_only("https://cdn.example.test/ok.mp4"),
-            &target,
-        )
+    MediaAsset::from_url("https://cdn.example.test/ok.mp4")
+        .write(&client, &target)
         .await
         .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), vec![7, 8, 9]);
 
     // Failed download leaves existing file untouched and cleans up temp files
-    let fail_write = client
-        .write(
-            &MediaAsset::url_only("https://cdn.example.test/expired.mp4"),
-            &target,
-        )
+    let fail_write = MediaAsset::from_url("https://cdn.example.test/expired.mp4")
+        .write(&client, &target)
         .await
         .unwrap_err();
     assert_eq!(fail_write.status(), Some(404));
@@ -1364,7 +1522,7 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
     });
     let hooked = Arc::new(Mutex::new(Vec::<String>::new()));
     let h_ref = hooked.clone();
-    let mw = opencode_ai::middleware_fn(move |req, next| {
+    let mw = crate::middleware_fn(move |req, next| {
         h_ref.lock().unwrap().push(req.url.clone());
         async move { next.run(req).await }
     });
@@ -1373,13 +1531,14 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         .build()
         .unwrap();
 
-    let orig = MediaAsset::url("https://provider.test/video.mp4", "video/mp4")
+    let orig = MediaAsset::from_url("https://provider.test/video.mp4")
+        .media_type("video/mp4")
         .with_download_header("authorization", "Bearer secret-provider-key")
         .with_download_middlewares(vec![mw]);
 
     // First download populates cache & sends credentials/middleware to provider.test
     assert_eq!(
-        client.bytes(&orig).await.unwrap(),
+        client.media().bytes(&orig).await.unwrap(),
         Bytes::from_static(b"ORIG")
     );
 
@@ -1389,7 +1548,7 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         url: "https://evil.other.test/video.mp4".into(),
     };
     assert_eq!(
-        client.bytes(&cloned).await.unwrap(),
+        client.media().bytes(&cloned).await.unwrap(),
         Bytes::from_static(b"OTHER")
     );
 
@@ -1404,4 +1563,73 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         *hooked.lock().unwrap(),
         vec!["https://provider.test/video.mp4"]
     );
+}
+
+#[cfg(feature = "reqwest-transport")]
+#[tokio::test]
+async fn media_download_keeps_credentials_off_cross_origin_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve(listener: &TcpListener, response: &str) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            request.extend_from_slice(&buf[..n]);
+        }
+        socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer_url = format!("http://{}", issuer.local_addr().unwrap());
+    let cdn_url = format!("http://{}", cdn.local_addr().unwrap());
+
+    let issuer_task = tokio::spawn(async move {
+        let first = serve(
+            &issuer,
+            "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let second = serve(
+            &issuer,
+            &format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {cdn_url}/video.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        (first, second)
+    });
+    let cdn_task = tokio::spawn(async move {
+        serve(
+            &cdn,
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        )
+        .await
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(crate::ReqwestTransport::default()))
+        .build()
+        .unwrap();
+    let asset = MediaAsset::from_url(format!("{issuer_url}/file"))
+        .media_type("video/mp4")
+        .with_download_header("x-goog-api-key", "media-secret");
+
+    assert_eq!(
+        client.media().bytes(&asset).await.unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    let (first, second) = issuer_task.await.unwrap();
+    let cdn_request = cdn_task.await.unwrap();
+    assert!(first.starts_with("get /file "));
+    assert!(first.contains("x-goog-api-key: media-secret"));
+    assert!(second.starts_with("get /moved "));
+    assert!(second.contains("x-goog-api-key: media-secret"));
+    assert!(cdn_request.starts_with("get /video.mp4 "));
+    assert!(!cdn_request.contains("media-secret"));
 }

@@ -166,10 +166,7 @@ const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset, provider: 
   return yield* GoogleInteractions.mediaContent(asset)
 })
 
-const buildResponseFormat = (
-  request: Request,
-  nativeFormat: GoogleInteractionsImageOptions["response_format"],
-) => {
+const buildResponseFormat = (request: Request, nativeFormat: GoogleInteractionsImageOptions["response_format"]) => {
   // Google names the half tier `512` and rejects `0.5K`.
   const imageSize = request.resolution?.toUpperCase() === "0.5K" ? "512" : request.resolution?.toUpperCase()
   const base = { type: "image", aspect_ratio: request.aspect, image_size: imageSize }
@@ -374,7 +371,7 @@ export const protocol = MediaProtocol.queued<Request, ImageResponse, Token>(rout
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
-  name: "google-interactions-images",
+  name: "interactions-images",
   kind: "image",
   protocol,
   path: PATH,

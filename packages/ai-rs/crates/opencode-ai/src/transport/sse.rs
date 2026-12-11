@@ -83,6 +83,7 @@ impl SseDecoder {
     }
 
     /// Feed a chunk of response bytes and return all complete, filtered SSE events.
+    #[cfg(test)]
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>> {
         let mut out = Vec::new();
         self.push_with(chunk, |ev| out.push(ev))?;
@@ -90,6 +91,7 @@ impl SseDecoder {
     }
 
     /// Flush any trailing buffered bytes/event at EOF.
+    #[cfg(test)]
     pub fn finish(&mut self) -> Result<Vec<SseEvent>> {
         let mut out = Vec::new();
         self.finish_with(|ev| out.push(ev))?;

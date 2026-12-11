@@ -7,7 +7,6 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
 
 use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
@@ -21,6 +20,7 @@ use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::TranscriptionProviderOptions;
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
@@ -28,12 +28,16 @@ use crate::transport::{BoxFuture, ExecutedResponse};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TranscriptionTimestamps {
+    /// None variant.
     None,
+    /// Segment variant.
     Segment,
+    /// Word variant.
     Word,
 }
 
 impl TranscriptionTimestamps {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::None => "none",
@@ -46,11 +50,15 @@ impl TranscriptionTimestamps {
 /// Speaker-labelled or time-bounded transcript segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionSegment {
+    /// Text content.
     pub text: String,
+    /// Start offset in seconds.
     #[serde(rename = "startSeconds")]
     pub start_seconds: f64,
+    /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
+    /// Provider-assigned speaker label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
 }
@@ -58,13 +66,18 @@ pub struct TranscriptionSegment {
 /// Word-level transcript timing and optional diarization/confidence metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionWord {
+    /// Text content.
     pub text: String,
+    /// Start offset in seconds.
     #[serde(rename = "startSeconds")]
     pub start_seconds: f64,
+    /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
+    /// Provider-assigned speaker label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
+    /// Model confidence score, when reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
 }
@@ -85,10 +98,12 @@ impl SpeakerCount {
         })
     }
 
+    /// Get.
     pub fn get(self) -> u32 {
         self.0.get()
     }
 
+    /// As non zero.
     pub fn as_non_zero(self) -> NonZeroU32 {
         self.0
     }
@@ -118,19 +133,31 @@ impl<'de> Deserialize<'de> for SpeakerCount {
 /// Normalized transcription request constructed with [`TranscriptionRequest::new`].
 #[derive(Debug, Clone)]
 pub struct TranscriptionRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Audio asset payload.
     pub audio: MediaAsset,
+    /// BCP-47 or provider language identifier.
     pub language: Option<String>,
+    /// Text prompt describing the requested generation.
     pub prompt: Option<String>,
+    /// Timestamp granularity requested from the provider.
     pub timestamps: Option<TranscriptionTimestamps>,
+    /// Whether to enable speaker diarization.
     pub diarize: Option<bool>,
+    /// Expected or maximum speaker count for diarization.
     pub speakers: Option<SpeakerCount>,
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider transcription options.
+    pub provider_options: Option<TranscriptionProviderOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl TranscriptionRequest {
+    /// Create a new `TranscriptionRequest`.
     pub fn new(model: Model, audio: MediaAsset) -> Self {
         Self {
             model,
@@ -140,52 +167,56 @@ impl TranscriptionRequest {
             timestamps: None,
             diarize: None,
             speakers: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
+    /// Set language.
     pub fn language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
         self
     }
 
+    /// Set prompt.
     pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
         self.prompt = Some(prompt.into());
         self
     }
 
+    /// Set timestamps.
     pub fn timestamps(mut self, timestamps: TranscriptionTimestamps) -> Self {
         self.timestamps = Some(timestamps);
         self
     }
 
+    /// Set diarize.
     pub fn diarize(mut self, diarize: bool) -> Self {
         self.diarize = Some(diarize);
         self
     }
 
+    /// Set speakers.
     pub fn speakers(mut self, speakers: impl Into<SpeakerCount>) -> Self {
         self.speakers = Some(speakers.into());
         self
     }
 
-    pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
-        self.native = native.into();
+    /// Attach typed, protocol-checked per-provider transcription options.
+    pub fn provider_options(mut self, options: impl Into<TranscriptionProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -195,17 +226,24 @@ impl TranscriptionRequest {
 /// Completed transcription response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionResponse {
+    /// Text content.
     pub text: String,
+    /// Timestamped or speaker-diarized transcript segments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<TranscriptionSegment>>,
+    /// Word-level timestamps, when returned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<TranscriptionWord>>,
+    /// BCP-47 or provider language identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Duration seconds.
     #[serde(rename = "durationSeconds", skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -213,17 +251,24 @@ pub struct TranscriptionResponse {
 /// Terminal transcription stream event carrying the complete transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionFinishEvent {
+    /// Text content.
     pub text: String,
+    /// Timestamped or speaker-diarized transcript segments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<TranscriptionSegment>>,
+    /// Word-level timestamps, when returned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<TranscriptionWord>>,
+    /// BCP-47 or provider language identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Duration seconds.
     #[serde(rename = "durationSeconds", skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -233,9 +278,19 @@ pub struct TranscriptionFinishEvent {
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum TranscriptionEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
-    TextDelta { text: String },
-    Segment { segment: TranscriptionSegment },
+    /// Text delta variant.
+    TextDelta {
+        /// Incremental transcript text fragment.
+        text: String,
+    },
+    /// Segment variant.
+    Segment {
+        /// Completed transcript segment.
+        segment: TranscriptionSegment,
+    },
+    /// Finish variant.
     Finish(Box<TranscriptionFinishEvent>),
 }
 
@@ -246,6 +301,7 @@ impl From<ProgressEvent> for TranscriptionEvent {
 }
 
 impl TranscriptionEvent {
+    /// From response.
     pub fn from_response(response: TranscriptionResponse) -> Self {
         Self::Finish(Box::new(TranscriptionFinishEvent {
             text: response.text,
@@ -260,7 +316,7 @@ impl TranscriptionEvent {
 }
 
 /// Fold a finished transcription event list into a [`TranscriptionResponse`].
-pub fn collect_transcription_events(
+pub(crate) fn collect_transcription_events(
     events: Vec<TranscriptionEvent>,
 ) -> Result<TranscriptionResponse> {
     let finish = events.into_iter().find_map(|event| match event {
@@ -286,12 +342,19 @@ pub struct TranscriptionEventStream {
 }
 
 impl TranscriptionEventStream {
+    /// Create a new `TranscriptionEventStream`.
     pub fn new(stream: impl Stream<Item = Result<TranscriptionEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),
         }
     }
 
+    /// Pull the next [`TranscriptionEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<TranscriptionEvent>> {
+        self.inner.next().await
+    }
+
+    /// Set collect response.
     pub async fn collect_response(mut self) -> Result<TranscriptionResponse> {
         let mut events = Vec::new();
         while let Some(item) = self.inner.next().await {
@@ -312,13 +375,16 @@ impl Stream for TranscriptionEventStream {
 /// Execution kind of a transcription protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptionKind {
+    /// Inline variant.
     Inline,
+    /// Stream variant.
     Stream,
+    /// Queued variant.
     Queued,
 }
 
 /// Pure wire protocol implemented by every built-in transcription API (inline, streamed, or queued).
-pub trait TranscriptionProtocol: Send + Sync {
+pub(crate) trait TranscriptionProtocol: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     fn kind(&self) -> TranscriptionKind;
@@ -437,29 +503,86 @@ pub struct TranscriptionClient<'a> {
     client: &'a Client,
 }
 
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::generate`].
+    pub struct TranscriptionGenerateCall<'a>(TranscriptionClient, TranscriptionRequest) -> TranscriptionResponse {
+        run = run_generate;
+    }
+}
+
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::stream`].
+    pub struct TranscriptionStreamCall<'a>(TranscriptionClient, TranscriptionRequest) -> TranscriptionEventStream {
+        run = run_stream;
+    }
+}
+
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::start`].
+    pub struct TranscriptionStartCall<'a>(TranscriptionClient, TranscriptionRequest) -> Job {
+        run = run_start;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::status`].
+    pub struct TranscriptionStatusCall<'a>(TranscriptionClient) -> JobStatus {
+        run = run_status;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::result`].
+    pub struct TranscriptionResultCall<'a>(TranscriptionClient) -> TranscriptionResponse {
+        run = run_result;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::cancel`].
+    pub struct TranscriptionCancelCall<'a>(TranscriptionClient) -> () {
+        run = run_cancel;
+    }
+}
+
 impl<'a> TranscriptionClient<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
     }
 
-    pub async fn generate(&self, request: TranscriptionRequest) -> Result<TranscriptionResponse> {
-        self.generate_with(request, AwaitOptions::default()).await
+    /// Transcribe audio and return the completed [`TranscriptionResponse`].
+    pub fn generate(&self, request: TranscriptionRequest) -> TranscriptionGenerateCall<'a> {
+        TranscriptionGenerateCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn generate_with(
+    async fn run_generate(
         &self,
         request: TranscriptionRequest,
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
+        self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.generate else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.generate",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
-                let resolved = prepare_request(request);
+                let resolved = prepare_request(request, protocol.id())?;
                 protocol.validate(&resolved, MediaMode::Generate)?;
                 let body = protocol.encode_request(&resolved, MediaMode::Generate)?;
                 let path = resolve_path(&resolved, protocol.as_ref(), MediaMode::Generate);
                 let response = execute_media_http(
-                    self.client.executor(),
+                    self.client.executor()?,
                     &resolved.model,
                     "POST",
                     &path,
@@ -487,7 +610,7 @@ impl<'a> TranscriptionClient<'a> {
                     .submit_queued(protocol.clone(), request, &options.run)
                     .await?;
                 let id = started.id.clone();
-                let exec = self.client.executor().clone();
+                let exec = self.client.executor()?.clone();
                 let p_status = protocol.clone();
                 let m_status = model.clone();
                 let h_status = http.clone();
@@ -545,19 +668,34 @@ impl<'a> TranscriptionClient<'a> {
         }
     }
 
-    pub async fn stream(&self, request: TranscriptionRequest) -> Result<TranscriptionEventStream> {
-        self.stream_with(request, AwaitOptions::default()).await
+    /// Stream transcription text deltas, progress events, and terminal metadata.
+    pub fn stream(&self, request: TranscriptionRequest) -> TranscriptionStreamCall<'a> {
+        TranscriptionStreamCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn stream_with(
+    async fn run_stream(
         &self,
         request: TranscriptionRequest,
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
+        self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.stream else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.stream",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
-                let response = self.generate_with(request, options).await?;
+                let response = self.run_generate(request, options).await?;
                 let event = TranscriptionEvent::from_response(response);
                 Ok(TranscriptionEventStream::new(futures_util::stream::iter([
                     Ok(event),
@@ -576,7 +714,7 @@ impl<'a> TranscriptionClient<'a> {
                     .submit_queued(protocol.clone(), request, &options.run)
                     .await?;
                 let id = started.id.clone();
-                let exec = self.client.executor().clone();
+                let exec = self.client.executor()?.clone();
                 let p_status = protocol.clone();
                 let m_status = model.clone();
                 let h_status = http.clone();
@@ -635,15 +773,26 @@ impl<'a> TranscriptionClient<'a> {
         }
     }
 
-    pub async fn start(&self, request: TranscriptionRequest) -> Result<Job> {
-        self.start_with(request, RunOptions::default()).await
+    /// Submit a queued transcription job and return its [`Job`] handle without polling.
+    pub fn start(&self, request: TranscriptionRequest) -> TranscriptionStartCall<'a> {
+        TranscriptionStartCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn start_with(
-        &self,
-        request: TranscriptionRequest,
-        options: RunOptions,
-    ) -> Result<Job> {
+    async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
+        self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.start else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.start",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = extract_protocol(&request.model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(&request.model, "start"));
@@ -652,22 +801,33 @@ impl<'a> TranscriptionClient<'a> {
         Ok(Job { id: started.id })
     }
 
-    pub async fn status(&self, model: &Model, id: &str) -> Result<JobStatus> {
-        self.status_with(model, id, JobOptions::default()).await
+    /// Read one status snapshot for a queued transcription job ID.
+    pub fn status(&self, model: &Model, id: impl Into<String>) -> TranscriptionStatusCall<'a> {
+        TranscriptionStatusCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn status_with(
-        &self,
-        model: &Model,
-        id: &str,
-        options: JobOptions,
-    ) -> Result<JobStatus> {
+    async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
+        self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.status else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.status",
+                ));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "status"));
         }
         read_queued_status(
-            self.client.executor(),
+            self.client.executor()?,
             protocol.as_ref(),
             model,
             id,
@@ -678,22 +838,38 @@ impl<'a> TranscriptionClient<'a> {
         .await
     }
 
-    pub async fn result(&self, model: &Model, id: &str) -> Result<TranscriptionResponse> {
-        self.result_with(model, id, JobOptions::default()).await
+    /// Read the finished result for a queued transcription job ID.
+    pub fn result(&self, model: &Model, id: impl Into<String>) -> TranscriptionResultCall<'a> {
+        TranscriptionResultCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn result_with(
+    async fn run_result(
         &self,
         model: &Model,
         id: &str,
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
+        self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.result else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.result",
+                ));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "result"));
         }
         read_queued_result(
-            self.client.executor(),
+            self.client.executor()?,
             protocol.as_ref(),
             model,
             id,
@@ -704,11 +880,27 @@ impl<'a> TranscriptionClient<'a> {
         .await
     }
 
-    pub async fn cancel(&self, model: &Model, id: &str) -> Result<()> {
-        self.cancel_with(model, id, JobOptions::default()).await
+    /// Ask the provider to cancel a queued transcription job.
+    pub fn cancel(&self, model: &Model, id: impl Into<String>) -> TranscriptionCancelCall<'a> {
+        TranscriptionCancelCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn cancel_with(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
+    async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
+        self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.cancel else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.cancel",
+                ));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "cancel"));
@@ -726,7 +918,7 @@ impl<'a> TranscriptionClient<'a> {
             ));
         };
         execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             model,
             method,
             &path,
@@ -747,13 +939,13 @@ impl<'a> TranscriptionClient<'a> {
         mode: MediaMode,
         options: RunOptions,
     ) -> Result<TranscriptionEventStream> {
-        let resolved = prepare_request(request);
+        let resolved = prepare_request(request, protocol.id())?;
         protocol.validate(&resolved, mode)?;
         let body = protocol.encode_request(&resolved, mode)?;
         let meta = SentBodyMeta::from_body(&body);
         let path = resolve_path(&resolved, protocol.as_ref(), mode);
         let response = execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             &resolved.model,
             "POST",
             &path,
@@ -766,8 +958,8 @@ impl<'a> TranscriptionClient<'a> {
         .await?;
         let http_ctx = response.http_context();
         let raw_stream = protocol.decode_stream(&resolved, mode, &meta, response);
-        let mapped = raw_stream
-            .map(move |item| item.map_err(|err| err.with_http_if_missing(http_ctx.clone())));
+        let mapped =
+            raw_stream.map(move |item| item.map_err(|err| err.with_http_context(http_ctx.clone())));
         Ok(TranscriptionEventStream::new(mapped))
     }
 
@@ -777,10 +969,10 @@ impl<'a> TranscriptionClient<'a> {
         request: TranscriptionRequest,
         options: &RunOptions,
     ) -> Result<StartedJob> {
-        let resolved = prepare_request(request);
+        let resolved = prepare_request(request, protocol.id())?;
         protocol.validate(&resolved, MediaMode::Generate)?;
         let sender = MediaSender {
-            executor: self.client.executor().clone(),
+            executor: self.client.executor()?.clone(),
             model: resolved.model.clone(),
             http: resolved.http.clone(),
             api_key: resolved.api_key.clone(),
@@ -795,7 +987,7 @@ impl<'a> TranscriptionClient<'a> {
         let body = protocol.encode_request(&prepared, MediaMode::Generate)?;
         let path = resolve_path(&prepared, protocol.as_ref(), MediaMode::Generate);
         let response = execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             &prepared.model,
             "POST",
             &path,
@@ -835,14 +1027,21 @@ fn not_queued(model: &Model, operation: &str) -> AiError {
     )
 }
 
-fn prepare_request(mut request: TranscriptionRequest) -> TranscriptionRequest {
+fn prepare_request(
+    mut request: TranscriptionRequest,
+    protocol_id: &str,
+) -> Result<TranscriptionRequest> {
+    if let Some(opts) = &request.provider_options {
+        opts.validate_for(protocol_id)?;
+        deep_merge_json(&mut request.native, opts.to_wire_map());
+    }
     if !request.model.native_defaults().is_empty() {
         let mut merged = request.model.native_defaults().clone();
         deep_merge_json(&mut merged, request.native.clone());
         request.native = merged;
     }
     request.http = request.model.http().merge(&request.http);
-    request
+    Ok(request)
 }
 
 fn resolve_path(

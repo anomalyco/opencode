@@ -8,13 +8,14 @@
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",
     "test": "bun test --timeout 30000 --only-failures",
-    "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json",
-    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json",
+    "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json && bun run script/promise-surface.ts",
+    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && bun run script/promise-surface.ts",
     "build": "tsc -p tsconfig.build.json",
     "pack": "bun run script/pack.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "exports": {
     ".": "./src/index.ts",
@@ -127,6 +128,7 @@
     "./providers/openai/transcriptions": "./src/providers/openai/transcriptions.ts",
     "./providers/opencode": "./src/providers/opencode.ts",
     "./providers/opencode/decisions": "./src/providers/opencode/decisions.ts",
+    "./providers/opencode/speech": "./src/providers/opencode/speech.ts",
     "./providers/opencode/transcriptions": "./src/providers/opencode/transcriptions.ts",
     "./providers/openrouter": "./src/providers/openrouter.ts",
     "./providers/openrouter/decisions": "./src/providers/openrouter/decisions.ts",
@@ -150,6 +152,7 @@
     "./providers/volcengine/videos": "./src/providers/volcengine/videos.ts",
     "./providers/xai": "./src/providers/xai.ts",
     "./providers/xai/images": "./src/providers/xai/images.ts",
+    "./providers/xai/speech": "./src/providers/xai/speech.ts",
     "./providers/xai/videos": "./src/providers/xai/videos.ts",
     "./providers/zai": "./src/providers/zai.ts",
     "./providers/zai-coding-plan": "./src/providers/zai-coding-plan.ts",

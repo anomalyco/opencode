@@ -15,16 +15,28 @@ workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = [
   "rustls-ring",
+  "openai",
+  "anthropic",
+  "google",
+  "openai-compatible",
+  "catalog",
+]
+
+# Convenience bundles
+all-providers = [
   "alibaba",
   "amazon-bedrock",
   "anthropic",
   "anthropic-compatible",
   "assemblyai",
   "azure",
+  "baseten",
+  "byteplus",
   "cartesia",
   "cerebras",
   "cloudflare-ai-gateway",
@@ -48,20 +60,33 @@ default = [
   "opencode",
   "openrouter",
   "togetherai",
+  "typesafe-ai",
   "venice",
   "vercel-ai-gateway",
+  "volcengine",
   "xai",
-  "catalog",
-
   "zai",
   "zai-coding-plan",
-  "embedding",
+]
+all-media = [
   "decision",
+  "embedding",
   "image",
   "speech",
   "transcription",
   "video",
 ]
+full = [
+  "rustls-ring",
+  "catalog",
+  "all-providers",
+  "all-media",
+  "websocket",
+  "experimental",
+]
+
+# Opt-in capabilities
+testing = []
 
 # Transport & TLS
 reqwest-transport = ["dep:reqwest"]
@@ -146,3 +171,4 @@ url.workspace = true
 
 [dev-dependencies]
 opencode-ai-replay = { path = "../opencode-ai-replay", default-features = false }
+tear-pbt.workspace = true

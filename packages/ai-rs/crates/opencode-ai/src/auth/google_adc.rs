@@ -37,28 +37,44 @@ const MISSING_ADC_MESSAGE: &str = "Could not load the default credentials. Set G
 /// Parsed Google Application Default Credentials file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdcCredentials {
+    /// Authorized user variant.
     AuthorizedUser {
+        /// Client ID.
         client_id: String,
+        /// Client secret.
         client_secret: Secret,
+        /// Refresh token.
         refresh_token: Secret,
+        /// Token uri.
         token_uri: String,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
+    /// Service account variant.
     ServiceAccount {
+        /// Client email.
         client_email: String,
+        /// Private key pem.
         private_key_pem: Secret,
+        /// Token uri.
         token_uri: String,
+        /// Project ID.
         project_id: Option<String>,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
+    /// Metadata server variant.
     MetadataServer {
+        /// Target URL of the request or resource.
         url: String,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
 }
 
 #[cfg(test)]
 impl AdcCredentials {
+    /// Return the configured Google Cloud quota project ID, if any.
     pub fn quota_project_id(&self) -> Option<&str> {
         match self {
             Self::AuthorizedUser {
@@ -410,12 +426,10 @@ async fn is_metadata_server_available(transport: &dyn Transport) -> bool {
 }
 
 fn adc_error(detail: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::Authentication {
-        message: format!("Google Application Default Credentials: {}", detail.into()),
-        body: None,
-        http: None,
-        code: None,
-    })
+    AiError::new(
+        AiErrorReason::Authentication,
+        format!("Google Application Default Credentials: {}", detail.into()),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -675,10 +689,7 @@ mod tests {
             GoogleAdcAuth::with_env_and_transport(map_env_reader(env_map), token_transport.clone());
 
         let first_err = adc.access_token().await.unwrap_err();
-        assert!(matches!(
-            first_err.reason(),
-            AiErrorReason::Authentication { .. }
-        ));
+        assert!(matches!(first_err.reason(), AiErrorReason::Authentication));
         assert!(
             first_err.message().contains(
                 "Google Application Default Credentials: Could not load the default credentials"
@@ -689,10 +700,7 @@ mod tests {
 
         std::fs::write(&adc_path, r#"{"type":"fixture"}"#).unwrap();
         let second_err = adc.access_token().await.unwrap_err();
-        assert!(matches!(
-            second_err.reason(),
-            AiErrorReason::Authentication { .. }
-        ));
+        assert!(matches!(second_err.reason(), AiErrorReason::Authentication));
         assert_ne!(second_err.message(), first_err.message());
 
         std::fs::write(
@@ -733,7 +741,7 @@ mod tests {
             Arc::new(UnreachableTransport),
         );
         let err = adc.access_token().await.unwrap_err();
-        assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
         assert!(
             err.message().contains(
                 "Google Application Default Credentials: Could not load the default credentials"

@@ -1,4 +1,4 @@
-//! DigitalOcean Gradient AI inference provider (`digitalocean::provider()`).
+//! DigitalOcean Gradient AI inference provider ([`DigitalOcean`]).
 //!
 //! Serves DigitalOcean Chat Completions (`"chat-completions"` with explicit cache markers and
 //! affinity) as default and stateless Open Responses (`"responses"`) via `api: "responses"`.
@@ -18,7 +18,7 @@ use crate::schema::options::{Capabilities, ExplicitCacheCapability};
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://inference.do-ai.run/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.do-ai.run/v1";
 
 struct DigitalOceanChatProtocol;
 
@@ -64,7 +64,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     let responses_api = open_responses::api().with(|o| {
         o.native_defaults = open_responses::stateless_responses();
     });
-    Provider::builder("digitalocean")
+    let mut pb = Provider::builder("digitalocean")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env([
             "DIGITALOCEAN_ACCESS_TOKEN",
@@ -72,10 +72,54 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             "DO_INFERENCE_API_KEY",
         ]))
         .api(chat_api)
-        .api(responses_api)
-        .build_builtin()
+        .api(responses_api);
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::openai_images::api());
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api());
+    }
+    #[cfg(feature = "decision")]
+    {
+        pb = pb.api(crate::protocols::system_one::api().with(|o| {
+            o.headers
+                .insert("typesafe-danger-zone-images".into(), "true".into());
+        }));
+    }
+    pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed DigitalOcean Gradient AI provider handle serving Chat Completions, Responses,
+    /// images, embeddings, and decisions.
+    pub struct DigitalOcean;
+}
+impl_provider_default_from_env!(DigitalOcean);
+impl_provider_language!(DigitalOcean);
+impl_provider_named_api!(
+    DigitalOcean,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a DigitalOcean Chat Completions model."
+);
+impl_provider_named_api!(
+    DigitalOcean,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a DigitalOcean stateless Open Responses model."
+);
+impl_provider_image!(DigitalOcean);
+impl_provider_embedding!(DigitalOcean);
+impl_provider_decision!(DigitalOcean);
+
+impl DigitalOcean {
+    /// Build the DigitalOcean provider reading `DIGITALOCEAN_ACCESS_TOKEN`,
+    /// `DIGITALOCEAN_API_KEY`, or `DO_INFERENCE_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

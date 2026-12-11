@@ -228,6 +228,7 @@ impl ResponseFold {
     }
 
     /// Borrow accumulated malformed tool-input events from this step.
+    #[allow(dead_code)]
     pub fn invalid_inputs(&self) -> &[ToolInputErrorEvent] {
         &self.invalid_inputs
     }

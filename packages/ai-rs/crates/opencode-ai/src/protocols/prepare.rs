@@ -123,11 +123,11 @@ fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) 
         part.namespace = call.namespace.clone();
     }
     match &mut part.result {
-        ToolResultValue::Text { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Text { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
-        ToolResultValue::Error { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Error { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
         ToolResultValue::Content { value } => {
             value.retain(
@@ -326,6 +326,7 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
 }
 
 /// Rewrite the tools each mid-conversation `Message::tools` marker adds.
+#[allow(dead_code)]
 pub fn map_tool_updates(
     mut request: Request,
     f: impl Fn(&[ToolEntry]) -> Vec<ToolEntry>,
@@ -584,7 +585,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
                 Some(other) => Some(other.clone()),
                 None => Some(CacheMessagesPolicy::Tail(1)),
             },
-            ttl.clone(),
+            *ttl,
         ),
     };
 
@@ -614,7 +615,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
     }
 
     let hint = match ttl {
-        Some(ttl) => CacheHint::ephemeral_with_ttl(ttl),
+        Some(ttl) => CacheHint::ephemeral().ttl(ttl),
         None => CacheHint::ephemeral(),
     };
     let mut budget = cap.saturating_sub(count_hints(&request));

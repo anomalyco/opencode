@@ -32,6 +32,14 @@ const refused = new AIError({
     code: "ECONNREFUSED",
   }),
 })
+const certificate = new AIError({
+  reason: new AIError.Network({
+    message: "DEPTH_ZERO_SELF_SIGNED_CERT: self signed certificate",
+    transport: "http",
+    operation: "request",
+    code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+  }),
+})
 
 const input = (cause: AIError) => ({
   cause,
@@ -90,6 +98,14 @@ describe("SessionRunnerRetry.policy", () => {
     }),
   )
 
+  it.effect("doesn't retry a certificate failure even when the transport marks it retryable", () =>
+    Effect.gen(function* () {
+      expect(certificate.isRetryable).toBe(true)
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      expect((yield* policy({ ...input(certificate), retry: true })).retry).toBe(false)
+    }),
+  )
+
   it.effect("doesn't spend the general allowance on an unreachable host", () =>
     Effect.gen(function* () {
       const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
@@ -143,5 +159,9 @@ describe("toSessionError", () => {
       message: "Can't reach opencode.ai. Check the network connection. (getaddrinfo ENOTFOUND opencode.ai)",
     })
     expect(toSessionError(refused)).toEqual({ type: "provider.transport", message: "Unable to connect" })
+  })
+
+  test("explains the stale trust store on a certificate failure", () => {
+    expect(toSessionError(certificate).message).toContain("opencode service restart")
   })
 })

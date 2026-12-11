@@ -310,18 +310,21 @@ export const streamPrepared = (
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)
           const parsed = events.pipe(
-            Stream.mapEffect(({ event, frame }) =>
-              protocol.stream.step(state, event).pipe(
-                Effect.map(([next, output]) => {
-                  state = next
-                  return request.includeRaw && isProviderFrame(frame)
-                    ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
-                    : output
-                }),
-                Effect.mapError(frameError(frame, event)),
-              ),
+            Stream.mapAccumEffect(
+              () => state,
+              (current, { event, frame }) =>
+                protocol.stream.step(current, event).pipe(
+                  Effect.map(([next, output]) => {
+                    state = next
+                    const emitted =
+                      request.includeRaw && isProviderFrame(frame)
+                        ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
+                        : output
+                    return [next, emitted] as const
+                  }),
+                  Effect.mapError(frameError(frame, event)),
+                ),
             ),
-            Stream.flatMap(Stream.fromIterable),
           )
           const onHalt = protocol.stream.onHalt
           return onHalt
@@ -451,7 +454,11 @@ export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
-      Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
+      Stream.runForEachArray((events) =>
+        Effect.sync(() => {
+          for (const event of events) state = ResponseFold.reduce(state, event)
+        }),
+      ),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
     if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)

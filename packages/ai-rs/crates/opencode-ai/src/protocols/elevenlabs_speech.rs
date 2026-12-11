@@ -26,29 +26,27 @@ use crate::transport::ExecutedResponse;
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 pub const PATH: &str = "/v1/text-to-speech";
 
-/// Typed provider-native options for ElevenLabs Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsSpeechOptions {
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Voice settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_settings: Option<Value>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Apply text normalization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apply_text_normalization: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl ElevenLabsSpeechOptions {
+    /// Set output format.
     pub fn output_format(mut self, format: impl Into<String>) -> Self {
         self.output_format = Some(format.into());
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -86,7 +84,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Str
     let format = match native_fmt {
         Some(f) => f,
         None => {
-            let requested = request.format.as_deref().unwrap_or("mp3");
+            let requested = request.format.as_ref().map(|f| f.as_str()).unwrap_or("mp3");
             default_output_format(requested)
                 .ok_or_else(|| {
                     AiError::unsupported_for(
@@ -227,7 +225,7 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 

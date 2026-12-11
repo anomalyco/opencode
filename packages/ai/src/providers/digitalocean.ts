@@ -9,13 +9,9 @@ import { Protocol } from "../route/protocol.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
-const protocol = Protocol.make({
+const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "digitalocean-chat",
-  nativeKeys: OpenAIChat.nativeKeys,
-  body: {
-    from: (request) => OpenAIChat.fromRequest(request, { cacheControl: cacheControl() }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  from: (request) => OpenAIChat.fromRequest(request, { cacheControl: cacheControl() }),
 })
 
 export const digitalocean = Provider.make({

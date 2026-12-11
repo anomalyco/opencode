@@ -11,9 +11,9 @@ use crate::error::Result;
 use crate::media::job::{StartedJob, poll_stream_with_clock, poll_wait_with_clock};
 use crate::transport::BoxFuture;
 
+#[allow(unused_imports)]
 pub use crate::media::job::{
-    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
-    PollConfig, ProgressEvent, SystemClock,
+    AwaitOptions, Clock, Job, JobOptions, JobStatus, PollConfig, ProgressEvent, SystemClock,
 };
 
 /// Alias for [`Job`] matching `packages/ai/src/generation.ts`.
@@ -50,6 +50,7 @@ impl<R> GenerationRoute<R> {
         (self.result_fn)()
     }
 
+    #[allow(dead_code)]
     pub fn has_cancel(&self) -> bool {
         self.cancel_fn.is_some()
     }
