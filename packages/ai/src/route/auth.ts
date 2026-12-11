@@ -63,7 +63,7 @@ const auth = (apply: Definition["apply"]): Definition => {
   return self
 }
 
-const fromCredential = (source: Credential, render: (secret: string) => Headers.Input) =>
+export const fromCredential = (source: Credential, render: (secret: string) => Headers.Input) =>
   auth((input) => source.load.pipe(Effect.map((secret) => Headers.setAll(input.headers, render(Secret.value(secret))))))
 
 const secretEffect = (key: ApiKeyInput, source: string) => {
@@ -147,6 +147,10 @@ export type Authentication = ApiKey | Definition
 
 export const isApiKey = (auth: Authentication): auth is ApiKey => "type" in auth && auth.type === "api-key"
 
+/** Loads an API key: an explicit `key`, else the first set variable in `env`. */
+export const apiKeyCredential = (env: ReadonlyArray<string>, key?: ApiKeyInput): Credential =>
+  env.reduce((loaded, name) => loaded.orElse(config(name)), optional(key, "apiKey"))
+
 /**
  * The definition for `auth` with the caller's key: `false` sends no credential, an explicit key wins over the
  * environment.
@@ -155,11 +159,10 @@ export const fromAuthentication = (auth: Authentication | undefined, key?: ApiKe
   if (auth === undefined) return none
   if (!isApiKey(auth)) return auth
   if (key === false) return none
-  const credential = auth.env.reduce((loaded, name) => loaded.orElse(config(name)), optional(key, "apiKey"))
-  return fromCredential(credential, (secret) => ({ [auth.header]: `${auth.prefix}${secret}` }))
+  return fromCredential(apiKeyCredential(auth.env, key), (secret) => ({ [auth.header]: `${auth.prefix}${secret}` }))
 }
 
-const toAIError = (error: AuthError): AIError => {
+export const toAIError = (error: AuthError): AIError => {
   if (error instanceof AIError) return error
   const message =
     error instanceof MissingCredentialError ? error.message : `Failed to resolve auth config: ${error.message}`

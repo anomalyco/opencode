@@ -4,6 +4,7 @@ import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest, Deci
 import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
+import { resolveApiKey } from "./route/credential.js"
 import type { CompactionOperations, ExecuteOptions } from "./route/client.js"
 import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { byModel } from "./api-internal.js"
@@ -452,7 +453,12 @@ export const maxValues = (value: MaxValues | undefined, modelID: string) =>
 
 /** What `stream` is given besides the request. */
 export interface Context {
-  readonly apiKey?: LLMRequest["apiKey"]
+  /**
+   * The resolved API key for this call: the request's `apiKey`, else the provider's key or environment variable.
+   * `undefined` when no key is configured or when the provider uses non-key auth (AWS SigV4, OAuth or token flows,
+   * `authToken`).
+   */
+  readonly apiKey?: string
 }
 
 /**
@@ -485,9 +491,15 @@ export const make = <const Name extends string>(input: {
       request.http?.timeout,
     )
     const middleware = RequestExecutor.withFetch(request.http?.fetch, options?.http)
-    return input.stream(normalize(request), { apiKey: request.apiKey }).pipe(
-      Stream.provideContext(RequestExecutor.clientContext(execute, middleware)),
-      Stream.mapError((error) => (error instanceof AIError ? error : fromClientError(error))),
+    return Stream.unwrap(
+      resolveApiKey(request.model.auth, request.apiKey).pipe(
+        Effect.map((apiKey) =>
+          input.stream(normalize(request), { apiKey }).pipe(
+            Stream.provideContext(RequestExecutor.clientContext(execute, middleware)),
+            Stream.mapError((error) => (error instanceof AIError ? error : fromClientError(error))),
+          ),
+        ),
+      ),
     )
   },
   with: withLanguage as Custom<Name>["with"],
