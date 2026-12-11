@@ -8,6 +8,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
+import { PLATFORM } from "@opencode/core/ripgrep/release"
 import { RelativePath } from "@opencode/core/schema"
 import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { tmpdirScoped, withTempDir } from "./fixture/tmpdir"
@@ -249,6 +250,12 @@ describe("Ripgrep", () => {
       }),
     ),
   )
+})
+
+describe("PLATFORM", () => {
+  test("arm64-android uses the static musl asset", () => {
+    expect(PLATFORM["arm64-android"]).toEqual(PLATFORM["arm64-linux-musl"])
+  })
 })
 
 describe("RipgrepBinary.verify", () => {
