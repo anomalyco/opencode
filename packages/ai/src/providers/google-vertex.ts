@@ -1,3 +1,4 @@
+import { configurationError } from "../provider-error.js"
 import type { AnyAuthClient } from "google-auth-library"
 import { Config, Effect, Option, Struct } from "effect"
 import { Headers } from "effect/http"
@@ -75,13 +76,10 @@ const lift = <A>(value: Lazy<A>) => (Effect.isEffect(value) ? value : Effect.suc
 const env = (names: ReadonlyArray<string>) =>
   Effect.forEach(names, (name) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined))).pipe(
     Effect.map((values) => values.find((value) => value !== undefined)),
-    Effect.mapError(
-      (error) => new AIError({ reason: new AIError.ProviderConfiguration({ provider: ID, message: error.message }) }),
-    ),
+    Effect.mapError((error) => configurationError(ID, error.message)),
   )
 
-const fail = (message: string) =>
-  Effect.fail(new AIError({ reason: new AIError.ProviderConfiguration({ provider: ID, message }) }))
+const fail = (message: string) => Effect.fail(configurationError(ID, message))
 
 const host = (location: string) => {
   if (location === "global") return "aiplatform.googleapis.com"
