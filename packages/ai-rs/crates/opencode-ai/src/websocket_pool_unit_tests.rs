@@ -41,6 +41,7 @@ struct RecordedSocket {
     headers: BTreeMap<String, String>,
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
+    closed_rx: tokio::sync::watch::Receiver<usize>,
     read: Arc<AtomicUsize>,
     inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
 }
@@ -54,6 +55,11 @@ impl RecordedSocket {
 
     fn push_err(&self, err: AiError) {
         let _ = self.inbound_tx.send(Err(err));
+    }
+
+    async fn wait_closed(&self) {
+        let mut rx = self.closed_rx.clone();
+        let _ = rx.wait_for(|&n| n >= 1).await;
     }
 }
 
@@ -116,6 +122,7 @@ impl WebSocketChannel for DuplexChannel {
 struct MockSink {
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
+    closed_tx: tokio::sync::watch::Sender<usize>,
     inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
     auto_reply: bool,
     send_error: Option<Arc<dyn Fn() -> AiError + Send + Sync>>,
@@ -140,7 +147,8 @@ impl WebSocketSink for MockSink {
     }
 
     fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
-        self.closed.fetch_add(1, Ordering::SeqCst);
+        let n = self.closed.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.closed_tx.send(n);
         let _ = self.inbound_tx.send(Ok(None));
         Box::pin(async { Ok(()) })
     }
@@ -189,6 +197,7 @@ impl WebSocketConnector for DuplexMockConnector {
             let (tx, rx) = mpsc::unbounded_channel();
             let sent = Arc::new(Mutex::new(Vec::new()));
             let closed = Arc::new(AtomicUsize::new(0));
+            let (closed_tx, closed_rx) = tokio::sync::watch::channel(0);
             let read = Arc::new(AtomicUsize::new(0));
             opened.lock().unwrap().push(RecordedSocket {
                 session,
@@ -196,6 +205,7 @@ impl WebSocketConnector for DuplexMockConnector {
                 headers: handshake.headers,
                 sent: sent.clone(),
                 closed: closed.clone(),
+                closed_rx,
                 read: read.clone(),
                 inbound_tx: tx.clone(),
             });
@@ -203,6 +213,7 @@ impl WebSocketConnector for DuplexMockConnector {
                 sink: Box::new(MockSink {
                     sent,
                     closed,
+                    closed_tx,
                     inbound_tx: tx,
                     auto_reply,
                     send_error,
@@ -1340,4 +1351,404 @@ fn dropping_stream_and_pool_outside_tokio_runtime_does_not_panic() {
     })
     .join()
     .expect("dropping outside Tokio runtime must not panic");
+}
+
+// AUDIT REPRO (B5): dropping a pooled stream while an `on_receive` poll is pending (`AsyncStep`)
+// must emit `Cancellation`, retire/close the socket, and leave the session usable.
+#[tokio::test(start_paused = true)]
+async fn drop_while_hooked_poll_pending_cancels_exchange() {
+    let conn = DuplexMockConnector::manual();
+    let events: Arc<Mutex<Vec<WebSocketEventType>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_cb = events.clone();
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .on_receive(|_ctx, frame| async move { Ok(frame) })
+            .on_event(move |ev| ev_cb.lock().unwrap().push(ev.event_type)),
+    )
+    .unwrap();
+    let first_sock = {
+        let mut exec = pool
+            .execute(
+                &WebSocketOptions::session("s"),
+                make_exchange("one", None, None, None),
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), exec.frames.next())
+                .await
+                .is_err()
+        );
+        conn.opened.lock().unwrap()[0].clone()
+    };
+    first_sock.wait_closed().await;
+
+    let seen = events.lock().unwrap().clone();
+    assert!(
+        seen.contains(&WebSocketEventType::Cancellation),
+        "events: {seen:?}"
+    );
+    assert!(
+        seen.contains(&WebSocketEventType::ProtocolFailure),
+        "events: {seen:?}"
+    );
+    assert_eq!(first_sock.closed.load(Ordering::SeqCst), 1);
+
+    // Next call on the same session opens a fresh socket and completes cleanly.
+    let mut exec2 = pool
+        .execute(
+            &WebSocketOptions::session("s"),
+            make_exchange("two", None, None, None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conn.opened.lock().unwrap().len(), 2);
+    conn.opened.lock().unwrap()[1].push_text("completed:two");
+    assert_eq!(exec2.frames.next().await.unwrap().unwrap(), "completed:two");
+    assert!(exec2.frames.next().await.is_none());
+    exec2.commit();
+    pool.close_all().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn drop_mid_stream_in_on_receive_hook_recovers_session() {
+    let hook_entered = Arc::new(tokio::sync::Notify::new());
+    let hook_entered_cb = hook_entered.clone();
+    let block_first = Arc::new(AtomicBool::new(true));
+    let block_first_cb = block_first.clone();
+    let conn = DuplexMockConnector::manual();
+    let events: Arc<Mutex<Vec<WebSocketEventType>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_cb = events.clone();
+    let checkpoints: Arc<Mutex<Vec<Option<ChannelCheckpoint>>>> = Arc::new(Mutex::new(Vec::new()));
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .on_receive(move |_ctx, frame| {
+                let entered = hook_entered_cb.clone();
+                let should_block = block_first_cb.swap(false, Ordering::SeqCst);
+                async move {
+                    if should_block {
+                        entered.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(frame)
+                }
+            })
+            .on_event(move |ev| ev_cb.lock().unwrap().push(ev.event_type)),
+    )
+    .unwrap();
+
+    let first_sock = {
+        let mut exec = pool
+            .execute(
+                &WebSocketOptions::session("s"),
+                make_exchange("one", None, Some(checkpoints.clone()), None),
+            )
+            .await
+            .unwrap();
+        let sock = conn.opened.lock().unwrap()[0].clone();
+        sock.push_text("frame:partial");
+        let mut next_fut = std::pin::pin!(exec.frames.next());
+        tokio::select! {
+            _ = &mut next_fut => panic!("hook should remain pending"),
+            _ = hook_entered.notified() => {}
+        }
+        sock
+    };
+    first_sock.wait_closed().await;
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .contains(&WebSocketEventType::Cancellation)
+    );
+
+    let mut exec2 = pool
+        .execute(
+            &WebSocketOptions::session("s"),
+            make_exchange("two", None, Some(checkpoints.clone()), None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conn.opened.lock().unwrap().len(), 2);
+    conn.opened.lock().unwrap()[1].push_text("completed:two");
+    assert_eq!(exec2.frames.next().await.unwrap().unwrap(), "completed:two");
+    exec2.commit();
+    assert!(checkpoints.lock().unwrap()[1].is_none());
+    pool.close_all().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn drop_during_handshake_or_on_send_cleans_up_session() {
+    // 1. Drop while `connector.connect` (WebSocket handshake) is pending.
+    let slow_conn = Arc::new(DuplexMockConnector {
+        opened: Arc::new(Mutex::new(Vec::new())),
+        auto_reply: true,
+        connect_delay: Some(Duration::from_secs(5)),
+        connect_error: None,
+        send_error: None,
+        http_meta: None,
+    });
+    let pool =
+        WebSocketPool::new(WebSocketPoolSettings::new().connector(slow_conn.clone())).unwrap();
+    let opts = WebSocketOptions::session("hs");
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            pool.execute(&opts, make_exchange("first", None, None, None)),
+        )
+        .await
+        .is_err()
+    );
+    let res = run_pool(&pool, "hs", make_exchange("second", None, None, None), None)
+        .await
+        .unwrap();
+    assert_eq!(res, vec!["completed:second"]);
+    assert_eq!(slow_conn.opened.lock().unwrap().len(), 1);
+
+    // 2. Drop during `on_handshake` while an idle socket exists: lock is released AND
+    //    `close_idle_after` timer is rescheduled instead of lost.
+    let conn2 = DuplexMockConnector::auto_reply();
+    let in_handshake = Arc::new(tokio::sync::Notify::new());
+    let in_handshake_cb = in_handshake.clone();
+    let call_num = Arc::new(AtomicUsize::new(0));
+    let call_num_cb = call_num.clone();
+    let pool2 = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn2.clone())
+            .close_idle_after(Duration::from_secs(10))
+            .on_handshake(move |_ctx, hs| {
+                let n = call_num_cb.fetch_add(1, Ordering::SeqCst);
+                let notify = in_handshake_cb.clone();
+                async move {
+                    if n == 1 {
+                        notify.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(hs)
+                }
+            }),
+    )
+    .unwrap();
+    run_pool(&pool2, "hs2", make_exchange("one", None, None, None), None)
+        .await
+        .unwrap();
+    let idle_sock = conn2.opened.lock().unwrap()[0].clone();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    {
+        let opts = WebSocketOptions::session("hs2");
+        let mut fut = std::pin::pin!(pool2.execute(&opts, make_exchange("two", None, None, None)));
+        tokio::select! {
+            _ = &mut fut => panic!("on_handshake should remain pending"),
+            _ = in_handshake.notified() => {}
+        }
+    }
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::timeout(Duration::from_secs(1), idle_sock.wait_closed())
+        .await
+        .expect("idle close must be rescheduled when execute is dropped during on_handshake");
+    let res = run_pool(
+        &pool2,
+        "hs2",
+        make_exchange("three", None, None, None),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res, vec!["completed:three"]);
+    assert_eq!(conn2.opened.lock().unwrap().len(), 2);
+
+    // 3. Drop during `on_send` retires the half-used socket before releasing the lock.
+    let conn3 = DuplexMockConnector::auto_reply();
+    let in_send = Arc::new(tokio::sync::Notify::new());
+    let in_send_cb = in_send.clone();
+    let block_send = Arc::new(AtomicBool::new(true));
+    let block_send_cb = block_send.clone();
+    let events3: Arc<Mutex<Vec<WebSocketEventType>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_cb3 = events3.clone();
+    let pool3 = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn3.clone())
+            .on_send(move |_ctx, frame| {
+                let notify = in_send_cb.clone();
+                let should_block = block_send_cb.swap(false, Ordering::SeqCst);
+                async move {
+                    if should_block {
+                        notify.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(frame)
+                }
+            })
+            .on_event(move |ev| ev_cb3.lock().unwrap().push(ev.event_type)),
+    )
+    .unwrap();
+    {
+        let opts = WebSocketOptions::session("send-drop");
+        let mut fut = std::pin::pin!(pool3.execute(&opts, make_exchange("one", None, None, None)));
+        tokio::select! {
+            _ = &mut fut => panic!("on_send should remain pending"),
+            _ = in_send.notified() => {}
+        }
+    }
+    let send_sock = conn3.opened.lock().unwrap()[0].clone();
+    send_sock.wait_closed().await;
+    assert!(events3.lock().unwrap().contains(&WebSocketEventType::Close));
+    let res = run_pool(
+        &pool3,
+        "send-drop",
+        make_exchange("two", None, None, None),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res, vec!["completed:two"]);
+    assert_eq!(conn3.opened.lock().unwrap().len(), 2);
+
+    pool.close_all().await;
+    pool2.close_all().await;
+    pool3.close_all().await;
+}
+
+struct HalfDuplexMockChannel {
+    closed: Arc<AtomicUsize>,
+    closed_tx: tokio::sync::watch::Sender<usize>,
+    rx: mpsc::UnboundedReceiver<crate::Result<Option<WebSocketFrame>>>,
+    auto_reply_tx: Option<mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>>,
+}
+
+impl WebSocketChannel for HalfDuplexMockChannel {
+    fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
+        if let WebSocketFrame::Text(text) = frame
+            && let Some(tx) = &self.auto_reply_tx
+        {
+            let _ = tx.send(Ok(Some(WebSocketFrame::Text(format!("completed:{text}")))));
+        }
+        Box::pin(async { Ok(()) })
+    }
+
+    fn recv(&mut self) -> WsBoxFuture<'_, crate::Result<Option<WebSocketFrame>>> {
+        Box::pin(async move { self.rx.recv().await.unwrap_or(Ok(None)) })
+    }
+
+    fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
+        let n = self.closed.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.closed_tx.send(n);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct HalfDuplexMockConnector {
+    opened: Arc<Mutex<Vec<RecordedSocket>>>,
+    auto_reply_after: usize,
+}
+
+impl WebSocketConnector for HalfDuplexMockConnector {
+    fn connect(
+        &self,
+        session: &str,
+        handshake: WebSocketHandshake,
+    ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
+        let session = session.to_owned();
+        let opened = self.opened.clone();
+        let auto_reply_after = self.auto_reply_after;
+        Box::pin(async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let closed = Arc::new(AtomicUsize::new(0));
+            let (closed_tx, closed_rx) = tokio::sync::watch::channel(0);
+            let mut guard = opened.lock().unwrap();
+            let idx = guard.len();
+            guard.push(RecordedSocket {
+                session,
+                url: handshake.url,
+                headers: handshake.headers,
+                sent: Arc::new(Mutex::new(Vec::new())),
+                closed: closed.clone(),
+                closed_rx,
+                read: Arc::new(AtomicUsize::new(0)),
+                inbound_tx: tx.clone(),
+            });
+            drop(guard);
+            let auto_reply_tx = (idx >= auto_reply_after).then_some(tx);
+            Ok(Box::new(HalfDuplexMockChannel {
+                closed,
+                closed_tx,
+                rx,
+                auto_reply_tx,
+            }) as Box<dyn WebSocketChannel>)
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drop_while_another_call_waits_for_lock_unblocks_waiter() {
+    let conn = Arc::new(HalfDuplexMockConnector {
+        opened: Arc::new(Mutex::new(Vec::new())),
+        auto_reply_after: 1,
+    });
+    let events: Arc<Mutex<Vec<WebSocketEventType>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_cb = events.clone();
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .on_receive(|_ctx, frame| async move { Ok(frame) })
+            .on_event(move |ev| ev_cb.lock().unwrap().push(ev.event_type)),
+    )
+    .unwrap();
+
+    let mut exec1 = pool
+        .execute(
+            &WebSocketOptions::session("shared"),
+            make_exchange("one", None, None, None),
+        )
+        .await
+        .unwrap();
+    let first_sock = conn.opened.lock().unwrap()[0].clone();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(5), exec1.frames.next())
+            .await
+            .is_err()
+    );
+
+    let waiter_started = Arc::new(tokio::sync::Notify::new());
+    let waiter_started_cb = waiter_started.clone();
+    let pool_waiter = pool.clone();
+    let waiter = tokio::spawn(async move {
+        waiter_started_cb.notify_one();
+        run_pool(
+            &pool_waiter,
+            "shared",
+            make_exchange("two", None, None, None),
+            None,
+        )
+        .await
+    });
+    waiter_started.notified().await;
+    tokio::task::yield_now().await;
+    assert!(
+        !waiter.is_finished(),
+        "waiter must block while exec1 holds lock"
+    );
+
+    // Dropping exec1 mid-poll cancels/retires socket 1 (returning the checked-out half-duplex
+    // channel so close() runs) and releases the lock so the waiter proceeds on a fresh socket.
+    drop(exec1);
+
+    let result = tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .expect("waiter must not hang after exec1 is dropped")
+        .unwrap()
+        .unwrap();
+    first_sock.wait_closed().await;
+    assert_eq!(result, vec!["completed:two"]);
+    assert_eq!(conn.opened.lock().unwrap().len(), 2);
+    assert_eq!(first_sock.closed.load(Ordering::SeqCst), 1);
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .contains(&WebSocketEventType::Cancellation)
+    );
+    pool.close_all().await;
 }
