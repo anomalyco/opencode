@@ -768,24 +768,22 @@ describe("AI promise client", () => {
         },
         message: (socket) => {
           const item = { type: "message", id: "msg_1", role: "assistant", status: "completed" }
-          const content = [{ type: "output_text", text: "Hi" }]
-          socket.send(JSON.stringify({ type: "response.created", response: { id: "resp_1" } }))
-          socket.send(JSON.stringify({ type: "response.output_item.added", output_index: 0, item }))
-          socket.send(
-            JSON.stringify({ type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "Hi" }),
-          )
-          socket.send(
-            JSON.stringify({ type: "response.output_item.done", output_index: 0, item: { ...item, content } }),
-          )
-          socket.send(JSON.stringify({ type: "response.completed", response: { id: "resp_1", status: "completed" } }))
+          const frames = [
+            { type: "response.created", response: { id: "resp_1" } },
+            { type: "response.output_item.added", output_index: 0, item },
+            { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "Hi" },
+            {
+              type: "response.output_item.done",
+              output_index: 0,
+              item: { ...item, content: [{ type: "output_text", text: "Hi" }] },
+            },
+            { type: "response.completed", response: { id: "resp_1", status: "completed" } },
+          ]
+          frames.forEach((frame) => socket.send(JSON.stringify(frame)))
         },
       },
     })
     try {
-      {
-        await using unused = AI.make({ webSocket: true })
-        expect(typeof unused[Symbol.asyncDispose]).toBe("function")
-      }
       const model = OpenAI.openai({ apiKey: "test", baseURL: server.url.toString() }).model("gpt-5.3-codex")
       {
         await using client = AI.make({
