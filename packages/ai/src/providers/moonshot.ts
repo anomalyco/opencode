@@ -6,7 +6,7 @@ import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
-import type { LLMRequest, OpenString } from "../schema/index.js"
+import type { LLMRequest } from "../schema/index.js"
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
 
@@ -32,17 +32,7 @@ const ChatOptions = Schema.Struct({
   ),
 })
 
-export type ChatOptionsInput = {
-  /** K3 always reasons; omitted effort uses the model's default. */
-  readonly reasoningEffort?: string | undefined
-  /** K2.6 supports disabling thinking; K2.7 Code always thinks and preserves reasoning. */
-  readonly thinking?:
-    | {
-        readonly type: OpenString<"enabled" | "disabled">
-        readonly keep?: string | null | undefined
-      }
-    | undefined
-}
+export type ChatOptionsInput = typeof ChatOptions.Encoded
 
 const chatProtocol = Protocol.make({
   id: "moonshot-chat",

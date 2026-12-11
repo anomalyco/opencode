@@ -7,11 +7,11 @@ import { fromWebRequest } from "./fetch-middleware.js"
 import { providerErrorMessage } from "./provider-error.js"
 import { RequestExecutor } from "./route/executor.js"
 import { networkError, responseStream } from "./route/executor-service.js"
-import { AIError, type HttpOptionTypes, type LLMRequest, type StreamEvent } from "./schema/index.js"
-
-type PromiseLLMRequest = Omit<LLMRequest, "http"> & { readonly http?: HttpOptionTypes<number>["request"] }
+import { AIError, type LLMRequest, type PromiseRequest, type StreamEvent } from "./schema/index.js"
 import { encodeJson } from "./utils/json.js"
 import { isRecord } from "./utils/record.js"
+
+type PromiseLLMRequest = PromiseRequest<LLMRequest>
 
 // `Api` for the Promise API: `stream` is an async generator of events given a `fetch`, not an Effect `Stream`.
 

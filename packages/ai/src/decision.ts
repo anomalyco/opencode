@@ -7,7 +7,7 @@ import { isModel, type Model } from "./model.js"
 import {
   AIError,
   type BaseRequest,
-  type Json,
+  Json,
   type JsonObject,
   NativeMetadata,
   NativeOptions,
@@ -20,7 +20,7 @@ import {
 // ---------------------------------------------------------------------------
 
 export const DecisionTextPart = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
-export const DecisionJsonPart = Schema.Struct({ type: Schema.Literal("json"), value: Schema.Json })
+export const DecisionJsonPart = Schema.Struct({ type: Schema.Literal("json"), value: Json })
 export const DecisionMediaPart = Schema.Struct({
   type: Schema.Literal("media"),
   media: Media.AssetSchema,
@@ -29,17 +29,12 @@ export const DecisionMediaPart = Schema.Struct({
 export const DecisionPart = Schema.Union([DecisionTextPart, DecisionJsonPart, DecisionMediaPart]).pipe(
   Schema.toTaggedUnion("type"),
 )
-export type DecisionPart =
-  | { readonly type: "text"; readonly text: string }
-  | { readonly type: "json"; readonly value: Json }
-  | { readonly type: "media"; readonly media: Media.Asset; readonly filename?: string | undefined }
+export type DecisionPart = Schema.Schema.Type<typeof DecisionPart>
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
-export type DecisionMediaPartInput = {
-  readonly type: "media"
+export type DecisionMediaPartInput = Omit<typeof DecisionMediaPart.Type, "media"> & {
   readonly media: Media.Input
   readonly mediaType?: string
-  readonly filename?: string | undefined
 }
 export type DecisionPartInput = Exclude<DecisionPart, { readonly type: "media" }> | DecisionMediaPartInput
 

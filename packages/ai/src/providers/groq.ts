@@ -4,7 +4,7 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { lenient, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import type { LLMRequest, OpenString } from "../schema/index.js"
+import type { LLMRequest } from "../schema/index.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 const Options = Schema.Struct({
@@ -16,12 +16,8 @@ const Options = Schema.Struct({
 })
 
 // Chat Completions reads the effort and parallel tool calls itself.
-export type NativeOptions = {
-  /** Controls visible reasoning on GPT-OSS; other models always use parsed reasoning. */
-  readonly includeReasoning?: boolean | undefined
-  readonly user?: string | undefined
-  readonly serviceTier?: OpenString<"on_demand" | "flex" | "auto" | "performance"> | undefined
-} & Pick<OpenAINativeOptionsInput, "reasoningEffort" | "parallelToolCalls">
+export type NativeOptions = typeof Options.Encoded &
+  Pick<OpenAINativeOptionsInput, "reasoningEffort" | "parallelToolCalls">
 
 const protocol = Protocol.make({
   id: "groq-chat",

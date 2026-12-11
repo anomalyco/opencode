@@ -2,9 +2,9 @@ export * as WebSocketSource from "./promise-websocket-source.js"
 
 import { Effect, Scope, Stream } from "effect"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
-import { AIError, type HttpOptionTypes, type LLMRequest } from "./schema/index.js"
+import { AIError, type LLMRequest, type PromiseRequest } from "./schema/index.js"
 
-type PromiseLLMRequest = Omit<LLMRequest, "http"> & { readonly http?: HttpOptionTypes<number>["request"] }
+type PromiseLLMRequest = PromiseRequest<LLMRequest>
 
 /** One open socket. `receive` ends or throws when the socket closes. */
 export interface Channel {
