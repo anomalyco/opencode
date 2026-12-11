@@ -148,6 +148,11 @@ jobs:
           fi
           bun turbo verify:package --filter=@opencode/sdk
 
+      - name: Install Rust toolchain
+        if: runner.os == 'Linux'
+        working-directory: packages/cli-rs
+        run: rustup toolchain install
+
       - name: Check generated client
         if: runner.os == 'Linux'
         working-directory: packages/client
