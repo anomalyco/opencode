@@ -91,6 +91,46 @@ describe("Ripgrep", () => {
     ),
   )
 
+  it.live("continues grep pages in stable path order without gaps", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            fs.writeFile(path.join(tmp.path, "z.txt"), "needle z\n"),
+            fs.writeFile(path.join(tmp.path, "a.txt"), "needle a1\nneedle a2\n"),
+            fs.writeFile(path.join(tmp.path, "b.txt"), "needle b\n"),
+            fs.writeFile(path.join(tmp.path, "c.txt"), "needle c\n"),
+          ]),
+        )
+
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const page = (offset: number) =>
+          ripgrep.grep({
+            environment,
+            cwd: tmp.path,
+            pattern: "needle",
+            offset,
+            limit: 2,
+          })
+        const first = yield* page(0)
+        const second = yield* page(2)
+        const third = yield* page(4)
+        const afterEnd = yield* page(5)
+
+        expect([...first, ...second, ...third].map((match) => [match.entry.path, match.line])).toEqual([
+          [RelativePath.make("a.txt"), 1],
+          [RelativePath.make("a.txt"), 2],
+          [RelativePath.make("b.txt"), 1],
+          [RelativePath.make("c.txt"), 1],
+          [RelativePath.make("z.txt"), 1],
+        ])
+        expect([first, second, third].map((matches) => matches.length)).toEqual([2, 2, 1])
+        expect(afterEnd).toEqual([])
+      }),
+    ),
+  )
+
   it.live("greps lines that are not valid UTF-8", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -222,7 +262,7 @@ describe("Ripgrep", () => {
         const capped = GrepTool.toModelContent(Array.from({ length: 100 }, () => matches[1]!))
         expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(50 * 1024)
         expect(capped).toEndWith(
-          "(Results are truncated: showing first 24 results. Consider using a more specific path or pattern.)",
+          "(Results are truncated: showing first 24 results. Continue with cursor 24 using the same search settings.)",
         )
       }),
     ),
