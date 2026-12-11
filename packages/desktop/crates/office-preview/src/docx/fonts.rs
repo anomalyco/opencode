@@ -26,6 +26,7 @@ pub struct FontRegistry {
     /// reproduces identical `FontId` assignments without duplicating font bytes upfront.
     registered: Vec<(u32, Blob<u8>)>,
     store: OnceLock<Result<FontStore, String>>,
+    cjk_fallback: Option<u32>,
     pub chains: FontChains,
     pub chain_ids: BTreeMap<String, Vec<u32>>,
 }
@@ -39,14 +40,17 @@ impl FontRegistry {
         let mut registered = Vec::new();
         let mut by_face: HashMap<(String, bool, bool), u32> = HashMap::new();
         let mut chain_ids = BTreeMap::new();
+        let mut cjk_fallback = None;
         for requirement in requirements.as_array().context("font requirements are not an array")? {
             let key = requirement["key"].as_str().context("font requirement has no key")?;
             let family = requirement["family"].as_str().filter(|f| !f.trim().is_empty()).unwrap_or("Calibri");
             let (bold, italic) = (requirement["bold"] == true, requirement["italic"] == true);
             let scripts: Vec<String> = requirement["scripts"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
+            let wants_cjk = scripts.iter().any(|s| s.starts_with("cjk"));
             let mut chain = Vec::new();
             for handle in packs.resolve(family, bold, italic, &scripts, LastResortOffice::Word) {
                 let face_key = (handle.family.clone(), handle.bold, handle.italic);
+                let is_cjk_face = wants_cjk && is_cjk_handle(&handle.family);
                 let id = if let Some(&existing) = by_face.get(&face_key) {
                     existing
                 } else {
@@ -57,6 +61,9 @@ impl FontRegistry {
                     by_face.insert(face_key, engine);
                     engine
                 };
+                if is_cjk_face && cjk_fallback.is_none() {
+                    cjk_fallback = Some(id);
+                }
                 if !chain.contains(&id) {
                     chain.push(id);
                 }
@@ -70,7 +77,7 @@ impl FontRegistry {
             faces.insert(FontId::base_latin(bold, italic).to_u32(), FontData::new(Blob::new(std::sync::Arc::new(bytes)), 0));
         }
         let chains = chain_ids.iter().map(|(key, ids)| (key.clone(), ids.iter().copied().map(FontId::from_u32).collect())).collect();
-        Ok(Self { faces, registered, store: OnceLock::new(), chains, chain_ids })
+        Ok(Self { faces, registered, store: OnceLock::new(), cjk_fallback, chains, chain_ids })
     }
 
     pub fn face(&self, id: u32) -> Option<&FontData> {
@@ -120,8 +127,13 @@ impl FontRegistry {
             key_owned = format!("{}|{}|{}", spec.family.to_lowercase(), u8::from(spec.bold), u8::from(spec.italic));
             key_owned.as_str()
         };
-        let fallback_chain = [FontId::base_latin(spec.bold, spec.italic)];
-        let chain: &[FontId] = self.chains.get(key).map_or(&fallback_chain[..], Vec::as_slice);
+        let fallback_with_cjk = self.cjk_fallback.map(|id| [FontId::base_latin(spec.bold, spec.italic), FontId::from_u32(id)]);
+        let fallback_latin = [FontId::base_latin(spec.bold, spec.italic)];
+        let default_chain: &[FontId] = match &fallback_with_cjk {
+            Some(pair) if crate::fonts::cjk_text(text) => &pair[..],
+            _ => &fallback_latin[..],
+        };
+        let chain: &[FontId] = self.chains.get(key).map_or(default_chain, Vec::as_slice);
         let mut segments: Vec<(FontId, usize, usize)> = Vec::new();
         for (start, ch) in text.char_indices() {
             let font = store.resolve_with_family(chain, ch, spec.bold, spec.italic, spec.family).ok_or_else(|| anyhow!("text fallback has no face"))?;
@@ -207,6 +219,14 @@ fn parse_css_font(font: &str) -> Result<CssFont<'_>> {
         return Err(anyhow!("font has no family: {font}"));
     }
     Ok(CssFont { family, size, bold, italic, small_caps })
+}
+
+fn is_cjk_handle(family: &str) -> bool {
+    family.starts_with("system-cjk:")
+        || matches!(
+            family,
+            "Noto Sans SC" | "Noto Serif SC" | "Noto Sans TC" | "Noto Sans JP" | "Noto Sans KR"
+        )
 }
 
 fn first_family(value: &str) -> &str {

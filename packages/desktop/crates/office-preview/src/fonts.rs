@@ -2,8 +2,9 @@
 //! faces, metric-compatible ones first (Carlito for Calibri, Caladea for Cambria, Liberation for
 //! Arial, Times New Roman and Courier New), then the Office application's own fallbacks. The Latin
 //! and international packs are compiled in. The Chinese, Japanese and Korean pack (27 MB) is not:
-//! it is installed on first need (`cjk.rs`), and until then those scripts fall back to the Latin
-//! faces, as Desktop's do (it ships no CJK faces at all).
+//! it is installed on first need (`cjk.rs`), and until then those scripts fall back lazily to OS
+//! system CJK fonts (`system_cjk.rs`) so Chinese, Japanese, and Korean text renders immediately
+//! across Word, PowerPoint, and Excel even offline or on restricted networks.
 //!
 //! Loaded face bytes are deduplicated process-wide behind weak `vello::peniko::WeakBlob<u8>`
 //! entries so active documents and aliased families share one `Blob<u8>` allocation while font
@@ -123,6 +124,9 @@ impl FontPacks {
     /// Loads `handle`'s bytes into a process-wide weak-cached `Blob<u8>`, sharing one allocation
     /// across aliased families and concurrent open documents without pinning closed fonts in RAM.
     pub fn load_blob(&self, handle: &FontFaceHandle) -> Option<Blob<u8>> {
+        if let Some(blob) = crate::system_cjk::load_blob_for_handle(handle) {
+            return Some(blob);
+        }
         let key = (self.provider.cjk_dir.clone(), handle.family.clone(), handle.bold, handle.italic);
         if let Ok(cache) = bundled_blobs().lock()
             && let Some(weak) = cache.get(&key)
@@ -162,17 +166,23 @@ impl FontProvider for Packs {
     }
 
     fn resolve_script_fallback(&self, script: &str, bold: bool, italic: bool) -> Option<FontFaceHandle> {
-        match &self.cjk {
-            Some(cjk) if script.starts_with("cjk") => cjk.resolve_script_fallback(script, bold, italic),
-            _ => self.compiled.resolve_script_fallback(script, bold, italic),
+        if script.starts_with("cjk") {
+            return match &self.cjk {
+                Some(cjk) => cjk.resolve_script_fallback(script, bold, italic),
+                None => crate::system_cjk::resolve_handle("", script, bold),
+            };
         }
+        self.compiled.resolve_script_fallback(script, bold, italic)
     }
 
     fn resolve_family_script_fallback(&self, family: &str, script: &str, bold: bool, italic: bool) -> Option<FontFaceHandle> {
-        match &self.cjk {
-            Some(cjk) if script.starts_with("cjk") => cjk.resolve_family_script_fallback(family, script, bold, italic),
-            _ => self.compiled.resolve_family_script_fallback(family, script, bold, italic),
+        if script.starts_with("cjk") {
+            return match &self.cjk {
+                Some(cjk) => cjk.resolve_family_script_fallback(family, script, bold, italic),
+                None => crate::system_cjk::resolve_handle(family, script, bold),
+            };
         }
+        self.compiled.resolve_family_script_fallback(family, script, bold, italic)
     }
 
     fn resolve_glyph_fallback(&self, family: &str, bold: bool, italic: bool, office: LastResortOffice) -> Option<FontFaceHandle> {
@@ -183,16 +193,43 @@ impl FontProvider for Packs {
         self.compiled.resolve_last_resort(family, bold, italic, office)
     }
 
+    /// Returns `None` so `FontManager::resolve` preserves OS system CJK fallback handles alongside
+    /// bundled faces; `self.compiled` and `self.cjk` already enforce their own pack membership.
     fn bundled_packs(&self) -> Option<Vec<FontPack>> {
-        let mut packs = vec![FontPack::Latin, FontPack::Intl];
-        if self.cjk.is_some() {
-            packs.push(FontPack::Cjk);
-        }
-        Some(packs)
+        None
     }
 }
 
-/// Whether `text` holds Chinese, Japanese or Korean characters, which only the CJK pack draws.
+/// Whether `ch` is a Chinese, Japanese or Korean character needing CJK faces.
+pub fn cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF
+            | 0x2E80..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3FFFF
+    )
+}
+
+/// Specific regional CJK script for `ch` when its code point uniquely identifies Japanese Kana,
+/// Korean Hangul, or Traditional Chinese Bopomofo; `None` for shared Han/CJK punctuation or
+/// non-CJK characters.
+pub fn explicit_cjk_script(ch: char) -> Option<&'static str> {
+    match ch as u32 {
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => Some("cjk-jp"),
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xFFA0..=0xFFDC => {
+            Some("cjk-kr")
+        }
+        0x3100..=0x312F | 0x31A0..=0x31BF => Some("cjk-tc"),
+        _ => None,
+    }
+}
+
+/// Whether `text` holds Chinese, Japanese or Korean characters, which need CJK faces to draw.
 pub fn cjk_text(text: &str) -> bool {
-    text.chars().any(|c| matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FA1F))
+    text.chars().any(cjk_char)
 }

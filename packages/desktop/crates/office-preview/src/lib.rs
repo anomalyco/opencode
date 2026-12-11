@@ -15,6 +15,7 @@ pub mod fonts;
 mod media;
 mod pptx;
 mod shared;
+mod system_cjk;
 pub mod xlsx;
 
 pub use shared::{PageScene, Skipped};

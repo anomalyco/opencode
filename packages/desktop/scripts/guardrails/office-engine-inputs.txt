@@ -1,4 +1,4 @@
-# OFFICE_ENGINE_REVISION: 8
+# OFFICE_ENGINE_REVISION: 9
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
 
 a636fd393d36e0d1415273c641696a56df0564c5 apps/office-engine/Cargo.lock
@@ -18,23 +18,24 @@ b94082d0e9ddfd2a0bd7357551ee2c5044b66539 apps/office-engine/src/raster.rs
 4d3b00ca34d94a8e5be5ee713b690a17960393ba apps/office-engine/src/worker.rs
 162dcdd9af628e4f8e3eab125d1af27f79ed359d crates/office-preview/Cargo.toml
 ef6a497dc359065d1c5bcfbc24e017b5bc4e127d crates/office-preview/src/cjk.rs
-b040c00cfb9ff157457a1f68a2b697041498400b crates/office-preview/src/docx/fonts.rs
+64676b9a8d93a845565b03f33fbe915646f1cbe3 crates/office-preview/src/docx/fonts.rs
 26fd591ec9dd235a8e2e17314934ca3c4ce21cdb crates/office-preview/src/docx/images.rs
 6786f2b81bf92f6bc87863d6cb95e5e3c16a53c4 crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 9b1eaaca98dbbc6885233a656f3fc37a030ea8a7 crates/office-preview/src/docx/scene.rs
-6542ed40c9f61cad0d76afe4a7e60a67f17caf88 crates/office-preview/src/fonts.rs
-056dbd52b4e4124daeec58bb7d7a01a8cba9b7a1 crates/office-preview/src/lib.rs
+af59341e7389d7a332f603171035e7b1d1b94156 crates/office-preview/src/fonts.rs
+14d54c3425db7af3c824d38b9fac90fc5696c877 crates/office-preview/src/lib.rs
 71b3ac40b4c0ec0ec3b5b9918a6fb66ca8de078a crates/office-preview/src/media.rs
-5b75c79d8ed9b22435be7340b96d5c22da4e3aad crates/office-preview/src/pptx/mod.rs
+ac5b84f34da18a45adc38e727c9f267909658d41 crates/office-preview/src/pptx/mod.rs
 9bda4d8447d0cc4e9ff5231e7703786c0aa3484e crates/office-preview/src/pptx/paint.rs
 59d9f607d7652e848586765711ecf13e3ff0b9b8 crates/office-preview/src/pptx/scene.rs
 56789121523531e02da40ebb26b56b7484b15593 crates/office-preview/src/shared.rs
+fb44b0054ea3883d35846c1375a8ada1fa44e82b crates/office-preview/src/system_cjk.rs
 d894e9106b989b1e2e7dd4ed057aba6f1a3c3553 crates/office-preview/src/xlsx/copy.rs
 50c91ed0b4cb712aa682901958c09056587eccbe crates/office-preview/src/xlsx/links.rs
 eeaf86313f80ae0c954b7d98b409d98a5542b30f crates/office-preview/src/xlsx/mod.rs
 88d9dc0e3b35a5bd6af28c248be7ccd6edb99a51 crates/office-preview/src/xlsx/scene.rs
-7867b05f08ac14f0e7239357699963f5a79bb888 crates/office-preview/src/xlsx/text.rs
+7662e2099297d2ca32577a489bf4fceaafe10ebb crates/office-preview/src/xlsx/text.rs
 c8eec1131cda80fa73a858b13f6654dce7cc6c9e crates/office-protocol/Cargo.toml
 1b1a9de1667fa25c5f5820d78c14191ba31c5f37 crates/office-protocol/src/cjk.rs
 8a919a2d91054750fbabd4da6d5670199a4e53be crates/office-protocol/src/gpu.rs
