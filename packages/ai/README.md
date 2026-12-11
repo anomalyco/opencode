@@ -1065,7 +1065,7 @@ table before swapping only the `model`:
 | Google (Gemini)       | 1   | ✓                  | ✓ (`0.5K` as `512`) | ✓ (no public URLs)   | `seed`                                    |
 | xAI                   | ✓   | ✓                  | `1k`/`2k`           | ✓                    | none                                      |
 | Meta                  | ✓   | ✓ (hint)           | ignored             | ✓                    | `size`, `outputFormat`                    |
-| Z.ai                  | ✗   | width × height     | width × height      | ✗                    | `size`                                    |
+| Z.ai                  | 1   | width × height     | width × height      | ✗                    | `size`                                    |
 | Alibaba               | ✓   | width × height     | width × height      | ✓                    | `size`, `seed`                            |
 | MiniMax               | ✓   | preset or w × h⁴   | preset or w × h⁴    | 1 (portrait subject) | `aspect_ratio`, `width`, `height`, `seed` |
 | Vercel AI Gateway     | ✓   | as OpenAI³         | as OpenAI³          | per model            | as OpenAI                                 |
