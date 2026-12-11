@@ -1202,6 +1202,77 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("reads rows as older builds wrote them", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      const now = yield* Clock.currentTimeMillis
+      const projectID = (yield* creator).projectID
+      const agent = Agent.ID.make("build")
+      const watch = { type: "event" as const, server: "ci", event: "build.changed" }
+      const row = (id: string, values: Partial<typeof AutomationTable.$inferInsert>) => ({
+        id: Automation.ID.make(id),
+        project_id: projectID,
+        session_id: sessionID,
+        directory: enabledDirectory,
+        name: id,
+        trigger: every("1 hour"),
+        tz: "UTC",
+        action: { type: "prompt" as const, prompt: "Run", to: { session: sessionID } },
+        time_created: now,
+        time_updated: now,
+        ...values,
+      })
+      yield* db
+        .insert(AutomationTable)
+        .values([
+          row("aut_timer", { next_due_at: now + 1 }),
+          row("aut_done", { status: "done" }),
+          // A watch before its first open, and one from the first build, whose position also had an `id`.
+          row("aut_watch", { trigger: watch, status: "paused", event_position: { agent } }),
+          row("aut_first_watch", {
+            trigger: watch,
+            status: "done",
+            event_position: { agent, cursor: null, id: "evt" } as { agent: Agent.ID },
+          }),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      expect((yield* automations.list()).map((item) => `${item.id} ${item.status}`)).toEqual([
+        "aut_done done",
+        "aut_first_watch done",
+        "aut_timer active",
+        "aut_watch paused",
+      ])
+    }),
+  )
+
+  it.effect("a run in flight leaves alone a trigger an older build replaced", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      const poll = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      const later = Date.parse("2026-10-26T14:00:00Z")
+      // An older build's update writes the new trigger and its first slot.
+      duringWake = db
+        .update(AutomationTable)
+        .set({ trigger: { type: "at", at: new Date(later).toISOString() }, next_due_at: later })
+        .where(eq(AutomationTable.id, poll.id))
+        .run()
+        .pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      const updated = yield* automations.get(poll.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(updated.nextDueAt)).toBe("2026-10-26T14:00:00.000Z")
+    }),
+  )
   it.effect("never runs a slot that only comes up after expires, after downtime or on resume", () =>
     Effect.gen(function* () {
       yield* setTime("2026-10-26T12:00:00Z")
