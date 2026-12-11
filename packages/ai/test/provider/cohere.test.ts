@@ -298,3 +298,30 @@ it.effect("Cohere HTTP errors map to AI error reasons", () =>
     }),
   ),
 )
+
+it.effect("Cohere fails a stream that ends with finish_reason ERROR or TIMEOUT", () =>
+  Effect.gen(function* () {
+    const model = cohere.model("command-a-03-2025")
+    for (const [finish, problem] of [
+      ["ERROR", "unknown"],
+      ["TIMEOUT", "internal"],
+    ] as const) {
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Hi" }))
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message-start" },
+                { type: "content-delta", index: 0, delta: { message: { content: { text: "Partial ans" } } } },
+                { type: "message-end", delta: { finish_reason: finish } },
+              ),
+            ),
+          ),
+          Effect.flip,
+        )
+      expect(error.reason._tag).toBe("Provider")
+      if (error.reason._tag === "Provider") expect(error.reason.problem).toBe(problem)
+    }
+  }),
+)
