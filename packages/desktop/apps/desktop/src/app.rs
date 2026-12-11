@@ -781,7 +781,8 @@ impl App {
             *self.default_dir = dir;
         }
         *self.opening = None;
-        self.open_draft_tab();
+        let draft_id = self.open_draft_tab();
+        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
         if self.fixture_run.stage.is_none() && auto_focus_composer(tx) { self.composer.focused = true; }
         tx.settle();
     }

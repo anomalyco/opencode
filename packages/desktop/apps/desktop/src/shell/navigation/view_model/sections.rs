@@ -4,8 +4,8 @@ use opencode_feature_settings::new_navigation::{NavigationSettings, ShowWindow};
 use rustc_hash::FxHashMap;
 
 use super::{
-    FamilyRequest, HiddenMark, NavSession, Row, Section, SectionKind, SessionEntry, Spec,
-    SpecEntries, Status, SubagentMore, ViewInput,
+    FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SectionKind, SessionEntry,
+    Spec, SpecEntries, Status, SubagentMore, ViewInput,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -65,16 +65,17 @@ pub(super) fn finish(
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
     make_session_row: &dyn Fn(usize, usize, Vec<SubagentMore>) -> Row,
-) -> Section {
+) -> (Section, bool) {
     let collapsible = item.heading.is_some();
     let collapsed = collapsible && input.collapsed.contains(&item.id);
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let vmore_key = format!("nav-vmore-{}", item.id);
-    let (more, rows, hidden_mark, unread, read, running) = match item.entries {
+    let (more, rows, hidden_mark, unread, read, running, in_window) = match item.entries {
         SpecEntries::Drafts(drafts) => {
+            let in_window = !drafts.is_empty();
             let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
-            (0, rows, None, Vec::new(), Vec::new(), 0)
+            (0, rows, None, Vec::new(), Vec::new(), 0, in_window)
         }
         SpecEntries::Sessions(entries) => {
             let total = entries.len();
@@ -141,12 +142,24 @@ pub(super) fn finish(
                     }
                 }
             }
+            let in_window = if !collapsed {
+                kept_count > 0
+            } else if matches!(item.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
+                && let Some(since) = section_since(&item.id, &entries, input, settings, &is_forced)
+            {
+                entries.iter().any(|e| {
+                    let s = &input.sessions[e.idx];
+                    s.activity >= since || is_forced(e.idx, s)
+                })
+            } else {
+                !entries.is_empty()
+            };
             let mut rows = Vec::with_capacity(kept_count);
             for (pos, e) in entries.into_iter().enumerate() {
                 if keep[pos] { rows.push(make_session_row(e.idx, e.depth, e.more)); }
             }
-            (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running)
+            (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running, in_window)
         }
     };
-    Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }
+    (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }, in_window)
 }

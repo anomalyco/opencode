@@ -101,6 +101,14 @@ pub fn visible_uids(s: &App) -> Vec<String> {
     super::cached_view(s).1.order.clone()
 }
 
+/// Scrolls `nav-sessions-scroll` to reveal newly created/activated draft `draft_id` when New
+/// navigation's Sessions list is active.
+pub fn reveal_draft(s: &App, draft_id: &str, tx: &mut Tx) {
+    if s.nav_surface() == crate::tabs::actions::NavSurface::NewNavSessions {
+        tx.scroll_into_view_in(SCROLL_KEY, format!("nav-vdraft-{draft_id}"));
+    }
+}
+
 /// Scrolls row `uid` into view in `nav-sessions-scroll` (built or unbuilt) or the Running shelf
 /// (`packages/app/src/shell/navigation/list.tsx:204`).
 pub fn reveal(s: &App, uid: &str, tx: &mut Tx) {

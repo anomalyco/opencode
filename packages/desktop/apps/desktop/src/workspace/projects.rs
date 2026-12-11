@@ -243,20 +243,23 @@ impl ProjectsHost for App {
         );
     }
 
-    fn open_draft_in(&mut self, server: &ServerKey, directory: &str, _tx: &mut Tx) {
+    fn open_draft_in(&mut self, server: &ServerKey, directory: &str, tx: &mut Tx) {
         let dir = clean_dir(directory);
         if let Route::Draft(id) = &*self.route
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
         {
+            let draft_id = tab.id.clone();
             tab.server = server.clone();
             crate::servers::runtime::switch(self, server);
             self.set_draft_dir(dir);
             self.save_tabs();
+            crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;
         }
         crate::servers::runtime::switch(self, server);
         *self.default_dir = dir;
-        self.open_draft_tab();
+        let draft_id = self.open_draft_tab();
+        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
     }
 
     fn session_location_picked(&mut self, attempt: rune::machine::Attempt, directory: Option<String>, tx: &mut Tx) {

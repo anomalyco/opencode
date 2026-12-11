@@ -406,17 +406,18 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     }
     // A project or server with nothing inside Show's window drops out, and projects get no Show
     // more, unless none of them would keep a row; then they all stay with Show more so older
-    // sessions stay reachable (`view.ts`, `opencode#69404`).
+    // sessions stay reachable (`view.ts`, `opencode#69404`). Check window membership independently
+    // of collapse state so collapsing active groups never restores inactive projects.
     let headed = |sec: &Section| matches!(sec.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }));
-    let has_headed_rows = finished.iter().any(|sec| headed(sec) && !sec.rows.is_empty());
+    let has_headed_rows = finished.iter().any(|(sec, in_window)| headed(sec) && *in_window);
     let sections: Vec<Section> = if has_headed_rows {
         finished
             .into_iter()
-            .filter_map(|mut sec| {
+            .filter_map(|(mut sec, in_window)| {
                 if !headed(&sec) {
                     return Some(sec);
                 }
-                if !sec.collapsed && sec.rows.is_empty() {
+                if !in_window {
                     return None;
                 }
                 if matches!(sec.heading, Some(SectionHeading::Project { .. })) {
@@ -426,7 +427,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             })
             .collect()
     } else {
-        finished
+        finished.into_iter().map(|(sec, _)| sec).collect()
     };
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);

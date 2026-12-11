@@ -53,7 +53,8 @@ fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: open
         s.close_project_switcher(false);
         s.project_state.home_menu_open = false;
         *s.opening = None;
-        s.open_draft_tab();
+        let draft_id = s.open_draft_tab();
+        crate::shell::navigation::list::reveal_draft(s, &draft_id, tx);
         if s.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
             s.composer.focused = true;
         }
