@@ -105,6 +105,8 @@ import type {
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
   ExperimentalSessionContextRawOutput,
+  ExperimentalSessionLatestUsageInput,
+  ExperimentalSessionLatestUsageOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -225,6 +227,8 @@ import type {
   RpcCallOutput,
   EventSubscribeInput,
   EventSubscribeOutput,
+  EventFocusInput,
+  EventFocusOutput,
   PtyListInput,
   PtyListOutput,
   PtyCreateInput,
@@ -760,7 +764,10 @@ const EndpointSessionBackground = (raw: RawClient["server.session"]) => (input: 
 
 const EndpointSessionMessageGet = (raw: RawClient["server.session"]) => (input: SessionMessageGetInput) =>
   preserveEffect<SessionMessageGetOutput>()(
-    raw["session.message"]({ params: { sessionID: input["sessionID"], messageID: input["messageID"] } }).pipe(
+    raw["session.message"]({
+      params: { sessionID: input["sessionID"], messageID: input["messageID"] },
+      query: { view: input["view"] },
+    }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
     ),
@@ -941,6 +948,15 @@ const EndpointExperimentalSessionContextRaw =
       ),
     )
 
+const EndpointExperimentalSessionLatestUsage =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionLatestUsageInput) =>
+    preserveEffect<ExperimentalSessionLatestUsageOutput>()(
+      raw["session.latestUsage"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -988,6 +1004,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),
+  latestUsage: EndpointExperimentalSessionLatestUsage(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),
@@ -1002,7 +1019,13 @@ const EndpointMessageList = (raw: RawClient["server.message"]) => (input: Messag
   preserveEffect<MessageListOutput>()(
     raw["session.messages"]({
       params: { sessionID: input["sessionID"] },
-      query: { limit: input["limit"], order: input["order"], cursor: input["cursor"], type: input["type"] },
+      query: {
+        view: input["view"],
+        limit: input["limit"],
+        order: input["order"],
+        cursor: input["cursor"],
+        type: input["type"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 
@@ -1570,14 +1593,24 @@ const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall
 const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: EventSubscribeInput) =>
   preserveStream<EventSubscribeOutput>()(
     Stream.unwrap(
-      raw["event.subscribe"]({ query: { types: input?.["types"] } }).pipe(
+      raw["event.subscribe"]({ query: { focusSessionIDs: input?.["focusSessionIDs"], types: input?.["types"] } }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
       ),
     ),
   )
 
-const adaptGroupEvent = (raw: RawClient["server.event"]) => ({ subscribe: EndpointEventSubscribe(raw) })
+const EndpointEventFocus = (raw: RawClient["server.event"]) => (input: EventFocusInput) =>
+  preserveEffect<EventFocusOutput>()(
+    raw["event.focus"]({ params: { stream: input["stream"] }, payload: { sessionIDs: input["sessionIDs"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
+const adaptGroupEvent = (raw: RawClient["server.event"]) => ({
+  subscribe: EndpointEventSubscribe(raw),
+  focus: EndpointEventFocus(raw),
+})
 
 const EndpointPtyList = (raw: RawClient["server.pty"]) => (input?: PtyListInput) =>
   preserveEffect<PtyListOutput>()(

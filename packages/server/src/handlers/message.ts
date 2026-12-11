@@ -8,6 +8,7 @@ import { wantsMediaRefs } from "../media-uri"
 import { InvalidCursorError } from "@opencode/protocol/errors"
 import { SessionMediaMessagesResponse } from "@opencode/protocol/groups/message"
 import { failedMessageDecode, missingSession } from "./session-error"
+import { displayMessage } from "../message-display"
 
 const DefaultMessagesLimit = 50
 
@@ -49,11 +50,11 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
           type: ctx.query.type,
           cursor: decoded ? { id: decoded.id, direction: decoded.direction } : undefined,
         }
-        const page = <Message extends { readonly id: SessionMessage.ID }>(messages: ReadonlyArray<Message>) => {
+        const page = <Message extends SessionMessage.MediaInfo>(messages: ReadonlyArray<Message>) => {
           const first = messages[0]
           const last = messages.at(-1)
           return {
-            data: messages,
+            data: ctx.query.view === "display" ? messages.map((message) => displayMessage(message)) : messages,
             cursor: {
               previous: first ? cursor.encode(first, order, "previous") : undefined,
               next: last ? cursor.encode(last, order, "next") : undefined,

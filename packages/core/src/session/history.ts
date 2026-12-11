@@ -3,6 +3,7 @@ import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
+import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
@@ -445,6 +446,37 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
     .get()
     .pipe(Effect.orDie)
   return row && Schema.is(Schema.String)(row.text) ? { id: row.id, text: row.text } : undefined
+})
+
+/** Select only the usage header; never join parts or hydrate attachment blobs. */
+export const latestUsage = Effect.fn("SessionHistory.latestUsage")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const compaction = yield* latestCompaction(db, sessionID, "latest")
+  const row = yield* db
+    .select({
+      id: SessionMessageTable.id,
+      usage: sql<string>`json_object('messageID', ${SessionMessageTable.id}, 'model', json_extract(${SessionMessageTable.data}, '$.model'), 'tokens', json_extract(${SessionMessageTable.data}, '$.tokens'))`,
+    })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "assistant"),
+        sql`json_extract(${SessionMessageTable.data}, '$.time.completed') is not null`,
+        sql`json_extract(${SessionMessageTable.data}, '$.tokens') is not null`,
+        compaction ? gte(SessionMessageTable.seq, compaction.seq) : undefined,
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return null
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(SessionContextUsage.Latest))(row.usage).pipe(
+    Effect.mapError(() => new MessageDecodeError({ sessionID, messageID: row.id })),
+  )
 })
 
 export * as SessionHistory from "./history.js"

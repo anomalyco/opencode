@@ -3,6 +3,7 @@ export * as SessionStore from "./store.js"
 import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
+import type { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema"
@@ -60,6 +61,7 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
+  readonly latestUsage: (sessionID: Session.ID) => Effect.Effect<SessionContextUsage.Latest | null, MessageDecodeError>
   /** The model the Session's latest assistant message ran on, read without loading the message. */
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
@@ -211,6 +213,7 @@ const layer = Layer.effect(
         )
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
+      latestUsage: (sessionID) => SessionHistory.latestUsage(db, sessionID),
       lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
         const row = yield* db
           .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })

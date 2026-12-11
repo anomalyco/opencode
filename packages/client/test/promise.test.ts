@@ -86,6 +86,7 @@ test("exposes every standard HTTP API group", () => {
     "wait",
     "contextUsage",
     "contextRaw",
+    "latestUsage",
     "instructions",
     "log",
   ])
@@ -96,7 +97,15 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
   expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
-  expect(Object.keys(client.experimental.automation)).toEqual(["create", "list", "get", "pause", "resume", "run", "delete"])
+  expect(Object.keys(client.experimental.automation)).toEqual([
+    "create",
+    "list",
+    "get",
+    "pause",
+    "resume",
+    "run",
+    "delete",
+  ])
   expect(client.experimental.persistentPty.read).toBeFunction()
 })
 
@@ -1293,3 +1302,37 @@ const modelSwitchedEvent = {
     model: { id: "claude", providerID: "anthropic" },
   },
 }
+
+test("focused subscriptions have independent connections and retain an empty focus query", async () => {
+  const requests: Request[] = []
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    fetch: async (input, init) => {
+      const request = new Request(input, init)
+      requests.push(request)
+      if (request.method === "PUT") return new Response(null, { status: 204 })
+      return new Response(
+        `data: ${JSON.stringify({ id: "evt_connected", type: "server.connected", data: { stream: `stream_${requests.length}` } })}\n\n`,
+        {
+          headers: { "content-type": "text/event-stream" },
+        },
+      )
+    },
+  })
+  const first = client.event.subscribe()[Symbol.asyncIterator]()
+  const second = client.event.subscribe()[Symbol.asyncIterator]()
+  const focused = client.event.subscribe({ focusSessionIDs: "" })[Symbol.asyncIterator]()
+  const [a, b, c] = await Promise.all([first.next(), second.next(), focused.next()])
+  expect(a).toEqual(b)
+  expect(c).not.toEqual(a)
+  expect(requests).toHaveLength(2)
+  expect(new URL(requests[0]!.url).searchParams.has("focusSessionIDs")).toBe(false)
+  expect(new URL(requests[1]!.url).searchParams.get("focusSessionIDs")).toBe("")
+  await client.event.focus({ stream: "stream_2", sessionIDs: ["ses_a"] })
+  expect(requests[2]!.method).toBe("PUT")
+  expect(await requests[2]!.json()).toEqual({ sessionIDs: ["ses_a"] })
+  await Promise.all([first.return?.(), second.return?.(), focused.return?.()])
+  for await (const _ of client.event.subscribe({ focusSessionIDs: "ses_a,ses_b" })) {
+  }
+  expect(new URL(requests[3]!.url).searchParams.get("focusSessionIDs")).toBe("ses_a,ses_b")
+})

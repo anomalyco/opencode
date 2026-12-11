@@ -10,6 +10,7 @@ import { Model } from "@opencode/schema/model"
 import { Location } from "./location.js"
 import type { FileSystem } from "./filesystem.js"
 import { SessionMessage } from "./session/message.js"
+import type { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Bus } from "./bus.js"
 import { Instance } from "./instance/service.js"
@@ -171,6 +172,9 @@ export interface Interface {
   readonly context: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<SessionMessage.Info[], NotFoundError | MessageDecodeError>
+  readonly latestUsage: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<SessionContextUsage.Latest | null, NotFoundError | MessageDecodeError>
   /** Structured diffs of the files changed by a turn or range of turns; see `SessionDiff.turn`. */
   readonly diff: (input: {
     readonly sessionID: SessionSchema.ID
@@ -483,6 +487,10 @@ const layer = Layer.effect(
       context: Effect.fn("Session.context")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* store.context(sessionID)
+      }),
+      latestUsage: Effect.fn("Session.latestUsage")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return yield* store.latestUsage(sessionID)
       }),
       diff: Effect.fn("Session.diff")(function* (input) {
         const session = yield* result.get(input.sessionID)
