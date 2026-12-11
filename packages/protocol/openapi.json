@@ -5768,6 +5768,109 @@
         }
       }
     },
+    "/api/experimental/generate/speech": {
+      "post": {
+        "tags": ["generate"],
+        "operationId": "experimental.generate.speech",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ProviderNotFoundError | ModelNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "UnsupportedModelError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedModelErrorEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "ProviderRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Speak text with a speech model using the server's base configuration and stream the audio back as the provider makes it, with the format's media type, such as audio/mpeg for mp3. Stateless: nothing is stored.",
+        "summary": "Generate speech",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Generate.SpeechRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/generate/transcription": {
       "post": {
         "tags": ["generate"],
@@ -24262,6 +24365,37 @@
         "additionalProperties": false,
         "description": "Place the input on ordered levels, lowest first"
       },
+      "Generate.SpeechRequest": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Text to speak; expressive models read inline tags such as [laughs]"
+          },
+          "voice": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "speed": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "language": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          }
+        },
+        "required": ["model", "text"],
+        "additionalProperties": false
+      },
       "Generate.TranscriptionRequest": {
         "type": "object",
         "properties": {
@@ -26675,7 +26809,7 @@
         "anyOf": [
           {
             "type": "string",
-            "enum": ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]
+            "enum": ["chat", "decision", "image", "video", "realtime", "embedding", "transcription", "speech"]
           },
           {
             "type": "string"

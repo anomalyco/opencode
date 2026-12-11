@@ -16,6 +16,8 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 
 #[cfg(feature = "image")]
 pub use crate::protocols::xai_images::XaiImageOptions;
+#[cfg(feature = "speech")]
+pub use crate::protocols::xai_speech::XaiSpeechOptions;
 #[cfg(feature = "video")]
 pub use crate::protocols::xai_video::XaiVideoOptions;
 pub use crate::schema::provider_options::XaiResponsesOptions;
@@ -47,11 +49,15 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     {
         pb = pb.api(crate::protocols::xai_video::api());
     }
+    #[cfg(feature = "speech")]
+    {
+        pb = pb.api(crate::protocols::xai_speech::api());
+    }
     pb.build_builtin()
 });
 
 define_provider_handle! {
-    /// Typed xAI provider handle serving xAI Responses, Chat Completions, images, and videos.
+    /// Typed xAI provider handle serving xAI Responses, Chat Completions, images, videos, and speech.
     pub struct Xai;
 }
 impl_provider_default_from_env!(Xai);
@@ -72,6 +78,7 @@ impl_provider_named_api!(
 );
 impl_provider_image!(Xai);
 impl_provider_video!(Xai);
+impl_provider_speech!(Xai);
 
 impl Xai {
     /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.

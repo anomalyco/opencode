@@ -1575,7 +1575,8 @@ const bytes = await ai.bytes(videos[0])
 
 Speech (text-to-speech) is one request whose response is parsed incrementally, so every route supports both
 `ai.speech.generate` (the whole file) and `ai.speech.stream` (audio chunks as they arrive). Models come from the speech
-APIs of the `openai`, `google`, `googleVertex`, `elevenlabs`, `cartesia`, `deepgram`, and `openaiCompatible` providers.
+APIs of the `openai`, `google`, `googleVertex`, `elevenlabs`, `cartesia`, `deepgram`, `xai`, and `openaiCompatible` providers,
+and of `opencode`, whose speech models all speak OpenAI's speech API at OpenCode's inference.
 Common fields (`voice`, `format`, `speed`, `language`, `instructions`, `timestamps`) lower natively or fail with a
 typed `AIError` before any network call; `speed` must be a positive finite number (`> 0`), and provider-native controls
 live under `native`, inferred from the selected model. Streams emit `audio-delta` events (interleaved with `timestamps`
@@ -1628,6 +1629,11 @@ Provider notes:
 - **Deepgram** Aura's voice is the model id (`aura-2-thalia-en`), so `voice` and `language` fail typed. `format`
   and `native` lower to query parameters (`encoding`, `container`, `sample_rate`, `bit_rate`); `pcm` is
   `linear16` without a container. Auth is `Authorization: Token <DEEPGRAM_API_KEY>`.
+- **xAI** speaks through `POST /v1/tts`, which takes no model. `voice` is the `voice_id` (`eve` when unset) and
+  `language` is required by xAI, so it defaults to `auto`. `format` is the `output_format` codec (`mp3`, `wav`, `pcm`,
+  `mulaw`, `alaw`), at 24 kHz unless `native.sampleRate` names another; `native.bitRate` sets MP3's. Inline speech
+  tags such as `[laugh]` pass through in the text. `timestamps: true` returns character-level timing from the JSON
+  document xAI answers with then. `instructions` is not supported, and no usage is reported.
 
 The promise client mirrors the Effect API; `ai.speech.stream` is an `AsyncIterable`.
 

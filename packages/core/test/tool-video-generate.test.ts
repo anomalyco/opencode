@@ -70,6 +70,7 @@ const it = testEffect(
       Generate.Service,
       Generate.Service.of({
         text: () => Effect.succeed(""),
+        speech: () => Effect.die("unused"),
         image: () => Effect.die("unused"),
         decisions: (input) =>
           Effect.sync(() => {

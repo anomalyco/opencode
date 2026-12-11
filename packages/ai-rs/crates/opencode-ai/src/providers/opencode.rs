@@ -61,6 +61,7 @@ impl_provider_video!(OpenCode);
 impl_provider_embedding!(OpenCode);
 impl_provider_decision!(OpenCode);
 impl_provider_transcription!(OpenCode);
+impl_provider_speech!(OpenCode);
 
 impl OpenCode {
     /// Build the OpenCode provider reading `OPENCODE_API_KEY` lazily on each request.
@@ -126,6 +127,13 @@ impl OpenCode {
         #[cfg(feature = "transcription")]
         {
             builder = builder.api(crate::protocols::openai_transcription::api().with(|o| {
+                o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+            }));
+        }
+        // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference.
+        #[cfg(feature = "speech")]
+        {
+            builder = builder.api(crate::protocols::openai_speech::api().with(|o| {
                 o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
             }));
         }
