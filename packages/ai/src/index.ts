@@ -41,11 +41,6 @@ import {
   type ToolChoice,
 } from "./schema/index.js"
 import type {
-  LoopObjectEvent,
-  ObjectEvent,
-  ObjectResponse,
-  OutputSchema,
-  OutputType,
   LLMLoopInput,
   LLMRequestInput,
   PromiseLoopTools,
@@ -246,93 +241,39 @@ const make = (options: ClientOptions = {}) => {
       ),
     )
 
-  function generate<
-    const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseRequestTools = PromiseRequestTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-    options?: PromiseOptions<StreamOptions>,
-  ): Promise<ObjectResponse<OutputType<S>>>
-  function generate<
-    const Model extends LanguageModel,
-    Tools extends PromiseRequestTools = PromiseRequestTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: PromiseLLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): Promise<TextResponse>
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
-  function generate(
-    input: PromiseLLMRequestInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
-    return run(Text.generate(input, { ...options, http: undefined }), options)
-  }
-
-  function stream<
-    const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseRequestTools = PromiseRequestTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-    options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<ObjectEvent<OutputType<S>>>
-  function stream<
+  const generate = <
     const Model extends LanguageModel,
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: PromiseLLMRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent>
-  function stream(
-    input: PromiseLLMRequestInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
-    return iterate(Text.stream(input, { ...options, http: undefined }), options)
-  }
+  ): Promise<TextResponse> => run(Text.generate(input, { ...options, http: undefined }), options)
 
-  function loop<
+  const stream = <
     const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseLoopTools = PromiseLoopTools,
+    Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
+    input: PromiseLLMRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<ObjectEvent<OutputType<S>>>
-  function loop<
-    const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseLoopTools = PromiseLoopTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice> & {
-      readonly schema: S
-      readonly until?: LLMLoopInput["until"]
-    },
-    options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
-  function loop<
+  ): AsyncIterable<StreamEvent> => iterate(Text.stream(input, { ...options, http: undefined }), options)
+
+  const loop = <
     const Model extends LanguageModel,
     Tools extends PromiseLoopTools = PromiseLoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: PromiseLLMLoopInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent>
-  function loop(
-    input: PromiseLLMLoopInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
-    return iterate(Text.loop(input, { ...options, http: undefined }), options)
-  }
+  ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
 
   /**
    * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
    * own: `events` already carries the middleware of the call that made it.
    */
-  const collect = <Event extends StreamEvent>(events: AsyncIterable<Event>, options?: Omit<RunOptions, "middleware">) =>
+  const collect = (events: AsyncIterable<StreamEvent>, options?: Omit<RunOptions, "middleware">) =>
     run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
 
   function compact(
@@ -418,11 +359,7 @@ const make = (options: ClientOptions = {}) => {
       input: PromiseTextInput<Model>,
       options?: PromiseOptions<StreamOptions>,
     ) => run(Text.text(input, { ...options, http: undefined }), options),
-    /** Run one model call from plain input (no `tools`, never a built `LLMRequest`) that must answer with `schema`, and return the decoded value. */
-    object: <const Model extends LanguageModel, S extends OutputSchema>(
-      input: PromiseTextInput<Model> & { readonly schema: S },
-      options?: PromiseOptions<StreamOptions>,
-    ): Promise<OutputType<S>> => run(Text.object(input, { ...options, http: undefined }), options),
+
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,

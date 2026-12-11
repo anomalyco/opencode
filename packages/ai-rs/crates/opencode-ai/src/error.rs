@@ -93,13 +93,6 @@ pub enum ProviderProblem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum StructuredOutputProblem {
-    Missing,
-    Decode,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum JobIncompleteState {
     Running,
     Cancelled,
@@ -267,13 +260,6 @@ pub enum AiErrorReason {
         message: String,
         finish: FinishDetails,
     },
-    /// A structured-output response could not be extracted or decoded.
-    #[error("{message}")]
-    StructuredOutput {
-        message: String,
-        body: Option<String>,
-        problem: StructuredOutputProblem,
-    },
     /// A queued media job was still running, cancelled, or expired when `result()` was called.
     #[error("{message}")]
     JobIncomplete {
@@ -314,7 +300,6 @@ impl AiErrorReason {
             | Self::Unsupported { message, .. }
             | Self::ProviderConfiguration { message, .. }
             | Self::Incomplete { message, .. }
-            | Self::StructuredOutput { message, .. }
             | Self::JobIncomplete { message, .. } => message,
         }
     }
@@ -337,7 +322,6 @@ impl AiErrorReason {
             Self::Unsupported { .. }
             | Self::ProviderConfiguration { .. }
             | Self::Incomplete { .. }
-            | Self::StructuredOutput { .. }
             | Self::JobIncomplete { .. } => None,
         }
     }
@@ -356,8 +340,7 @@ impl AiErrorReason {
             | Self::Provider { body, .. }
             | Self::InvalidOutput { body, .. }
             | Self::Timeout { body, .. }
-            | Self::Network { body, .. }
-            | Self::StructuredOutput { body, .. } => body.as_deref(),
+            | Self::Network { body, .. } => body.as_deref(),
             Self::Unsupported { .. }
             | Self::ProviderConfiguration { .. }
             | Self::Incomplete { .. }
@@ -383,7 +366,6 @@ impl AiErrorReason {
             | Self::Unsupported { .. }
             | Self::ProviderConfiguration { .. }
             | Self::Incomplete { .. }
-            | Self::StructuredOutput { .. }
             | Self::JobIncomplete { .. } => None,
         }
     }

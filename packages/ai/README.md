@@ -151,7 +151,7 @@ content filter blocked the response, and the provider's `raw` finish reason. A p
 as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.collect` folds a
 stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
-`usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
+`usage`, and `finish` (`{ reason, detail?, raw? }`).
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: [read_file] }))
@@ -202,38 +202,13 @@ protocols and models send async tools as ordinary ones, and history folds each c
 result's place, so a model switch mid-session keeps the history valid. Anthropic's async tools aren't supported yet:
 Anthropic Messages folds them like any model without async tools, even when `capabilities.tools.async` is set.
 
-### Structured output
-
-Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded
-into `object` (typed from an Effect Schema or a Standard Schema such as Zod, Valibot or ArkType, or an unvalidated
-`unknown` for a raw JSON Schema object). A Standard Schema must implement Standard JSON Schema, as tools need. In the
-returned
-`message` the hidden call becomes a text part holding the answer's JSON, as a native JSON mode would have written it,
-so the message can go straight into the history and later turns can refer to the answer:
-
-```ts
-const City = Schema.Struct({ city: Schema.String })
-const city = await ai.object({ model, prompt: "Pick a city.", schema: City }) // just the value
-const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) // also message, usage and finish
-res.object.city
-```
-
-`stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. Without
-`until`, a `loop` finish always has `object`; with `until`, `object` is optional, since `until` can end the loop before
-the model answers. When a
-`loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
-answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
-in the history has a result. A decode failure is an `AIError` whose `partial.text` holds the answer's JSON; in that case the
-step's other tools don't run.
-
 ### Outcomes
 
 - `generate`, `stream` and `loop` return how the model stopped as data, in `finish`. They fail with an `AIError`
-  only when the call itself failed, or when `schema` was set and no object came back.
-- `text`, `object` and media calls return a value only for a complete answer. `text` returns the answer for `stop`,
+  only when the call itself failed.
+- `text` and media calls return a value only for a complete answer. `text` returns the answer for `stop`,
   even when it's `""`; any other finish fails with an `Incomplete` reason, whose `finish` is the same `FinishDetails`,
-  and `error.partial` is what arrived (`{ text }`, the `PartialResponse` schema, which `AIError` encodes). `object`
-  also fails with `StructuredOutput` when the answer is missing or doesn't decode.
+  and `error.partial` is what arrived (`{ text }`, the `PartialResponse` schema, which `AIError` encodes).
 - Cancelling is separate: a Promise call rejects with `signal.reason`, and an Effect call is interrupted.
 
 ```ts
@@ -309,8 +284,7 @@ const answer = ai.generate({ model, prompt: "Hi" }).pipe(
 | `Network`               | The connection failed                                                                                                                                | `code`, such as `"ECONNRESET"`, `operation` |
 | `Unsupported`           | The model's route does not implement the operation; detected before any request                                                                      | `operation`                                 |
 | `ProviderConfiguration` | Provider settings are missing or conflict; thrown when the model is made                                                                             | `provider`                                  |
-| `Incomplete`            | `text`, `object` or a media call got no complete answer                                                                                              | `finish`                                    |
-| `StructuredOutput`      | A `schema` answer is `missing` or doesn't `decode`                                                                                                   | `problem`                                   |
+| `Incomplete`            | `text` or a media call got no complete answer                                                                                                        | `finish`                                    |
 | `JobIncomplete`         | `result` read a queued job that is still running, or was cancelled or expired                                                                        | `state`, `jobId`                            |
 
 `RateLimit`, `Provider`, `Timeout` (except a job's `poll` deadline) and `Network` failures that didn't deliver a write
@@ -1602,9 +1576,9 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 
 - **`ai.request({...})`** — build a provider-neutral `LLMRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
 - **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through the `AI` service for one-import use.
-- **`ai.text` / `ai.object`** — run one model call from plain input (no `tools`, never a built `LLMRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete answer: its text, or the value decoded from `schema`; see [Outcomes](#outcomes).
+- **`ai.text`** — run one model call from plain input (no `tools`, never a built `LLMRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete text answer; see [Outcomes](#outcomes).
 - **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
-- **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, `finish`, and `object` with `schema`).
+- **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, and `finish`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model. `Message.tool(...)` takes one result or an array of results; string results default to text and other values to JSON unless `resultType` is set.
 - **`provider.model(id)`** — the one way to get a language model: from a provider (`openai(...)`, a package path's `model`, or your own `Provider.make(...)`). The model is a plain record; change it with a spread.
 - **`ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — tool-related constructors from the canonical schema model.
@@ -1617,7 +1591,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
 - **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.layerFetch` provide `AI` and the client in one layer. `AI.layerMiddleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
-- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `object`, `stream`, `loop`, `collect`, `compact`, `canCompact`) at the top level plus `image`, `video`, `speech`, `transcription`, `decision` and `embedding` as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize` for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a client with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
+- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `collect`, `compact`, `canCompact`) at the top level plus `image`, `video`, `speech`, `transcription`, `decision` and `embedding` as Promise / `AsyncIterable` APIs, plus `file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize` for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a client with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
 ## Experimental
@@ -1729,7 +1703,7 @@ return streams that fail or never finish after the given events.
 tests can assert the provider payload.
 
 To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
-operations or members of any media group. A `stream` without a `generate` serves both, so `ai.text`, `ai.object`,
+operations or members of any media group. A `stream` without a `generate` serves both, so `ai.text`,
 `ai.generate` and `ai.loop` all run on it. Anything else fails with an "AI.<operation> is not implemented in this test"
 defect when called:
 
