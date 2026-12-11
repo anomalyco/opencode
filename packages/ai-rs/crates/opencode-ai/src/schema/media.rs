@@ -345,7 +345,7 @@ impl MediaAsset {
         }
     }
 
-    #[cfg(feature = "transcription")]
+    #[cfg(any(feature = "transcription", feature = "openai-responses"))]
     pub(crate) fn provider_ref_id(&self, provider: &str) -> Option<&str> {
         match &self.source {
             MediaSource::Ref {

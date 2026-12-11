@@ -935,6 +935,20 @@ fn validate_openai_image_tool(native: &Map<String, Value>) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
+fn native_video_read_tool_input(tool: &ToolDefinition) -> Option<&Map<String, Value>> {
+    let openai = tool.native.as_ref()?.get("openai")?.as_object()?;
+    (openai.get("type").and_then(Value::as_str) == Some("video_read")).then_some(openai)
+}
+
+fn validate_openai_video_read_tool(native: &Map<String, Value>) -> Result<Value> {
+    if native.get("execution").and_then(Value::as_str) != Some("server") {
+        return Err(AiError::invalid_request(
+            "OpenAI Responses video_read tool supports only server execution",
+        ));
+    }
+    Ok(json!({ "type": "video_read", "execution": "server" }))
+}
+
 fn native_image_tool_input(tool: &ToolDefinition) -> Option<&Map<String, Value>> {
     let openai = tool.native.as_ref()?.get("openai")?.as_object()?;
     if openai.get("type").and_then(Value::as_str) == Some("image_generation") {
@@ -950,6 +964,9 @@ pub(crate) fn lower_openai_tool_entry(
 ) -> Result<Value> {
     match entry {
         ToolEntry::Tool(def) => {
+            if let Some(video) = native_video_read_tool_input(def) {
+                return validate_openai_video_read_tool(video);
+            }
             if let Some(img) = native_image_tool_input(def) {
                 return validate_openai_image_tool(img);
             }
@@ -1088,7 +1105,26 @@ fn part_phase(native: Option<&NativeMetadata>, key: &str) -> Option<Option<Messa
         .map(Some)
 }
 
-fn lower_media(part: &MediaPart, key: &str, protocol_name: &str) -> Result<Value> {
+fn lower_media(
+    part: &MediaPart,
+    key: &str,
+    protocol_name: &str,
+    video_ref_provider: Option<&str>,
+) -> Result<Value> {
+    // A video uploaded through the Files API goes as a reference the `video_read` tool reads.
+    if part
+        .media
+        .media_type
+        .to_ascii_lowercase()
+        .starts_with("video/")
+        && let Some(file_id) = video_ref_provider.and_then(|p| part.media.provider_ref_id(p))
+    {
+        return Ok(json!({
+            "type": "input_video_reference",
+            "execution": "server",
+            "file_id": file_id,
+        }));
+    }
     let detail = if let Some(raw) = part
         .native
         .as_ref()
@@ -1200,6 +1236,7 @@ fn lower_tool_result_content_item(
     item: &ToolResultContentPart,
     key: &str,
     protocol_name: &str,
+    video_ref_provider: Option<&str>,
 ) -> Result<Value> {
     match item {
         ToolResultContentPart::Text { text } => Ok(json!({
@@ -1214,7 +1251,7 @@ fn lower_tool_result_content_item(
         } => {
             let media_part =
                 tool_file_to_media_part(uri.as_deref(), data.as_deref(), mime, filename.as_deref());
-            lower_media(&media_part, key, protocol_name)
+            lower_media(&media_part, key, protocol_name, video_ref_provider)
         }
     }
 }
@@ -1223,12 +1260,18 @@ fn lower_tool_result_output(
     part: &ToolResultPart,
     key: &str,
     protocol_name: &str,
+    video_ref_provider: Option<&str>,
 ) -> Result<Value> {
     match &part.result {
         ToolResultValue::Content { value } => {
             let mut items = Vec::with_capacity(value.len());
             for item in value {
-                items.push(lower_tool_result_content_item(item, key, protocol_name)?);
+                items.push(lower_tool_result_content_item(
+                    item,
+                    key,
+                    protocol_name,
+                    video_ref_provider,
+                )?);
             }
             Ok(Value::Array(items))
         }
@@ -1291,10 +1334,14 @@ fn is_openai_hosted_tool_item(value: &Value) -> bool {
     if obj.get("id").and_then(Value::as_str).is_none() {
         return false;
     }
-    matches!(
-        ty,
-        "computer_call" | "web_search_preview_call" | "image_generation_call"
-    )
+    match ty {
+        "computer_call" | "web_search_preview_call" | "image_generation_call" => true,
+        "video_metadata_call"
+        | "video_metadata_call_output"
+        | "video_read_call"
+        | "video_read_call_output" => obj.get("call_id").and_then(Value::as_str).is_some(),
+        _ => false,
+    }
 }
 
 struct ToolChangeLoweringState<'a> {
@@ -1388,6 +1435,7 @@ pub(crate) fn lower_conversation(
     }
 
     let key = request.model.metadata_key();
+    let video_ref_provider = is_openai.then(|| request.model.provider().as_ref());
     let pending_commentary_rejected = crate::protocols::shared::served_by_meta(request);
     let async_enabled = is_openai && request.model.capabilities().async_tools();
     let running_calls: HashSet<&str> = request
@@ -1460,7 +1508,7 @@ pub(crate) fn lower_conversation(
                             content.push(json!({ "type": "input_text", "text": t.text }));
                         }
                         UserContentPart::Media(m) => {
-                            content.push(lower_media(m, key, protocol_name)?);
+                            content.push(lower_media(m, key, protocol_name, video_ref_provider)?);
                         }
                     }
                 }
@@ -1659,6 +1707,7 @@ pub(crate) fn lower_conversation(
                                             item,
                                             key,
                                             protocol_name,
+                                            video_ref_provider,
                                         )?);
                                     }
                                     items
@@ -1679,7 +1728,7 @@ pub(crate) fn lower_conversation(
                             input.push(json!({
                                 "type": "message",
                                 "role": "user",
-                                "content": [lower_media(m, key, protocol_name)?],
+                                "content": [lower_media(m, key, protocol_name, video_ref_provider)?],
                             }));
                         }
                         AssistantContentPart::ToolResult(_) | AssistantContentPart::Effort(_) => {
@@ -1697,7 +1746,8 @@ pub(crate) fn lower_conversation(
                         continue;
                     }
                     let is_custom = part.namespace.is_none() && custom.contains_key(&part.name);
-                    let output = lower_tool_result_output(part, key, protocol_name)?;
+                    let output =
+                        lower_tool_result_output(part, key, protocol_name, video_ref_provider)?;
                     input.push(json!({
                         "type": if is_custom { "custom_tool_call_output" } else { "function_call_output" },
                         "call_id": part.id,
@@ -2630,6 +2680,21 @@ impl ResponsesParser {
                 item.get("action").cloned().unwrap_or_else(|| json!({})),
             ),
             "image_generation_call" if self.is_openai => ("image_generation", json!({})),
+            // Each `video_read` call and its output arrive as separate items. They're kept whole, frames and
+            // audio included, because a stateless follow-up must replay them unchanged after the video reference.
+            "video_metadata_call" | "video_read_call" if self.is_openai => (
+                "video_read",
+                Value::Object(
+                    item.iter()
+                        .filter(|(k, _)| *k != "id" && *k != "type")
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                ),
+            ),
+            "video_metadata_call_output" | "video_read_call_output" if self.is_openai => (
+                "video_read",
+                json!({ "call_id": item.get("call_id").cloned().unwrap_or(Value::Null) }),
+            ),
             _ => return Ok(false),
         };
 
@@ -4442,7 +4507,7 @@ mod audio_unit_tests {
     fn lowers_inline_audio_as_input_audio() {
         let wav = MediaPart::new(MediaAsset::from_base64("UklGRg==", "audio/wav"));
         assert_eq!(
-            super::lower_media(&wav, "openai", "OpenAI Responses").unwrap(),
+            super::lower_media(&wav, "openai", "OpenAI Responses", None).unwrap(),
             json!({ "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" })
         );
         let pcm = MediaPart::new(MediaAsset::from_base64("AAECAw==", "audio/pcm").with_info(
@@ -4452,7 +4517,7 @@ mod audio_unit_tests {
             },
         ));
         assert_eq!(
-            super::lower_media(&pcm, "openai", "OpenAI Responses").unwrap(),
+            super::lower_media(&pcm, "openai", "OpenAI Responses", None).unwrap(),
             json!({
                 "type": "input_audio",
                 "audio_url": "data:audio/pcm;base64,AAECAw==",
