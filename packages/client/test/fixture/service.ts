@@ -16,7 +16,6 @@ if (mode === "environment") {
   await writeFile(registration + ".handoff", process.env.OPENCODE_PTY_HANDOFF ?? "null")
 }
 if (mode === "signal") process.kill(process.pid, process.platform === "win32" ? "SIGTERM" : "SIGKILL")
-if (mode === "illegal-instruction") process.kill(process.pid, "SIGILL")
 
 let controlled = ""
 if (mode === "controlled") {
