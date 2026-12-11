@@ -84,6 +84,18 @@ fn open_in_toolbar_menu(host: &mut dyn FilesHost, rel: &str, anchor: &str, tx: &
     );
 }
 
+/// Looks up a bundled desktop "Open in …" app mark; gated off `wasm32` (where `can_open_in()`
+/// is always `false`) so `--gc-sections` drops `rune_theme_opencode::app_icons` (~75 KB).
+#[cfg(not(target_arch = "wasm32"))]
+fn named_app_icon(id: &str, dark: bool) -> Option<&'static Icon> {
+    rune_theme_opencode::app_icons::named(id, dark)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn named_app_icon(_id: &str, _dark: bool) -> Option<&'static Icon> {
+    None
+}
+
 /// The toolbar's split button for `rel` (`split-button-v2`): 28 pt tall with 6 pt corners and a
 /// 1 pt `border-muted` ring; the remembered app's 16 pt mark opens it, the chevron lists the rest.
 pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
@@ -101,7 +113,7 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
     let (rel_main, rel_menu) = (rel.to_owned(), rel.to_owned());
     let chevron_key = format!("{key}-menu");
     let anchor = chevron_key.clone();
-    let mark = match rune_theme_opencode::app_icons::named(cur.icon, p.dark) {
+    let mark = match named_app_icon(cur.icon, p.dark) {
         _ if cur.busy => Loader::new().size(14.0).build(&kit(p)),
         Some(glyph) => icon(glyph, 16.0),
         None => s.app_icon(p, cur.icon).unwrap_or_else(|| el().size(16.0, 16.0)),

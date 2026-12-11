@@ -29,13 +29,20 @@ self.addEventListener('install', event => {
       const response = await fetch(url, { cache: 'no-cache' });
       if (response.ok) await cache.put(url, response);
     }));
-    // Seed `app_bg.wasm` for offline opens from the browser's HTTP cache (`only-if-cached` never
-    // touches the network, so it avoids a duplicate wire download after Frame 1).
-    const wasmUrl = new URL('app_bg.wasm', scope);
-    if (!(await cache.match(wasmUrl))) {
-      const cached = await fetch(wasmUrl, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
-      if (cached?.ok) await cache.put(wasmUrl, cached).catch(() => {});
-    }
+    // Seed `app_bg.wasm` and the eager WOFF2 faces for offline opens from the browser's HTTP cache
+    // (`only-if-cached` never touches the network, so it avoids duplicate wire downloads after Frame 1).
+    // Each entry catches independently so a single miss never blocks the others.
+    await Promise.all([
+      'app_bg.wasm',
+      'fonts/InterVariable.woff2',
+      'fonts/OpenMono-Regular.woff2',
+      'fonts/OpenMono-Bold.woff2',
+    ].map(async path => {
+      const url = new URL(path, scope);
+      if (await cache.match(url)) return;
+      const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
+      if (cached?.ok) await cache.put(url, cached).catch(() => {});
+    }));
     await self.skipWaiting();
   })());
 });

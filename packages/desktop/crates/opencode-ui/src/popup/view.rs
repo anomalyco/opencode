@@ -12,6 +12,18 @@ use super::search::{SEARCH_H, search_field};
 use super::state::{choose, choose_at, close, hover_row, left, moved, open_sub_at};
 use super::{CONTEXT_MIN_W, GAP, GROUP, GROUP_H, PRESS_ON_DOWN, PopupHost, SURFACE, focus, standard};
 
+/// Looks up a bundled desktop "Open in …" app mark; gated off `wasm32` (where desktop app
+/// launchers are unavailable) so `--gc-sections` drops `rune_theme_opencode::app_icons` (~75 KB).
+#[cfg(not(target_arch = "wasm32"))]
+fn named_app_icon(id: &str, dark: bool) -> Option<&'static rune::Icon> {
+    rune_theme_opencode::app_icons::named(id, dark)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn named_app_icon(_id: &str, _dark: bool) -> Option<&'static rune::Icon> {
+    None
+}
+
 /// The drawn menu and the scrim under it that dismisses it, for the window's top layer.
 pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     let Some(shown) = &s.popup().shown else {
@@ -198,7 +210,7 @@ fn build<S: PopupHost + 'static>(
                     Some(Glyph::Ink(g)) if menu.card => o.lead(icon(g, 16.0).color(p.icon_muted)),
                     Some(Glyph::Ink(g)) => o.lead(icon(g, 16.0).color(ink)),
                     Some(Glyph::Weak(g)) => o.lead(icon(*g, 14.0).color(crate::palette::token(p.dark, "icon-weak-base").unwrap_or(p.icon_faint))),
-                    Some(Glyph::App(id)) => match rune_theme_opencode::app_icons::named(id, p.dark) {
+                    Some(Glyph::App(id)) => match named_app_icon(id, p.dark) {
                         Some(g) => o.lead(icon(g, 16.0)),
                         None => o.lead(s.and_then(|host| host.app_icon(p, id)).unwrap_or_else(|| el().size(16.0, 16.0))),
                     },

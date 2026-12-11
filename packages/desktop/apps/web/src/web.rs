@@ -153,11 +153,7 @@ pub fn start(password: Option<String>) {
             poll: Some(poll),
             ..web_api::spec(web_api::new_preview_app)
         };
-        let app = web_api::LATE_FONTS
-            .iter()
-            .copied()
-            .filter(|&url| !web_api::is_commit_mono_font(url))
-            .fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
+        let app = attach_fonts(web_api::rune_app(app_spec).args(args));
         let handle = app.handle();
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
@@ -207,11 +203,7 @@ pub fn start(password: Option<String>) {
         web_api::launch_defer();
         web_api::launch_start_first_reads();
         let app_spec = rune::AppSpec { families: web_api::launch_families(), poll: Some(poll), ..web_api::spec(web_api::new_app) };
-        let app = web_api::LATE_FONTS
-            .iter()
-            .copied()
-            .filter(|&url| !web_api::is_commit_mono_font(url))
-            .fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
+        let app = attach_fonts(web_api::rune_app(app_spec).args(args));
         let handle = app.handle();
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
@@ -242,6 +234,20 @@ pub fn start(password: Option<String>) {
         .on_rest(web_api::rest)
         .run();
     }
+}
+
+/// Attaches pre-Frame-0 WOFF2 fonts (`EAGER_FONT_URLS`) and post-Frame-1 deferred fonts
+/// (`LATE_FONTS`, excluding optional on-demand `CommitMono` cuts).
+fn attach_fonts(app: rune::App<App>) -> rune::App<App> {
+    let app = web_api::EAGER_FONT_URLS
+        .iter()
+        .copied()
+        .fold(app, |app, url| app.font_url(url));
+    web_api::LATE_FONTS
+        .iter()
+        .copied()
+        .filter(|&url| !web_api::is_commit_mono_font(url))
+        .fold(app, |app, url| app.font_url_later(url))
 }
 
 /// The page's device pixel ratio, when the browser gives a usable one.

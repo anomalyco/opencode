@@ -306,10 +306,17 @@ pub(crate) fn init_features() {
 /// zero-copy `Tx::add_static_font` only when selected. Packaged macOS builds (`bundle_assets`)
 /// `mmap` eager and lazy PUA files from the bundle at launch (with PUA pages unfaulted and
 /// unparsed until first PUA glyph) and open/`mmap` `CommitMono` files only when selected;
-/// browsers embed only the default faces and fetch `LATE_FONTS` / `TERMINAL_FONTS` on demand
-/// (`scripts/web.ps1`).
+/// browsers embed zero font bytes (`FONTS = &[]`), fetch WOFF2 `EAGER_FONT_URLS` before Frame 0
+/// (preloaded in `apps/web/index.html` in parallel with `app_bg.wasm`), and fetch `LATE_FONTS` /
+/// `TERMINAL_FONTS` after Frame 1 or on demand (`scripts/web.ps1`).
 macro_rules! define_fonts {
-    (eager: [$($e:literal),+], italic: [$($i:literal),+], terminal: [$($t:literal),+], commit: [$($c:literal),+]) => {
+    (
+        eager: [$($e:literal),+],
+        eager_web: [$($w:literal),+],
+        italic: [$($i:literal),+],
+        terminal: [$($t:literal),+],
+        commit: [$($c:literal),+]
+    ) => {
         #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
         static FONTS: &[&[u8]] = &[
             $(include_bytes!(concat!("../assets/fonts/", $e)),)+
@@ -326,7 +333,9 @@ macro_rules! define_fonts {
         #[cfg(all(not(target_arch = "wasm32"), bundle_assets))]
         const COMMIT_FONT_FILES: &[&str] = &[$($c,)+];
         #[cfg(target_arch = "wasm32")]
-        static FONTS: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/", $e)),)+];
+        static FONTS: &[&[u8]] = &[];
+        #[cfg(target_arch = "wasm32")]
+        pub(crate) const EAGER_FONT_URLS: &[&str] = &[$(concat!("fonts/", $w),)+];
         #[cfg(target_arch = "wasm32")]
         pub(crate) const LATE_FONTS: &[&str] = &[$(concat!("fonts/", $i),)+ $(concat!("fonts/", $c),)+];
         #[cfg(target_arch = "wasm32")]
@@ -335,6 +344,7 @@ macro_rules! define_fonts {
 }
 define_fonts!(
     eager: ["InterVariable.ttf", "OpenMono-Regular.ttf", "OpenMono-Bold.ttf"],
+    eager_web: ["InterVariable.woff2", "OpenMono-Regular.woff2", "OpenMono-Bold.woff2"],
     italic: ["OpenMono-Italic.ttf"],
     terminal: ["OpenMono-Icons.ttf"],
     commit: ["CommitMono-400-Regular.otf", "CommitMono-700-Regular.otf", "CommitMono-400-Italic.otf", "CommitMono-700-Italic.otf"]

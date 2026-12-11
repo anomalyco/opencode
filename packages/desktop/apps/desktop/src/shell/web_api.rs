@@ -5,6 +5,7 @@ use rune::{AppHandle, AppSpec, Tx, Waker};
 
 use crate::{App, Route};
 
+pub const EAGER_FONT_URLS: &[&str] = crate::EAGER_FONT_URLS;
 pub const LATE_FONTS: &[&str] = crate::LATE_FONTS;
 pub fn is_commit_mono_font(url: &str) -> bool {
     crate::appearance::fonts::is_commit_mono_url(url)
