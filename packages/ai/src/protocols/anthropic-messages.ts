@@ -164,18 +164,13 @@ type AnthropicToolResultBlock = {
   readonly type: "tool_result"
   readonly tool_use_id: string
   readonly content:
-    | string
-    | ReadonlyArray<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock>
+    string | ReadonlyArray<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock>
   readonly is_error?: boolean
   readonly cache_control?: AnthropicCacheControl
 }
 
 type AnthropicUserBlock =
-  | AnthropicTextBlock
-  | AnthropicImageBlock
-  | AnthropicDocumentBlock
-  | AnthropicVideoBlock
-  | AnthropicToolResultBlock
+  AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock | AnthropicToolResultBlock
 const AnthropicCompactionBlock = Schema.Struct({
   type: Schema.Literal("compaction"),
   content: Schema.NullOr(Schema.String),
@@ -460,8 +455,8 @@ const invalid = ProviderShared.invalidRequest
 // =============================================================================
 // Anthropic accepts at most 4 explicit cache_control breakpoints per request,
 // across `tools`, `system`, and `messages`. Beyond the cap the API returns a
-// 400 — so the lowering layer counts emitted markers and silently drops any
-// that exceed it.
+// 400 — so the lowering layer counts emitted markers and drops (with a warning)
+// any that exceed it.
 const ANTHROPIC_BREAKPOINT_CAP = 4
 
 const cacheControl = (breakpoints: Cache.Breakpoints, cache: CacheHint | undefined) => {
