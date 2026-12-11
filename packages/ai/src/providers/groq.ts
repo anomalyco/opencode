@@ -19,22 +19,19 @@ const Options = Schema.Struct({
 export type NativeOptions = typeof Options.Encoded &
   Pick<OpenAINativeOptionsInput, "reasoningEffort" | "parallelToolCalls">
 
-const protocol = Protocol.make({
+const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "groq-chat",
-  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
-  body: {
-    from: Effect.fn("Groq.fromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
-      const gptOSS = request.model.id.startsWith("openai/gpt-oss-")
-      return {
-        ...(yield* OpenAIChat.fromRequest(request)),
-        reasoning_format: gptOSS ? undefined : ("parsed" as const),
-        include_reasoning: gptOSS ? options.includeReasoning : undefined,
-        user: options.user,
-      }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(Options.fields),
+  from: Effect.fn("Groq.fromRequest")(function* (request: LLMRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
+    const gptOSS = request.model.id.startsWith("openai/gpt-oss-")
+    return {
+      ...(yield* base(request)),
+      reasoning_format: gptOSS ? undefined : ("parsed" as const),
+      include_reasoning: gptOSS ? options.includeReasoning : undefined,
+      user: options.user,
+    }
+  }),
 })
 
 const api = Api.http({

@@ -50,36 +50,33 @@ export const compatibility = {
 
 export const capabilities = { tools: { strict: false } } satisfies Capabilities
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "alibaba-chat",
-  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
-  body: {
-    from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
-      return {
-        ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
-        enable_thinking: opts.enableThinking,
-        // Alibaba also rejects an explicit budget that is not below `max_completion_tokens`.
-        thinking_budget:
-          opts.thinkingBudget === undefined
-            ? undefined
-            : ProviderShared.fitThinkingBudget(opts.thinkingBudget, req.maxTokens),
-        preserve_thinking: opts.preserveThinking,
-        clear_thinking: opts.clearThinking,
-        thinking: opts.thinking,
-        tool_stream: opts.toolStream,
-        parallel_tool_calls:
-          opts.parallelToolCalls ??
-          (req.toolChoice?.disableParallelToolUse === undefined ? undefined : !req.toolChoice.disableParallelToolUse),
-        repetition_penalty: opts.repetitionPenalty,
-        top_k: req.topK,
-        response_format: opts.responseFormat,
-        enable_search: opts.enableSearch,
-        search_options: opts.searchOptions,
-      }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(Options.fields),
+  from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
+    const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
+    return {
+      ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
+      enable_thinking: opts.enableThinking,
+      // Alibaba also rejects an explicit budget that is not below `max_completion_tokens`.
+      thinking_budget:
+        opts.thinkingBudget === undefined
+          ? undefined
+          : ProviderShared.fitThinkingBudget(opts.thinkingBudget, req.maxTokens),
+      preserve_thinking: opts.preserveThinking,
+      clear_thinking: opts.clearThinking,
+      thinking: opts.thinking,
+      tool_stream: opts.toolStream,
+      parallel_tool_calls:
+        opts.parallelToolCalls ??
+        (req.toolChoice?.disableParallelToolUse === undefined ? undefined : !req.toolChoice.disableParallelToolUse),
+      repetition_penalty: opts.repetitionPenalty,
+      top_k: req.topK,
+      response_format: opts.responseFormat,
+      enable_search: opts.enableSearch,
+      search_options: opts.searchOptions,
+    }
+  }),
 })
 
 /** Alibaba's Chat Completions dialect. */
