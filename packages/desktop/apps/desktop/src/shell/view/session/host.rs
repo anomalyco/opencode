@@ -410,8 +410,8 @@ impl session_view::TimelineHost for App {
     fn load_reply_video(&mut self, session: &str, url: &str, _tx: &mut Tx) -> Option<String> {
         crate::files::reply::load_video(self, session, url)
     }
-    fn reply_media_source(&self, session: &str, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
-        crate::files::reply::media_source(self, session, path, folder, lookup)
+    fn reply_media_sources(&self, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
+        crate::files::reply::media_sources(self, session, files, lookup)
     }
     fn load_reply_media(&mut self, session: &str, path: &str, folder: Option<&str>, lookup: bool, _tx: &mut Tx) -> Option<String> {
         crate::files::reply::load_media(self, session, path, folder, lookup)
@@ -425,6 +425,9 @@ impl session_view::TimelineHost for App {
     fn code_links_version(&self, session: &str) -> u64 {
         let sid = if session.is_empty() { self.active_session_id() } else { Some(session) };
         sid.map_or(0, |sid| self.kernel.slots.untracked(&crate::files::FILES).reply_version(sid))
+    }
+    fn reply_media_version(&self, session: &str) -> u64 {
+        crate::files::reply::media_version(self, session)
     }
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::link_tip::tip(url, "")

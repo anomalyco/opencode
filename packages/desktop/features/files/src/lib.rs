@@ -427,6 +427,8 @@ pub(crate) struct DirBatch {
 
 pub struct FilesPane {
     pub(crate) replies: code_paths::Replies,
+    /// Whether the video and audio files replies name are there (`code_paths/media.rs`).
+    pub(crate) media: code_paths::Replies,
     /// Last count read for the active find bar; don't repeat it for every typed character.
     pub(crate) spoken_match: Option<(String, String, usize, usize)>,
     pub sessions: HashMap<String, SessionFiles>,
@@ -501,6 +503,7 @@ impl Default for FilesPane {
             sessions: HashMap::new(),
             shared_dirs: HashMap::new(),
             replies: Default::default(),
+            media: Default::default(),
             spoken_match: None,
             empty_doc: CodeDocState::default(),
             filter: TextEdit::new(""),
@@ -536,6 +539,11 @@ impl Default for FilesPane {
 impl FilesPane {
     pub fn reply_version(&self, sid: &str) -> u64 {
         self.replies.version(sid)
+    }
+
+    /// Moves when a reply's video or audio file is found, or found gone.
+    pub fn reply_media_version(&self, sid: &str) -> u64 {
+        self.media.version(sid)
     }
 
     pub fn docs_version(&self, sid: &str) -> u64 {
@@ -605,6 +613,7 @@ impl FilesPane {
 
     pub fn retain_reply_links(&self, keep: impl Fn(&str) -> bool) {
         view::retain_tree_state(&keep);
+        self.media.retain(&keep);
         self.replies.retain(keep);
     }
 

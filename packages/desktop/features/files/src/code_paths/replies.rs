@@ -1,15 +1,15 @@
 //! Reply-path checks are reads: discovering a path during a view starts work, but isn't a
 //! reason to run the view again. Only an answer that turns plain code into a link is one.
+//! The same store holds a reply's media checks (`media.rs`), asked with their own resolver.
 
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use opencode_kit::client::Server;
 use rune::Waker;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 
-use super::{FOUND_FOR, MISSING_FOR, ReplyMatch, resolve_reply_path};
+use super::{FOUND_FOR, MISSING_FOR, ReplyMatch};
 
 enum Check {
     Checking { attempt: u64, prev: Option<ReplyMatch> },
@@ -87,14 +87,19 @@ impl Replies {
         self.sessions.borrow().get(sid).map_or(0, |p| p.rev)
     }
 
-    pub(super) fn read(
+    /// The answers known for `codes`, starting a check of the rest on a worker. `base`,
+    /// `directory` and `home` are what the answers hold for: another of any starts the session
+    /// over. `resolver` builds what answers one code, and runs only when there is one to ask.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read<R: Fn(&str) -> Option<ReplyMatch> + Send + 'static>(
         &self,
         sid: &str,
         codes: Vec<String>,
-        server: &Server,
+        base: &str,
         directory: impl FnOnce() -> String,
-        home: String,
+        home: &str,
         wake: Option<&Waker>,
+        resolver: impl FnOnce() -> R,
     ) -> Option<Vec<(String, ReplyMatch)>> {
         let now = Instant::now();
         let attempt = self.attempt.get().wrapping_add(1);
@@ -104,8 +109,8 @@ impl Replies {
         let mut sessions = self.sessions.borrow_mut();
         let directory = directory();
         let paths = if let Some(existing) = sessions.get_mut(sid) {
-            if existing.base != server.base || existing.directory != directory || existing.home != home {
-                *existing = Paths::new(&server.base, &directory, &home, attempt);
+            if existing.base != base || existing.directory != directory || existing.home != home {
+                *existing = Paths::new(base, &directory, home, attempt);
             }
             existing
         } else {
@@ -116,7 +121,7 @@ impl Replies {
             }
             sessions
                 .entry(sid.to_owned())
-                .or_insert_with(|| Paths::new(&server.base, &directory, &home, attempt))
+                .or_insert_with(|| Paths::new(base, &directory, home, attempt))
         };
         paths.used = attempt;
         if paths.entries.len() >= MAX_CODES || paths.bytes >= MAX_KEY_BYTES {
@@ -158,12 +163,12 @@ impl Replies {
             }
         }
         if !ask.is_empty() {
-            let (out, wake, server, session) = (self.out.clone(), wake.cloned(), server.clone(), sid.to_owned());
+            let (out, wake, resolve, session) = (self.out.clone(), wake.cloned(), resolver(), sid.to_owned());
             let started = rune::task::spawn("reply-code-links", move || {
                 let entries = ask
                     .into_iter()
                     .map(|code| {
-                        let result = resolve_reply_path(&server, &directory, &home, &code);
+                        let result = resolve(&code);
                         (code, result)
                     })
                     .collect();

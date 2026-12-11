@@ -3,6 +3,7 @@
 //! UNC/mapped/subst/reparse paths before showing a menu, and never execute local files via the OS
 //! default handler.
 use crate::App;
+use crate::files::code_paths::{MediaProbe, reply_media_found};
 use crate::files::{FilesHost, Link, links, video};
 use crate::popup::{self, Item, Menu};
 use browser_policy::{destination_origin, file_url_within, is_file_scheme};
@@ -159,7 +160,9 @@ fn is_playable_media(path: &str, allow_audio: bool) -> bool {
     video::is_video(path) || (allow_audio && is_audio_file(path))
 }
 
-fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool) -> Option<String> {
+/// The path a Play control shows for `href`, and how to check its file is there, both decided
+/// from the text alone.
+fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool) -> Option<(String, MediaProbe)> {
     if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
     let resolved = target(app, session, href, TargetMode::Display)?;
     let remote = is_remote_session(app, session);
@@ -175,20 +178,22 @@ fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool
                 if browser_policy::is_raw_unc_href(&path) || unsafe_char {
                     return None;
                 }
-                Some(path)
+                Some((path.clone(), MediaProbe::Listed { directory: resolved.dir, path }))
             } else {
                 // Pure lexical pre-check using any already-cached `pinned_local_root` (zero
                 // disk/SMB/autofs I/O on display); full `verify_local_regular_file_within_root`
                 // runs in `load_video` / `load_media` only when clicked.
                 let root = resolved.pinned?;
                 let abs = opencode_kit::path::absolute(&root, &path);
-                browser_policy::safe_local_reveal_path(&abs).map(display_local_path)
+                let shown = browser_policy::safe_local_reveal_path(&abs).map(display_local_path)?;
+                Some((shown, MediaProbe::Within { root, path }))
             }
         }
         Link::Outside { path } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
             // Pure lexical pre-check on display (zero disk/SMB/autofs I/O); full
             // `verify_local_regular_file` runs in `load_video` / `load_media` only when clicked.
-            browser_policy::safe_local_reveal_path(&path).map(display_local_path)
+            let shown = browser_policy::safe_local_reveal_path(&path).map(display_local_path)?;
+            Some((shown, MediaProbe::Outside { path }))
         }
         _ => None,
     }
@@ -200,20 +205,45 @@ fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool
 /// clicked. Returns the real sanitized display path shown on the control with zero disk or
 /// network I/O on display. `http(s)` video links stay ordinary links and open in the browser pane.
 pub(crate) fn video(app: &App, session: &str, href: &str) -> Option<String> {
-    media_preview(app, Some(session), href, false)
+    media_preview(app, Some(session), href, false).map(|(shown, _)| shown)
 }
 
-/// Pure lexical pre-check for a video or audio file named in inline code (`opencode#68464`),
-/// trying `folder` and project-lookup candidate paths without touching disk or network.
-pub(crate) fn media_source(app: &App, session: &str, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
-    let sid = resolve_session(app, Some(session));
-    let dir = sid.map(|id| links::link_directory(app, id));
-    for cand in session_view::media::parse::candidate_paths(dir.as_deref(), path, folder, lookup) {
-        if let Some(shown) = media_preview(app, sid, &cand, true) {
-            return Some(shown);
+/// The display path of each video or audio file a gallery names in inline code, as (path, folder
+/// hint) (`opencode#68464`): the first of its `folder` and project-lookup candidates that has a
+/// file. Official reads each candidate and shows what it could read, so a path that names
+/// nothing, such as one an agent only announces, shows nothing
+/// (`packages/session-ui/src/components/markdown-image.ts`). No clip loads before its Play is
+/// clicked here, so the candidates are checked instead, on a worker and without reading a byte of
+/// them (`code_paths::reply_media_found`); a tile shows once one answers yes. The view itself
+/// touches neither disk nor network.
+pub(crate) fn media_sources(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
+    let Some(sid) = resolve_session(app, Some(session)) else { return vec![None; files.len()] };
+    let dir = links::link_directory(app, sid);
+    // Each file's candidates in the order its load tries them, with the path its tile shows.
+    let mut shown: Vec<Vec<(String, String)>> = Vec::with_capacity(files.len());
+    let mut probes = Vec::new();
+    for &(path, folder) in files {
+        let mut cands = Vec::new();
+        for cand in session_view::media::parse::candidate_paths(Some(&dir), path, folder, lookup) {
+            if let Some((display, probe)) = media_preview(app, Some(sid), &cand, true) {
+                if !probes.iter().any(|(key, _)| *key == cand) {
+                    probes.push((cand.clone(), probe));
+                }
+                cands.push((cand, display));
+            }
         }
+        shown.push(cands);
     }
-    None
+    let found = reply_media_found(app, sid, probes);
+    shown
+        .into_iter()
+        .map(|cands| cands.into_iter().find(|(cand, _)| found.contains(cand)).map(|(_, display)| display))
+        .collect()
+}
+
+/// Moves when an answer [`media_sources`] gave for `session` may have changed.
+pub(crate) fn media_version(app: &App, session: &str) -> u64 {
+    resolve_session(app, Some(session)).map_or(0, |sid| app.kernel.slots.untracked(&crate::files::FILES).reply_media_version(sid))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

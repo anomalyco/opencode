@@ -90,7 +90,11 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
     let shown_extras = displayed.map(|shown| {
         (
-            s.kernel.slots.untracked(&crate::files::FILES).reply_version(shown),
+            {
+                // A landed link check redraws its reply; a landed media check shows or drops a clip's tile.
+                let files = s.kernel.slots.untracked(&crate::files::FILES);
+                (files.reply_version(shown), files.reply_media_version(shown))
+            },
             session_view::TimelineHost::script_file_version(s, shown),
             running_shells_stamp(s),
             session_view::TimelineHost::more_above(s, shown),

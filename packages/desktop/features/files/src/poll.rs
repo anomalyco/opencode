@@ -18,9 +18,13 @@ mod land;
 use images::{evict_background_images, restore_evicted_image, touch_or_restore_image};
 use land::land_read;
 
-/// Landing a positive path check changes a visible reply's plain code to a link.
+/// Landing a positive path check changes a visible reply's plain code to a link, and a media
+/// check that changed shows or drops a clip's tile.
 pub fn poll_reply_links(host: &dyn FilesHost, tx: &mut Tx) -> bool {
-    if !host.files_untracked().replies.land(host.active_session_id()) {
+    let (files, shown) = (host.files_untracked(), host.active_session_id());
+    let links = files.replies.land(shown);
+    let media = files.media.land(shown);
+    if !(links || media) {
         return false;
     }
     host.touch_files();

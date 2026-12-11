@@ -152,6 +152,8 @@ pub(super) fn heights_version<S: TimelineHost>(
         (layout, marks.resting_stamp(), [crate::style::narrow(), s.fold_user_messages(), s.assistive()]),
         (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id()),
         (media.markdown.version(), media.videos.version(), math_version()),
+        // A clip's tile shows once its file is known to be there, which makes its row taller.
+        s.transcript_media().then(|| s.reply_media_version(session)),
     )
         .hash(&mut h);
     h.finish()
@@ -270,6 +272,8 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         0
     };
     (s.media_store().markdown.version(), s.media_store().videos.version(), math_ver).hash(&mut h);
+    // A clip's tile shows once its file is known to be there, which makes its row taller.
+    (scan.has(FLAG_TICK) && s.transcript_media()).then(|| s.reply_media_version(&t.session)).hash(&mut h);
     Some(h.finish())
 }
 

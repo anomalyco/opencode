@@ -220,6 +220,7 @@ fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
     s.session_directory(session).hash(&mut h);
     (
         s.code_links_version(session),
+        s.reply_media_version(session),
         s.message_footer_version(),
         model::prompt_extras_generation(),
     )

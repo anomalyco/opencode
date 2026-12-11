@@ -353,8 +353,13 @@ pub trait TimelineHost: Sized + 'static {
     fn transcript_media(&self) -> bool { false }
     fn reply_video_source(&self, _session: &str, _url: &str) -> Option<String> { None }
     fn load_reply_video(&mut self, _session: &str, _url: &str, _tx: &mut Tx) -> Option<String> { None }
-    /// Lexical pre-check for a video or audio file named in reply inline code (zero disk/network I/O).
-    fn reply_media_source(&self, _session: &str, _path: &str, _folder: Option<&str>, _lookup: bool) -> Option<String> { None }
+    /// The display path of each video or audio file a gallery names in reply inline code (its
+    /// path and folder hint), in order, once the host knows the file is there; `None` while it
+    /// checks or when the path names nothing. The call itself does no disk or network I/O.
+    fn reply_media_sources(&self, _session: &str, _files: &[(&str, Option<&str>)], _lookup: bool) -> Vec<Option<String>> { Vec::new() }
+    /// Changes whenever a [`TimelineHost::reply_media_sources`] answer may have, so rows with media
+    /// galleries build again.
+    fn reply_media_version(&self, _session: &str) -> u64 { 0 }
     /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
     fn load_reply_media(&mut self, _session: &str, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> Option<String> { None }
 

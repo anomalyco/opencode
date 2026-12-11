@@ -203,6 +203,7 @@ fn hash_media_stamp<S: crate::TimelineHost, T: std::hash::Hash>(
         m.media_ui.version(),
         m.viewing.as_ref().map(|v| v.id.as_str()),
         s.session_directory(session),
+        s.reply_media_version(session),
         extra,
     )
         .hash(&mut h);

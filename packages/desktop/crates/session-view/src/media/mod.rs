@@ -65,6 +65,15 @@ pub(crate) fn format_clock(s: u64) -> String {
 
 pub(crate) type ClipKey = (String, String, usize);
 
+/// What a clip is, which decides its player: a video's decodes pictures for the element that
+/// shows it, and loads once one does; an audio clip's has no element and no video track, so it
+/// plays on its own (`rune::Player::audio`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipKind {
+    Video,
+    Audio,
+}
+
 enum ClipSlot<C> {
     Starting { href: String, source: String },
     Active { href: String, clip: Weak<C> },
@@ -102,6 +111,7 @@ impl<C> ClipSlots<C> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn resolve_player<S: TimelineHost>(
         &self,
         s: &S,
@@ -109,6 +119,7 @@ impl<C> ClipSlots<C> {
         gallery_key: &str,
         index: usize,
         path: &str,
+        kind: ClipKind,
         build: impl FnOnce(Player) -> C,
     ) -> (ClipKey, Option<Rc<C>>) {
         let sid = if session.is_empty() { s.active_session_id().unwrap_or("") } else { session };
@@ -116,7 +127,7 @@ impl<C> ClipSlots<C> {
         let mut slots = self.slots.borrow_mut();
         let resolved = match slots.get(&key) {
             Some(ClipSlot::Starting { href, source }) if href == path => {
-                let c = Rc::new(build(start_player(s, source)));
+                let c = Rc::new(build(start_player(s, source, kind)));
                 slots.insert(key.clone(), ClipSlot::Active { href: path.to_owned(), clip: Rc::downgrade(&c) });
                 Some(c)
             }
@@ -174,8 +185,12 @@ impl<C> ClipSlots<C> {
     }
 }
 
-fn start_player<S: TimelineHost>(s: &S, source: &str) -> Player {
-    let player = Player::new(rune::MediaSource::from(source));
+fn start_player<S: TimelineHost>(s: &S, source: &str, kind: ClipKind) -> Player {
+    let source = rune::MediaSource::from(source);
+    let player = match kind {
+        ClipKind::Video => Player::new(source),
+        ClipKind::Audio => Player::audio(source),
+    };
     player.set_muted(false);
     if let Some(wake) = &s.media_store().waker {
         player.set_waker(wake.clone());

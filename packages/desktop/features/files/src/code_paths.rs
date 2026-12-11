@@ -60,10 +60,12 @@ pub(super) enum ReplyMatch {
     Picker,
 }
 
+mod media;
 mod replies;
 mod resolve;
 mod shadow;
 mod syntax;
+pub use media::{MediaProbe, reply_media_found};
 pub(crate) use replies::Replies;
 pub(crate) use resolve::{execute_check_code_path, execute_resolve_code_link};
 use resolve::resolve_reply_path;
@@ -201,10 +203,10 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let waker = host.waker();
-    let raw = host
-        .files_untracked()
-        .replies
-        .read(sid, codes, server, || dir.clone(), home.clone(), waker.as_ref())?;
+    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), || {
+        let (server, dir, home) = (server.clone(), dir.clone(), home.clone());
+        move |code: &str| resolve_reply_path(&server, &dir, &home, code)
+    })?;
     let need_shadow_check = raw.iter().any(|(code, hit)| match hit {
         ReplyMatch::Substituted(_) | ReplyMatch::Picker => true,
         ReplyMatch::Exact { outside: false } => {
