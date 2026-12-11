@@ -14,6 +14,7 @@ import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { languageModel } from "../lib/model.js"
+import { weatherTool } from "../recorded-scenarios.js"
 
 const model = Venice.venice({ apiKey: "fixture" }).model("fixture-model")
 const frame = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
@@ -114,6 +115,21 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
       (yield* compileRequest(ai.request({ model, prompt: "Hello", cache: "none", affinity: "session-123" }))).body
         .prompt_cache_key,
     ).toBeUndefined()
+  }),
+)
+
+it.effect("Venice keeps disableParallelToolUse unless parallelToolCalls is set", () =>
+  Effect.gen(function* () {
+    const request = ai.request({
+      model,
+      prompt: "Hello",
+      tools: [weatherTool],
+      toolChoice: { type: "auto", disableParallelToolUse: true },
+    })
+    expect((yield* compileRequest(request)).body.parallel_tool_calls).toBe(false)
+    expect(
+      (yield* compileRequest(ai.request({ ...request, native: { parallelToolCalls: true } }))).body.parallel_tool_calls,
+    ).toBe(true)
   }),
 )
 
