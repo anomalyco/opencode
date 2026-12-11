@@ -380,4 +380,18 @@ export const withFetch = (
   return middleware === undefined ? send : (request) => middleware(request, send)
 }
 
+/**
+ * Runs `effect` with fetch-based HTTP clients returning redirects instead of following them, so the caller decides
+ * which headers reach each hop.
+ */
+export const withoutRedirects = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.contextWith((context: Context.Context<never>) =>
+    effect.pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, {
+        ...Context.getOrUndefined(context, FetchHttpClient.RequestInit),
+        redirect: "manual",
+      }),
+    ),
+  )
+
 export * as RequestExecutor from "./executor.js"
