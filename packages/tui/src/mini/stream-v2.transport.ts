@@ -163,6 +163,8 @@ type State = {
   admitted: Set<string>
   stepModel: RunInput["model"]
   activeCompaction?: string
+  /** The footer's usage: the last step's context tokens and the session's total cost. */
+  usage?: { tokens: number; percent?: number; cost?: number }
 }
 
 export function formatUnknownError(error: unknown): string {
@@ -1399,16 +1401,27 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       const limit = state.stepModel ? input.contextLimit?.(state.stepModel) : undefined
       state.stepModel = undefined
       if (!showTools()) flushQuietText(event.data.assistantMessageID)
-      write([], {
-        usage:
-          total > 0 || event.data.cost
-            ? {
-                tokens: total,
-                percent: limit ? Math.round((total / limit) * 100) : undefined,
-                cost: event.data.cost || undefined,
-              }
-            : undefined,
-      })
+      // The footer shows the session's total, which arrives with session.usage.updated; the
+      // step's own cost stands in only until the first total is known.
+      const cost = state.usage?.cost ?? (event.data.cost || undefined)
+      state.usage =
+        total > 0 || cost
+          ? {
+              tokens: total,
+              percent: limit ? Math.round((total / limit) * 100) : undefined,
+              cost,
+            }
+          : undefined
+      write([], { usage: state.usage })
+      return
+    }
+    if (event.type === "session.usage.updated") {
+      state.usage = {
+        tokens: state.usage?.tokens ?? 0,
+        percent: state.usage?.percent,
+        cost: event.data.cost || undefined,
+      }
+      write([], { usage: state.usage })
       return
     }
     if (event.type === "session.step.failed") {

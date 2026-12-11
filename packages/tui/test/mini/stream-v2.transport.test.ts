@@ -638,6 +638,57 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
+  test("shows the session's total cost, not the last step's", async () => {
+    const events = feed()
+    events.push(connected())
+    const ui = footer()
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [events] }),
+      sessionID: "ses_1",
+      thinking: false,
+      footer: ui.api,
+    })
+    const step = (id: string, created: number, cost: number) =>
+      events.push({
+        id: `evt_${id}`,
+        created,
+        type: "session.step.ended",
+        durable: durable("ses_1", created),
+        data: {
+          sessionID: "ses_1",
+          assistantMessageID: `msg_${id}`,
+          finish: "stop",
+          cost,
+          tokens: { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      })
+    const total = (id: string, created: number, cost: number) =>
+      events.push({
+        id: `evt_usage_${id}`,
+        created,
+        type: "session.usage.updated",
+        data: {
+          sessionID: "ses_1",
+          cost,
+          tokens: { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      })
+    const costs = () =>
+      ui.events.flatMap((event) => (event.type === "stream.patch" && event.patch.usage ? [event.patch.usage.cost] : []))
+
+    step("one", 1, 0.004)
+    total("one", 2, 0.004)
+    step("two", 3, 0.004)
+    total("two", 4, 0.008)
+    while (costs().length < 4) await Bun.sleep(0)
+    expect(costs()).toEqual([0.004, 0.004, 0.004, 0.008])
+    expect(ui.events.at(-1)).toEqual({
+      type: "stream.patch",
+      patch: { usage: { tokens: 1_100, percent: undefined, cost: 0.008 } },
+    })
+    await transport.close()
+  })
+
   test("hides tool-side assistant narration when tools are disabled", async () => {
     const events = feed()
     events.push(connected())
