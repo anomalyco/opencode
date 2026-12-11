@@ -9,6 +9,7 @@ import { Location } from "@opencode/schema/location"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
+import { DisconnectGrace } from "@opencode/util/disconnect-grace"
 import { Cause, Deferred, Duration, Effect, Exit, Option, Schema, Scope, Semaphore, Stream } from "effect"
 import { EgressPolicy } from "./egress-policy.js"
 import { BrowserMachine } from "./machine.js"
@@ -131,6 +132,7 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
   // Permission syncs run here. Registered first, so it closes last: after disposal has drained the revokes.
   const work = yield* Scope.make()
   yield* Effect.addFinalizer((exit) => Scope.close(work, exit))
+  const grace = yield* DisconnectGrace.make<Session.ID>(work)
   const machine = { state: BrowserMachine.createConnectionState() }
   const attachments = new Map<number, Attachment>()
   // Prefer the process-wide pin store from BrowserTunnelHost so switching Locations never drops pins.
@@ -154,6 +156,14 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
   const dispatch = (event: BrowserMachine.ConnectionEvent) => lock.withPermit(step(event))
   const perform = (effect: BrowserMachine.ConnectionEffect): Effect.Effect<void, unknown> => {
     if (effect.type === "sync-permissions") return Effect.asVoid(Effect.forkIn(syncPermissions(effect), work))
+    if (effect.type === "start-grace")
+      return grace.start(
+        effect.sessionID,
+        dispatch({ type: "grace.expired", sessionID: effect.sessionID, attempt: effect.attempt }),
+      )
+    if (effect.type === "hold-grace") return grace.hold(effect.sessionID)
+    if (effect.type === "end-grace")
+      return effect.reconnected ? grace.resolve(effect.sessionID) : grace.cancel(effect.sessionID)
     if (effect.type === "close-attachment")
       return Effect.gen(function* () {
         const attachment = attachments.get(effect.attempt)
@@ -555,6 +565,7 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
       action: Browser.Action | Extract<Browser.Input, { type: "wait" }>,
       operations?: readonly string[],
     ) {
+      if (grace.has(tool.sessionID)) yield* grace.wait(tool.sessionID)
       const connection = BrowserMachine.selectConnection(machine.state, tool.sessionID)
       if (!connection.ok) return { connected: false as const, message: connection.error.message }
       yield* ctx.permission.assert({
@@ -569,6 +580,7 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
       return { connected: true as const }
     }),
     target: Effect.fn("BrowserConnection.target")(function* (sessionID: Session.ID, action: Browser.Action) {
+      if (grace.has(sessionID)) yield* grace.wait(sessionID)
       const selected = BrowserMachine.selectTarget(machine.state, sessionID, action)
       if (!selected.ok) return yield* selected.error
       // Requests go to the attachment selected here. One that closes first, even while file IO waits, runs nothing.

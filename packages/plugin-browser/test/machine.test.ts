@@ -104,11 +104,42 @@ describe("attachment replace", () => {
   })
 
   test("a re-attach waits for the revoke in flight, then grants", () => {
-    const closed = run(attached(), { type: "attach.closed", sessionID, attempt: 1 })
-    const revoke = lastSync(closed.effects)
+    // Closing an attached connection enters grace without revoking; re-attaching within grace keeps the grant.
+    const withTab = run(attached(), {
+      type: "state.updated",
+      sessionID,
+      connectionID: "conn_1",
+      browserState: { tabs: [tab], focusedTabID: tabID },
+    }).state
+    const closed = run(withTab, { type: "attach.closed", sessionID, attempt: 1 })
+    expect(entry(closed.state)).toMatchObject({ status: "reconnecting", attempt: 1 })
+    expect(syncs(closed.effects)).toEqual([])
+    expect(closed.effects).toContainEqual({ type: "start-grace", sessionID, attempt: 1 })
+    expect(BrowserMachine.selectTarget(closed.state, sessionID, { type: "tabs.list" })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("reconnecting") },
+    })
+
+    const resumed = run(closed.state, attach(closed.state, "conn_2"))
+    expect(resumed.effects).toContainEqual({ type: "hold-grace", sessionID })
+    const resumedGrant = lastSync(resumed.effects)
+    expect(resumedGrant).toMatchObject({ allow: true })
+    const reattached = run(resumed.state, synced(resumedGrant.attempt))
+    expect(reattached.effects).toContainEqual({ type: "end-grace", sessionID, reconnected: true })
+    expect(controls(reattached.effects)).toEqual([{ type: "attached", connectionID: "conn_2", version: 4 }])
+    expect(BrowserMachine.selectTarget(reattached.state, sessionID, { type: "back", tabID })).toMatchObject({
+      ok: true,
+      connectionID: "conn_2",
+      tab,
+    })
+
+    // Once grace expires without a reconnect, the revoke starts and a later attach waits for it.
+    const dropped = run(reattached.state, { type: "attach.closed", sessionID, attempt: 3 })
+    const expired = run(dropped.state, { type: "grace.expired", sessionID, attempt: 3 })
+    const revoke = lastSync(expired.effects)
     expect(revoke).toMatchObject({ allow: false })
 
-    const reattach = run(closed.state, attach(closed.state, "conn_2"))
+    const reattach = run(expired.state, attach(expired.state, "conn_3"))
     expect(reattach.effects).toEqual([])
     expect(entry(reattach.state)).toMatchObject({
       status: "attaching",
@@ -121,7 +152,7 @@ describe("attachment replace", () => {
     expect(controls(revoked.effects)).toEqual([])
 
     const done = run(revoked.state, synced(grant.attempt))
-    expect(controls(done.effects)).toEqual([{ type: "attached", connectionID: "conn_2", version: 4 }])
+    expect(controls(done.effects)).toEqual([{ type: "attached", connectionID: "conn_3", version: 4 }])
   })
 
   test("a replace while attaching reuses the grant in flight and hands `attached` only to the replacement", () => {
@@ -226,11 +257,12 @@ describe("permission syncs", () => {
 
   test("a failed revoke before a re-attach still grants the new attachment", () => {
     const closed = run(attached(), { type: "attach.closed", sessionID, attempt: 1 })
-    const reattach = run(closed.state, attach(closed.state, "conn_2"))
+    const expired = run(closed.state, { type: "grace.expired", sessionID, attempt: 1 })
+    const reattach = run(expired.state, attach(expired.state, "conn_2"))
     const next = run(reattach.state, {
       type: "permissions.timed-out",
       sessionID,
-      attempt: lastSync(closed.effects).attempt,
+      attempt: lastSync(expired.effects).attempt,
     })
     expect(lastSync(next.effects)).toMatchObject({ allow: true })
     expect(entry(next.state)).toMatchObject({ status: "attaching", connectionID: "conn_2" })
@@ -465,6 +497,16 @@ describe("session lifecycle", () => {
     const next = run(attached(), { type: "session.moved", sessionID })
     expect(next.effects).toContainEqual({ type: "close-attachment", attempt: 1, outcome: "closed" })
     expect(lastSync(next.effects)).toMatchObject({ allow: false })
+
+    // Moving or deleting a session in disconnect grace cancels grace and revokes or clears immediately.
+    const reconnecting = run(attached(), { type: "attach.closed", sessionID, attempt: 1 }).state
+    const moved = run(reconnecting, { type: "session.moved", sessionID })
+    expect(moved.effects).toContainEqual({ type: "end-grace", sessionID, reconnected: false })
+    expect(lastSync(moved.effects)).toMatchObject({ allow: false })
+
+    const deleted = run(reconnecting, { type: "session.deleted", sessionID })
+    expect(deleted.effects).toEqual([{ type: "end-grace", sessionID, reconnected: false }])
+    expect(entry(deleted.state)).toBeUndefined()
   })
 })
 
@@ -499,6 +541,14 @@ describe("disposal", () => {
     const drained = run(otherSettled.state, synced(otherRevoke.attempt, other))
     expect(drained.effects).toEqual([{ type: "notify-drained" }])
     expect(drained.state.sessions.size).toBe(0)
+
+    // Disposing while a session is in disconnect grace cancels grace and revokes its grant before draining.
+    const reconnecting = run(attached(), { type: "attach.closed", sessionID, attempt: 1 }).state
+    const disposedGrace = run(reconnecting, { type: "disposed" })
+    expect(disposedGrace.effects).toContainEqual({ type: "end-grace", sessionID, reconnected: false })
+    const graceRevoke = lastSync(disposedGrace.effects)
+    expect(graceRevoke).toMatchObject({ allow: false })
+    expect(run(disposedGrace.state, synced(graceRevoke.attempt)).effects).toEqual([{ type: "notify-drained" }])
   })
 
   test("a disposed plugin rejects requests and ignores attachments", () => {

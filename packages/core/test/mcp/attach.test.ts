@@ -3,7 +3,8 @@ import { InMemoryTransport, type JSONRPCMessage, type Transport } from "@modelco
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
-import { Effect, Exit, Layer, Scope } from "effect"
+import { Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { INSTRUCTIONS, make } from "./fixture/server"
 import { serve } from "./fixture/http"
@@ -31,7 +32,7 @@ const changes = (place: Place) =>
   place.published(McpEvent.ToolsChanged).filter((event) => event.data.server === "client").length
 
 describe("MCP attached clients", () => {
-  it.live("stack under one name: the newest serves, and the one below takes over when it goes", () =>
+  it.effect("stack under one name: the newest serves, and the one below takes over when it goes", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})
       const first = yield* attach(place, ["first"])
@@ -56,15 +57,48 @@ describe("MCP attached clients", () => {
       yield* place.mcp.callTool({ server: "client", name: "change" })
       yield* until("the change", names(place), (list) => list.includes("added_3"))
 
+      const beforeDrop = changes(place)
       yield* first.disconnect
+      // Wait for disconnect to enter grace, then verify tools stay listed with no catalog change within 60 s.
+      yield* Effect.promise(() => Bun.sleep(10))
+      yield* TestClock.adjust("30 seconds")
+      expect(yield* names(place)).toContain("later")
+      expect(changes(place)).toBe(beforeDrop)
+
+      // A call made during the gap waits for reconnect and succeeds once the client returns.
+      const inGap = yield* place.mcp.callTool({ server: "client", name: "later" }).pipe(Effect.forkChild)
+      yield* Effect.promise(() => Bun.sleep(10))
+      yield* TestClock.adjust("1 second")
+      expect(inGap.pollUnsafe()).toBeUndefined()
+      const third = yield* attach(place, ["first", "later", "added_3"])
+      expect((yield* Fiber.join(inGap)).content).toEqual([{ type: "text", text: "later" }])
+      // Reconnecting with the same tools emits no catalog change.
+      expect(changes(place)).toBe(beforeDrop)
+
+      // A call during a gap that does not reconnect fails after 5 s with a clear reconnecting error.
+      yield* third.disconnect
+      yield* Effect.promise(() => Bun.sleep(10))
+      const timedOut = yield* place.mcp
+        .callTool({ server: "client", name: "later" })
+        .pipe(Effect.flip, Effect.forkChild)
+      yield* Effect.promise(() => Bun.sleep(10))
+      yield* TestClock.adjust("5 seconds")
+      const err = yield* Fiber.join(timedOut)
+      expect(err).toBeInstanceOf(Mcp.ToolCallError)
+      expect(err.message).toContain("reconnecting")
+      expect(yield* names(place)).toContain("later")
+
+      // Past 60 s without a reconnect, the tools are removed and one change is emitted.
+      yield* TestClock.adjust("55 seconds")
       yield* until("the last to go", names(place), (list) => list.length === 0)
+      expect(changes(place)).toBe(beforeDrop + 1)
       expect(yield* place.mcp.callTool({ server: "client", name: "echo" }).pipe(Effect.flip)).toBeInstanceOf(
         Mcp.NotFoundError,
       )
     }),
   )
 
-  it.live("give their instructions for the model while attached", () =>
+  it.effect("give their instructions for the model while attached", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({})
       const client = yield* attach(place, ["first"])
@@ -72,6 +106,12 @@ describe("MCP attached clients", () => {
         { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
       ])
       yield* client.disconnect
+      yield* Effect.promise(() => Bun.sleep(10))
+      yield* TestClock.adjust("30 seconds")
+      expect(yield* place.mcp.instructions()).toEqual([
+        { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },
+      ])
+      yield* TestClock.adjust("30 seconds")
       yield* until("the detach", place.mcp.instructions(), (list) => list.length === 0)
     }),
   )

@@ -1,5 +1,6 @@
 import { expect } from "bun:test"
 import { Context, Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { Browser } from "@opencode/plugin-browser/rpc"
 import type { Permission } from "@opencode/schema/permission"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -113,7 +114,7 @@ const setup = Effect.gen(function* () {
   }
 })
 
-it.live("a replaced attachment's revoke never removes its replacement's grant", () =>
+it.effect("a replaced attachment's revoke never removes its replacement's grant", () =>
   Effect.gen(function* () {
     const browser = yield* setup
     const first = yield* browser.attach("conn_1")
@@ -132,6 +133,10 @@ it.live("a replaced attachment's revoke never removes its replacement's grant", 
     writes.race = undefined
     writes.revoked = Deferred.makeUnsafe()
     yield* Fiber.interrupt(second)
+    yield* Effect.promise(() => Bun.sleep(10))
+    yield* TestClock.adjust("30 seconds")
+    expect(yield* browser.permissions).toEqual([user, ...allows])
+    yield* TestClock.adjust("30 seconds")
     yield* Deferred.await(writes.revoked).pipe(Effect.timeout("10 seconds"))
     expect(yield* browser.permissions).toEqual([user])
   }),

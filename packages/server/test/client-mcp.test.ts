@@ -9,11 +9,13 @@ import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { Context, Effect, Exit, Layer, Schedule, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import { HttpRouter, HttpServer } from "effect/http"
 import { createServer } from "node:http"
 import path from "node:path"
 import { connectClientMcp } from "../../client/src/mcp"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { eventually } from "../../core/test/lib/eventually"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
 import { createRoutes } from "../src/routes"
@@ -119,37 +121,50 @@ const registryIDs = Effect.gen(function* () {
   return (yield* registry.list()).map((tool) => tool.id)
 })
 
-it.live(
+it.effect(
   "attaches a client MCP server for the lifetime of its socket",
   () =>
     Effect.gen(function* () {
       const server = yield* serve()
       const client = yield* connectClient(server.url({ name: "tui" }), { authorization })
-      const tools = () => Effect.runPromise(server.inLocation(Mcp.Service.use((mcp) => mcp.tools())))
+      const tools = server.inLocation(Mcp.Service.use((mcp) => mcp.tools()))
+      const ids = server.inLocation(registryIDs)
 
-      yield* until(async () => (await tools()).length > 0)
-      expect((yield* Effect.promise(tools)).map((tool) => [tool.server, tool.name])).toEqual([["tui", "open_terminal"]])
-      yield* until(() =>
-        Effect.runPromise(server.inLocation(registryIDs)).then((ids) => ids.includes("tui_open_terminal")),
-      )
+      yield* eventually(tools, (list) => list.length > 0)
+      expect((yield* tools).map((tool) => [tool.server, tool.name])).toEqual([["tui", "open_terminal"]])
+      yield* eventually(ids, (list) => list.includes("tui_open_terminal"))
 
       const call = (sessionID: string) =>
-        Effect.runPromise(
-          server.inLocation(
-            Mcp.Service.use((mcp) =>
-              mcp.callTool({ server: "tui", name: "open_terminal", sessionID: Session.ID.make(sessionID) }),
-            ),
+        server.inLocation(
+          Mcp.Service.use((mcp) =>
+            mcp.callTool({ server: "tui", name: "open_terminal", sessionID: Session.ID.make(sessionID) }),
           ),
         )
-      const result = yield* Effect.promise(() => call("ses_client_mcp"))
+      const result = yield* call("ses_client_mcp")
       expect(result.content).toEqual([{ type: "text", text: "opened" }])
       expect(client.sessions).toEqual(["ses_client_mcp"])
 
+      // Dropping and reconnecting within 60 s keeps the tool listed across the gap.
       client.socket.close()
-      yield* until(async () => (await tools()).length === 0)
-      yield* until(() =>
-        Effect.runPromise(server.inLocation(registryIDs)).then((ids) => !ids.includes("tui_open_terminal")),
-      )
+      yield* eventually(Effect.sync(() => client.state.closed), Boolean)
+      yield* Effect.promise(() => Bun.sleep(20))
+      yield* TestClock.adjust("30 seconds")
+      expect((yield* tools).map((tool) => [tool.server, tool.name])).toEqual([["tui", "open_terminal"]])
+      expect(yield* ids).toContain("tui_open_terminal")
+
+      const replacement = yield* connectClient(server.url({ name: "tui" }), { authorization })
+      yield* eventually(Effect.sync(() => replacement.state.initialized), Boolean)
+      expect((yield* call("ses_client_mcp_2")).content).toEqual([{ type: "text", text: "opened" }])
+      expect(replacement.sessions).toEqual(["ses_client_mcp_2"])
+
+      // Past 60 s without a reconnect, the tool is removed from MCP and the tool registry.
+      replacement.socket.close()
+      yield* eventually(Effect.sync(() => replacement.state.closed), Boolean)
+      yield* Effect.promise(() => Bun.sleep(20))
+      yield* TestClock.adjust("60 seconds")
+      yield* eventually(tools, (list) => list.length === 0)
+      yield* TestClock.adjust("200 millis")
+      yield* eventually(ids, (list) => !list.includes("tui_open_terminal"))
     }),
   20_000,
 )

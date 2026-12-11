@@ -6,6 +6,7 @@ import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
 import type { Permission } from "@opencode/schema/permission"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Fiber, Schedule, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { BrowserConnection } from "../src/connection.js"
 import { Browser } from "../src/rpc.js"
 import { BrowserTools } from "../src/tools.js"
@@ -45,6 +46,7 @@ function plugin(input: {
   const tools: ToolDefinition[] = []
   const asserts: AssertCall[] = []
   const controls: Control[] = []
+  const permissionWrites: (Rule[] | undefined)[] = []
   const agents = Object.entries(input.agents ?? { build: [] }).map(([id, permissions]) => ({ id, permissions: [...permissions] }))
   const rpc: { handlers?: Record<string, (input: object, call: object) => Effect.Effect<unknown, unknown>> } = {}
   const call = { error: (code: string, message: string) => new Error(`${code}: ${message}`) }
@@ -71,7 +73,10 @@ function plugin(input: {
         Effect.sync(() => {
           const row = sessions.get(request.sessionID)
 
-          if (row) row.permissions = request.permissions
+          if (row) {
+            row.permissions = request.permissions
+            permissionWrites.push(request.permissions)
+          }
         }),
       hook: (_name: "prompt", hook: (event: { sessionID: string }) => Effect.Effect<void>) => Effect.sync(() => void prompts.push(hook)),
     },
@@ -122,6 +127,8 @@ function plugin(input: {
     sessions,
     storage,
     asserts,
+    controls,
+    permissionWrites,
     invoke: (name: string, input: object) => rpc.handlers![name](input, call),
     commands: () => controls.filter((control) => control.type === "command").length,
     evaluate: (event: PermissionEvaluation) => Effect.forEach(hooks, (hook) => hook(event), { discard: true }).pipe(Effect.as(event)),
@@ -154,9 +161,6 @@ function plugin(input: {
 }
 
 const session = (id: string, directory: string, extra: Partial<SessionRow> = {}): SessionRow => ({ id, agent: "build", location: { directory }, ...extra })
-
-const until = (check: () => boolean) =>
-  Effect.suspend(() => (check() ? Effect.void : Effect.fail("not yet"))).pipe(Effect.retry(Schedule.spaced("5 millis")), Effect.timeout("5 seconds"))
 
 test("changing the experiment only changes new attachments, including legacy RPC traffic", () =>
   Effect.runPromise(Effect.gen(function* () {
@@ -401,19 +405,67 @@ describe("grants", () => {
   })
 
   test("attaching grants the session, and detaching revokes it and forgets its owner", async () => {
-    const fake = plugin({ directory: "/workspace", sessions: [session("ses_a", "/workspace", { permissions: [rule("*", "deny", "bash")] })] })
+    const fake = plugin({ directory: "/workspace", sessions: [session("ses_a", "/workspace", { permissions: [rule("*", "deny", "bash")] })], answer: tab })
+    const settle = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 1)))
+    const waitReal = (check: () => boolean) =>
+      Effect.gen(function* () {
+        const deadline = Date.now() + 5_000
+        while (!check()) {
+          if (Date.now() > deadline) return yield* Effect.fail(new Error("timed out"))
+          yield* settle
+        }
+      })
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* BrowserConnection.make(fake.context)
-        const attached = yield* fake.attach("ses_a")
+        const connection = yield* BrowserConnection.make(fake.context)
+        yield* BrowserTools.register(fake.context, connection)
+        const attachNow = (connectionID: string) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(fake.invoke("attach", { sessionID: "ses_a", connectionID, version: 4 }), { startImmediately: true })
+            yield* waitReal(() => fake.controls.some((control) => control.type === "attached" && control.connectionID === connectionID))
+            yield* fake.invoke("state", { sessionID: "ses_a", connectionID, state: { tabs: [tab], focusedTabID: tabID } })
+            return fiber
+          })
+
+        const attached = yield* attachNow("conn_1")
         expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
         expect(fake.storage.get("grant:ses_a")).toMatchObject({ pid: process.pid })
+        expect(fake.permissionWrites).toHaveLength(1)
 
+        // Dropping and reconnecting within 60 s keeps the grant with no permission writes, and an in-gap call waits for reconnect.
         yield* Fiber.interrupt(attached)
-        yield* until(() => !fake.storage.has("grant:ses_a"))
+        yield* settle
+        yield* TestClock.adjust("30 seconds")
+        yield* settle
+        expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
+        expect(fake.storage.has("grant:ses_a")).toBe(true)
+
+        const inGap = yield* Effect.forkChild(fake.run("reload", { tabID }, "ses_a"), { startImmediately: true })
+        yield* settle
+        yield* TestClock.adjust("2 seconds")
+        yield* settle
+        expect(inGap.pollUnsafe()).toBeUndefined()
+
+        const reattached = yield* attachNow("conn_2")
+        yield* Fiber.join(inGap)
+        expect(fake.permissionWrites).toHaveLength(1)
+
+        // An in-gap call without a reconnect fails after 5 s with a clear reconnecting error, while the grant still stays until 60 s.
+        yield* Fiber.interrupt(reattached)
+        yield* settle
+        const timedOut = yield* Effect.forkChild(fake.run("reload", { tabID }, "ses_a").pipe(Effect.flip), { startImmediately: true })
+        yield* settle
+        yield* TestClock.adjust("5 seconds")
+        yield* settle
+        expect((yield* Fiber.join(timedOut)).message).toContain("reconnecting")
+        expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash"), ...grant])
+
+        // Dropping past 60 s revokes the grant and forgets its owner.
+        yield* TestClock.adjust("55 seconds")
+        yield* waitReal(() => !fake.storage.has("grant:ses_a"))
         expect(fake.sessions.get("ses_a")?.permissions).toEqual([rule("*", "deny", "bash")])
-      }).pipe(Effect.scoped),
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
     )
   })
 
