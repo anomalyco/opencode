@@ -1321,19 +1321,6 @@ fn is_openai_hosted_tool_item(value: &Value) -> bool {
     )
 }
 
-fn rejects_pending_commentary(request: &Request) -> bool {
-    if request.model.provider() == "meta" {
-        return true;
-    }
-    let tail = request
-        .model
-        .id()
-        .rsplit('/')
-        .next()
-        .unwrap_or(request.model.id());
-    tail.to_ascii_lowercase().starts_with("muse-")
-}
-
 struct ToolChangeLoweringState<'a> {
     declared: bool,
     unavailable: Vec<String>,
@@ -1425,7 +1412,7 @@ pub(crate) fn lower_conversation(
     }
 
     let key = request.model.metadata_key();
-    let pending_commentary_rejected = rejects_pending_commentary(request);
+    let pending_commentary_rejected = crate::protocols::shared::served_by_meta(request);
     let async_enabled = is_openai && request.model.capabilities().async_tools();
     let running_calls: HashSet<&str> = request
         .messages
@@ -1935,7 +1922,11 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
 
     let conversation = lower_conversation(&updated_req, true, !head_items.is_empty(), &custom)?;
     let mut input = head_items;
-    input.extend(conversation);
+    if crate::protocols::shared::served_by_meta(request) {
+        input.extend(crate::protocols::shared::attach_tool_media(conversation));
+    } else {
+        input.extend(conversation);
+    }
 
     let mut body = Map::new();
     body.insert(

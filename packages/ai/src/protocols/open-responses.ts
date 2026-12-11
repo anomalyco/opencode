@@ -617,17 +617,64 @@ const lowerToolResultOutput = Effect.fnUntraced(function* (
 
 const DEFAULT_EFFORT = "medium"
 
-// A call's output only follows the whole assistant turn, and Meta's Muse models, directly or through a gateway,
-// reject a commentary message replayed while a call is waiting for it. Text after a call keeps its place without
-// the phase there; other providers accept it and keep the phase.
-const rejectsPendingCommentary = (request: LLMRequest) =>
+// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
+// model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
+export const servedByMeta = (request: LLMRequest) =>
   request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
+
+// Workaround: Meta's Responses API takes media only in user messages and can't see video or audio in a tool output
+// (it rejects audio with "input[N].output[M] did not match any supported type";
+// https://dev.meta.ai/docs/media-understanding). Moves both to a user message after the complete result batch; the
+// output keeps its text.
+export const attachToolMedia = (items: ReadonlyArray<InputItem>) => {
+  const input: InputItem[] = []
+  const media: MediaInput[] = []
+  const flush = () => {
+    if (media.length > 0) input.push({ type: "message", role: "user", content: media.splice(0) })
+  }
+  for (const item of items) {
+    if (!isToolOutput(item)) {
+      flush()
+      input.push(item)
+      continue
+    }
+    if (typeof item.output === "string") {
+      input.push(item)
+      continue
+    }
+    const moved = item.output.filter(isMovedMedia)
+    const content = item.output.filter((part) => !isMovedMedia(part))
+    media.push(...moved)
+    input.push({
+      ...item,
+      output:
+        content.length === 0 && moved.length > 0
+          ? `${moved.every((part) => part.type === "input_video") ? "Video" : moved.some((part) => part.type === "input_video") ? "Media" : "Audio"} attached in the following user message.`
+          : content,
+    })
+  }
+  flush()
+  return input
+}
+
+const isMovedMedia = (part: OpenResponsesInputContent): part is MediaInput =>
+  part.type === "input_video" ||
+  part.type === "input_audio" ||
+  (part.type === "input_file" && part.file_data?.toLowerCase().startsWith("data:audio/") === true)
+
+// Hosted replay items have an open `type`, so a plain tag check does not narrow the union.
+const isToolOutput = (
+  item: InputItem,
+): item is Extract<InputItem, { type: "function_call_output" | "custom_tool_call_output" }> =>
+  item.type === "function_call_output" || item.type === "custom_tool_call_output"
 
 export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const input: InputItem[] = []
   const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
-  const pendingCommentaryRejected = rejectsPendingCommentary(request)
+  // A call's output only follows the whole assistant turn, and Meta rejects a commentary message replayed while a
+  // call is waiting for it. Text after a call keeps its place without the phase there; other providers keep the phase.
+  const pendingCommentaryRejected = servedByMeta(request)
   const asyncTools = asyncToolsEnabled(request)
   const running = new Set(
     request.messages.flatMap((message) =>
@@ -1104,7 +1151,8 @@ export const onReasoningDelta = (state: ParserState, event: Event, itemID: strin
   if (!current) return [started, emitted]
   const events: StreamEvent[] = emitted.length === 0 ? [] : [...emitted]
   const lifecycle = Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta)
-  if (current.deltaIndexes.has(index)) return [lifecycle === started.lifecycle ? started : { ...started, lifecycle }, events]
+  if (current.deltaIndexes.has(index))
+    return [lifecycle === started.lifecycle ? started : { ...started, lifecycle }, events]
   return [
     {
       ...started,
