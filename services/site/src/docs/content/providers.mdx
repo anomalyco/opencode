@@ -560,11 +560,6 @@ and whenever the active Copilot account changes.
 
 ## Kong AI Gateway
 
-<Callout type="warning">
-  Kong AI Gateway support is experimental and may change in any release. It is on in dev builds; in releases, turn it
-  on with `"experimental": { "kong": true }` or `OPENCODE_FLAGS=kong`.
-</Callout>
-
 Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) or AI Proxy
 Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
 `/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
@@ -581,7 +576,6 @@ configured values win.
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "kong": true },
   "providers": {
     "kong": {
       "settings": { "baseURL": "https://kong.example.com/openai" },
@@ -599,7 +593,8 @@ Coding agents send large requests. Raise the AI Proxy plugin's `max_request_body
 
 Discovery authenticates like chat requests. For a route behind Kong's OpenID Connect plugin, set the provider's
 `identity` to one of your [identities](/enterprise#company-sign-in): `/connect` then offers only its sign-in, and discovery and chat
-send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`.
+send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`. For Kong
+Konnect's AI Gateway with company sign-in, see [AI gateways](/enterprise#kong-ai-gateway).
 
 ## Ollama
 

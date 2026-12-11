@@ -21560,9 +21560,6 @@
               "portkey": {
                 "type": "boolean"
               },
-              "kong": {
-                "type": "boolean"
-              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
