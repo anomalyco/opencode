@@ -337,6 +337,53 @@ describe("createSessionBackground", () => {
     })
   })
 
+  test("shows only this session's live media jobs, even when the turn is idle", () => {
+    createRoot((dispose) => {
+      const image = {
+        kind: "image",
+        id: "image",
+        sessionID: "root",
+        status: "running",
+        title: "Draw a forest",
+        path: "forest",
+        model: "provider/painter",
+        time: { started: 10 },
+      } satisfies JobInfo
+
+      const video = {
+        kind: "video",
+        id: "video",
+        sessionID: "root",
+        status: "running",
+        path: "river.mp4",
+        time: { started: 20 },
+      } satisfies JobInfo
+
+      const [jobs, setJobs] = createSignal<JobInfo[]>([video, image, { ...image, id: "other", sessionID: "other" }])
+
+      const background = createSessionBackground({
+        sessionID: () => "root",
+        messages: () => [],
+        sessions: () => [],
+        status: () => "idle",
+        shells: () => [],
+        jobs,
+      })
+
+      expect(background.media()).toEqual([
+        { id: "image", type: "image", label: "Draw a forest", started: 10 },
+        { id: "video", type: "video", label: "river.mp4", started: 20 },
+      ])
+
+      setJobs([
+        { ...image, status: "completed" },
+        { ...video, status: "cancelled" },
+      ])
+      expect(background.media()).toEqual([])
+      dispose()
+    })
+  })
+
   test("counts a script only once its execute call has moved it to the background", () => {
     createRoot((dispose) => {
       const [store, setStore] = createStore<{ messages: ReturnType<typeof assistant>[] }>({
