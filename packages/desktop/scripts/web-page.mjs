@@ -63,7 +63,7 @@ const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), 
 const bootJs = bootTemplate.replace(BODY_MARKER, () => bodyJs)
 
 // Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
-// `boot.js`, the shell templates, eager WOFF2 fonts, and lazy Rune Wasm/math assets so
+// `boot.js`, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
 // service-worker cache versions stay atomic across updates.
 const hasher = createHash("sha256")
   .update(wasm)
@@ -91,6 +91,8 @@ for (const asset of [
   "fonts/InterVariable.woff2",
   "fonts/OpenMono-Regular.woff2",
   "fonts/OpenMono-Bold.woff2",
+  "fonts/OpenMono-Italic.woff2",
+  "fonts/OpenMono-Icons.woff2",
 ]) {
   const file = join(out, asset)
   if (existsSync(file)) hasher.update(`\0${asset}\0`).update(readFileSync(file))

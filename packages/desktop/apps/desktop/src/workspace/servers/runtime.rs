@@ -146,6 +146,7 @@ pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
 pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> { RUNTIME.with_borrow(|r| r.peers.get(key).cloned()) }
 
 /// Weak handles to every `Pages` prefetch cache in this window (active and parked servers).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
     let _ = &*s.checkout.state;
     s.pages
@@ -157,6 +158,7 @@ pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
 
 /// True when `refs` already matches the exact set of `Pages` pools in this window (avoids
 /// reallocating `Open::pages` on every turn).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn same_cache_refs(s: &App, refs: &[crate::session_pages::CacheRef]) -> bool {
     let _ = &*s.checkout.state;
     let mut pools = std::iter::once(&*s.pages)

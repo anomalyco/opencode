@@ -163,7 +163,7 @@ function rebuild(warm) {
   const str = (s) => { const b = [...Buffer.from(s)]; return [...leb(b.length), ...b]; };
   const all = warm?.lanes.flat() ?? [];
   for (const s of sections) {
-    if (s.id === 0 && s.custom === 'name' && !keepNames) continue;
+    if (s.id === 0 && (s.custom === 'name' || s.custom === 'producers') && !keepNames) continue;
     if (warm && s.id === 4) { extend(s, 1, [0x70, 0x01, ...leb(all.length), ...leb(all.length)]); continue; }
     if (warm && s.id === 9) { extend(s, 1, [0x02, ...leb(warm.tables), 0x41, 0x00, 0x0b, 0x00, ...leb(all.length), ...all.flatMap(leb)]); continue; }
     if (warm && s.id === 7) { extend(s, 2, [...str('__warm'), 0x01, ...leb(warm.tables), ...str('__warm_sp'), 0x03, ...leb(warm.stackPointer)]); continue; }

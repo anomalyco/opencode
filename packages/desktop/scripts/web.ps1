@@ -173,7 +173,7 @@ if (-not $NoBuild) {
       $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
       $beforeBytes = (Get-Item $wasmOut).Length
       $wasmOptArgs = @(
-        '-Oz', '-g',
+        '-Oz', '-g', '--converge',
         '--enable-simd',
         '--enable-bulk-memory',
         '--enable-nontrapping-float-to-int',
@@ -193,7 +193,7 @@ if (-not $NoBuild) {
       Move-Item -Force $wasmOptTmp $wasmOut
       $savedBytes = $beforeBytes - $afterBytes
       $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
-      Write-Host ("wasm-opt -Oz: {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
+      Write-Host ("wasm-opt -Oz --converge: {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
     } else {
       Write-Warning 'wasm-opt not found on PATH (install Binaryen or set WASM_OPT for the -Oz size pass); skipping wasm-opt.'
     }
@@ -204,11 +204,12 @@ if (-not $NoBuild) {
   if ($Dev -or $Names) { $warm += '--keep-names' }
   & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
   if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
-  # The fonts the page fetches before Frame 0 (apps/desktop/src/lib.rs's EAGER_FONT_URLS from apps/web/fonts/),
-  # after Frame 1 (LATE_FONTS), and when a terminal attaches (TERMINAL_FONTS).
+  # The fonts the page fetches before Frame 0 (EAGER_FONT_URLS), after Frame 1 (LATE_FONTS),
+  # and when a terminal attaches (TERMINAL_FONTS): OpenMono/Inter faces ship as WOFF2 from
+  # apps/web/fonts/, while optional on-demand CommitMono OTF cuts and licenses come from desktop.
   New-Item -ItemType Directory -Force (Join-Path $next 'fonts') | Out-Null
   Copy-Item (Join-Path $root 'apps/web/fonts/*') (Join-Path $next 'fonts') -Include '*.woff2'
-  Copy-Item (Join-Path $root 'apps/desktop/assets/fonts/*') (Join-Path $next 'fonts') -Include 'OpenMono-Italic.ttf', 'OpenMono-Icons.ttf', 'CommitMono-*.otf', '*-LICENSE.txt', 'OpenMono-OFL.txt'
+  Copy-Item (Join-Path $root 'apps/desktop/assets/fonts/*') (Join-Path $next 'fonts') -Include 'CommitMono-*.otf', '*-LICENSE.txt', 'OpenMono-OFL.txt'
   # The spell checker's Hunspell dictionaries (SCOWL's en_US, wooorm/dictionaries `dictionary-en`), fetched when a field first checks.
   New-Item -ItemType Directory -Force (Join-Path $next 'spell') | Out-Null
   Copy-Item (Join-Path $root 'apps/web/spell/*') (Join-Path $next 'spell') -Include '*.aff', '*.dic', '*.LICENSE.txt'
@@ -279,6 +280,98 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
 '@
     & $js -e $brotliScript $next
     if ($LASTEXITCODE) { throw "brotli failed ($LASTEXITCODE)" }
+
+    # Measure and validate release budgets against the staged `$next` folder before swapping it
+    # into `$Out`, so a rejected build never overwrites the previous good output.
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $sizeOf = {
+      param([string]$path)
+      if (Test-Path -LiteralPath $path -PathType Leaf) { [int64](Get-Item -LiteralPath $path).Length } else { [int64]0 }
+    }
+    $fmtSize = {
+      param([int64]$bytes)
+      if ($bytes -ge 1MB) {
+        [string]::Format($inv, '{0:0.00} MiB ({1:N0} B)', ($bytes / 1MB), $bytes)
+      } else {
+        [string]::Format($inv, '{0:0.0} KiB ({1:N0} B)', ($bytes / 1KB), $bytes)
+      }
+    }
+    $resolveBudget = {
+      param([string]$envName, [double]$defaultMiB)
+      $raw = [System.Environment]::GetEnvironmentVariable($envName)
+      if ([string]::IsNullOrWhiteSpace($raw)) {
+        if ($Names) {
+          return [pscustomobject]@{ MiB = 0.0; Bytes = [int64]0; Reason = 'disabled (-Names)' }
+        }
+        return [pscustomobject]@{ MiB = $defaultMiB; Bytes = [int64][Math]::Round($defaultMiB * 1MB); Reason = $null }
+      }
+      $parsed = 0.0
+      if (-not [double]::TryParse($raw.Trim(), [System.Globalization.NumberStyles]::Float, $inv, [ref]$parsed) -or [double]::IsNaN($parsed) -or [double]::IsInfinity($parsed)) {
+        throw "Invalid $envName='$raw': expected a finite number of MiB (or 0 to disable)."
+      }
+      if ($parsed -le 0) {
+        return [pscustomobject]@{ MiB = 0.0; Bytes = [int64]0; Reason = 'disabled' }
+      }
+      return [pscustomobject]@{ MiB = $parsed; Bytes = [int64][Math]::Round($parsed * 1MB); Reason = $null }
+    }
+
+    $wasmRawBytes = & $sizeOf (Join-Path $next 'app_bg.wasm')
+    $wasmBrPath = Join-Path $next 'app_bg.wasm.br'
+    $wasmBrPresent = Test-Path -LiteralPath $wasmBrPath -PathType Leaf
+    # If Brotli output was skipped (incompressible fallback), budget against actual transfer bytes.
+    $wasmWireBytes = if ($wasmBrPresent) { [int64](Get-Item -LiteralPath $wasmBrPath).Length } else { $wasmRawBytes }
+    $wasmBrSizeText = if ($wasmBrPresent) {
+      & $fmtSize $wasmWireBytes
+    } else {
+      '{0} (missing .br; raw transfer)' -f (& $fmtSize $wasmWireBytes)
+    }
+    $highlightsBrBytes = & $sizeOf (Join-Path $next 'highlights.wasm.br')
+    $eagerFontFiles = @('InterVariable.woff2', 'OpenMono-Regular.woff2', 'OpenMono-Bold.woff2')
+    [int64]$eagerWoff2Bytes = 0
+    foreach ($f in $eagerFontFiles) { $eagerWoff2Bytes += & $sizeOf (Join-Path $next "fonts/$f") }
+    $lazyFontFiles = @('OpenMono-Italic.woff2', 'OpenMono-Icons.woff2')
+    [int64]$lazyWoff2Bytes = 0
+    foreach ($f in $lazyFontFiles) { $lazyWoff2Bytes += & $sizeOf (Join-Path $next "fonts/$f") }
+    $iconBrItems = @(Get-ChildItem -LiteralPath (Join-Path $next 'icons') -Filter '*.json.br' -File -ErrorAction SilentlyContinue)
+    [int64]$lazyIconsBrBytes = 0
+    foreach ($item in $iconBrItems) { $lazyIconsBrBytes += [int64]$item.Length }
+
+    $budgetRaw = & $resolveBudget 'WASM_BUDGET_RAW_MB' 32.0
+    $budgetBr = & $resolveBudget 'WASM_BUDGET_BR_MB' 9.5
+
+    $rawStatus = if ($budgetRaw.Bytes -le 0) { $budgetRaw.Reason } elseif ($wasmRawBytes -le $budgetRaw.Bytes) { [string]::Format($inv, '<= {0:0.00} MiB (PASS)', $budgetRaw.MiB) } else { [string]::Format($inv, '> {0:0.00} MiB (FAIL)', $budgetRaw.MiB) }
+    $brStatus = if ($budgetBr.Bytes -le 0) { $budgetBr.Reason } elseif ($wasmWireBytes -le $budgetBr.Bytes) { [string]::Format($inv, '<= {0:0.00} MiB (PASS)', $budgetBr.MiB) } else { [string]::Format($inv, '> {0:0.00} MiB (FAIL)', $budgetBr.MiB) }
+
+    $summaryTitle = if ($Playground) { '### Web Release Bundle Size (Playground)' } else { '### Web Release Bundle Size' }
+    $summaryLines = @(
+      $summaryTitle,
+      '',
+      '| Asset | Size | Budget |',
+      '| --- | ---: | ---: |',
+      ('| `app_bg.wasm` (raw) | {0} | {1} |' -f (& $fmtSize $wasmRawBytes), $rawStatus),
+      ('| `app_bg.wasm.br` (Brotli-11) | {0} | {1} |' -f $wasmBrSizeText, $brStatus),
+      ('| `highlights.wasm.br` | {0} | - |' -f (& $fmtSize $highlightsBrBytes)),
+      ('| Eager fonts (`.woff2`, {0} faces) | {1} | - |' -f $eagerFontFiles.Count, (& $fmtSize $eagerWoff2Bytes)),
+      ('| Lazy fonts (`.woff2`, {0} faces) | {1} | - |' -f $lazyFontFiles.Count, (& $fmtSize $lazyWoff2Bytes)),
+      ('| Lazy icons (`icons/*.json.br`, {0} files) | {1} | - |' -f $iconBrItems.Count, (& $fmtSize $lazyIconsBrBytes)),
+      ''
+    )
+    foreach ($line in $summaryLines) { Write-Host $line }
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+      Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($summaryLines -join "`n") -Encoding utf8
+    }
+
+    $budgetFailures = @()
+    if ($budgetRaw.Bytes -gt 0 -and $wasmRawBytes -gt $budgetRaw.Bytes) {
+      $budgetFailures += [string]::Format($inv, 'app_bg.wasm raw size {0:0.00} MiB ({1:N0} B) exceeded WASM_BUDGET_RAW_MB={2:0.00} MiB', ($wasmRawBytes / 1MB), $wasmRawBytes, $budgetRaw.MiB)
+    }
+    if ($budgetBr.Bytes -gt 0 -and $wasmWireBytes -gt $budgetBr.Bytes) {
+      $wireLabel = if ($wasmBrPresent) { 'app_bg.wasm.br size' } else { 'app_bg.wasm.br missing; raw transfer size' }
+      $budgetFailures += [string]::Format($inv, '{0} {1:0.00} MiB ({2:N0} B) exceeded WASM_BUDGET_BR_MB={3:0.00} MiB', $wireLabel, ($wasmWireBytes / 1MB), $wasmWireBytes, $budgetBr.MiB)
+    }
+    if ($budgetFailures.Count -gt 0) {
+      throw ("Web bundle size budget exceeded: " + ($budgetFailures -join '; '))
+    }
   }
   Remove-Item -Recurse -Force $Out -ErrorAction SilentlyContinue
   Move-Item $next $Out

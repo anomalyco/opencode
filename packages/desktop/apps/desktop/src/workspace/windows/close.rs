@@ -6,6 +6,7 @@
 
 use rune::Tx;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::OPEN;
 use crate::App;
 
@@ -43,26 +44,40 @@ impl App {
     /// Whether another window of the app is open (a torn-out tab's window still following the
     /// pointer doesn't count).
     pub(crate) fn other_windows(&self) -> bool {
-        let id = &rune::Tracked::untracked(&self.window).id;
-        OPEN.with(|o| o.borrow().iter().any(|w| w.id != *id && w.life.saved()))
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let id = &rune::Tracked::untracked(&self.window).id;
+            OPEN.with(|o| o.borrow().iter().any(|w| w.id != *id && w.life.saved()))
+        }
     }
 
     /// Whether any other live window (main, popped-out Settings, torn, or closing) exists beside
     /// this one, sharing process-wide plugin `app_half` instances.
     pub(crate) fn any_other_live_window(&self) -> bool {
-        let id = &rune::Tracked::untracked(&self.window).id;
-        OPEN.with(|o| {
-            o.borrow().iter().any(|w| {
-                w.id != *id
-                    && matches!(
-                        w.life,
-                        super::life::Life::Open
-                            | super::life::Life::Torn
-                            | super::life::Life::Settings
-                            | super::life::Life::Closing
-                    )
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let id = &rune::Tracked::untracked(&self.window).id;
+            OPEN.with(|o| {
+                o.borrow().iter().any(|w| {
+                    w.id != *id
+                        && matches!(
+                            w.life,
+                            super::life::Life::Open
+                                | super::life::Life::Torn
+                                | super::life::Life::Settings
+                                | super::life::Life::Closing
+                        )
+                })
             })
-        })
+        }
     }
 
     /// ⌘W and File › Close Tab.
@@ -123,27 +138,34 @@ impl App {
     /// ⌥⇧⌘W and File › Close All (AppKit's alternate of Close Window): every other window closes,
     /// and this one goes as Close Window takes the last (on macOS it hides; the app keeps running).
     pub(crate) fn close_all_windows(&mut self, tx: &mut Tx) {
-        let id = self.window.id.clone();
-        let others: Vec<_> = OPEN.with(|o| o.borrow().iter().filter(|w| w.id != id && (w.life.saved() || w.life.is_settings())).map(|w| w.app.clone()).collect());
-        for app in others {
-            app.close();
+        #[cfg(target_arch = "wasm32")]
+        {
+            tx.close_window();
         }
-        match self.app_handle() {
-            Some(app) if cfg!(target_os = "macos") && !rune::quitting() => {
-                self.window.hidden = true;
-                self.window.focused = false;
-                if crate::plugin_host::services::app_meta::step_visibility(
-                    self,
-                    crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
-                ) {
-                    crate::plugin_host::bump();
-                }
-                super::set_focused(&self.window.id, false);
-                crate::plugin_host::aux_windows::hide_all(self);
-                self.sync_visible_browser_tabs();
-                app.hide();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let id = self.window.id.clone();
+            let others: Vec<_> = OPEN.with(|o| o.borrow().iter().filter(|w| w.id != id && (w.life.saved() || w.life.is_settings())).map(|w| w.app.clone()).collect());
+            for app in others {
+                app.close();
             }
-            _ => tx.close_window(),
+            match self.app_handle() {
+                Some(app) if cfg!(target_os = "macos") && !rune::quitting() => {
+                    self.window.hidden = true;
+                    self.window.focused = false;
+                    if crate::plugin_host::services::app_meta::step_visibility(
+                        self,
+                        crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
+                    ) {
+                        crate::plugin_host::bump();
+                    }
+                    super::set_focused(&self.window.id, false);
+                    crate::plugin_host::aux_windows::hide_all(self);
+                    self.sync_visible_browser_tabs();
+                    app.hide();
+                }
+                _ => tx.close_window(),
+            }
         }
     }
     /// A menu item acts in this window: one the last ⇧⌘W hid comes back first. True when it did.
@@ -165,7 +187,14 @@ impl App {
     }
 
     pub(crate) fn app_handle(&self) -> Option<rune::AppHandle<App>> {
-        let id = &self.window.id;
-        OPEN.with(|o| o.borrow().iter().find(|w| &w.id == id).map(|w| w.app.clone()))
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let id = &self.window.id;
+            OPEN.with(|o| o.borrow().iter().find(|w| &w.id == id).map(|w| w.app.clone()))
+        }
     }
 }

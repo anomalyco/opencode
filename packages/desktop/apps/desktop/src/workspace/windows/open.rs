@@ -1,6 +1,7 @@
 //! Opening windows: every window saved at the last quit at launch (Desktop's `restore`), and a
 //! new one in the running app (`window.new`, a torn-out tab).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -10,47 +11,45 @@ use rune::WindowHandle;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{AppSpec, Display, WindowSpec};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::Window;
 #[cfg(not(target_arch = "wasm32"))]
 use super::peer;
 #[cfg(not(target_arch = "wasm32"))]
 use super::register;
-#[cfg(target_arch = "wasm32")]
-use super::store::Frame;
 #[cfg(not(target_arch = "wasm32"))]
 use super::store::{self, Frame};
+use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Route;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::tabs::Tab;
-use crate::{App, Route};
 
 /// What a window opened from another starts with: the tabs it moves, each with its server, and
 /// their drafts. It shows them at once from their servers' shared copies (`servers::runtime`).
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Seed {
     pub tabs: Vec<Tab>,
     pub route: Route,
     pub drafts: HashMap<String, String>,
     /// The moving drafts' attachments, quotes and pills.
-    #[cfg(not(target_arch = "wasm32"))]
     parked: HashMap<String, crate::restore::Parked>,
     /// The moving drafts in shell mode, which they keep.
-    #[cfg(not(target_arch = "wasm32"))]
     shell: Vec<String>,
-    #[cfg(not(target_arch = "wasm32"))]
     default_dir: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Seed {
     /// `tabs` (with their drafts) moving out of `s` into the new window, `route` showing, in
     /// `s`'s session data.
     pub fn from(s: &App, tabs: Vec<Tab>, route: Route) -> Seed {
         Seed {
             drafts: tabs.iter().filter_map(|t| Some((t.id.clone(), s.draft_text(&t.id)?))).collect(),
-            #[cfg(not(target_arch = "wasm32"))]
             parked: tabs.iter().filter_map(|t| Some((t.id.clone(), s.draft_parked(&t.id)?))).collect(),
-            #[cfg(not(target_arch = "wasm32"))]
             shell: tabs.iter().filter(|t| s.draft_mode(&t.id) == Mode::Shell).map(|t| t.id.clone()).collect(),
             tabs,
             route,
-            #[cfg(not(target_arch = "wasm32"))]
             default_dir: (*s.default_dir).clone(),
         }
     }
@@ -129,11 +128,6 @@ pub fn opened() -> usize {
 /// the displays only to the launch).
 #[cfg(not(target_arch = "wasm32"))]
 static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn refit(f: Frame) -> Option<Frame> {
-    Some(f)
-}
 
 /// Where a window saved at `f` opens now: [`super::placement::fit`] on the launch's displays,
 /// or `f` as it is without them.
@@ -267,13 +261,6 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
             .or_else(|| super::placement::settings_default(&displays))
     };
     open(s, Window::settings(page, server), frame, false).is_some()
-}
-
-/// Browsers run single-window (`apps/web` uses `rune::App::run` and Settings opens inline), so
-/// secondary Rune windows and Rune's in-canvas multi-window manager are omitted on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn open(_s: &App, _w: Window, _frame: Option<Frame>, _inactive: bool) -> Option<WindowHandle> {
-    None
 }
 
 /// Opens `w` beside the open ones: at `frame` (else where the system puts a new window), and

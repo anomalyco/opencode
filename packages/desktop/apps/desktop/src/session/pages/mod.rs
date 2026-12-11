@@ -25,6 +25,7 @@ pub const WARM: usize = 0;
 const NEAR_TOP: f32 = 200.0;
 
 mod bridge;
+#[cfg(not(target_arch = "wasm32"))]
 mod cache_ref;
 pub(crate) mod cold_pack;
 mod early;
@@ -35,6 +36,7 @@ mod shown;
 mod sync;
 mod worker;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use cache_ref::CacheRef;
 pub(crate) use shown::{HOVER_PREFETCH, poll_hover_prefetch};
 pub use early::Early;

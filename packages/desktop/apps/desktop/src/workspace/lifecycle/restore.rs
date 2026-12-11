@@ -2,7 +2,9 @@
 
 pub use opencode_feature_restore::*;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -343,10 +345,12 @@ impl App {
     }
 
     pub(crate) fn show_draft(&mut self) -> bool { show_draft(self) }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
     pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> { draft_document_of(self, k) }
     pub fn poll_restore(&mut self, now: bool) { if !self.window.is_settings() { if now { poll_restore_now(self); } else { poll_restore(self); } } }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
     pub(crate) fn park_draft(&mut self, key: String, text: String, parked: Parked) { park_draft(self, key, text, parked); }
     pub(crate) fn draft_has_content(&self, key: &str) -> bool { draft_has_content(self, key) }

@@ -25,6 +25,7 @@ pub enum Undoable {
     /// Draft tab `draft`, closed: it reopens in its place with everything in it.
     DraftTab { draft: String },
     /// Window `id`, closed while others stayed: it opens again with its tabs and drafts.
+    #[cfg(not(target_arch = "wasm32"))]
     Window { id: String },
     /// Sessions archived while one toast showed: they come back, with their tabs. The batch is
     /// `archive_trail`'s, named by the toast's id.
@@ -360,6 +361,7 @@ fn commit(s: &mut App, what: Undoable, tx: &mut Tx) {
 fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
     match what {
         Undoable::DraftTab { draft } => s.reopen_closed(Some(&draft), false, tx),
+        #[cfg(not(target_arch = "wasm32"))]
         Undoable::Window { id } => crate::windows::reopen(s, &id),
         // Its batch is the trail's (`pressed`).
         Undoable::Archived => {}

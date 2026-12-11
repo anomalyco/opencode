@@ -605,8 +605,11 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         if !s.persists() {
             return false;
         }
-        crate::windows::reopen::poll(s);
-        crate::windows::reopen::poll_asked(s);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::windows::reopen::poll(s);
+            crate::windows::reopen::poll_asked(s);
+        }
         if s.kernel.slots.untracked(&crate::prompt_history::PROMPTS).needs_hydrate() {
             s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).hydrate((*s.waker).clone());
         }

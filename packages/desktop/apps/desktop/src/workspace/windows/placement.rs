@@ -6,17 +6,16 @@
 //! display it was on; `fit` turns it into where a launch opens it on the displays there are
 //! then.
 
-#[cfg(not(target_arch = "wasm32"))]
+#![cfg(not(target_arch = "wasm32"))]
+
 use rune::Display;
 use rune::WindowPlacement;
 
 use super::store::Frame;
 
 /// Desktop's window size, in points, when none was saved.
-#[cfg(not(target_arch = "wasm32"))]
 const DEFAULT_SIZE: (f32, f32) = (1280.0, 800.0);
 /// Desktop's Settings window size, in points, when none was saved (`windows/index.ts`, `opencode#67759`).
-#[cfg(not(target_arch = "wasm32"))]
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (980.0, 720.0);
 
 /// A frame a window restores to: its top-left and its content size, in desktop pixels.
@@ -53,7 +52,6 @@ impl Default for Placement {
 
 impl Placement {
     /// A window opening at `frame` (`fit`'s), or where the system puts a new one.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn opening(frame: Option<&Frame>) -> Placement {
         let Some(f) = frame else { return Placement::default() };
         let mode = match (f.full_screen, f.maximized) {
@@ -131,7 +129,6 @@ fn was_maximized(mode: Mode) -> bool {
 /// - a frame that still fits on a display opens there;
 /// - otherwise (its display is gone, or the layout changed), the default size centred on the
 ///   primary display, keeping maximized and full screen.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn fit(f: Frame, displays: &[Display]) -> Option<Frame> {
     let (Some(fx), Some(fy)) = (f.x, f.y) else { return Some(f) };
     let bounds = |d: &Display| [d.position.0, d.position.1, d.size.0 as i32, d.size.1 as i32];
@@ -158,7 +155,6 @@ pub fn fit(f: Frame, displays: &[Display]) -> Option<Frame> {
 /// Where a window with nothing saved opens, as Desktop's first window does (a `BrowserWindow`
 /// 1280 × 800 with no position): centred across the primary display, at its top on macOS (AppKit
 /// keeps it under the menu bar), centred down it elsewhere.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn first(displays: &[Display]) -> Option<Frame> {
     let primary = displays.iter().find(|d| d.primary).or(displays.first())?;
     let (w, h) = default_size(primary);
@@ -170,7 +166,6 @@ pub fn first(displays: &[Display]) -> Option<Frame> {
 
 /// Where a Settings window with nothing saved opens (980 x 720 points, centred on the primary
 /// display, matching Desktop's `openSettings`, `opencode#67759`).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn settings_default(displays: &[Display]) -> Option<Frame> {
     let primary = displays.iter().find(|d| d.primary).or(displays.first())?;
     let (w, h) = size_on(primary, SETTINGS_DEFAULT_SIZE);
@@ -181,12 +176,10 @@ pub fn settings_default(displays: &[Display]) -> Option<Frame> {
 }
 
 /// [`DEFAULT_SIZE`] in `d`'s pixels, no larger than `d`.
-#[cfg(not(target_arch = "wasm32"))]
 fn default_size(d: &Display) -> (u32, u32) {
     size_on(d, DEFAULT_SIZE)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn size_on(d: &Display, points: (f32, f32)) -> (u32, u32) {
     let px = |v: f32| (f64::from(v) * d.scale) as u32;
     (px(points.0).min(d.size.0), px(points.1).min(d.size.1))

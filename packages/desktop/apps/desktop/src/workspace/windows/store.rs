@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::Window;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use opencode_storage::WindowFrame as Frame;
 
 /// The window ids saved at the last quit, in the order they opened; none when no list was
@@ -95,6 +96,7 @@ pub(super) fn ours(id: &str) -> bool {
 
 /// Whether window `id` was made before the id `mark` was: ours sort newest first, and an
 /// imported one is older than any of ours.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn made_before(id: &str, mark: &str) -> bool {
     !ours(id) || id > mark
 }
@@ -116,6 +118,7 @@ pub fn save(w: &Window, key: &str, value: &Value) {
 }
 
 /// Window `id` closed while others stay open: its rows go (Desktop's `registry.closed`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn forget(id: &str) {
     crate::storage::forget_window(id);
 }
@@ -194,6 +197,7 @@ pub fn save_layout(id: &str, seed: &rune::LayoutSeed) {
 }
 
 /// Written behind, as the window settles after a move and as it closes.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_frame(id: &str, frame: Frame) {
     crate::storage::set_frame(id, frame);
 }

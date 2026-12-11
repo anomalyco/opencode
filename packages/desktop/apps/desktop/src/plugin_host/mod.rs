@@ -643,5 +643,5 @@ pub(super) fn mark(host: &PluginHost, now: f64) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use feature::{finish_app_quit, on_app_before_quit};
-pub use feature::{PluginHostFeature, browser_import_site, dialog_key, on_host_window_closed, popover_key, workspace_removed};
+pub use feature::{finish_app_quit, on_app_before_quit, on_host_window_closed};
+pub use feature::{PluginHostFeature, browser_import_site, dialog_key, popover_key, workspace_removed};

@@ -280,6 +280,7 @@ pub fn reap_plugin_badge(token: usize, keep_vm: Option<u64>) {
 
 /// Combined plugin badge count across unique plugins (max across each plugin's halves so multi-window
 /// halves do not multiply the badge), added onto the host's own waiting/unread count in `taskbar.rs`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn plugin_badge_count() -> u32 {
     BADGES.with_borrow(|map| {
         let mut by_plugin: BTreeMap<&str, u32> = BTreeMap::new();
@@ -292,6 +293,7 @@ pub fn plugin_badge_count() -> u32 {
 }
 
 /// Records a host window closing event with `remaining` open host windows.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn push_host_window_closed(remaining: usize) -> u64 {
     let seq = CLOSED_EVENTS.with_borrow_mut(|(seq, list)| {
         *seq += 1;

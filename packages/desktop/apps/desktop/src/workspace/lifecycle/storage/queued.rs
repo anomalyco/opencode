@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use opencode_storage::{BootPacket, Storage, WindowFrame};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_storage::WindowFrame;
+use opencode_storage::{BootPacket, Storage};
 
 pub(super) type QueuedPreview = (String, String, Option<(i64, Arc<[u8]>)>);
 pub(super) type StorageTask = Box<dyn FnOnce(&Storage) + Send>;
@@ -13,7 +15,9 @@ pub(super) type StorageTask = Box<dyn FnOnce(&Storage) + Send>;
 pub(super) struct Queued {
     pub(super) state: Vec<(String, String, Option<Arc<str>>)>,
     pub(super) docs: Vec<(String, Option<String>, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) frames: Vec<(String, WindowFrame)>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) forgotten: Vec<String>,
     pub(super) previews: Vec<QueuedPreview>,
     /// Work that needs the storage itself (the outbox's reads and Tier 0 rows), in order.
@@ -33,6 +37,7 @@ impl Queued {
         self.docs.iter().rev().find(|(k, ..)| k == key).map(|(_, v, _)| v.clone())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn frame(&self, boot: &BootPacket, id: &str) -> Option<WindowFrame> {
         self.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id))
     }
@@ -42,7 +47,9 @@ impl Queued {
             match value { Some(v) => { s.state().set(&name, &key, v); } None => { s.state().delete(&name, &key); } }
         }
         for (key, value, rev) in self.docs { s.documents().set_rev(&key, value, rev); }
+        #[cfg(not(target_arch = "wasm32"))]
         for (id, frame) in self.frames { s.windows().set_frame(&id, frame); }
+        #[cfg(not(target_arch = "wasm32"))]
         for id in self.forgotten { s.windows().forget(&id); }
         for (server, session, value) in self.previews { s.previews().set(&server, &session, value); }
         for f in self.later { f(s); }

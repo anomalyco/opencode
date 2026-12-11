@@ -28,17 +28,10 @@ use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) static NOTIFIER: Slot<Notifier> = Slot::new();
 
-/// Whether this window posts to system notifications (always `false` on `wasm32`).
+/// Whether this window posts to system notifications.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn shows(s: &App) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        s.kernel.slots.get(&NOTIFIER).shows()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = s;
-        false
-    }
+    s.kernel.slots.get(&NOTIFIER).shows()
 }
 
 #[cfg(target_arch = "wasm32")]
