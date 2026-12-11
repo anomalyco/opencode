@@ -90,7 +90,7 @@ mod bundled {
             .expect("bundled opencode.json catalog is valid")
     });
 
-    #[allow(dead_code)] // Consumed by the parallel Anthropic provider PR.
+    #[cfg_attr(not(feature = "anthropic"), allow(dead_code))]
     static ANTHROPIC: LazyLock<Catalog> = LazyLock::new(|| {
         Catalog::from_json_str(include_str!("../catalog/anthropic.json"))
             .expect("bundled anthropic.json catalog is valid")
@@ -116,7 +116,8 @@ mod bundled {
 }
 
 #[cfg(feature = "catalog")]
-pub(crate) use bundled::{openai, opencode};
+#[allow(unused_imports)]
+pub(crate) use bundled::{anthropic, openai, opencode};
 
 #[cfg(all(test, feature = "catalog"))]
 mod tests {
