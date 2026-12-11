@@ -194,6 +194,7 @@ fn send(s: &App, root: &str, idle: i64, attempt: u32) -> bool {
 /// (`markViewed`). The window shows it read at once.
 pub fn mark(s: &mut App, id: &str) {
     let root = s.root_of(id).to_owned();
+    crate::notifications::seen(s, &root);
     let Some(idle) = s.session(&root).filter(|i| i.unread()).and_then(|i| i.idle.get()) else { return };
     let cell_id = rune::Tracked::id(&s.sessions);
     let before = rune::Tracked::version(&s.sessions);
@@ -299,7 +300,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     poll_retries(s, tx);
     let current = crate::servers::runtime::current();
     // The browser build gets no window focus events; its page is the window.
-    let focused = cfg!(target_arch = "wasm32") || s.window.focused;
+    // Settings covers the routed session, so leave it unread until Settings closes.
+    let focused = (cfg!(target_arch = "wasm32") || s.window.focused) && !s.settings_open() && !s.window.is_settings();
     let ready = crate::session_menu::unread::ready(s);
     let (has_session, needs_step, unread) = {
         let session = match &*s.route {
@@ -334,6 +336,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let unread = if opened { s.session(s.root_of(&id)).is_some_and(SessionInfo::unread) } else { unread };
     if unread {
         mark(s, &id);
+    } else if opened {
+        let root = s.root_of(&id).to_owned();
+        crate::notifications::seen(s, &root);
     }
     opened || unread
 }

@@ -560,6 +560,9 @@ impl SettingsHost for App {
     }
 
     fn restore_focus_after_settings_close(&mut self, tx: &mut Tx) {
+        if self.window.focused {
+            crate::notifications::seen_routed(self);
+        }
         if self.has_composer() && crate::auto_focus_composer(tx) {
             self.composer.focused = true;
         } else {

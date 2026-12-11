@@ -121,7 +121,11 @@ impl App {
     }
 
     pub fn toggle_settings(&mut self, tx: &mut Tx) {
+        let was_open = self.settings_open();
         toggle_settings(self, tx);
+        if was_open && !self.settings_open() && self.window.focused {
+            crate::notifications::seen_routed(self);
+        }
     }
 
     pub fn zoom_by(&mut self, dir: i32, tx: &mut Tx) {

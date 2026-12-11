@@ -209,16 +209,59 @@ impl Notifier {
             }
         });
     }
+
+    /// Removes notification `id` from this process's coordinator and asks the OS notification
+    /// center to clear any delivered or pending copy with that identifier (even when delivered by
+    /// a previous run, evicted from `shown`, or delivered asynchronously after an earlier clear).
+    fn remove_delivered(&mut self, id: &str) {
+        let SinkState::Ready(sink) = &mut self.state else {
+            return;
+        };
+        COORDINATOR.with_borrow_mut(|c| {
+            c.shown.retain(|(shown, _)| shown != id);
+            c.ext_shown.retain(|(shown, ..)| shown != id);
+            c.plugin_shown.retain(|(shown, ..)| shown != id);
+        });
+        sink.remove(id);
+    }
+}
+
+/// Connects the system notification sink on a persisted window if it has not been probed yet.
+fn ensure_sink(host: &mut dyn NotificationsHost) {
+    if matches!(host.notifier().state, SinkState::Uninitialized) && host.persists() {
+        let available = rune_notify::available();
+        if matches!(step_sink(&mut host.notifier_mut().state, SinkEvent::Probe { available }), SinkEffect::ConnectSystem) {
+            connect_system(host);
+        }
+    }
 }
 
 /// Request `id` was answered (here, in another window, from its toast, or the server settled
 /// it): its notification goes, as the dock's does.
 pub fn answered(host: &mut dyn NotificationsHost, id: &str) {
-    host.notifier_mut().take_out(&format!("req-{id}"));
+    if id.is_empty() {
+        return;
+    }
+    ensure_sink(host);
+    host.notifier_mut().remove_delivered(&format!("req-{id}"));
 }
 
 /// A session's run notification goes once the session has been looked at.
 pub fn seen(host: &mut dyn NotificationsHost, session: &str) {
+    if session.is_empty() {
+        return;
+    }
+    ensure_sink(host);
+    host.notifier_mut().remove_delivered(&format!("run-{session}"));
+}
+
+/// Clears a session's run notification only when this process's coordinator already tracks it
+/// (used during rapid held-key tab scrubbing before the final target settles).
+pub fn seen_if_shown(host: &mut dyn NotificationsHost, session: &str) {
+    if session.is_empty() {
+        return;
+    }
+    ensure_sink(host);
     host.notifier_mut().take_out(&format!("run-{session}"));
 }
 
@@ -254,12 +297,7 @@ pub fn on_action(host: &mut dyn NotificationsHost, click: &mut rune_notify::Clic
 /// Opens clicked notifications' sessions, and connects the system the first time a live window
 /// polls.
 pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
-    if matches!(host.notifier().state, SinkState::Uninitialized) && host.persists() {
-        let available = rune_notify::available();
-        if matches!(step_sink(&mut host.notifier_mut().state, SinkEvent::Probe { available }), SinkEffect::ConnectSystem) {
-            connect_system(host);
-        }
-    }
+    ensure_sink(host);
     let mut opened = false;
     for mut click in actions::take(host) {
         if click.get("kind") == Some("plugin") {
@@ -312,6 +350,9 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
         let (session, from) = (click.get("session").unwrap_or(""), click.get("server").unwrap_or(""));
         if session.is_empty() {
             continue;
+        }
+        if click.id.starts_with("run-") {
+            host.notifier_mut().remove_delivered(&click.id);
         }
         if host.is_live() {
             host.activate_window(click.activation_token());

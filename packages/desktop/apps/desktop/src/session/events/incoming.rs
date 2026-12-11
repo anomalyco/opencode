@@ -56,6 +56,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 }
                 s.close_browser_tabs_for_session(id);
                 crate::session_menu::unread::set(s, &server, id, false);
+                crate::notifications::seen(s, id);
                 crate::session_menu::preferences::forget(s, &server, id);
                 crate::pickers::saved::forget(s, id);
                 let ids: Vec<String> = std::iter::once(id.to_owned()).chain(e.done.deleted.iter().cloned()).collect();

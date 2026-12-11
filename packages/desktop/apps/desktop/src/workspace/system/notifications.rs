@@ -11,7 +11,7 @@ pub use opencode_feature_notifications::{
     Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
     has_extension_notifications, host, notify_event, on_action, poll, post_extension, post_plugin_os, quitting,
-    seen, take_extension_evicted,
+    seen, seen_if_shown, take_extension_evicted,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -48,7 +48,31 @@ pub fn answered(_: &mut App, _: &str) {}
 pub fn seen(_: &mut App, _: &str) {}
 
 #[cfg(target_arch = "wasm32")]
+pub fn seen_if_shown(_: &mut App, _: &str) {}
+
+#[cfg(target_arch = "wasm32")]
 pub fn quitting(_: &mut App) {}
+
+/// Clears any delivered `"Response ready"` / `"Session error"` notification for the session
+/// currently shown in this window (resolving subagent routes to their root session on the route's
+/// server, and skipping while Settings covers the page).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn seen_routed(s: &mut App) {
+    if s.settings_open() || s.window.is_settings() {
+        return;
+    }
+    let crate::Route::Session { server, id } = rune::Tracked::untracked(&s.route).clone() else {
+        return;
+    };
+    let found = crate::servers::runtime::with_server_no_snap(s, &server, |s| {
+        crate::launch::saved::page_tab::root_of(s, &id).to_owned()
+    });
+    let root = found.unwrap_or(id);
+    seen(s, &root);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn seen_routed(_: &mut App) {}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl NotificationsHost for App {

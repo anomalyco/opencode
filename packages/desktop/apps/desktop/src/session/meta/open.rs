@@ -134,6 +134,8 @@ fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx
         }
         SideEffectsEffect::Run { session, diff } => {
             tx.cancel_wake(ROUTE_SIDE_EFFECTS_WAKE_KEY);
+            let root = crate::launch::saved::page_tab::root_of(s, &session).to_owned();
+            crate::notifications::seen(s, &root);
             s.run_route_side_effects(&session, diff);
             true
         }
@@ -246,6 +248,13 @@ impl App {
                 self.open_now_mode(id, mode, tx);
                 self.open_page(id, tx);
                 self.poll_open(tx);
+            } else {
+                let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
+                if mode == OpenMode::Immediate {
+                    crate::notifications::seen(self, &root);
+                } else {
+                    crate::notifications::seen_if_shown(self, &root);
+                }
             }
             return;
         }
@@ -373,7 +382,11 @@ impl App {
             tx.focus("prompt", tx.focus_visible());
         }
         // Reading it, and reporting it read, waits for a focused window (`session_viewed::poll`).
-        crate::notifications::seen(self, &root);
+        if mode == OpenMode::Immediate {
+            crate::notifications::seen(self, &root);
+        } else {
+            crate::notifications::seen_if_shown(self, &root);
+        }
         crate::windows::peer::touch(self);
         // The Inbox layout lists sessions in place of tabs, so routing to a session opens no tab
         // (`packages/app/src/shell/titlebar/route-sync.ts:186`, `opencode#66496`).

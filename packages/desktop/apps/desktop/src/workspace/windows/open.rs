@@ -365,6 +365,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
                     crate::plugin_host::aux_windows::show_all(s);
                 }
                 s.taskbar_focused();
+                crate::notifications::seen_routed(s);
             }
         })
         // On non-macOS, closing the last window quits the app: hold the first quit once to tell
