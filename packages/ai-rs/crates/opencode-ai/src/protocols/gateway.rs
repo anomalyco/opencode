@@ -98,10 +98,6 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.supports_effort_updates(request)
     }
 
-    fn supports_async_tools(&self) -> bool {
-        self.inner.supports_async_tools()
-    }
-
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         self.inner.tool_update_kinds()
     }
