@@ -16,19 +16,24 @@ const KEYS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_
 const output = path.join(tmpdir(), `opencode-ai-examples-${crypto.randomUUID()}.json`)
 let results: Record<string, string | null> = {}
 
-beforeAll(async () => {
-  const runner = Bun.spawn([process.execPath, path.join(import.meta.dir, "examples-runner.ts"), output], {
-    cwd: path.resolve(import.meta.dir, ".."),
-    env: {
-      ...process.env,
-      ...Object.fromEntries(KEYS.filter((key) => !process.env[key]).map((key) => [key, "fixture"])),
-    },
-    stdout: "ignore",
-    stderr: "inherit",
-  })
-  if ((await runner.exited) !== 0) throw new Error("examples-runner.ts failed")
-  results = await Bun.file(output).json()
-}, 10 * 60_000)
+// The runner gives each replayed example 10 seconds, so a hang fails that example; recording live takes as long as the
+// providers do.
+beforeAll(
+  async () => {
+    const runner = Bun.spawn([process.execPath, path.join(import.meta.dir, "examples-runner.ts"), output], {
+      cwd: path.resolve(import.meta.dir, ".."),
+      env: {
+        ...process.env,
+        ...Object.fromEntries(KEYS.filter((key) => !process.env[key]).map((key) => [key, "fixture"])),
+      },
+      stdout: "ignore",
+      stderr: "inherit",
+    })
+    if ((await runner.exited) !== 0) throw new Error("examples-runner.ts failed")
+    results = await Bun.file(output).json()
+  },
+  process.env.CI ? 3 * 60_000 : 30 * 60_000,
+)
 
 afterAll(() => rm(output, { force: true }))
 

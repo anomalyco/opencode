@@ -141,12 +141,29 @@ const connectorFrom = (construct: Socket.WebSocketConstructor["Service"]): WebSo
     }),
 })
 
+// A replay finishes in milliseconds, so one that takes longer has hung; recording live gets no limit.
+const REPLAY_TIMEOUT_MS = 10_000
+
 const results: Record<string, string | null> = {}
 for (const file of exampleFiles()) {
   const name = file.replace(/(\.effect)?\.ts$/, "")
-  results[file] = await (file.endsWith(".effect.ts") ? runEffect(file, name) : runPromise(file, name)).then(
+  const run = (file.endsWith(".effect.ts") ? runEffect(file, name) : runPromise(file, name)).then(
     (result) => (result === undefined ? "returned undefined" : null),
     (error) => (error instanceof Error ? (error.stack ?? error.message) : String(error)),
   )
+  const replaying = process.env.CI || HttpRecorder.hasCassetteSync(`examples/${name}`, { directory: recordings })
+  results[file] = replaying ? await withTimeout(run, `${file} did not finish within ${REPLAY_TIMEOUT_MS}ms`) : await run
 }
 await Bun.write(process.argv[2], JSON.stringify(results))
+// A hung example may still hold the event loop open.
+process.exit(0)
+
+function withTimeout(run: Promise<string | null>, message: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    run,
+    new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve(message), REPLAY_TIMEOUT_MS)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
