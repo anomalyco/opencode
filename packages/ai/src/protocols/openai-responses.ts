@@ -7,7 +7,7 @@ import { HttpTransport } from "../route/transport/http.js"
 import type { AIError, LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
 import { requestTTL } from "../cache-policy.js"
 import { resolveEffortUpdates } from "../effort-updates.js"
-import { addsTools, toolUpdateKinds, type ToolUpdateEncoding } from "../tool-updates.js"
+import { toolUpdateKinds, type ToolUpdateEncoding } from "../tool-updates.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 import { JsonObject, lenient, optionalNull, ProviderShared } from "./shared.js"
@@ -301,11 +301,9 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
       : {}),
     context_management: management?.map((edit) => ({ type: edit.type, compact_threshold: edit.compactThreshold })),
     tools: layout.tools,
-    tool_choice:
-      request.tools.length === 0 && !addsTools(request)
-        ? undefined
-        : (OpenResponses.allowedToolChoice(options, custom) ??
-          (request.toolChoice ? lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
+    tool_choice: OpenResponses.lowerChoice(request, options, custom, (choice) =>
+      lowerToolChoice(choice, request.tools, custom),
+    ),
   }
 })
 
