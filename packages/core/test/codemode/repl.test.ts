@@ -1348,6 +1348,54 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
+  const badBlobs = [
+    { name: "is undecodable", error: "Unreadable REPL blob", data: () => Buffer.from("not zstd") },
+    {
+      name: "decodes to other bytes",
+      error: "Unreadable REPL blob",
+      data: () => zstdCompressSync(Buffer.from("junk")),
+    },
+    { name: "is missing", error: "Missing REPL blob", data: () => undefined },
+  ]
+  for (const bad of badBlobs) {
+    it.live(`keeps persisted REPL state when a blob ${bad.name} during fault-in`, () =>
+      Effect.gen(function* () {
+        const fx = yield* setupFaultDb
+        const sid = Session.ID.make(`ses_repl_bad_blob_${bad.name.replaceAll(" ", "_")}`)
+        yield* fx.insertSession(sid)
+        yield* fx.prog(sid, "seed", `const big = "x".repeat(${BIG}); const keep = 99; keep`).run()
+        yield* fx.prog(sid, "idle", "keep").run()
+        fx.repl.forget(sid)
+        const blobs = yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)
+        expect(blobs).toHaveLength(1)
+        const hash = blobs[0]!.hash
+        const data = bad.data()
+        yield* data === undefined
+          ? fx.db.delete(CodeModeReplBlobTable).where(eq(CodeModeReplBlobTable.hash, hash)).run().pipe(Effect.orDie)
+          : fx.db
+              .update(CodeModeReplBlobTable)
+              .set({ data })
+              .where(eq(CodeModeReplBlobTable.hash, hash))
+              .run()
+              .pipe(Effect.orDie)
+
+        const failed = yield* fx.prog(sid, "fault", "big.length").run()
+        expect(failed).toMatchObject({ ok: false })
+        if (failed.ok !== false) return
+        expect(failed.error.message).toContain(`${bad.error} ${hash}`)
+        expect(failed.error.message).toContain("under a new name")
+        expect(yield* fx.prog(sid, "after", "keep").run()).toMatchObject({ ok: true, value: 99 })
+        const row = yield* fx.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, sid))
+          .get()
+          .pipe(Effect.orDie)
+        expect(row).toBeDefined()
+      }).pipe(Effect.scoped),
+    )
+  }
+
   it.effect("keeps dirty state on save failure and batches >100 SQLite params", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb

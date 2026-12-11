@@ -298,23 +298,37 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
               .where(eq(CodeModeReplBlobTable.hash, hash))
               .get(),
           ).pipe(Effect.orDie),
-        ).then(
-          (row) => {
-            if (row === undefined) throw new CodeMode.SnapshotError(`Missing REPL blob ${hash}.`)
-            return Zstd.decompress(row.data).catch(() => {
-              throw new CodeMode.SnapshotError(`Unreadable REPL blob ${hash}.`)
-            })
-          },
-          (error) => {
+        )
+          .then((row) => {
+            if (row === undefined) throw lostBlob("Missing", hash)
+            return Zstd.decompress(row.data).then(
+              (bytes) => {
+                // Blobs are keyed by the SHA-256 of their uncompressed bytes, which also catches corruption zstd decodes.
+                if (sha256(bytes) === hash) return bytes
+                throw lostBlob("Unreadable", hash)
+              },
+              () => {
+                throw lostBlob("Unreadable", hash)
+              },
+            )
+          })
+          .catch((error) => {
+            // A failed read must not wipe the rest of the saved REPL along with the binding it couldn't load.
             tracked.readError = error
             throw error
-          },
-        )
+          })
       },
     },
   }
   return tracked
 }
+
+// A blob that's gone or corrupt won't come back, so the binding it held can only be replaced under another name:
+// redeclaring it loads the old value first.
+const lostBlob = (state: "Missing" | "Unreadable", hash: string) =>
+  new CodeMode.SnapshotError(
+    `${state} REPL blob ${hash}: a saved variable can't be loaded anymore. Store what you need under a new name instead of reading or redeclaring it.`,
+  )
 
 const deleteOrphanBlobs = Effect.fnUntraced(function* (db: DB, candidates: ReadonlyArray<string>) {
   const unique = [...new Set(candidates)]
