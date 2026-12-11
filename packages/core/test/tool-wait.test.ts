@@ -20,6 +20,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
 import { testEffect } from "./lib/effect"
+import { waitUntil } from "./lib/eventually"
 import { noToolCalls } from "./lib/tool"
 
 const makeEnv = (overrides: string) => {
@@ -160,8 +161,15 @@ describe("WaitTool", () => {
       expect(background).toContain("`wait`")
       expect(background).not.toContain("end your turn")
 
-      const waiting = yield* Effect.forkChild(waitTool!.execute({}, ctxFor(session.id)), { startImmediately: true })
-      yield* Effect.sleep("20 millis")
+      // Holding is the deterministic point where `wait` is blocked on the jobs, so the gate cannot race it.
+      const holding = yield* Deferred.make<void>()
+      const waiting = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding, undefined))),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding)
       yield* Deferred.succeed(gate1, undefined)
       const result = yield* Fiber.join(waiting)
       const output = String(result.output)
@@ -171,15 +179,64 @@ describe("WaitTool", () => {
       expect(output).toContain("Still running:")
       expect(output).toContain(id2)
 
-      // The claimed result is not sent again as a <background-result>.
-      yield* Effect.sleep("40 millis")
+      // The claimed job is acknowledged, and its result is not also sent as a <background-result>.
+      yield* waitUntil(jobs.backgroundJobs.pipe(Effect.map((all) => all.every((job) => job.id !== id1))))
       expect(notices.filter((notice) => notice.metadata?.jobID === id1)).toHaveLength(0)
 
       yield* jobs.cancel(id2, { quiet: true })
     }),
   )
 
-  env.it.live("consumes a result already queued for the session", () =>
+  env.it.live("keeps a claimed script's file results", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const { execute, notices } = yield* env.run
+      const session = yield* sessions.create({
+        title: "wait-file-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const gate = yield* Deferred.make<void>()
+      const file = { type: "file" as const, mime: "image/png", uri: "data:image/png;base64,iVBORw0KGgo=" }
+      const job = yield* execute(
+        ctxFor(session.id),
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({
+              content: [{ type: "text" as const, text: "made a chart" }, file],
+              output: "made a chart",
+              metadata: {},
+            }),
+          ),
+        { background: true },
+      )
+      const id = String(job.metadata?.jobID)
+
+      const holding = yield* Deferred.make<void>()
+      const waiting = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding, undefined))),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding)
+      yield* Deferred.succeed(gate, undefined)
+      const result = yield* Fiber.join(waiting)
+
+      const saved = env.saved.at(-1)!
+      expect(saved.path).toEndWith(".png")
+      expect(saved.text).toContain("PNG")
+      expect(String(result.output)).toContain("made a chart")
+      expect(String(result.output)).toContain(saved.path)
+
+      yield* waitUntil(jobs.backgroundJobs.pipe(Effect.map((all) => all.every((item) => item.id !== id))))
+      expect(notices.filter((notice) => notice.metadata?.jobID === id)).toHaveLength(0)
+    }),
+  )
+
+  env.it.live("consumes queued background results and leaves other synthetic messages alone", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
       const sessions = yield* Session.Service
@@ -188,22 +245,33 @@ describe("WaitTool", () => {
         title: "wait-queued-test",
         location: { directory: AbsolutePath.make("/project") },
       })
-      const id = SessionMessage.ID.make("msg_queued_result")
-      yield* inbox.admit({
-        id,
-        sessionID: session.id,
-        item: {
-          type: "synthetic",
-          delivery: "steer",
-          payload: SessionInbox.SyntheticPayload.make({
-            text: '<background-result kind="codemode" id="cm_queued" state="completed">\nQUEUED_BODY\n</background-result>',
-            metadata: { source: "codemode", jobID: "cm_queued", state: "completed" },
-          }),
-        },
-      })
+
+      const admit = (id: string, text: string, metadata: Record<string, string>) =>
+        inbox.admit({
+          id: SessionMessage.ID.make(id),
+          sessionID: session.id,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: SessionInbox.SyntheticPayload.make({ text, metadata }),
+          },
+        })
+      yield* admit(
+        "msg_queued_script",
+        '<background-result kind="codemode" id="cm_queued" state="completed">\nSCRIPT_BODY\n</background-result>',
+        { source: "codemode", jobID: "cm_queued", state: "completed" },
+      )
+      // An image notice names its tool as the source, so only the job ID marks it.
+      yield* admit("msg_queued_image", "IMAGE_BODY", { source: "generate_image", jobID: "image_queued" })
+      // A user's own shell command failing to start is synthetic but reports no job.
+      yield* admit("msg_shell_error", "User shell command failed to start", { source: "shell" })
+
       const result = yield* waitTool!.execute({}, ctxFor(session.id))
-      expect(String(result.output)).toContain("QUEUED_BODY")
-      expect(yield* sessions.inbox(session.id)).toHaveLength(0)
+      expect(String(result.output)).toContain("SCRIPT_BODY")
+      expect(String(result.output)).toContain("IMAGE_BODY")
+
+      const remaining = yield* sessions.inbox(session.id)
+      expect(remaining.map((item) => item.id)).toEqual([SessionMessage.ID.make("msg_shell_error")])
     }),
   )
 
@@ -227,8 +295,15 @@ describe("WaitTool", () => {
         run: Deferred.await(gate).pipe(Effect.as("done")),
       })
 
-      const userWait = yield* Effect.forkChild(waitTool!.execute({}, ctxFor(session.id)), { startImmediately: true })
-      yield* Effect.sleep("20 millis")
+      // The subscription exists once `wait` holds its jobs, so publishing then always wakes it.
+      const holding = yield* Deferred.make<void>()
+      const userWait = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding, undefined))),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding)
       yield* bus.publish(SessionEvent.InboxEnqueued, {
         sessionID: session.id,
         inboxID: SessionMessage.ID.create(),

@@ -23,6 +23,11 @@ export const MaxWaitMs = EffectContext.Reference<number>("@opencode/WaitTool/Max
   defaultValue: () => MAX_WAIT_MS,
 })
 
+/** Test hook that runs once the wait holds the jobs it watches, before it blocks on them. */
+export const OnHolding = EffectContext.Reference<Effect.Effect<void>>("@opencode/WaitTool/OnHolding", {
+  defaultValue: () => Effect.void,
+})
+
 const description = [
   "Wait for this session's running background jobs to make progress.",
   "Blocks until any background job finishes, a user message arrives, or the wait cap (~4.5 minutes) is reached.",
@@ -32,7 +37,6 @@ const description = [
 
 export const Input = Schema.Struct({})
 
-const BACKGROUND_SOURCES = new Set(["codemode", "shell", "subagent", "image", "video"])
 /** Job kinds whose notice is skipped once a wait returns the result inline. */
 const INLINE_KINDS = new Set(["codemode", "shell", "image", "video"])
 
@@ -72,10 +76,11 @@ const pendingBackgroundFromInbox = (items: ReadonlyArray<SessionInbox.Info>): Pe
   for (const item of items) {
     if (item.type !== "synthetic") continue
     const meta = item.payload.metadata
-    const source = typeof meta?.source === "string" ? meta.source : undefined
-    if (!source || !BACKGROUND_SOURCES.has(source)) continue
+    // A background result names the job or child session it reports, whatever wrote it. Other synthetic messages,
+    // such as a user's shell command failing to start, name neither and are left in the inbox.
     const jobID =
-      typeof meta?.jobID === "string" ? meta.jobID : typeof meta?.childID === "string" ? meta.childID : String(item.id)
+      typeof meta?.jobID === "string" ? meta.jobID : typeof meta?.childID === "string" ? meta.childID : undefined
+    if (jobID === undefined) continue
     out.push({
       inboxID: item.id,
       jobID,
@@ -205,8 +210,11 @@ export const Plugin = {
                 const runningIds = watch.filter((item) => item.status === "running").map((item) => item.id)
                 if (runningIds.length === 0) return { output: "No background jobs are currently running." }
 
+                const onHolding = yield* OnHolding
                 let wokeBy: "job" | "user_message" | "timeout" = "job"
                 const waitUntil = Effect.gen(function* () {
+                  // The hold is registered by the time this runs inside `collect`, before any job can deliver.
+                  yield* onHolding
                   if (capMs <= 0) {
                     wokeBy = "timeout"
                     return

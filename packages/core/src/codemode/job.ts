@@ -63,6 +63,21 @@ const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text
   return textOf(bounded.content)
 })
 
+// A result's files cannot reach the model as text, so each is saved and named in the output, where every later
+// reader of it (a notice, or `wait` returning the result inline) passes the paths on.
+const saveFiles = (output: ToolOutput.Interface, content: ReadonlyArray<Tool.Content>) =>
+  Effect.forEach(
+    content.filter((part) => part.type === "file"),
+    (file) => {
+      const prefix = `data:${file.mime};base64,`
+      if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
+      const ext = extension(file.mime)
+      return output
+        .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
+        .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
+    },
+  )
+
 // Runs an execute call and turns its exit into the job's output, bounding what the step itself would.
 const finish = (
   id: string,
@@ -98,8 +113,10 @@ const finish = (
       }
       const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
       const body = single ? text : yield* truncate(output, text)
-      if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
-      return body
+      const paths = Exit.isSuccess(bounded) ? yield* saveFiles(output, bounded.value.content) : []
+      const reported = paths.length === 0 ? body : `${body}\n${paths.join("\n")}`
+      if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(reported))
+      return reported
     }),
   )
 
@@ -126,7 +143,6 @@ const deliver = (input: {
   readonly id: string
   readonly jobs: Job.Interface
   readonly synthetic: Session.Interface["synthetic"]
-  readonly output: ToolOutput.Interface
   readonly sessionID: SessionSchema.ID
   readonly notificationID: SessionMessage.ID
   readonly worker: boolean
@@ -136,7 +152,6 @@ const deliver = (input: {
    * from one waiting for this notice.
    */
   readonly closed: Effect.Effect<boolean>
-  readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
   readonly repl?: CodeModeRepl.Interface
 }) => {
@@ -162,22 +177,7 @@ const deliver = (input: {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }
-    // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
-    const exit = yield* Deferred.await(input.result).pipe(Effect.exit)
-    const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
-    const paths = yield* Effect.forEach(files, (file) => {
-      const prefix = `data:${file.mime};base64,`
-      if (!file.uri.startsWith(prefix)) return Effect.succeed(file.uri)
-      const ext = extension(file.mime)
-      return input.output
-        .save(Buffer.from(file.uri.slice(prefix.length), "base64"), ext ? `.${ext}` : "")
-        .pipe(Effect.catchDefect(() => Effect.succeed(`Could not save ${file.mime} attachment.`)))
-    })
-    const message = notice(
-      paths.length
-        ? { ...info, output: yield* truncate(input.output, [info.output ?? info.error, ...paths].join("\n")) }
-        : info,
-    )
+    const message = notice(info)
     yield* input
       .synthetic({
         id: input.notificationID,
@@ -238,12 +238,10 @@ export const resume = Effect.fnUntraced(function* (input: {
     id: input.background.id,
     jobs: input.jobs,
     synthetic: input.notices.synthetic,
-    output: input.output,
     sessionID: input.sessionID,
     notificationID: input.background.notificationID,
     worker: input.worker,
     closed: input.closed,
-    result,
     scope: input.scope,
     repl: input.repl,
   })
@@ -323,12 +321,10 @@ export const make = Effect.fnUntraced(function* (
           id,
           jobs,
           synthetic,
-          output,
           sessionID,
           notificationID: job.notificationID,
           worker,
           closed: Effect.sync(() => worker && !CodeModeAgents.isOpenWorker(sessionID)),
-          result,
           scope,
           repl,
         })
