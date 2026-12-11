@@ -18,6 +18,7 @@ import {
   minimax,
   opencode,
   openai,
+  openaiCompatible,
   openrouter,
   Provider,
   typesafeAI,
@@ -193,6 +194,8 @@ describe("public exports", () => {
     )
     const names = entries.map(([name]) => name)
     expect(names).toContain("openai")
+    expect(names).toContain("openaiCompatible")
+    expect(names).not.toContain("openaiCompatibleResponses")
     expect(names).toContain("zaiCodingPlan")
   })
 
@@ -211,6 +214,9 @@ describe("public exports", () => {
 
   test("provider functions build models on each of their APIs", () => {
     expect(openai({ apiKey: "fixture" }).model("gpt-5.4").api.name).toBe("responses")
+    const compatible = openaiCompatible({ apiKey: "fixture", baseURL: "https://compatible.test/v1" })
+    expect(compatible.model("m").api.name).toBe("chat-completions")
+    expect(compatible.model("m", { api: "responses" }).api.name).toBe("responses")
     expect(cloudflareAIGateway({ accountId: "fixture", gatewayApiKey: "fixture" }).model).toBeFunction()
     expect(cloudflareWorkersAI({ accountId: "fixture", apiKey: "fixture" }).model).toBeFunction()
     expect(typesafeAI().decision("jev-latest").api.name).toBe("system-one")

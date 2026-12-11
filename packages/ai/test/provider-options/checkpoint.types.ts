@@ -4,7 +4,7 @@ import { Anthropic } from "../../src/providers/anthropic.js"
 import { Azure } from "../../src/providers/azure.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { OpenAI } from "../../src/providers/openai.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Service } from "../../src/ai.js"
 import { AI, type PromiseRequest } from "../../src/index.js"
@@ -75,7 +75,9 @@ const unsupported = {
   }),
   xai: ai.request({ model: XAI.xai().model("fixture", { api: "chat-completions" }), prompt: "Hello" }),
   compatible: ai.request({
-    model: OpenAICompatibleResponses.openaiCompatibleResponses({ baseURL: "https://example.com" }).model("fixture"),
+    model: OpenAICompatible.openaiCompatible({ baseURL: "https://example.com" }).model("fixture", {
+      api: "responses",
+    }),
     prompt: "Hello",
   }),
 }

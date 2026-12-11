@@ -7,7 +7,6 @@ import * as Azure from "../../src/providers/azure.js"
 import * as DigitalOcean from "../../src/providers/digitalocean.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
-import * as OpenAICompatibleResponses from "../../src/providers/openai-compatible-responses.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
@@ -117,7 +116,9 @@ describe("freeform tools", () => {
         Azure.azure({ ...settings, resourceName: "fixture" }).model("gpt-5.4", { api: "responses" }),
         AmazonBedrock.amazonBedrock({ ...settings, region: "us-east-1" }).model("openai.gpt-5.4", { api: "responses" }),
         VercelAIGateway.vercelAIGateway(settings).model("openai/gpt-5.4", { api: "responses" }),
-        OpenAICompatibleResponses.model("gpt-5.4", { ...settings, baseURL: "https://responses.test/v1" }),
+        OpenAICompatible.openaiCompatible({ ...settings, baseURL: "https://responses.test/v1" }).model("gpt-5.4", {
+          api: "responses",
+        }),
         OpenRouter.openrouter(settings).model("openai/gpt-5.4", { api: "responses" }),
         DigitalOcean.digitalocean(settings).model("openai-gpt-5.4", { api: "responses" }),
         Venice.venice(settings).model("openai-gpt-54", { api: "responses" }),
