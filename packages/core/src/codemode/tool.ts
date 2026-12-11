@@ -234,7 +234,7 @@ const description = (full: boolean, repl: boolean) =>
       : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
     "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
     repl
-      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable); keep reused data in variables instead of re-reading files or re-running commands."
+      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed); keep reused data in variables instead of re-reading files or re-running commands."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
       ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
