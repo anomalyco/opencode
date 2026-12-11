@@ -22,12 +22,27 @@ Body:
 - `action: Automation.ActionInput`
 - `expires?: string` When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".
 - `timeout?: string` Max run duration for code and shell only, like "10 minutes" (no limit if unset).
+- `state?: unknown` Initial JSON state (`input.state` for code actions). Defaults to `null`.
 
 Returns: `{ data: Automation.Info }`
 
 ## GET /api/experimental/automation/{automationID} (experimental)
 
 Read one automation.
+
+Returns: `{ data: Automation.Info }`
+
+## PATCH /api/experimental/automation/{automationID} (experimental)
+
+Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session.
+
+Body:
+- `name?: string` A short label shown in lists.
+- `trigger?: Automation.Trigger`
+- `action?: Automation.ActionInput`
+- `expires?: string | false` When it stops for good: an instant, a wall-clock time in tz, "in 8 hours", or false to remove.
+- `timeout?: string | false` Max run duration for code and shell only, like "10 minutes", or false to remove.
+- `state?: unknown`
 
 Returns: `{ data: Automation.Info }`
 

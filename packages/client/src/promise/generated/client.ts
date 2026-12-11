@@ -276,6 +276,8 @@ import type {
   ExperimentalAutomationListOutput,
   ExperimentalAutomationGetInput,
   ExperimentalAutomationGetOutput,
+  ExperimentalAutomationUpdateInput,
+  ExperimentalAutomationUpdateOutput,
   ExperimentalAutomationPauseInput,
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
@@ -1791,6 +1793,7 @@ export function make(options: ClientOptions) {
                 action: input["action"],
                 expires: input["expires"],
                 timeout: input["timeout"],
+                state: input["state"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404],
@@ -1815,6 +1818,25 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        update: (input: ExperimentalAutomationUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationUpdateOutput }>(
+            {
+              method: "PATCH",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
+              body: {
+                name: input["name"],
+                trigger: input["trigger"],
+                action: input["action"],
+                expires: input["expires"],
+                timeout: input["timeout"],
+                state: input["state"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404],
               empty: false,
