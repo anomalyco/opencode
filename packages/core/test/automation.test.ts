@@ -1414,6 +1414,89 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("advances past the slot that ran when updated mid-run without a new trigger", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      /** Updates the automation's state once, while its code run is reading the thread. */
+      const updateDuringRun = (id: Automation.ID) => {
+        readGate = Effect.suspend(() => {
+          readGate = Effect.void
+          return automations.update({ id, state: { updated: true } })
+        }).pipe(Effect.orDie, Effect.asVoid)
+      }
+      const repeating = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: code("await tools.slack.read_thread({}); return"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      updateDuringRun(repeating.id)
+      yield* automations.tick
+      yield* automations.tick
+      const updated = yield* automations.get(repeating.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1, state: { updated: true } })
+      expect(iso(updated.nextDueAt)).toBe(new Date(20 * 60_000).toISOString())
+      expect(slack.reads).toBe(1)
+
+      const once = yield* automations.create({
+        sessionID,
+        name: "once",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: code("await tools.slack.read_thread({}); return"),
+      })
+      yield* TestClock.adjust("1 minute")
+      updateDuringRun(once.id)
+      yield* automations.tick
+      yield* automations.tick
+      expect(yield* automations.get(once.id)).toMatchObject({ status: "done", runCount: 1, state: { updated: true } })
+      expect(slack.reads).toBe(2)
+    }),
+  )
+
+  it.effect("judges a run's next slot by an expiry updated mid-run", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: code("await tools.slack.read_thread({}); return"),
+        expires: "in 15 minutes",
+      })
+      yield* TestClock.adjust("10 minutes")
+      readGate = Effect.suspend(() => {
+        readGate = Effect.void
+        return automations.update({ id: automation.id, expires: false })
+      }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      const updated = yield* automations.get(automation.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(updated.nextDueAt)).toBe(new Date(20 * 60_000).toISOString())
+    }),
+  )
+
+  it.effect("restarts a repeating automation that expired when its expiry is removed", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+        expires: "in 90 seconds",
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+      yield* deliver
+
+      const restarted = yield* automations.update({ id: automation.id, expires: false })
+      expect(restarted).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(restarted.nextDueAt)).toBe(new Date(2 * 60_000).toISOString())
+    }),
+  )
+
   it.effect("does not start queued timers that were paused, deleted or rescheduled", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
