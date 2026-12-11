@@ -9,6 +9,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
+use crate::Model;
 use crate::api::ApiImpl;
 use crate::providers::{
     alibaba, amazon_bedrock, anthropic, cerebras, cohere, google, meta, mistral, openai,
@@ -23,7 +24,6 @@ use crate::transport::websocket::{
     WebSocketChannelDriver, WebSocketChannelExecution, decode_ws_frame, to_websocket_url,
 };
 use crate::transport::{ExecutedResponse, TimedBodyStream, WebSocketFrame};
-use crate::{Model, ModelDefinition};
 
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_current_thread()
@@ -217,49 +217,45 @@ fn req_for(model: Model) -> Request {
 }
 
 pub fn fuzz_protocol_openai_chat(data: &[u8]) {
-    static REQ: LazyLock<Request> =
-        LazyLock::new(|| req_for(cerebras::provider().api_key("fuzz").model("gpt-oss-120b")));
+    static REQ: LazyLock<Request> = LazyLock::new(|| {
+        req_for(
+            cerebras::Cerebras::from_env()
+                .api_key("fuzz")
+                .model("gpt-oss-120b"),
+        )
+    });
     decode_protocol_stream(&REQ, "text/event-stream; charset=utf-8", data);
 }
 
 pub fn fuzz_protocol_openai_responses(data: &[u8]) {
     static REQ: LazyLock<Request> =
-        LazyLock::new(|| req_for(openai::provider().api_key("fuzz").model("gpt-5.5")));
+        LazyLock::new(|| req_for(openai::OpenAi::from_env().api_key("fuzz").model("gpt-5.5")));
     decode_protocol_stream(&REQ, "text/event-stream; charset=utf-8", data);
 }
 
 pub fn fuzz_protocol_open_responses(data: &[u8]) {
     static BASE_REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            openrouter::provider()
+            openrouter::OpenRouter::from_env()
                 .api_key("fuzz")
-                .model_with("openai/gpt-5.4-mini", ModelDefinition::api("responses"))
-                .expect("openrouter responses"),
+                .responses("openai/gpt-5.4-mini"),
         )
     });
-    static XAI_REQ: LazyLock<Request> = LazyLock::new(|| {
-        req_for(
-            xai::provider()
-                .api_key("fuzz")
-                .model_with("grok-4.5", ModelDefinition::api("responses"))
-                .expect("xai responses"),
-        )
-    });
+    static XAI_REQ: LazyLock<Request> =
+        LazyLock::new(|| req_for(xai::Xai::from_env().api_key("fuzz").responses("grok-4.5")));
     static ALIBABA_REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            alibaba::provider("ap-southeast-1")
+            alibaba::Alibaba::region("ap-southeast-1")
                 .expect("alibaba provider")
                 .api_key("fuzz")
-                .model_with("qwen3.8-max", ModelDefinition::api("responses"))
-                .expect("alibaba responses"),
+                .responses("qwen3.8-max"),
         )
     });
     static META_REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            meta::provider()
+            meta::Meta::from_env()
                 .api_key("fuzz")
-                .model_with("llama-4-maverick", ModelDefinition::api("responses"))
-                .expect("meta responses"),
+                .responses("llama-4-maverick"),
         )
     });
 
@@ -279,7 +275,7 @@ pub fn fuzz_protocol_open_responses(data: &[u8]) {
 pub fn fuzz_protocol_anthropic_messages(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            anthropic::provider()
+            anthropic::Anthropic::from_env()
                 .api_key("fuzz")
                 .model("claude-sonnet-4-6"),
         )
@@ -290,7 +286,7 @@ pub fn fuzz_protocol_anthropic_messages(data: &[u8]) {
 pub fn fuzz_protocol_bedrock_converse(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            amazon_bedrock::builder()
+            amazon_bedrock::AmazonBedrock::builder()
                 .api_key("fuzz")
                 .region("us-east-1")
                 .build()
@@ -327,18 +323,22 @@ pub fn fuzz_protocol_bedrock_converse(data: &[u8]) {
 }
 
 pub fn fuzz_protocol_gemini(data: &[u8]) {
-    static REQ: LazyLock<Request> =
-        LazyLock::new(|| req_for(google::provider().api_key("fuzz").model("gemini-2.5-flash")));
+    static REQ: LazyLock<Request> = LazyLock::new(|| {
+        req_for(
+            google::Google::from_env()
+                .api_key("fuzz")
+                .model("gemini-2.5-flash"),
+        )
+    });
     decode_protocol_stream(&REQ, "text/event-stream; charset=utf-8", data);
 }
 
 pub fn fuzz_protocol_google_interactions(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            google::provider()
+            google::Google::from_env()
                 .api_key("fuzz")
-                .model_with("gemini-2.5-flash", ModelDefinition::api("interactions"))
-                .expect("google interactions"),
+                .interactions("gemini-2.5-flash"),
         )
     });
     decode_protocol_stream(&REQ, "text/event-stream; charset=utf-8", data);
@@ -347,7 +347,7 @@ pub fn fuzz_protocol_google_interactions(data: &[u8]) {
 pub fn fuzz_protocol_cohere_chat(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            cohere::provider()
+            cohere::Cohere::from_env()
                 .api_key("fuzz")
                 .model("command-a-03-2025"),
         )
@@ -358,7 +358,7 @@ pub fn fuzz_protocol_cohere_chat(data: &[u8]) {
 pub fn fuzz_protocol_mistral_chat(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            mistral::provider()
+            mistral::Mistral::from_env()
                 .api_key("fuzz")
                 .model("mistral-large-latest"),
         )
@@ -369,7 +369,7 @@ pub fn fuzz_protocol_mistral_chat(data: &[u8]) {
 pub fn fuzz_protocol_venice_chat(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            venice::provider()
+            venice::Venice::from_env()
                 .api_key("fuzz")
                 .model("deepseek-v4-flash"),
         )
@@ -380,13 +380,9 @@ pub fn fuzz_protocol_venice_chat(data: &[u8]) {
 pub fn fuzz_protocol_gateway(data: &[u8]) {
     static REQ: LazyLock<Request> = LazyLock::new(|| {
         req_for(
-            vercel_ai_gateway::provider()
+            vercel_ai_gateway::VercelAiGateway::from_env()
                 .api_key("fuzz")
-                .model_with(
-                    "anthropic/claude-sonnet-4.6",
-                    ModelDefinition::api("chat-completions"),
-                )
-                .expect("vercel gateway chat"),
+                .chat("anthropic/claude-sonnet-4.6"),
         )
     });
     decode_protocol_stream(&REQ, "text/event-stream; charset=utf-8", data);
@@ -395,7 +391,7 @@ pub fn fuzz_protocol_gateway(data: &[u8]) {
 /// Fuzz WebSocket URL conversion, frame decoding, continuation driver observation, and WS stream decoding.
 pub fn fuzz_websocket_frames(data: &[u8]) {
     static REQ: LazyLock<Request> =
-        LazyLock::new(|| req_for(openai::provider().api_key("fuzz").model("gpt-5.5")));
+        LazyLock::new(|| req_for(openai::OpenAi::from_env().api_key("fuzz").model("gpt-5.5")));
 
     // Exercise binary frame rejection.
     let _ = decode_ws_frame(
