@@ -395,14 +395,14 @@ const make = (options: ClientOptions = {}) => {
     ): PromiseRequest<LLMRequest<Model>> => ({ ...Text.request(input), http: input.http }),
     generate,
     /**
-     * Run one model call and return the text of its answer, which may be empty. Any stop but `"stop"` rejects with an
-     * `AIError` whose `partial` holds what arrived.
+     * Run one model call from plain input (no `tools`, never a built `LLMRequest`) and return the text of its answer,
+     * which may be empty. Any stop but `"stop"` rejects with an `AIError` whose `partial` holds what arrived.
      */
     text: <const Model extends LanguageModel>(
       input: PromiseRequest<TextInput<Model>>,
       options?: PromiseOptions<StreamOptions>,
     ) => run(Text.text(input, { ...options, http: undefined }), options),
-    /** Run one model call that must answer with `schema`, and return the decoded value. */
+    /** Run one model call from plain input (no `tools`, never a built `LLMRequest`) that must answer with `schema`, and return the decoded value. */
     object: <const Model extends LanguageModel, S extends OutputSchema>(
       input: PromiseRequest<TextInput<Model>> & { readonly schema: S },
       options?: PromiseOptions<StreamOptions>,

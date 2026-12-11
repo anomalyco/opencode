@@ -390,6 +390,41 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
+  scripted.effect("ai.text and ai.object reject built requests and tools at runtime without sending", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const built = ai.request({ model, prompt: "Say hello." })
+      const withTools = ai.request({ model, prompt: "Say hello.", tools: [echo] })
+
+      const cases = [
+        // @ts-expect-error Built requests are rejected at compile time and runtime.
+        ai.text(built),
+        // @ts-expect-error Built requests with tools are rejected at compile time and runtime.
+        ai.text(withTools),
+        // @ts-expect-error Spread built requests keep `tools` and are rejected at compile time and runtime.
+        ai.text({ ...built, messages: built.messages }),
+        // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", tools: [] }),
+        // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", toolChoice: "auto" }),
+        // @ts-expect-error Built requests with `schema` are rejected at compile time and runtime.
+        ai.object({ ...built, schema: City }),
+        // @ts-expect-error Built requests with tools and `schema` are rejected at compile time and runtime.
+        ai.object({ ...withTools, schema: City }),
+        // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+        ai.object({ model, prompt: "Pick a city.", tools: [echo], schema: City }),
+        // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+        ai.object({ model, prompt: "Pick a city.", toolChoice: "auto", schema: City }),
+      ]
+      for (const call of cases) {
+        const error = yield* call.pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+        expect(error.message).toContain("ai.generate")
+      }
+      expect(yield* client.requests()).toHaveLength(0)
+    }),
+  )
+
   scripted.effect("ai.text returns only a complete answer, even an empty one, and fails on any other stop", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

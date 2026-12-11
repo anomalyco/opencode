@@ -59,12 +59,17 @@ export type LLMRequestInput<
   Choice extends ToolChoice.Input = ToolChoice.Input,
 > = TextRequestFields<Model, Tools, Choice> & PromptOrMessages
 
-/** What `text` takes: a request without `tools`, since a tool call is never a text answer. */
+/**
+ * What `text` and `object` take: plain input without `tools` or `toolChoice`, never a built `LLMRequest` (which
+ * always carries `tools`). Callers with a built request use `generate`, `stream` or `loop`.
+ */
 export type TextInput<Model extends LanguageModel = LanguageModel> = Omit<
   TextRequestFields<Model>,
   "tools" | "toolChoice"
-> &
-  PromptOrMessages
+> & {
+  readonly tools?: never
+  readonly toolChoice?: never
+} & PromptOrMessages
 
 /** What a request's `tools` takes. */
 export type RequestTools = ReadonlyArray<AnyTool | ToolEntryInput>
@@ -183,11 +188,13 @@ export function generate(input: Input, options?: StreamOptions) {
 }
 
 /**
- * Run one model call and return the text of its answer, which may be empty. Only a complete answer (`finish.reason`
- * `"stop"`) returns; any other stop fails with an `AIError` whose `partial` holds what arrived.
+ * Run one model call from plain input (no `tools`, never a built `LLMRequest`) and return the text of its answer,
+ * which may be empty. Only a complete answer (`finish.reason` `"stop"`) returns; any other stop fails with an
+ * `AIError` whose `partial` holds what arrived. Callers with a built request use `generate`, `stream` or `loop`.
  */
 export const text = <const Model extends LanguageModel>(input: TextInput<Model>, options?: StreamOptions) =>
-  generate(input, options).pipe(
+  validatePlainInput("text", input).pipe(
+    Effect.flatMap(() => generate(input, options)),
     Effect.flatMap((response) => {
       const failure = incompleteAnswer(response)
       return failure === undefined ? Effect.succeed(Message.text(response.message)) : Effect.fail(failure)
@@ -195,13 +202,40 @@ export const text = <const Model extends LanguageModel>(input: TextInput<Model>,
   )
 
 /**
- * Run one model call that must answer with `schema`, and return the decoded value. It takes no `tools`, since a call
- * to one is never the answer; `loop` with `schema` runs tools first.
+ * Run one model call from plain input (no `tools`, never a built `LLMRequest`) that must answer with `schema`, and
+ * return the decoded value. `loop` with `schema` runs tools first; `generate` with `schema` takes a built request.
  */
 export const object = <const Model extends LanguageModel, S extends OutputSchema>(
   input: TextInput<Model> & { readonly schema: S },
   options?: StreamOptions,
-) => generate(input, options).pipe(Effect.map((response) => response.object))
+) =>
+  validatePlainInput("object", input).pipe(
+    Effect.flatMap(() => generate(input, options)),
+    Effect.map((response) => response.object),
+  )
+
+const validatePlainInput = (
+  operation: "text" | "object",
+  input: { readonly tools?: unknown; readonly toolChoice?: unknown },
+): Effect.Effect<void, AIError> => {
+  if (input?.tools !== undefined)
+    return Effect.fail(
+      new AIError({
+        reason: new AIError.InvalidRequest({
+          message: `ai.${operation} takes plain input without \`tools\`, not a built \`LLMRequest\`; use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
+        }),
+      }),
+    )
+  if (input?.toolChoice !== undefined)
+    return Effect.fail(
+      new AIError({
+        reason: new AIError.InvalidRequest({
+          message: `ai.${operation} takes plain input without \`toolChoice\`; use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
+        }),
+      }),
+    )
+  return Effect.void
+}
 
 /**
  * Stream one model call. The `finish` event carries the assistant `message` and `usage`; with `schema`, also the

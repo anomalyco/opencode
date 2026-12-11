@@ -742,6 +742,35 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("text and object reject built requests and tools at runtime without sending", async () => {
+    const seen: Array<string> = []
+    const client = AI.make({ fetch: executor(seen) })
+    const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    const built = client.request({ model, prompt: "Hello" })
+    const City = Schema.Struct({ city: Schema.String })
+
+    const calls = [
+      // @ts-expect-error Built requests are rejected at compile time and runtime.
+      () => client.text(built),
+      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+      () => client.text({ model, prompt: "Hello", tools: [] }),
+      // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+      () => client.text({ model, prompt: "Hello", toolChoice: "auto" }),
+      // @ts-expect-error Built requests with `schema` are rejected at compile time and runtime.
+      () => client.object({ ...built, schema: City }),
+      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+      () => client.object({ model, prompt: "Pick a city.", tools: [], schema: City }),
+    ]
+    for (const call of calls) {
+      const error = await call().catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(AIError)
+      expect(error instanceof AIError && error.reason._tag).toBe("InvalidRequest")
+      expect(error instanceof AIError && error.message).toContain("ai.generate")
+    }
+    expect(seen).toEqual([])
+    await client.dispose()
+  })
+
   test("the default client is created lazily", () => {
     expect(typeof ai.generate).toBe("function")
     expect(typeof ai.image.generate).toBe("function")
