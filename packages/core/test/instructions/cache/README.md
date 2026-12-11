@@ -50,6 +50,6 @@ From `packages/core`:
 
 ```sh
 bun run test:tear                       # the fixed-seed budget CI runs
-bun run test:tear:long                  # ten minutes of fresh seeds
+bun run test:tear:long                  # ten minutes of seeds
 bunx tear test test/instructions/cache/prompt-cache.tear.ts --replay <token>
 ```

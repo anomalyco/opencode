@@ -245,6 +245,7 @@ class Model {
         for (const notice of await this.app.notices(parent.id))
           if (!copied.has(notice.seq)) for (const key of notice.keys) child.dirty.add(key)
         for (const key of parent.dirty) child.dirty.add(key)
+        child.toolsChanged = parent.toolsChanged
         break
       }
       case "revert": {
