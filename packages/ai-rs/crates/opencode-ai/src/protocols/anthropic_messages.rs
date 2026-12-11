@@ -70,7 +70,7 @@ const SSE_EVENTS: &[&str] = &[
     "error",
 ];
 
-const NATIVE_KEYS: &[&str] = &[
+pub(crate) const NATIVE_KEYS: &[&str] = &[
     "contextManagement",
     "thinking",
     "effort",
@@ -457,6 +457,62 @@ pub fn api() -> Api {
     Api::language("messages", Arc::new(AnthropicMessagesProtocol)).with(|o| {
         o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
     })
+}
+
+/// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
+/// used by compatible hosts (Moonshot, MiniMax).
+pub(crate) fn api_plain(send_version_header: bool) -> Api {
+    Api::language(
+        "messages",
+        Arc::new(PlainAnthropicMessagesProtocol {
+            send_version_header,
+        }),
+    )
+    .with(|o| {
+        o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
+    })
+}
+
+struct PlainAnthropicMessagesProtocol {
+    send_version_header: bool,
+}
+
+impl LanguageProtocol for PlainAnthropicMessagesProtocol {
+    fn id(&self) -> &'static str {
+        ADAPTER
+    }
+
+    fn path(&self) -> &'static str {
+        PATH
+    }
+
+    fn native_keys(&self) -> &'static [&'static str] {
+        NATIVE_KEYS
+    }
+
+    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
+        if self.send_version_header {
+            &[("anthropic-version", ANTHROPIC_VERSION)]
+        } else {
+            &[]
+        }
+    }
+
+    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+        encode_anthropic_request(request)
+    }
+
+    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+        decode_anthropic_stream(request, response, None)
+    }
+}
+
+pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+    encode_anthropic_request(request)
+}
+
+pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+    decode_anthropic_stream(request, response, None)
 }
 
 impl LanguageProtocol for AnthropicMessagesProtocol {
@@ -1035,7 +1091,17 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
 
     let mut breakpoints = Breakpoints::new(ANTHROPIC_BREAKPOINT_CAP);
 
-    let definitions = flatten_tools(&request.tools);
+    let sanitizer = request.model.compatibility().sanitizer;
+    let definitions: Vec<ToolDefinition> = flatten_tools(&request.tools)
+        .into_iter()
+        .map(|t| {
+            crate::protocols::regional_shared::sanitize_tool_definition(
+                &t,
+                sanitizer,
+                request.model.id(),
+            )
+        })
+        .collect();
     let tools: Option<Vec<Value>> = if definitions.is_empty() {
         None
     } else {

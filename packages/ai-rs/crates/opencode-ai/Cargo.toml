@@ -19,12 +19,18 @@ all-features = true
 [features]
 default = [
   "rustls-ring",
+  "alibaba",
   "amazon-bedrock",
   "anthropic",
   "anthropic-compatible",
   "azure",
+  "meta",
+  "minimax",
+  "moonshot",
   "openai-compatible",
   "opencode",
+  "zai",
+  "zai-coding-plan",
   "embedding",
   "decision",
 ]
@@ -47,14 +53,20 @@ embedding = []
 experimental = []
 
 # Protocols & Providers (parallel PRs add one feature per provider/protocol)
+alibaba = []
 amazon-bedrock = ["dep:ring", "anthropic", "openai-compatible"]
 anthropic = []
 anthropic-compatible = []
 azure = ["anthropic", "openai-compatible"]
 baseten = ["openai-compatible", "decision"]
+meta = []
+minimax = []
+moonshot = []
 openai-compatible = []
 opencode = ["anthropic", "openai-compatible"]
 typesafe-ai = ["decision"]
+zai = []
+zai-coding-plan = ["zai"]
 
 [dependencies]
 base64.workspace = true

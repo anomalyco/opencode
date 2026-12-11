@@ -380,6 +380,15 @@ pub enum MaxTokensField {
     MaxCompletionTokens,
 }
 
+/// Tool JSON Schema sanitizer applied before protocol lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolSchemaSanitizer {
+    None,
+    Moonshot,
+    Gemini,
+}
+
 /// Model/host capability flags read by protocols when lowering requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
@@ -450,4 +459,6 @@ pub struct Compatibility {
     pub zai_tool_stream: Option<bool>,
     #[serde(rename = "mediaInput", skip_serializing_if = "Option::is_none")]
     pub media_input: Option<MediaInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sanitizer: Option<ToolSchemaSanitizer>,
 }
