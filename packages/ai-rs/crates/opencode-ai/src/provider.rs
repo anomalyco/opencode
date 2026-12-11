@@ -266,6 +266,28 @@ impl Model {
         self.capabilities = capabilities;
         self
     }
+
+    /// Resolve this model's endpoint path, honoring API path overrides over `default_path`.
+    #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
+    pub(crate) fn resolve_path(&self, default_path: &str) -> String {
+        if let Some(ref f) = self.api.overrides.path_fn {
+            return f(&self.id);
+        }
+        if let Some(ref path) = self.api.overrides.path {
+            return path.clone();
+        }
+        default_path.to_owned()
+    }
+
+    /// Resolve any API-level maximum batch size override for this model.
+    #[cfg(feature = "embedding")]
+    pub(crate) fn max_values(&self) -> Option<usize> {
+        self.api
+            .overrides
+            .max_values
+            .as_ref()
+            .and_then(|mv| mv(&self.id))
+    }
 }
 
 /// A configured AI provider serving one or more [`Api`]s by [`ApiKind`].
@@ -309,16 +331,14 @@ impl Provider {
     /// Return a modified copy of this provider with an explicit API key (keeping auth header/prefix).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
-        self.auth = match self.auth {
-            AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. } => {
-                AuthSource::Static {
-                    secret,
-                    header,
-                    prefix,
+        self.auth = replace_secret(self.auth, secret.clone());
+        for apis in self.apis.values_mut() {
+            for api in apis {
+                if let Some(auth) = api.overrides.auth.take() {
+                    api.overrides.auth = Some(replace_secret(auth, secret.clone()));
                 }
             }
-            AuthSource::None => AuthSource::bearer(secret),
-        };
+        }
         self
     }
 
@@ -378,6 +398,36 @@ impl Provider {
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Language, model_id, definition)
+    }
+
+    /// Build an embedding [`Model`] on this provider's default embedding API.
+    pub fn embedding(&self, model_id: impl Into<String>) -> Model {
+        self.model_for_kind(ApiKind::Embedding, model_id, ModelDefinition::default())
+            .expect("provider serves at least one embedding API")
+    }
+
+    /// Build an embedding [`Model`] selecting an explicit API name and/or overrides.
+    pub fn embedding_with(
+        &self,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Embedding, model_id, definition)
+    }
+
+    /// Build a decision [`Model`] on this provider's default decision API.
+    pub fn decision(&self, model_id: impl Into<String>) -> Model {
+        self.model_for_kind(ApiKind::Decision, model_id, ModelDefinition::default())
+            .expect("provider serves at least one decision API")
+    }
+
+    /// Build a decision [`Model`] selecting an explicit API name and/or overrides.
+    pub fn decision_with(
+        &self,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Decision, model_id, definition)
     }
 
     /// Build a [`Model`] for any [`ApiKind`] served by this provider.
@@ -443,10 +493,12 @@ impl Provider {
         deep_merge_json(&mut native_defaults, self.native_defaults.clone());
         deep_merge_json(&mut native_defaults, definition.native_defaults);
 
-        let base_url = self
-            .base_url
-            .clone()
-            .or_else(|| api.overrides.base_url.clone());
+        let model_id = model_id.into();
+        let base_url = match (&self.base_url, &api.overrides.base_url_fn) {
+            (Some(explicit), _) => Some(explicit.clone()),
+            (None, Some(resolver)) => Some(resolver(&model_id)?),
+            (None, None) => api.overrides.base_url.clone(),
+        };
         let metadata_key = api
             .overrides
             .metadata_key
@@ -490,7 +542,7 @@ impl Provider {
         };
 
         Ok(Model {
-            id: model_id.into(),
+            id: model_id,
             provider: self.id.clone(),
             api,
             base_url,
@@ -644,5 +696,19 @@ fn merge_compatibility(base: &Compatibility, overlay: &Compatibility) -> Compati
             .require_assistant_content
             .or(base.require_assistant_content),
         zai_tool_stream: overlay.zai_tool_stream.or(base.zai_tool_stream),
+        media_input: overlay.media_input.or(base.media_input),
+    }
+}
+
+fn replace_secret(auth: AuthSource, secret: Secret) -> AuthSource {
+    match auth {
+        AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. } => {
+            AuthSource::Static {
+                secret,
+                header,
+                prefix,
+            }
+        }
+        AuthSource::None => AuthSource::bearer(secret),
     }
 }

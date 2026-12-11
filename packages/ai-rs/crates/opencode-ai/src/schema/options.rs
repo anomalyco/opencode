@@ -416,6 +416,15 @@ pub struct Capabilities {
     pub top_k: Option<bool>,
 }
 
+/// Where a System One decision host reads media inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaInput {
+    Assets,
+    State,
+    Root,
+}
+
 /// Host/model compatibility overrides read by protocols.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compatibility {
@@ -439,4 +448,6 @@ pub struct Compatibility {
     pub require_assistant_content: Option<bool>,
     #[serde(rename = "zaiToolStream", skip_serializing_if = "Option::is_none")]
     pub zai_tool_stream: Option<bool>,
+    #[serde(rename = "mediaInput", skip_serializing_if = "Option::is_none")]
+    pub media_input: Option<MediaInput>,
 }

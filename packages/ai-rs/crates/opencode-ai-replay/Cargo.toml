@@ -11,6 +11,14 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["embedding", "decision", "baseten", "typesafe-ai"]
+baseten = ["opencode-ai/baseten"]
+decision = ["opencode-ai/decision"]
+embedding = ["opencode-ai/embedding"]
+experimental = ["opencode-ai/experimental"]
+typesafe-ai = ["opencode-ai/typesafe-ai"]
+
 [dependencies]
 opencode-ai.workspace = true
 base64.workspace = true

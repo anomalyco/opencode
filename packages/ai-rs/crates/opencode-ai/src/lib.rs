@@ -13,6 +13,9 @@ pub mod api;
 pub mod classify;
 pub mod client;
 pub mod error;
+#[cfg(feature = "experimental")]
+pub mod experimental;
+pub mod media;
 pub mod protocols;
 pub mod provider;
 pub mod providers;
@@ -25,6 +28,10 @@ pub mod transport;
 pub mod apis {
     pub use crate::protocols::anthropic_messages::api as messages;
     pub use crate::protocols::openai_chat::api as chat_completions;
+    #[cfg(feature = "embedding")]
+    pub use crate::protocols::openai_embeddings::api as openai_embeddings;
+    #[cfg(feature = "decision")]
+    pub use crate::protocols::system_one::api as system_one;
 }
 
 /// Top-level convenience verbs backed by a lazy default HTTP [`Client`].
@@ -78,6 +85,45 @@ pub mod ai {
     pub async fn collect(stream: EventStream) -> Result<TextResponse> {
         DEFAULT_CLIENT.collect(stream).await
     }
+
+    /// Read a local media file into a [`MediaAsset`](crate::MediaAsset).
+    pub fn file(path: impl AsRef<std::path::Path>) -> Result<crate::schema::media::MediaAsset> {
+        crate::schema::media::MediaAsset::from_file(path)
+    }
+
+    /// Embed one or more values with an embedding model.
+    #[cfg(feature = "embedding")]
+    pub async fn embed(
+        request: crate::media::embedding::EmbeddingRequest,
+    ) -> Result<crate::media::embedding::EmbeddingResponse> {
+        DEFAULT_CLIENT.embed(request).await
+    }
+
+    /// Run [`embed`] with per-call [`RunOptions`].
+    #[cfg(feature = "embedding")]
+    pub async fn embed_with(
+        request: crate::media::embedding::EmbeddingRequest,
+        options: RunOptions,
+    ) -> Result<crate::media::embedding::EmbeddingResponse> {
+        DEFAULT_CLIENT.embed_with(request, options).await
+    }
+
+    /// Answer typed predicate, choice, and score questions with a decision model.
+    #[cfg(feature = "decision")]
+    pub async fn decide(
+        request: crate::media::decision::DecisionRequest,
+    ) -> Result<crate::media::decision::DecisionResponse> {
+        DEFAULT_CLIENT.decide(request).await
+    }
+
+    /// Run [`decide`] with per-call [`RunOptions`].
+    #[cfg(feature = "decision")]
+    pub async fn decide_with(
+        request: crate::media::decision::DecisionRequest,
+        options: RunOptions,
+    ) -> Result<crate::media::decision::DecisionResponse> {
+        DEFAULT_CLIENT.decide_with(request, options).await
+    }
 }
 
 pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest, LanguageProtocol};
@@ -87,12 +133,23 @@ pub use error::{
     NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
     TransportType,
 };
+#[cfg(feature = "decision")]
+pub use media::decision::{
+    ChoiceOption, ChoiceProbability, ChoiceValue, DecisionAnswer, DecisionErrorReason,
+    DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse, PredicateCriteria,
+    ScoreLevel, ScoreProbability,
+};
+#[cfg(feature = "embedding")]
+pub use media::embedding::{
+    EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
+};
 pub use provider::{AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
-    EventStream, FinishEvent, StreamEvent, TextResponse, Usage, UsageCost, UsageCostSource,
+    AudioMeter, EventStream, FinishEvent, ImageMeter, StreamEvent, TextResponse, Usage, UsageCost,
+    UsageCostSource, UsageFlow, VideoMeter,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
-pub use schema::media::{MediaAsset, MediaSource};
+pub use schema::media::{MediaAsset, MediaKind, MediaSource, detect_media_type};
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
     ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
@@ -101,8 +158,8 @@ pub use schema::messages::{
 pub use schema::options::{
     CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
     Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
-    ExplicitCacheCapability, HttpOptions, MaxTokensField, NativeMetadata, NativeOptions,
-    ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig, ToolUpdateKind,
+    ExplicitCacheCapability, HttpOptions, MaxTokensField, MediaInput, NativeMetadata,
+    NativeOptions, ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig, ToolUpdateKind,
 };
 pub use schema::request::Request;
 pub use schema::tools::{

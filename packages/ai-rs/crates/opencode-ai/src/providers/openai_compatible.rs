@@ -1,4 +1,4 @@
-//! OpenAI-compatible Chat Completions provider (`openai_compatible::provider(base_url)`).
+//! OpenAI-compatible provider (`openai_compatible::provider(base_url)`).
 
 use crate::protocols::openai_chat;
 use crate::provider::{AuthSource, Provider};
@@ -13,10 +13,21 @@ pub fn provider(base_url: impl Into<String>) -> Provider {
 
 /// Build an OpenAI-compatible provider with an explicit provider/metadata ID.
 pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> Provider {
-    Provider::builder(id)
+    let mut builder = Provider::builder(id)
         .base_url(base_url)
         .auth(AuthSource::None)
-        .api(openai_chat::api())
+        .api(openai_chat::api());
+    #[cfg(feature = "embedding")]
+    {
+        builder = builder.api(crate::protocols::openai_embeddings::api());
+    }
+    #[cfg(feature = "decision")]
+    {
+        builder = builder.api(crate::protocols::system_one::api().with(|o| {
+            o.compatibility.media_input = Some(crate::schema::options::MediaInput::Root);
+        }));
+    }
+    builder
         .build()
         .expect("openai-compatible provider definition is valid")
 }
