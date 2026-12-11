@@ -53,6 +53,8 @@ pub struct ScrollAnchor {
     pub message: String,
     pub row: RowKey,
     pub screen_y: f64,
+    /// The navigation slack below the rows then, the most a restore adds back.
+    pub slack: f64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -903,12 +905,12 @@ impl Transcript {
     /// The row `saveScrollAnchor` keeps: the lowest one that starts at or above the view's top, or one
     /// row below it for a reply part or a group, else the first mounted row. Footers and token usage do not
     /// anchor.
-    pub fn anchor(&self, tui: &Tui) -> Option<ScrollAnchor> {
+    pub fn anchor(&self, tui: &Tui, slack: f64) -> Option<ScrollAnchor> {
         let (row, screen_y) = self.0.anchor()?;
         let session = self.session()?;
         let message =
             tui.data.read(|state| Some(state.transcript(&session)?.by_key(row.message()?)?.id().to_owned()))?;
-        Some(ScrollAnchor { message, row, screen_y })
+        Some(ScrollAnchor { message, row, screen_y, slack })
     }
 
     /// The row of `anchor` in the messages shown now.
