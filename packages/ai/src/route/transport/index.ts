@@ -3,6 +3,7 @@ import { Endpoint } from "../endpoint.js"
 import { Auth } from "../auth.js"
 import type { HttpMiddleware, Interface as RequestExecutorInterface } from "../executor.js"
 import type { WebSocketChannelExecutor } from "./websocket-channel.js"
+import type { Continuation } from "./continuation.js"
 import type { AIError, HttpContext, LLMRequest } from "../../schema/index.js"
 
 export interface TransportRuntime {
@@ -42,6 +43,7 @@ export interface TransportPrepareInput<Body> {
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
   readonly middleware?: HttpMiddleware
   readonly webSocket?: WebSocketChannelExecutor
+  readonly continuation?: Continuation
 }
 
 export { HttpTransport } from "./http.js"
@@ -55,5 +57,6 @@ export type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
+export type { Continuation, ContinuationAttempt } from "./continuation.js"
 export type { Channel, Connector, Handshake } from "./websocket.js"
 export { WebSocketTransport } from "./websocket.js"

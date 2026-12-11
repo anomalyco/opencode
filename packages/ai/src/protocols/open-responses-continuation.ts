@@ -42,16 +42,7 @@ export interface DriverInput {
 const checkpointValue = (checkpoint: ChannelCheckpoint | undefined) =>
   checkpoint?.protocol === PROTOCOL ? Option.getOrUndefined(decodeCheckpointValue(checkpoint.value)) : undefined
 
-const canonical = (value: unknown): string => {
-  if (value === undefined) return "undefined"
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
-  if (!ProviderShared.isRecord(value)) return ProviderShared.encodeJson(value)
-  return `{${Object.keys(value)
-    .filter((key) => value[key] !== undefined)
-    .sort()
-    .map((key) => `${ProviderShared.encodeJson(key)}:${canonical(value[key])}`)
-    .join(",")}}`
-}
+const canonical = ProviderShared.canonicalJson
 
 const json = (value: unknown) => {
   if (typeof value !== "string") return value
