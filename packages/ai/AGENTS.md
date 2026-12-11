@@ -7,7 +7,7 @@
 - **Ship changes together.** Any change to public API, behavior, wire format, defaults, error reasons, options, providers, or models ships with the matching change in `packages/ai-rs`: in the same PR, or in a linked follow-up PR opened at the same time when the change is large. Never let them drift.
 - **Idiomatic per language, same behavior.** Each library uses its own idioms (TS Promise/Effect; Rust async and builders), while keeping the same capabilities, names where sensible, and behavior. Shared rules (one source of truth, plain data, models only from providers, one error type with a `reason` union, unknown `native` options passing through, strict decoders only where intended) apply to both.
 - **Shared cassettes.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Both libraries replay them exactly and in place; never copy, edit, or re-record a cassette for one side only. A cassette change means both test suites must pass. Rust never loosens matching to fit; fix the code.
-- **Mirrored examples.** Examples mirror each other (`packages/ai/examples/<topic>/<name>.ts` ↔ `packages/ai-rs/examples/<topic>/<name>.rs`) with the same `#region` ids and the same cassettes.
+- **Mirrored examples.** Examples mirror each other (`packages/ai/examples/<topic>/<name>.ts` ↔ `packages/ai-rs/crates/opencode-ai/examples/<topic>/<name>.rs`, registered via `[[example]]` in `packages/ai-rs/crates/opencode-ai/Cargo.toml`) with the same `#region` ids and the same cassettes.
 - **Run both test suites.** Before finishing a change in either library, run `bun test` in `packages/ai` and `cargo test` in `packages/ai-rs`.
 
 ## Principles

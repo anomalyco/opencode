@@ -6,7 +6,7 @@
 
 - **Ship changes together.** Any change to public API, behavior, wire format, defaults, error reasons, options, providers, or models ships with the matching change in `packages/ai`: in the same PR, or in a linked follow-up PR opened at the same time when the change is large. Never let them drift.
 - **Idiomatic per language, same behavior.** Use idiomatic Rust (async and builders) where TypeScript uses Promise/Effect, while keeping the same capabilities, names where sensible, and behavior.
-- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/examples/<topic>/<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes.
+- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/crates/opencode-ai/examples/<topic>/<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes. Because `packages/ai-rs` is a virtual workspace and Cargo only auto-discovers top-level `examples/<name>.rs`, register each nested `<topic>/<name>.rs` file with an `[[example]]` entry in `packages/ai-rs/crates/opencode-ai/Cargo.toml` so CI builds it.
 
 ## Shared principles
 
