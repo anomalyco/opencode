@@ -119,8 +119,7 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   compatibility: ProviderCompatibility.pipe(optional),
   ...Overlays,
   identity: Schema.String.pipe(optional).annotate({
-    description:
-      "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`. Requires the identities flag.",
+    description: "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`.",
   }),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}

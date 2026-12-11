@@ -1,12 +1,13 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
 import { model } from "@opencode/ai/providers/openai"
 import { ai, type LanguageModel } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
 import { inProcessEnv } from "./lib/env.js"
 
 const configuration = (provider: string, message: string) =>
-  expect.objectContaining({ _tag: "ProviderConfiguration", provider, message })
+  expect.objectContaining({ reason: expect.objectContaining({ _tag: "ProviderConfiguration", provider, message }) })
 
 // Making a model checks its settings and reads its base URL; a bad setting throws as a typed error.
 const failure = (make: () => LanguageModel) => {
@@ -323,10 +324,12 @@ describe("provider package entrypoints", () => {
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(internal(selected.api), {
-        request: ai.request({ model: selected, prompt: "Hello" }),
-        body: {},
-      }).toString(),
+      Effect.runSync(
+        Endpoint.render(internal(selected.api), {
+          request: ai.request({ model: selected, prompt: "Hello" }),
+          body: {},
+        }),
+      ).toString(),
     ).toBe("https://messages.example.test/v1/messages")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ metadata: { user_id: "user_1" } })
@@ -387,6 +390,13 @@ describe("provider package entrypoints", () => {
     ).toEqual(configuration("anthropic", "Anthropic apiKey cannot be combined with authToken"))
   })
 
+  test("rejects an authToken that isn't a string when the model is made", async () => {
+    const Anthropic = await import("@opencode/ai/providers/anthropic")
+    expect(await failure(() => loose(Anthropic.model, "claude-sonnet-4-6", { authToken: 123 }))).toEqual(
+      configuration("anthropic", "Anthropic authToken must be a string"),
+    )
+  })
+
   test("maps legacy OpenAI organization and project settings to headers", () => {
     const selected = model("gpt-5", {
       apiKey: "fixture",
@@ -440,10 +450,12 @@ describe("provider package entrypoints", () => {
       query: { "api-version": "2025-01-01-preview" },
     })
     expect(
-      Endpoint.render(internal(deployment.api), {
-        request: ai.request({ model: deployment, prompt: "Hello" }),
-        body: {},
-      }).toString(),
+      Effect.runSync(
+        Endpoint.render(internal(deployment.api), {
+          request: ai.request({ model: deployment, prompt: "Hello" }),
+          body: {},
+        }),
+      ).toString(),
     ).toBe(
       "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment/responses?api-version=2025-01-01-preview",
     )
@@ -683,7 +695,9 @@ describe("provider package settings", () => {
     // Core passes AI SDK credentials without a region and relies on AWS_REGION.
     expect(await baseURL(() => converse({ credentials: keys }), { AWS_REGION: "us-west-2" })).toBe(runtime("us-west-2"))
     expect(
-      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), { AWS_REGION: "us-west-2" }),
+      await baseURL(() => loose(Mantle.model, "openai.gpt-oss-120b", { credentials: keys }), {
+        AWS_REGION: "us-west-2",
+      }),
     ).toBe("https://bedrock-mantle.us-west-2.api.aws/v1")
     expect(await baseURL(() => converse({}), { AWS_DEFAULT_REGION: "eu-north-1" })).toBe(runtime("eu-north-1"))
     expect(await baseURL(() => converse({}))).toBe(runtime("us-east-1"))

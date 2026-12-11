@@ -25,6 +25,7 @@ const fromRequest = Effect.fn("ZAIMessages.fromRequest")(function* (request: LLM
 export const protocol = Protocol.make({
   id: "zai-messages",
   body: { from: fromRequest },
+  nativeKeys: [...AnthropicMessages.nativeKeys, ...Object.keys(Options.fields)],
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,
@@ -38,7 +39,7 @@ export const api = Api.http({
   path: AnthropicMessages.PATH,
   framing: AnthropicMessages.framing,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
-  cachePolicy: "auto",
+  capabilities: { cache: { explicit: true } },
 })
 
 export * as ZAIMessages from "./zai-messages.js"

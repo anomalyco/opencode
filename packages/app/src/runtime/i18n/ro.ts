@@ -1170,7 +1170,7 @@ export const dict = {
   "session.goAction.extraUsage": "Activează Use balance",
   "session.goAction.upgrade": "Fă upgrade la Go Plus",
   "session.goAction.addBalance": "Adaugă sold",
-  "session.goBalance.goTitle": "Limita Go a fost epuizată.",
+  "session.goBalance.goTitle": "Limita OpenCode Go a fost epuizată.",
   "session.goBalance.title": "Soldul tău este gol.",
   "session.goBalance.empty": "Soldul tău s-a epuizat.",
   "session.goBalance.ownerOrAdmin": "Un proprietar sau administrator poate adăuga sold.",

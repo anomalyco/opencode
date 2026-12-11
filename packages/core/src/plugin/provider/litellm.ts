@@ -6,9 +6,9 @@ import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Stream } 
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
+import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -161,11 +161,10 @@ const baseURLField = Form.StringField.make({
 export const LiteLLMPlugin = define({
   id: "opencode.provider.litellm",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("litellm"))) return
     const config = yield* Effect.serviceOption(Config.Service)
+    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
-    const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
     const http = HttpClient.filterStatusOk(client)
@@ -190,8 +189,7 @@ export const LiteLLMPlugin = define({
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
       return {
-        identity:
-          provider?.experimental?.identity ?? ((yield* flags.enabled("identities")) ? configured.identity : undefined),
+        identity: provider?.experimental?.identity ?? configured.identity,
         headers: provider?.headers ?? configured.headers ?? {},
         apiKey:
           configured.env.map((name) => process.env[name]).find(Boolean) ??
@@ -278,6 +276,13 @@ export const LiteLLMPlugin = define({
             connection,
             status: refused ? { status: "needs_auth", message: refused.message } : undefined,
           })
+        // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
+        if (
+          Result.isFailure(resolved) &&
+          (resolved.failure instanceof Identity.SignInRequiredError ||
+            resolved.failure instanceof Identity.NotFoundError)
+        )
+          return { connection, value: undefined, poll: true }
         // Its requests will fail too, so the list stays as it was rather than showing an empty provider.
         // Chat also fills `{identity:<id>}` in header values with that identity's token.
         const headers = yield* identities.headers(request.headers).pipe(Effect.result)
@@ -333,6 +338,19 @@ export const LiteLLMPlugin = define({
           yield* discovered.refresh
         }),
       ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no LiteLLM credential.
+    yield* bus.subscribe(Credential.Event.Switched).pipe(
+      Stream.filterEffect((event) =>
+        requestAuth().pipe(
+          Effect.map(
+            (request) =>
+              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
+          ),
+        ),
+      ),
+      Stream.runForEach(() => discovered.refresh),
       Effect.forkScoped({ startImmediately: true }),
     )
 

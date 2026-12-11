@@ -309,7 +309,8 @@ describe("generate_image", () => {
       )
       expect(yield* Effect.promise(() => Bun.file(saved).exists())).toBe(true)
 
-      // An explicit path's extension is replaced too, and the notice gives the real path and any provider warning.
+      // An explicit path's extension is replaced too, every returned image is saved, and the notice gives the real paths
+      // and any provider warning.
       fixture.result = {
         images: [
           { type: "image", data: JPEG, mime: "image/jpeg" },
@@ -319,14 +320,18 @@ describe("generate_image", () => {
       }
       const explicit = yield* run({ prompt: "a cat", path: "cat.png" })
       expect(yield* notice(explicit)).toContain(
-        `Saved image: ${path.join(directory, "cat.jpg")} (test/painter).\nNote: Image 2 of 3 was withheld by xAI moderation.\nUse the read tool`,
+        `Saved 2 images: ${path.join(directory, "cat.jpg")}, ${path.join(directory, "cat-1.jpg")} (test/painter).\nNote: Image 2 of 3 was withheld by xAI moderation.\nUse the read tool on these paths`,
       )
       expect(yield* Effect.promise(() => Bun.file(path.join(directory, "cat.jpg")).exists())).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "cat-1.jpg")).exists())).toBe(true)
       // The edit prompt covered cat.png; the file actually written is still checked against deny rules.
       expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
         ["cat.png"],
       ])
-      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([["edit", ["cat.jpg"]]])
+      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([
+        ["edit", ["cat.jpg"]],
+        ["edit", ["cat-1.jpg"]],
+      ])
 
       // Replacing an existing file under the real extension asks for its own edit approval.
       fixture.assertions.length = 0
@@ -336,8 +341,30 @@ describe("generate_image", () => {
       expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
         ["cat.png"],
         ["cat.jpg"],
+        ["cat-1.jpg"],
       ])
       expect(fixture.checked).toEqual([])
+
+      // A later image that can't be written stops saving, keeps the earlier ones and says which failed.
+      yield* Effect.promise(() => fs.mkdir(path.join(directory, "dog-1.jpg")))
+      fixture.result = {
+        images: [
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+        ],
+        warnings: ["Image 4 of 4 was withheld by xAI moderation"],
+      }
+      const partial = yield* notice(yield* run({ prompt: "a dog", path: "dog.png" }))
+      expect(partial).toContain(
+        `state="completed">\nSaved 1 of 3 images: ${path.join(directory, "dog.jpg")} (test/painter); stopped at ${path.join(directory, "dog-1.jpg")}: `,
+      )
+      expect(partial).not.toContain("dog-1.jpg: .")
+      expect(partial).toContain(
+        ".\nNote: Image 4 of 4 was withheld by xAI moderation.\nUse the read tool on the saved path to view the image.",
+      )
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "dog.jpg")).exists())).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "dog-2.jpg")).exists())).toBe(false)
     }),
   )
 

@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
+import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
 import { Auth } from "../src/route/auth.js"
 import { mergeTransport } from "../src/schema/index.js"
@@ -18,7 +18,7 @@ import { dynamicResponse, handlerLayer } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
-import { bind } from "./lib/model.js"
+import { bind, languageModel } from "./lib/model.js"
 
 const openai = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
 const model = openai.model("gpt-4.1-mini", { api: "chat-completions" })
@@ -74,13 +74,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("5 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({
-        _tag: "Transport",
-        transport: "http",
-        operation: "request",
-        code: "Timeout",
-      })
-      expect(error.details).toEqual({ kind: "timeout", scope: "headers" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers" })
     }),
   )
 
@@ -95,9 +89,9 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("15 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", transport: "http", operation: "read", code: "Timeout" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read" })
       expect(error.reason.http).toMatchObject({ status: 200 })
-      expect(error.details).toEqual({ kind: "timeout", scope: "chunk" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "chunk" })
     }),
   )
 
@@ -109,7 +103,45 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
+    }),
+  )
+
+  it.effect("applies a Duration timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { headers: Duration.seconds(30) } } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("29 seconds")
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 second")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "headers" })
+    }),
+  )
+
+  it.effect("reads a duration object as the whole-request timeout", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { seconds: 30 } } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("30 seconds")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
+    }),
+  )
+
+  it.effect("treats a zero whole-request timeout as no limit", () =>
+    Effect.gen(function* () {
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: 0 } }))
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("5 minutes")
+      const error = yield* Fiber.join(fiber)
+
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "headers" })
     }),
   )
 
@@ -152,8 +184,8 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 minute")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "Timeout" })
-      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
     }),
   )
 
@@ -165,8 +197,8 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
-      expect(error.details).toEqual({ kind: "timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
     }),
   )
 
@@ -189,7 +221,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("applies provider-configured timeouts to every API method", () =>
     Effect.gen(function* () {
       const timeout = { headers: 1_000 }
-      const transport = { http: { timeout } }
+      const options = { http: { timeout } }
       const timedOpenAI = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
       const openaiConnection = {
         baseURL: "https://api.openai.test/v1/",
@@ -201,7 +233,7 @@ describe("HTTP transport timeouts", () => {
           auth: Auth.fromAuthentication(Provider.apiKey("BYTEPLUS_API_KEY"), "test"),
         }),
         "byteplus",
-        { id: "seedance-1-5", transport },
+        { id: "seedance-1-5", options },
       )
       const timedTranscription = bind(
         AssemblyAITranscription.api.with({
@@ -209,16 +241,17 @@ describe("HTTP transport timeouts", () => {
           auth: Auth.fromAuthentication(Provider.apiKey("ASSEMBLYAI_API_KEY", { prefix: "" }), "test"),
         }),
         "assemblyai",
-        { id: "universal-2", transport },
+        { id: "universal-2", options },
       )
       const timedSpeech = bind(OpenAISpeech.api.with(openaiConnection), "openai", {
         id: "gpt-4o-mini-tts",
-        transport,
+        options,
       })
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", transport })
+      const image = bind(OpenAIImages.api.with(openaiConnection), "openai", { id: "gpt-image-2", options })
       const chat = {
-        model: LanguageModel.update(timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }), {
+        model: languageModel({
+          ...timedOpenAI.model("gpt-4.1-mini", { api: "chat-completions" }),
           options: { http: { timeout } },
         }),
         prompt: "Hello",
@@ -230,12 +263,11 @@ describe("HTTP transport timeouts", () => {
       const calls: Record<string, Effect.Effect<unknown, AIError, AI.Services>> = {
         generate: ai.generate(chat),
         text: ai.text(chat),
-        object: ai.object({ ...chat, schema: { type: "object" } }),
         stream: drain(ai.stream(chat)),
         loop: drain(ai.loop(chat)),
         compact: ai.compact(
           ai.request({
-            model: LanguageModel.update(timedOpenAI.model("gpt-5"), { options: { http: { timeout } } }),
+            model: languageModel({ ...timedOpenAI.model("gpt-5"), options: { http: { timeout } } }),
             prompt: "Hello",
           }),
         ),
@@ -246,14 +278,14 @@ describe("HTTP transport timeouts", () => {
         "image.result": ai.image.result(image, "job"),
         "image.cancel": ai.image.cancel(image, "job"),
         "decision.generate": ai.decision.generate({
-          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", transport }),
+          model: bind(OpenAIDecisions.api.with(openaiConnection), "openai", { id: "gpt-6-luna", options }),
           input: "hello",
           questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
         }),
         "embedding.generate": ai.embedding.generate({
           model: bind(OpenAIEmbeddings.api.with(openaiConnection), "openai", {
             id: "text-embedding-3-small",
-            transport,
+            options,
           }),
           values: ["hello"],
         }),
@@ -278,7 +310,15 @@ describe("HTTP transport timeouts", () => {
         "transcription.result": ai.transcription.result(timedTranscription, "tr_1"),
         "transcription.cancel": ai.transcription.cancel(timedTranscription, "tr_1"),
       }
+      // Asset reads download with the asset's own options, not a model's.
       const local = [
+        "bytes",
+        "base64",
+        "dataUrl",
+        "chunks",
+        "materialize",
+        "file",
+        "write",
         "request",
         "collect",
         "canCompact",
@@ -308,8 +348,8 @@ describe("HTTP transport timeouts", () => {
           // the 5 min default header timeout), so finishing here proves the 1 s configured timeout applied.
           for (let i = 0; i < 240 && fiber.pollUnsafe() === undefined; i++) yield* TestClock.adjust("1 second")
           const error = yield* Fiber.join(fiber)
-          if (error.reason._tag === "UnsupportedOperation") return
-          expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+          if (error.reason._tag === "Unsupported") return
+          expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
         })
 
       for (const effect of Object.values(calls)) yield* check(effect)
@@ -317,7 +357,7 @@ describe("HTTP transport timeouts", () => {
         Realtime.connect({
           engine: Realtime.engines[1],
           model: "gpt-realtime",
-          apiKey: Redacted.make("test"),
+          apiKey: "test",
           transport: { type: "websocket" },
           timeout,
         }),

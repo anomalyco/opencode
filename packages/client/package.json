@@ -29,8 +29,8 @@
   "scripts": {
     "build": "bun run script/build.ts",
     "pack": "bun run script/pack.ts",
-    "generate": "bun run script/generate.ts",
-    "check:generated": "bun run generate && git diff --exit-code -- src/promise/generated src/effect/generated src/effect/api",
+    "generate": "bun run script/generate.ts && bun run --cwd ../cli-rs generate:api",
+    "check:generated": "bun run generate && git diff --exit-code -- src/promise/generated src/effect/generated src/effect/api ../cli-rs/crates/api/src/generated ../cli-rs/crates/api-types/src/types.rs ../cli-rs/crates/api-types/src/client.rs ../cli-rs/crates/local/src/generated/flags.rs ../cli-rs/crates/plugin/src/operations.json ../cli-rs/crates/plugin/src/client-samples.json ../cli-rs/crates/plugin/src/script/opencode-plugin.d.ts ../cli-rs/crates/plugin/src/pipe/compat.js ../cli-rs/crates/plugin/src/pipe/compat/events.gen.ts ../cli-rs/crates/plugin/src/pipe/compat/opentui.gen.ts",
     "test": "bun test --timeout 5000",
     "typecheck": "bun check --no-script",
     "typecheck:tsc": "tsc --noEmit"

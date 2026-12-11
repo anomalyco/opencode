@@ -1149,7 +1149,7 @@ export const dict = {
   "session.goAction.extraUsage": "Hidupkan Use balance",
   "session.goAction.upgrade": "Naik taraf kepada Go Plus",
   "session.goAction.addBalance": "Tambah baki",
-  "session.goBalance.goTitle": "Had Go telah habis.",
+  "session.goBalance.goTitle": "Had OpenCode Go telah habis.",
   "session.goBalance.title": "Baki anda kosong.",
   "session.goBalance.empty": "Baki anda telah habis.",
   "session.goBalance.ownerOrAdmin": "Pemilik atau pentadbir boleh menambah baki.",

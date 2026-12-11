@@ -5,12 +5,12 @@ import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   NativeMetadata,
   NativeOptions,
   Usage,
   type OpenString,
   type BaseRequest,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
@@ -52,7 +52,7 @@ const SpeechRequestSchema = Schema.Struct({
   text: Schema.String,
   voice: Schema.optional(SpeechVoice),
   format: Schema.optional(Schema.String),
-  speed: Schema.optional(Schema.Number),
+  speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   language: Schema.optional(Schema.String),
   instructions: Schema.optional(Schema.String),
   timestamps: Schema.optional(Schema.Boolean),
@@ -64,13 +64,12 @@ export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
   typeof SpeechRequestSchema.Type,
   "model" | "native" | "format"
 > &
-  BaseRequest<Model, SpeechModelOptions<Model>> & { readonly format?: SpeechFormat }
-
-export type SpeechModelOptions<Model> = Model extends SpeechModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>> & { readonly format?: SpeechFormat }
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
 export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<SpeechRequest<Model>, "native"> & {
-  readonly native?: NoInfer<SpeechModelOptions<Model>>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -117,9 +116,9 @@ export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effec
   if (finish === undefined)
     return Effect.fail(
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.Provider({
           message: "The speech stream completed without a finish event",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     )

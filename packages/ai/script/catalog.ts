@@ -35,23 +35,24 @@ const catalog: Json = source.startsWith("https://") ? await (await fetch(source)
 for (const [provider, entrypoints] of Object.entries(PROVIDERS)) {
   const groups = new Map<string, string[]>()
   for (const model of Object.values<Json>(catalog[provider].models).sort((a, b) => a.id.localeCompare(b.id))) {
-    if (model.type !== "chat") continue
+    if (model.type !== "chat" && model.type !== "image") continue
     const served = Object.entries<Json>(model.api ?? {}).flatMap(([protocol, entry]) => {
       const api = entrypoints[entry.sdk?.opencodeai]
       return api && api[1] === entry.base_url ? [{ protocol, entry, name: api[0] }] : []
     })
     const api = served.find((item) => item.protocol === model.recommended_api) ?? served[0]
     if (!api) continue
-    const line = `${JSON.stringify(model.id)}:${JSON.stringify(definition(model, api.entry))}`
+    const entry = model.type === "chat" ? definition(model, api.entry, api.name) : {}
+    const line = `${JSON.stringify(model.id)}:${JSON.stringify(entry)}`
     groups.set(api.name, [...(groups.get(api.name) ?? []), line])
   }
   const body = [...groups].map(([api, lines]) => `${JSON.stringify(api)}:{\n${lines.join(",\n")}\n}`).join(",\n")
   await Bun.write(path.join(import.meta.dir, `../src/providers/catalog/${provider}.json`), `{\n${body}\n}\n`)
 }
 
-function definition(model: Json, api: Json) {
+function definition(model: Json, api: Json, name: string) {
   return defined({
-    capabilities: capabilities(model.capabilities, api.capabilities ?? {}),
+    capabilities: capabilities(model.capabilities, api.capabilities ?? {}, name),
     compatibility: defined({
       reasoningField: api.compatibility?.reasoning_field,
       maxTokensField: api.compatibility?.max_tokens_field,
@@ -64,12 +65,18 @@ function definition(model: Json, api: Json) {
 
 // models.dev states the mid-conversation flags and `prompt_cache_key` false when untested, so only a yes is kept:
 // unset leaves the protocol's own detection.
-function capabilities(model: Json, api: Json) {
+function capabilities(model: Json, api: Json, name: string) {
   const yes = (value: unknown) => (value === true ? true : undefined)
   const reasoning = model.reasoning
   const cache = model.cache
   return defined({
-    tools: defined({ ...model.tools, ...api.tools, updates: nonEmpty(api.tools?.updates ?? model.tools?.updates) }),
+    tools: defined({
+      ...model.tools,
+      ...api.tools,
+      updates: nonEmpty(api.tools?.updates ?? model.tools?.updates),
+      // Only Responses lowers async tools so far, so another API's flag (Anthropic Messages') stays out.
+      async: name === "responses" ? yes(api.tools?.async ?? model.tools?.async) : undefined,
+    }),
     reasoning: defined({
       ...reasoning,
       updates: yes(api.effort_updates ?? model.effort_updates),

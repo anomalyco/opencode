@@ -1150,7 +1150,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance bekapcsolása",
   "session.goAction.upgrade": "Frissítés Go Plus csomagra",
   "session.goAction.addBalance": "Egyenleg feltöltése",
-  "session.goBalance.goTitle": "A Go-korlát elfogyott.",
+  "session.goBalance.goTitle": "Az OpenCode Go-korlát elfogyott.",
   "session.goBalance.title": "Az egyenlege üres.",
   "session.goBalance.empty": "Elfogyott az egyenlege.",
   "session.goBalance.ownerOrAdmin": "Egy tulajdonos vagy rendszergazda feltöltheti az egyenleget.",

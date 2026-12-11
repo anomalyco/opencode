@@ -1160,7 +1160,7 @@ export const dict = {
   "session.goAction.extraUsage": "Включване на Use balance",
   "session.goAction.upgrade": "Надстройване до Go Plus",
   "session.goAction.addBalance": "Добавяне на баланс",
-  "session.goBalance.goTitle": "Лимитът на Go е изчерпан.",
+  "session.goBalance.goTitle": "Лимитът на OpenCode Go е изчерпан.",
   "session.goBalance.title": "Балансът ви е празен.",
   "session.goBalance.empty": "Балансът ви е изчерпан.",
   "session.goBalance.ownerOrAdmin": "Собственик или администратор може да добави баланс.",

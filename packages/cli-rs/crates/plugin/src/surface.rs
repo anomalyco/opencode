@@ -1041,8 +1041,12 @@ impl Surface {
             give: &mut give,
             release: &mut release,
             kept: &kept,
-            // A hidden root takes no rows; its rect keeps the height of the last solve that showed it.
-            laid: self.laid.get().then(|| if self.root.is_visible() { self.root.rect().height as u16 } else { 0 }),
+            // A hidden root takes no rows; its rect keeps the height of the last solve that showed it. Nor does a root
+            // sized to none, whose rect reports one row: a reported size is at least one cell.
+            laid: self.laid.get().then(|| {
+                let none = self.layout.get().is_some_and(|layout| layout.height == Some(abi::Width::Cells(0)));
+                if self.root.is_visible() && !none { self.root.rect().height as u16 } else { 0 }
+            }),
         };
         let viewed = self.viewer.view(host, viewing);
         *self.viewed.borrow_mut() = input;

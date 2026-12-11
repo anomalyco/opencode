@@ -117,7 +117,7 @@ describe("ai.video.start / xAI", () => {
           references: [Media.url("https://example.test/motion.mp4", { mediaType: "video/mp4" })],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("reference video")
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported reference reached the network")))),
   )
@@ -176,7 +176,7 @@ describe("ai.video.start / xAI", () => {
           Effect.flip,
           Effect.provide(layer((input) => observe(calls, input).pipe(Effect.map(() => failure(input, 503))))),
         )
-      expect(error.reason._tag).toBe("ProviderInternal")
+      expect(error.reason._tag).toBe("Provider")
       expect(calls.map((call) => call.method)).toEqual(["POST"])
     }),
   )
@@ -271,18 +271,27 @@ describe("ai.video.status / result / cancel", () => {
       message: "xAI Video generation failed (failed_precondition): Extension is not supported.",
     },
     {
+      body: {
+        status: "failed",
+        error: { code: "imagine:content-moderated", message: "Generated video rejected by content moderation." },
+      },
+      tag: "ContentFilter",
+      message:
+        "xAI Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
+    },
+    {
       body: { status: "failed", error: { code: "permission_denied", message: "Team lacks access." } },
       tag: "Authentication",
       message: "xAI Video generation failed (permission_denied): Team lacks access.",
     },
     {
       body: { status: "failed", error: { code: "service_unavailable", message: "Overloaded." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "xAI Video generation failed (service_unavailable): Overloaded.",
     },
     {
       body: { status: "failed", error: { code: "constructor", message: "Future code." } },
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "xAI Video generation failed (constructor): Future code.",
     },
     { body: { status: "expired" }, tag: "JobIncomplete", message: "xAI Video generation req_1 expired" },
@@ -313,22 +322,19 @@ describe("ai.video.status / result / cancel", () => {
           ),
         )
       expect(flagged.native).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
-      const withheld = yield* ai.video
-        .result(model, "req_1")
-        .pipe(
-          Effect.flip,
-          Effect.provide(
-            layer((input) => Effect.succeed(json(input, { status: "done", video: { respect_moderation: false } }))),
-          ),
-        )
-      expect(withheld.reason._tag).toBe("ContentPolicy")
+      for (const video of [{ respect_moderation: false }, { url: "", respect_moderation: false }]) {
+        const withheld = yield* ai.video
+          .result(model, "req_1")
+          .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, { status: "done", video })))))
+        expect(withheld.reason._tag).toBe("ContentFilter")
+      }
     }),
   )
 
   it.effect("fails cancel as unsupported without sending a request, since xAI has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.cancel(model, "req_1").pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("cancel")
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )
@@ -477,13 +483,13 @@ describe("ai.video / transient read failures", () => {
 // Media streaming
 // ---------------------------------------------------------------------------
 
-describe("Media.Asset.stream", () => {
+describe("ai.chunks", () => {
   it.effect("streams a URL asset's bytes from the network with its download headers", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const asset = Media.url("https://vidgen.x.ai/out.mp4", { mediaType: "video/mp4", headers: { "x-key": "k" } })
-      const chunks = yield* asset
-        .stream()
+      const chunks = yield* ai
+        .chunks(asset)
         .pipe(
           Stream.runCollect,
           Effect.provide(
@@ -499,9 +505,7 @@ describe("Media.Asset.stream", () => {
 
   it.effect("streams inline bytes without a request", () =>
     Effect.gen(function* () {
-      const chunks = yield* Media.bytes(new Uint8Array([4, 5]), "video/mp4")
-        .stream()
-        .pipe(Stream.runCollect)
+      const chunks = yield* ai.chunks(Media.bytes(new Uint8Array([4, 5]), "video/mp4")).pipe(Stream.runCollect)
       expect(chunks).toEqual([new Uint8Array([4, 5])])
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("inline bytes reached the network")))),
   )

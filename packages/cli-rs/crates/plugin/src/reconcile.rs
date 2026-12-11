@@ -2197,8 +2197,11 @@ impl Pass<'_, '_> {
                 (text.as_any(), Extra::Text { text: held, click, hover, _wired: wired })
             }
             Node::Spinner { label, .. } => {
-                let spinner =
+                let mut spinner =
                     opencode_ui::motion::Spinner::new(app).color(theme.interactive().step(200)).label(label.clone());
+                if let Some(frames) = env.host.spinner_frames(env.plugin) {
+                    spinner = spinner.frames(frames);
+                }
                 (spinner.as_any(), Extra::Spinner(spinner))
             }
             Node::Markdown { source, .. } => {

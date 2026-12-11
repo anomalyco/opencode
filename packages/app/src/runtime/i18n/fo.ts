@@ -1142,7 +1142,7 @@ export const dict = {
   "session.goAction.extraUsage": "Tendra Use balance",
   "session.goAction.upgrade": "Dagfør til Go Plus",
   "session.goAction.addBalance": "Legg saldo afturat",
-  "session.goBalance.goTitle": "Go-markið er brúkt upp.",
+  "session.goBalance.goTitle": "OpenCode Go-markið er brúkt upp.",
   "session.goBalance.title": "Saldoin hjá tær er tómur.",
   "session.goBalance.empty": "Saldoin hjá tær er uppi.",
   "session.goBalance.ownerOrAdmin": "Ein eigari ella fyrisitari kann leggja saldo afturat.",

@@ -1223,7 +1223,7 @@ export const dict = {
   "session.goAction.extraUsage": "Use balance özelliğini aç",
   "session.goAction.upgrade": "Go Plus’a yükselt",
   "session.goAction.addBalance": "Bakiye ekle",
-  "session.goBalance.goTitle": "Go limiti doldu.",
+  "session.goBalance.goTitle": "OpenCode Go limiti doldu.",
   "session.goBalance.title": "Bakiyeniz boş.",
   "session.goBalance.empty": "Bakiyeniz tükendi.",
   "session.goBalance.ownerOrAdmin": "Bir sahip veya yönetici bakiye ekleyebilir.",

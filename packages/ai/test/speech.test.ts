@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { AI } from "../src/effect.js"
+import { AI, ai } from "../src/effect.js"
 import { Speech, SpeechEvent } from "../src/speech.js"
 import { Cartesia } from "../src/providers/cartesia.js"
 import { Deepgram } from "../src/providers/deepgram.js"
@@ -67,7 +67,7 @@ describe("Speech", () => {
       expect(response.audio.mediaType).toBe("audio/wav")
       expect(response.audio.info?.format).toBe("wav")
       expect(response.audio.info?.encoding).toBeUndefined()
-      expect(yield* response.audio.bytes()).toEqual(bytes)
+      expect(yield* ai.bytes(response.audio)).toEqual(bytes)
     }),
   )
 
@@ -114,7 +114,7 @@ describe("Speech", () => {
           Speech.generate({ model, text: "Hi", format: "pcm" }).pipe(Effect.flip),
         ),
       ).pipe(Effect.provide(layer(() => Effect.die("An unsupported request reached the network"))))
-      expect(errors.map((error) => error.reason._tag)).toEqual(["UnsupportedOperation", "UnsupportedOperation"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["Unsupported", "Unsupported"])
     }),
   )
 
@@ -133,13 +133,13 @@ describe("Speech", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.instructions"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.voice"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.instructions"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.voice"],
         ],
       )
       expect(errors[1].reason).toMatchObject({ provider: "openai", route: "openai-speech" })
@@ -169,7 +169,7 @@ describe("Speech", () => {
           Effect.provide(respond(new Blob([bytes]).stream(), "audio/mpeg")),
         ),
       ])
-      for (const response of responses) expect(yield* response.audio.bytes()).toEqual(bytes)
+      for (const response of responses) expect(yield* ai.bytes(response.audio)).toEqual(bytes)
 
       const errors = yield* Effect.all(
         [openai, google, deepgram].map((model) =>
@@ -178,9 +178,9 @@ describe("Speech", () => {
       ).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network"))))
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.timestamps"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.timestamps"],
         ],
       )
     }),
@@ -206,13 +206,13 @@ describe("Speech", () => {
         ].map((effect) => Effect.flip(effect)),
       )
 
-      expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(truncated.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(truncated.reason.http?.status).toBe(200)
-      expect(invalid.reason).toMatchObject({ _tag: "InvalidProviderOutput", body: badFrame })
+      expect(invalid.reason).toMatchObject({ _tag: "InvalidOutput", body: badFrame })
       expect(invalid.reason.http?.status).toBe(200)
       expect(provider.reason).toMatchObject({ _tag: "InvalidRequest", body: JSON.stringify(cartesiaError) })
       expect(provider.message).toBe("Cartesia stream failed (Invalid model): Nope")
-      expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: blocked })
+      expect(policy.reason).toMatchObject({ _tag: "ContentFilter", body: blocked })
     }),
   )
 
@@ -272,7 +272,18 @@ describe("Speech", () => {
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
       const finish = events.find((event) => event.type === "finish")
-      expect(yield* finish!.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     }),
+  )
+
+  it.effect("rejects non-positive or non-finite speech speeds before sending", () =>
+    Effect.gen(function* () {
+      for (const speed of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const generated = yield* Speech.generate({ model: openai, text: "Hi", speed }).pipe(Effect.flip)
+        const streamed = yield* Speech.stream({ model: openai, text: "Hi", speed }).pipe(Stream.runDrain, Effect.flip)
+        expect(generated.reason._tag).toBe("InvalidRequest")
+        expect(streamed.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid speech request reached the network")))),
   )
 })

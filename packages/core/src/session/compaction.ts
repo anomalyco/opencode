@@ -5,12 +5,9 @@ import {
   ai,
   AIError,
   type ContentPart,
-  InvalidProviderOutputError,
   type LLMRequest,
   Message,
   type ToolEntry,
-  UnknownProviderError,
-  type StreamOptions,
   type Usage,
 } from "@opencode/ai/effect"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
@@ -536,7 +533,7 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
           )
-          const reply = yield* stream(context, prompted, prepared.options, background)
+          const reply = yield* stream(context, prompted, prepared, background)
           if (filled(reply.text)) return reply
 
           const nudged = fitOutput(
@@ -544,7 +541,7 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
           )
-          const retry = yield* stream(context, nudged, prepared.options, background)
+          const retry = yield* stream(context, nudged, prepared, background)
           if (filled(retry.text)) return retry
           return yield* Effect.fail<Failure>({
             error: {
@@ -622,7 +619,9 @@ export const layer = Layer.effect(
           return Effect.gen(function* () {
             const history = yield* SessionHistory.load(db, context.session.id, "local").pipe(Effect.orDie)
             const retained = recentUserMessages(history, context.model, keep)
-            const response = yield* llm.compact(request, { ...prepared.options, mechanism: "trigger" })
+            const response = yield* llm
+              .compact(request, { ...prepared.options, mechanism: "trigger" })
+              .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
             return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
           })
         }
@@ -708,17 +707,17 @@ export const layer = Layer.effect(
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
-        const tooLarge = cause.details.kind === "payload-too-large"
+        const tooLarge = cause.reason._tag === "PayloadTooLarge"
 
         if (
-          (tooLarge || cause.details.kind === "media-limit") &&
+          (tooLarge || cause.reason._tag === "MediaLimit") &&
           (request === prepared.request || request === shrink.history)
         ) {
           asText = true
           continue
         }
 
-        if (tooLarge || cause.details.kind === "context-overflow") {
+        if (tooLarge || cause.reason._tag === "ContextOverflow") {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -829,13 +828,14 @@ export const layer = Layer.effect(
     const stream = (
       context: SessionContext.Loaded,
       request: LLMRequest,
-      options: StreamOptions,
+      prepared: Pick<SessionModelRequest.Prepared, "options" | "context">,
       background?: Background,
     ) => {
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
-      return llm.stream(request, options).pipe(
+      return llm.stream(request, prepared.options).pipe(
+        Stream.provideContext(prepared.context ?? Context.empty()),
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
@@ -852,15 +852,17 @@ export const layer = Layer.effect(
                   case "unknown":
                     return Effect.fail(
                       new AIError({
-                        reason: new InvalidProviderOutputError({
+                        reason: new AIError.Provider({
                           message: "The provider response ended with an unknown finish reason.",
-                          classification: "incomplete-stream",
+                          problem: "incomplete-stream",
                         }),
                       }),
                     )
                   case "error":
                     return Effect.fail(
-                      new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
+                      new AIError({
+                        reason: new AIError.Provider({ message: "Compaction generation failed", problem: "unknown" }),
+                      }),
                     )
                   case "length":
                     return unusable({
@@ -978,6 +980,7 @@ export const layer = Layer.effect(
           sessionID,
           reason,
           model: context.model.ref,
+          credentialID: context.model.credentialID,
           native: outcome.native,
           text: outcome.text,
           ...usage,
@@ -1061,6 +1064,7 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
     tools: context.tools,
     initial: context.initial,
     messages,
+    attachmentPaths: context.attachmentPaths,
   })
 
 /**

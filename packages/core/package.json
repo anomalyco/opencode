@@ -24,6 +24,8 @@
     "update-models-snapshot": "bun run script/update-models-snapshot.ts",
     "generate:api-skill": "bun run script/generate-api-skill.ts",
     "test": "bun run script/test.ts",
+    "test:tear": "tear test test/instructions/cache/prompt-cache.tear.ts --runs 25 --seed 1",
+    "test:tear:long": "tear test test/instructions/cache/prompt-cache.tear.ts --time 10m --runs 1000000 --progress",
     "typecheck": "bun check --no-script -b -p tsconfig.tests.json",
     "typecheck:tsc": "tsc -b tsconfig.json tsconfig.tests.json"
   },
@@ -95,6 +97,7 @@
   },
   "devDependencies": {
     "@ai-sdk/openai-compatible": "2.0.41",
+    "@anomaly/tear": "catalog:",
     "@anthropic-ai/claude-agent-sdk": "0.3.301",
     "@hona/strobe": "catalog:",
     "@number0/iroh-darwin-arm64": "1.2.0",

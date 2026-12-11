@@ -256,7 +256,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
                     App.layer(),
                     Layer.succeed(Bus.Service, bus),
                     Layer.succeed(Config.Service, Context.get(config, Config.Service)),
-                    Layer.succeed(Flag.Overrides, input.flags ?? "mcp_skills"),
+                    Layer.succeed(Flag.Overrides, input.flags),
                   ),
                 ),
               ),

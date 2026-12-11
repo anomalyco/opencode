@@ -1,14 +1,15 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, Message, ToolCallPart } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
 
 for (const api of [OpenAIChat.api, OpenAIResponses.api]) {
-  const model = LanguageModel.make({
+  const model = languageModel({
     id: "gpt-4.1-mini",
     provider: "openai",
     api: api.with({ baseURL: "https://api.openai.test/v1", auth: Auth.bearer("test") }),

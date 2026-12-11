@@ -1182,7 +1182,7 @@ export const dict = {
   "session.goAction.extraUsage": "เปิด Use balance",
   "session.goAction.upgrade": "อัปเกรดเป็น Go Plus",
   "session.goAction.addBalance": "เติมยอดคงเหลือ",
-  "session.goBalance.goTitle": "ใช้ขีดจำกัด Go หมดแล้ว",
+  "session.goBalance.goTitle": "ใช้ขีดจำกัด OpenCode Go หมดแล้ว",
   "session.goBalance.title": "ยอดคงเหลือของคุณว่างเปล่า",
   "session.goBalance.empty": "ยอดคงเหลือของคุณหมดแล้ว",
   "session.goBalance.ownerOrAdmin": "เจ้าของหรือผู้ดูแลระบบสามารถเติมยอดคงเหลือได้",

@@ -235,8 +235,13 @@ const decodeResult = Effect.fn("GoogleInteractionsVideo.decodeResult")(function*
       const mediaType = content.mime_type ?? undefined
       if (content.data)
         return MediaInput.decodedAsset(output.invalid, `${route.name} video ${index}`, content.data, mediaType)
-      // `GET /interactions/{id}` documents inline data even for `delivery: "uri"`; a Files API URI needs the API key
-      // to download, so it stays a Google reference that can be passed back as input.
+      // `GET /interactions/{id}` documents inline data even for `delivery: "uri"`. A URI that does come back is the
+      // Files API's `files/{id}:download?alt=media`, which downloads only with the route's own credentials; a video
+      // URL asset still goes back to Google as a `uri` input. Anything else stays a Google reference.
+      if (content.uri && /^https?:\/\//i.test(content.uri)) {
+        const uri = content.uri
+        return context.credentials(uri).pipe(Effect.map((credentials) => Media.url(uri, { mediaType, ...credentials })))
+      }
       if (content.uri) return Effect.succeed(Media.ref(route.provider, content.uri, mediaType))
       return Effect.fail(output.invalid(`${route.name} returned a video without data or a URI`))
     },

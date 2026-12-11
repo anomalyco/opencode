@@ -27,6 +27,7 @@ const projects: Record<string, Project.ID> = {
 const now = DateTime.makeUnsafe("2026-10-27T13:00:00Z")
 const names = [
   "automation_create",
+  "automation_update",
   "automation_list",
   "automation_pause",
   "automation_resume",
@@ -86,6 +87,18 @@ const memory = () => {
           (info) => options?.projectID === undefined || info.projectID === options.projectID,
           () => new Automation.NotFoundError({ automationID: id }),
         ),
+      ),
+    update: ({ id, expires: _expires, timeout: _timeout, ...changes }) =>
+      find(id).pipe(
+        Effect.map((info) => {
+          const next = {
+            ...info,
+            ...changes,
+            action: changes.action ? { ...info.action, ...changes.action } : info.action,
+          }
+          rows.set(id, next as Automation.Info)
+          return next as Automation.Info
+        }),
       ),
     pause: (id) => update(id, "paused"),
     resume: (id) => update(id, "active"),
@@ -181,6 +194,20 @@ describe("AutomationTools", () => {
       const enabled = yield* setup()
       expect(yield* paths(enabled.registry)).toEqual(expect.arrayContaining(names))
       expect(enabled.commands.map((command) => command.name)).toEqual(["automation"])
+      // Field descriptions on optional inputs reach the signature the model reads.
+      const create = codeModeListings((yield* enabled.registry.snapshot()).codeModeCatalog!).find(
+        (tool) => tool.path === "automation.create",
+      )?.line
+      for (const description of [
+        "When it runs:",
+        "When it stops for good:",
+        "Max run duration for code and shell only",
+        "IANA time zone.",
+        "Where the prompt goes:",
+        "JSON passed to every run as input.args.",
+      ])
+        expect(create).toContain(description)
+      expect(create).toContain("timeout?: string,")
     }),
   )
 
@@ -207,7 +234,7 @@ describe("AutomationTools", () => {
 
   it.effect("creates, lists, pauses, resumes and deletes this project's automations", () =>
     Effect.gen(function* () {
-      const { registry, rows } = yield* setup()
+      const { registry, rows, service } = yield* setup()
 
       expect(
         yield* run(registry, "automation_create", {
@@ -228,6 +255,19 @@ describe("AutomationTools", () => {
       expect(yield* run(registry, "automation_list", {})).toMatchObject({
         automations: [{ id: "aut_1", status: "active" }],
       })
+      const update = spyOn(service, "update")
+      expect(
+        yield* run(registry, "automation_update", {
+          id: "aut_1",
+          trigger: { type: "every", every: "2 hours" },
+          state: 3,
+          expires: false,
+        }),
+      ).toMatchObject({ id: "aut_1", name: "build", trigger: { type: "every", every: "2 hours" }, state: 3 })
+      expect(update).toHaveBeenCalledWith(
+        { id: "aut_1", trigger: { type: "every", every: "2 hours" }, state: 3, expires: false },
+        expect.objectContaining({ sessionID, agent: toolIdentity.agent }),
+      )
       expect(yield* run(registry, "automation_pause", { id: "aut_1" })).toMatchObject({ status: "paused" })
       expect(yield* run(registry, "automation_resume", { id: "aut_1" })).toMatchObject({ status: "active" })
       expect(yield* run(registry, "automation_delete", { id: "aut_1" })).toEqual({ id: "aut_1", removed: true })
@@ -262,6 +302,7 @@ describe("AutomationTools", () => {
       // automation_create checks config inside the service, which this in-memory one skips.
       for (const [name, input] of [
         ["automation_list", {}],
+        ["automation_update", { id: "aut_1", name: "pong" }],
         ["automation_pause", { id: "aut_1" }],
         ["automation_resume", { id: "aut_1" }],
         ["automation_delete", { id: "aut_1" }],
@@ -271,7 +312,7 @@ describe("AutomationTools", () => {
           metadata: { error: true },
         })
       }
-      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ status: "active" })
+      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ status: "active", name: "ping" })
     }),
   )
 
@@ -301,6 +342,19 @@ describe("AutomationTools", () => {
         }),
       ).toMatchObject({ metadata: { error: true } })
       expect(rows.size).toBe(0)
+      yield* run(registry, "automation_create", {
+        name: "x",
+        trigger: { type: "every", every: "1 hour" },
+        action: { type: "prompt", prompt: "ping" },
+      })
+      for (const input of [
+        { id: "aut_1", name: "" },
+        { id: "aut_1", trigger: { every: "1 hour" } },
+        { id: "aut_1", timeout: true },
+        { name: "y" },
+      ])
+        expect(yield* call(registry, "automation_update", input)).toMatchObject({ metadata: { error: true } })
+      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ name: "x" })
     }),
   )
 
@@ -444,7 +498,7 @@ describe("AutomationTools", () => {
       )
 
       expect(yield* run(registry, "automation_list", {})).toMatchObject({ automations: [] })
-      for (const name of ["automation_pause", "automation_resume", "automation_delete"]) {
+      for (const name of ["automation_update", "automation_pause", "automation_resume", "automation_delete"]) {
         expect(yield* call(registry, name, { id: "aut_1" })).toMatchObject({
           content: [{ type: "text", text: expect.stringContaining("Automation not found: aut_1") }],
           metadata: { error: true },
