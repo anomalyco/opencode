@@ -115,6 +115,8 @@ it.live("serves stored media as refs only to clients that opt in while experimen
                 source: { type: "inline" },
                 name: "shot.png",
                 bytes: size(png),
+                width: 1,
+                height: 1,
               },
               // Text stays inline: it reaches the model as text anyway.
               {

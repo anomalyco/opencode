@@ -27,6 +27,12 @@ export type Result =
   | { readonly _tag: "DecodeError" }
   | ({ readonly _tag: "SizeError" } & Size)
 
+export type ThumbFit = "cover" | "contain"
+export type ThumbOptions = { readonly width: number; readonly fit: ThumbFit }
+export type ThumbResult =
+  | { readonly _tag: "Image"; readonly bytes: Uint8Array; readonly mime: "image/jpeg" | "image/png" }
+  | { readonly _tag: "DecodeError" }
+
 const PNG_PASSTHROUGH_MAX_BASE64_BYTES = 384 * 1024
 const SMALL_PNG_MAX_PIXELS = 256 * 256
 const JPEG_QUALITIES = [80, 70, 55, 40]
@@ -58,6 +64,61 @@ function hasTransparency(pixels: Uint8Array, width: number, height: number) {
     }
   }
   return transparent / (columns * rows) > 0.05
+}
+
+export function thumb(photon: Photon, bytes: Uint8Array, options: Readonly<ThumbOptions>): ThumbResult {
+  if (bytes.length === 0) return { _tag: "DecodeError" }
+  let decoded: InstanceType<Photon["PhotonImage"]>
+  try {
+    decoded = photon.PhotonImage.new_from_byteslice(bytes)
+  } catch {
+    return { _tag: "DecodeError" }
+  }
+  try {
+    const target = Number.isFinite(options.width) ? Math.min(4096, Math.max(1, Math.round(options.width))) : 1
+    const output = thumbnailSource(photon, decoded, target, options.fit === "cover")
+    try {
+      // A thumbnail that keeps alpha only survives as PNG; JPEG would flatten
+      // it onto black.
+      if (hasTransparency(output.get_raw_pixels(), output.get_width(), output.get_height()))
+        return { _tag: "Image", bytes: output.get_bytes(), mime: "image/png" }
+      return { _tag: "Image", bytes: output.get_bytes_jpeg(80), mime: "image/jpeg" }
+    } finally {
+      if (output !== decoded) output.free()
+    }
+  } finally {
+    decoded.free()
+  }
+}
+
+// The image to encode, which may be `decoded` itself. Any other image is new
+// and the caller frees it.
+function thumbnailSource(
+  photon: Photon,
+  decoded: InstanceType<Photon["PhotonImage"]>,
+  target: number,
+  cover: boolean,
+): InstanceType<Photon["PhotonImage"]> {
+  const width = decoded.get_width()
+  const height = decoded.get_height()
+  if (!cover) {
+    const scale = Math.min(1, target / width, target / height)
+    const outWidth = Math.max(1, Math.round(width * scale))
+    const outHeight = Math.max(1, Math.round(height * scale))
+    if (outWidth === width && outHeight === height) return decoded
+    return photon.resize(decoded, outWidth, outHeight, photon.SamplingFilter.Lanczos3)
+  }
+  const side = Math.min(width, height)
+  const x1 = Math.floor((width - side) / 2)
+  const y1 = Math.floor((height - side) / 2)
+  const square = width === height ? decoded : photon.crop(decoded, x1, y1, x1 + side, y1 + side)
+  if (side <= target) return square
+  if (square === decoded) return photon.resize(decoded, target, target, photon.SamplingFilter.Lanczos3)
+  try {
+    return photon.resize(square, target, target, photon.SamplingFilter.Lanczos3)
+  } finally {
+    square.free()
+  }
 }
 
 export function normalize(photon: Photon, content: Content, limits: Readonly<Limits>): Result {

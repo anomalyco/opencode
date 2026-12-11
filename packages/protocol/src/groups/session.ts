@@ -735,6 +735,41 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.get("session.assetThumb", SESSION_ASSET_THUMB_PATH, {
+        params: { sessionID: Session.ID, assetID: Schema.String },
+        query: Schema.Struct({
+          w: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt), Schema.optional).annotateKey({
+            description: "Requested thumbnail width in pixels, snapped to 256 or 512. Defaults to 256.",
+          }),
+          fit: Schema.Literals(["cover", "contain"]).pipe(Schema.optional).annotateKey({
+            description: "How the thumbnail fits the target box: cover (center-cropped square, the default) or contain.",
+          }),
+          [SESSION_ASSET_TICKET_QUERY]: Schema.optional(Schema.String).annotateKey({
+            description:
+              "A ticket from experimental.session.assetTicket for this session, which authorizes the read without the usual credentials.",
+          }),
+        }),
+        success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        error: [
+          UnauthorizedError,
+          ForbiddenError,
+          SessionNotFoundError,
+          AssetNotFoundError,
+          FileNotFoundError,
+          ConflictError,
+          ServiceUnavailableError,
+          UnknownError,
+        ],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.assetThumb",
+          summary: "Read session asset thumbnail",
+          description:
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Serve a resized JPEG or PNG thumbnail for an indexed image or local/blob video asset with ETag and 304 Not Modified support. Audio, document and unsupported assets return 404. Accepts a session asset ticket in place of credentials.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.get("session.context", "/api/session/:sessionID/context", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Schema.Array(PublicSessionMessage) }),

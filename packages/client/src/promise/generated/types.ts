@@ -4651,6 +4651,16 @@ export type ExperimentalSessionAssetContentInput = {
 
 export type ExperimentalSessionAssetContentOutput = globalThis.Uint8Array
 
+export type ExperimentalSessionAssetThumbInput = {
+  readonly sessionID: string
+  readonly assetID: string
+  readonly w?: number | undefined
+  readonly fit?: "cover" | "contain" | undefined
+  readonly ticket?: string | undefined
+}
+
+export type ExperimentalSessionAssetThumbOutput = globalThis.Uint8Array
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]

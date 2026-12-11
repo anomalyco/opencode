@@ -8,6 +8,7 @@ import { BlobStore } from "@opencode/schema/blob-store"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { MediaProbe } from "@opencode/util/media-probe"
 import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect"
 import { Database } from "./database/database.js"
 import type { SessionSchema } from "./session/schema.js"
@@ -108,6 +109,8 @@ export interface Interface {
   >
   /** The bytes, or the given range of them. */
   readonly content: (id: ID, range?: Range) => Effect.Effect<Stream.Stream<Uint8Array>, NotFoundError>
+  /** The read-only file the blob's bytes are in. */
+  readonly pathFor: (id: ID) => Effect.Effect<string, NotFoundError>
   /** Replaces the name or metadata given; the bytes and what was read from them never change. */
   readonly update: (
     id: ID,
@@ -230,6 +233,13 @@ const layer = Layer.effect(
       return readFile(file(row.hash), range ?? { offset: 0, length: row.bytes }).pipe(Stream.orDie)
     })
 
+    const pathFor = Effect.fn("BlobStore.pathFor")(function* (id: ID) {
+      const row = yield* find(id)
+      const target = file(row.hash)
+      if (!(yield* exists(target))) return yield* missing(id)
+      return target
+    })
+
     const update = Effect.fn("BlobStore.update")(function* (
       id: ID,
       patch: { readonly name?: string; readonly metadata?: Metadata },
@@ -308,12 +318,24 @@ const layer = Layer.effect(
           return { bytes: total.bytes, hash: Hash.make(hash.digest("hex")) }
         }),
       )
-      const head = yield* readFile(part, { offset: 0, length: 64 }).pipe(
-        Stream.runCollect,
-        Effect.map((chunks) => Buffer.concat([...chunks])),
+      const readRange = (offset: number, length: number) =>
+        readFile(part, { offset, length }).pipe(
+          Stream.runCollect,
+          Effect.map((chunks) => Buffer.concat([...chunks])),
+        )
+      const head = yield* readRange(0, Math.min(written.bytes, MediaProbe.PROBE_HEAD_BYTES)).pipe(
         Effect.mapError(unavailable),
       )
       const mime = Media.detectMediaType(head) ?? options.mime ?? "application/octet-stream"
+      // A duration often lives in the tail: the moov box ending an MP4, or the last Ogg page.
+      const tail = yield* Effect.gen(function* () {
+        if (written.bytes <= head.length) return undefined
+        if (!MediaProbe.needsTail(head, mime)) return undefined
+        const length = Math.min(written.bytes - head.length, MediaProbe.PROBE_TAIL_BYTES)
+        if (length <= 0) return undefined
+        return yield* readRange(written.bytes - length, length).pipe(Effect.orElseSucceed(() => undefined))
+      })
+      const probed = MediaProbe.probe(head, { mime, tail, totalBytes: written.bytes })
       const now = Date.now()
       const row: Row = {
         id,
@@ -322,10 +344,9 @@ const layer = Layer.effect(
         mime,
         bytes: written.bytes,
         name: options.name ?? null,
-        // Read from the bytes in a follow-up; empty until then.
-        width: null,
-        height: null,
-        duration_ms: null,
+        width: probed?.width ?? null,
+        height: probed?.height ?? null,
+        duration_ms: probed?.durationMs ?? null,
         metadata: null,
         time_created: now,
         time_updated: now,
@@ -403,7 +424,19 @@ const layer = Layer.effect(
         return store(id, stream, options).pipe(Effect.onError(() => unlink(path.join(directory, id + ".part"))))
       }).pipe(Effect.withSpan("BlobStore.write"))
 
-    return Service.of({ supported: true, path: file, stage, release, write, get, list, content, update, remove })
+    return Service.of({
+      supported: true,
+      path: file,
+      stage,
+      release,
+      write,
+      get,
+      list,
+      content,
+      pathFor,
+      update,
+      remove,
+    })
   }),
 )
 
@@ -440,6 +473,7 @@ export const unsupportedLayer = Layer.succeed(
     get: (id) => Effect.fail(new NotFoundError({ id, message: `Blob not found: ${id}` })),
     list: () => Effect.succeed({ data: [], cursor: {} }),
     content: (id) => Effect.fail(new NotFoundError({ id, message: `Blob not found: ${id}` })),
+    pathFor: (id) => Effect.fail(new NotFoundError({ id, message: "Blob store is unavailable" })),
     update: (id) => Effect.fail(new NotFoundError({ id, message: `Blob not found: ${id}` })),
     remove: (id) => Effect.fail(new NotFoundError({ id, message: `Blob not found: ${id}` })),
   }),
