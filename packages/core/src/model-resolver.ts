@@ -728,9 +728,6 @@ function hasConfiguredAuth(model: RuntimeInfo) {
 function usesAPIKeyAuth(packageName: string | undefined) {
   return ProviderPackages.usesAPIKeyAuth(packageName)
 }
-function usesAPIKeyAuth(packageName: string | undefined) {
-  return ProviderPackages.usesAPIKeyAuth(packageName)
-}
 
 export const node = makeLocationNode({
   service: Service,
