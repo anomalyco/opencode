@@ -622,6 +622,8 @@ const diagnosed = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
 /**
  * What a run keeps in `run.metadata`: its tool-call budget, the calls admitted so far, by key, and the keys of the
  * calls whose `before` hook finished, so an idempotent call run again on resume doesn't fire it twice.
+ * Incompatible changes must bump RUN_STATE_VERSION in packages/core/src/codemode/tool.ts. Psychoscript treats
+ * this metadata as opaque, so its build ID doesn't cover it.
  */
 type State = {
   readonly maxToolCalls: number | null

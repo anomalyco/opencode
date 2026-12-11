@@ -2,6 +2,7 @@ export * as CodeModeRepl from "./repl.js"
 
 import { createHash } from "node:crypto"
 import { CodeMode, type Extension } from "@opencode/codemode"
+import type { Info } from "@opencode/schema/tool"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { and, eq, inArray, notExists, sql } from "drizzle-orm"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Semaphore } from "effect"
@@ -33,7 +34,7 @@ export const EMPTY_NOTICE =
   "The Code Mode REPL is empty: variables, functions, and classes from earlier execute calls do not exist here (even if a compaction summary lists them). Redefine what you need before using it, and check before repeating side-effecting actions."
 
 let cachedBuildId: string | undefined
-function currentBuildId(): string {
+export function currentBuildId(): string {
   if (cachedBuildId !== undefined) return cachedBuildId
   const session = CodeMode.make({}).experimental.session()
   cachedBuildId = Effect.runSync(session.save()).header.build
@@ -120,6 +121,7 @@ interface WarmEntry {
   flushing?: Effect.Effect<void>
   resumed?: {
     readonly hash: string
+    readonly tools?: ReadonlyMap<string, Info>
     readonly programs: Map<string, CodeMode.Program<never, CodeMode.SnapshotError>>
   }
 }
@@ -165,6 +167,11 @@ export interface ResumeInput<R> {
   readonly location?: Location.Ref | undefined
   readonly subagent?: boolean | undefined
   readonly state: CodeMode.Snapshot | Uint8Array
+  /** Siblings share the first restored runtime, even if their own tool inventories differ. */
+  readonly replay?: {
+    readonly tools: ReadonlyMap<string, Info>
+    readonly accepts: (tools: ReadonlyMap<string, Info>) => boolean
+  }
 }
 
 export interface Interface {
@@ -244,7 +251,12 @@ function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
 
 const cancelProgram = (program: CodeMode.Program<never, CodeMode.SnapshotError>) =>
   Effect.gen(function* () {
-    const fiber = yield* Effect.forkDetach(program.run().pipe(Effect.ignoreCause), { startImmediately: true })
+    // A dropped sibling must never inherit the active cell's tool runner while it is being interrupted.
+    const stopped = program.run().pipe(
+      Effect.updateContext((_: Context.Context<never>) => Context.empty()),
+      Effect.ignoreCause,
+    )
+    const fiber = yield* Effect.forkDetach(stopped, { startImmediately: true })
     yield* Fiber.interrupt(fiber)
   })
 
@@ -1463,6 +1475,10 @@ export const make = Effect.gen(function* () {
             if (existing.resumed?.hash !== stateHash) continue
             const pending = existing.resumed.programs.get(input.runID)
             if (pending === undefined) continue
+            const tools = existing.resumed.tools
+            if (input.replay && (!tools || !input.replay.accepts(tools))) {
+              return yield* Effect.fail(new CodeMode.SnapshotError("The shared REPL cannot resume this cell's tools."))
+            }
             if (loc !== undefined) existing.location = loc
             if (input.subagent !== undefined) existing.subagent = input.subagent
             existing.resumed.programs.delete(input.runID)
@@ -1537,7 +1553,7 @@ export const make = Effect.gen(function* () {
             maxVisibleSeq: existingSeq,
           })
           if (input.messageID !== undefined) entry.pendingMessageIDs.add(input.messageID)
-          if (remaining.size > 0) entry.resumed = { hash: stateHash, programs: remaining }
+          if (remaining.size > 0) entry.resumed = { hash: stateHash, programs: remaining, tools: input.replay?.tools }
           lock.consumedHashes.add(stateHash)
           touchWarm(input.sessionID, entry)
           evictIfNeeded(input.sessionID)

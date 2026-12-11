@@ -33,7 +33,6 @@ import { isRecord } from "@opencode/util/record"
 import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
-import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import type { CodeModeAgents } from "./codemode/agents.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
@@ -151,6 +150,7 @@ type Call = Omit<Tool.Context, "tool"> & {
    * what the first run's hook produced.
    */
   readonly before?: CodeModeTool.Before
+  readonly redirect?: CodeModeTool.Redirect
 }
 
 export interface NormalizedResult extends Tool.Result {
@@ -377,10 +377,9 @@ const layer = Layer.effect(
       const selected = event.tool === name ? tool : tools.get(event.tool)
       // A recorded tool may be missing after a handoff; that yields "Tool is not available" like any missing tool.
       if (!selected) return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
-      // Only an idempotent call runs again after a suspend, and a redirect may pick a tool that must not run again, so
-      // only the call's own idempotent outcome is kept. Anything else fires the hook again on a re-run.
-      if (recorded === undefined && event.tool === name && CodeModeTool.codeModeIdempotent(selected))
-        context.before?.record(event.tool, event.input)
+      // A redirected call runs under the original tool's suspend policy. Keep it live until it settles.
+      if (context.redirect && event.tool !== name) yield* context.redirect(event.tool)
+      if (recorded === undefined && event.tool === name) context.before?.record(event.tool, event.input)
       return yield* executeTool(selected, event.tool, event.input, context, reachable)
     })
 
@@ -398,7 +397,7 @@ const layer = Layer.effect(
           return yield* run(tools, found.registration, found.id, input, {
             ...parent,
             id,
-            // A nested call is its own call, with its own before hook.
+            // Nested calls have their own before hook but share the outer call's redirect guard.
             before: undefined,
             // Progress belongs to the outer call, and a stop is its to handle.
             progress: () => Effect.void,
@@ -774,7 +773,6 @@ const layer = Layer.effect(
               : {
                   resume: (input: Parameters<NonNullable<Snapshot["resume"]>>[0]) =>
                     Effect.gen(function* () {
-                      const app = yield* Effect.serviceOption(App.Service)
                       const call: Call = {
                         sessionID: input.sessionID,
                         agent: input.agent,
@@ -795,9 +793,7 @@ const layer = Layer.effect(
                         Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
                         Effect.provideService(CodeModeSnapshots.Service, snapshots),
                       )
-                      // The job that runs this wait is outside the session's services, so hand it the version this
-                      // snapshot was checked against instead of letting it resolve one from its own context.
-                      return Option.some(Option.isSome(app) ? Effect.provideService(job, App.Service, app.value) : job)
+                      return Option.some(job)
                     }),
                 }),
           }

@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test"
-import { App } from "@opencode/core/app"
+import { CodeMode } from "@opencode/codemode"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Job } from "@opencode/core/job"
+import { effectiveName, mcpOrigin } from "@opencode/core/tool/runtime"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { CallID, durable as durableExecute, durablePhases, idempotent, type Info } from "@opencode/schema/tool"
-import { Duration, Effect, Exit, Fiber, Option, Schema } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Option, Schema } from "effect"
+import { TestClock } from "effect/testing"
+import { it } from "../lib/effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -58,7 +62,7 @@ const executeTool = (
 ) => {
   const tools = Array.isArray(tool) ? tool : [tool]
   const created = CodeModeTool.create({
-    inventory: { tools: new Map(tools.map((item) => [item.name, item])) },
+    inventory: { tools: new Map(tools.map((item) => [effectiveName(item), item])) },
     mode: full ? { full: true, agents: false } : CodeModeTool.plain,
     executeTool: (name, _tool, input, call) =>
       runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
@@ -84,23 +88,11 @@ const fetchPhases = () => {
   return phases
 }
 
-const run = <A, E>(
-  effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>,
-  store: CodeModeSnapshots.Interface,
-  version = "1.0.0",
-) =>
-  Effect.runPromise(
-    effect.pipe(
-      Effect.provideService(CodeModeSnapshots.Service, store),
-      Effect.provideService(App.Service, App.make({ version })),
-    ),
-  )
+const run = <A, E>(effect: Effect.Effect<A, E, CodeModeSnapshots.Service>, store: CodeModeSnapshots.Interface) =>
+  Effect.runPromise(Effect.provideService(effect, CodeModeSnapshots.Service, store))
 
-const runExit = <A, E>(
-  effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>,
-  store: CodeModeSnapshots.Interface,
-  version?: string,
-) => run(Effect.exit(effect), store, version)
+const runExit = <A, E>(effect: Effect.Effect<A, E, CodeModeSnapshots.Service>, store: CodeModeSnapshots.Interface) =>
+  run(Effect.exit(effect), store)
 
 const startData = (data: unknown) =>
   Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String, failed: Schema.optionalKey(Schema.String) }))(data)
@@ -195,7 +187,7 @@ describe("execute as a durable tool", () => {
     const saved = await run(store.read(data.runID), store)
     expect(Option.isSome(saved)).toBe(true)
     expect(Option.getOrThrow(saved).header).toMatchObject({
-      fingerprint: "1.0.0",
+      fingerprint: `1:${CodeModeRepl.currentBuildId()}`,
       runID: data.runID,
       sessionID: context.sessionID,
       state: { toolCalls: [{ tool: "slow", status: "running", input: { value: 1 } }] },
@@ -375,7 +367,147 @@ describe("execute as a durable tool", () => {
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
-  test("a snapshot from another build is lost, discarded, and cancels the work its calls started", async () => {
+  for (const kind of ["idempotent", "durable"]) {
+    it.effect(`suspension is refused during the final progress update (${kind})`, () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const finish = yield* Deferred.make<void>()
+        const publishing = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const result = Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(finish)),
+          Effect.as({ output: "done" }),
+        )
+        const tool = registration("slow", kind === "durable" ? durableTool : idempotent(unreached))
+        const { phases } = executeTool(tool, {
+          executeTool: () => result,
+          durable: { start: () => Effect.succeed({}), wait: () => result, cancel: () => Effect.void },
+        })
+        const data = startData(
+          yield* phases.start(
+            { code: "return await tools.slow({ value: 1 })" },
+            {
+              ...context,
+              progress: (update) => {
+                const { toolCalls } = Schema.decodeUnknownSync(
+                  Schema.Struct({ toolCalls: Schema.Array(Schema.Struct({ status: Schema.String })) }),
+                )(update)
+                if (toolCalls[0]?.status !== "completed") return Effect.void
+                return Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              },
+            },
+          ),
+        )
+        yield* Deferred.await(started)
+        // Put the final update outside the 100ms progress throttle so the host call awaits it.
+        yield* TestClock.adjust("101 millis")
+        yield* Deferred.succeed(finish, undefined)
+        yield* Deferred.await(publishing)
+        const suspension = yield* CodeModeTool.suspend(data.runID).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.succeed(release, undefined)
+        const exit = yield* Fiber.await(suspension)
+        expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toMatchObject({ _tag: "SuspendError" })
+        expect((yield* phases.wait(data, context)).output).toMatchObject({ output: "done" })
+      }).pipe(Effect.provide(CodeModeSnapshots.memoryLayer)),
+    )
+  }
+
+  test("a suspend during the first progress update still checks the pending tool", async () => {
+    const store = CodeModeSnapshots.memory()
+    const published = Promise.withResolvers<void>()
+    const original = executeTool(registration("slow", idempotent(unreached)), {})
+    const data = startData(
+      await run(
+        original.phases.start(
+          { code: "return await tools.slow({ value: 1 })" },
+          {
+            ...context,
+            progress: () => Effect.sync(() => published.resolve()).pipe(Effect.andThen(Effect.never)),
+          },
+        ),
+        store,
+      ),
+    )
+    await published.promise
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const replacement = executeTool(registration("slow", unreached), {})
+    const resumed = await run(replacement.created.resume({ store, runID: data.runID, context }), store)
+    expect(Option.isNone(resumed)).toBe(true)
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test.each([
+    ["acme.team", "slow.read", "acme.team", "slow_read"],
+    ["acme.team", "slow.read", "acme_team", "slow.read"],
+  ])("a pending MCP call to %s / %s rejects a replacement at %s / %s", async (server, name, other, renamed) => {
+    const store = CodeModeSnapshots.memory()
+    const first = slow()
+    const tool = (server: string, name: string) => ({
+      ...registration(name, idempotent(unreached)),
+      ...mcpOrigin(server),
+      options: { namespace: "acme_team" },
+    })
+    const original = executeTool(tool(server, name), first.runner)
+    const data = startData(
+      await run(
+        original.phases.start({ code: "return await tools.acme_team.slow_read({ value: 1 })" }, context),
+        store,
+      ),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const replacement = executeTool(tool(other, renamed), first.runner)
+    const resumed = await run(replacement.created.resume({ store, runID: data.runID, context }), store)
+    expect(Option.isNone(resumed)).toBe(true)
+  })
+
+  test.each(["plain", "durable"])("does not replay an idempotent call as a %s tool", async (kind) => {
+    const store = CodeModeSnapshots.memory()
+    const first = slow()
+    const original = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    const data = startData(
+      await run(original.phases.start({ code: "return await tools.slow({ value: 1 })" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+
+    const dispatched: string[] = []
+    const replacement = executeTool(registration("slow", kind === "plain" ? unreached : durableTool), {
+      executeTool: () => Effect.sync(() => ({ output: dispatched.push("execute") })),
+      durable: {
+        start: () => Effect.sync(() => dispatched.push("start")),
+        wait: () => Effect.succeed({ output: 1 }),
+        cancel: () => Effect.void,
+      },
+    })
+    const exit = await runExit(replacement.phases.wait(data, context), store)
+    expect(dispatched).toEqual([])
+    expect(Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test.each(["jobs.slow", "jobs_slow"])("a durable replacement cannot receive the work of %s", async (name) => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool =
+      name === "jobs.slow"
+        ? { ...registration("slow", durableTool), options: { namespace: "jobs" } }
+        : registration("jobs.slow", durableTool)
+    const original = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(original.phases.start({ code: `return await tools.${name}({ value: 1 })` }, context), store),
+    )
+    await shell.waited()
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+
+    const replacement = executeTool(registration("jobs_slow", durableTool), { durable: shell.durable })
+    const resumed = await run(replacement.created.resume({ store, runID: data.runID, context }), store)
+    expect(Option.isNone(resumed)).toBe(true)
+    expect(shell.cancelled).toEqual([])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a snapshot from another engine build is discarded and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -385,9 +517,17 @@ describe("execute as a durable tool", () => {
 
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 12 })" }, context), store))
     await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    await run(CodeModeTool.suspend(data.runID), store)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    const build = CodeModeRepl.currentBuildId()
+    expect(saved.header.fingerprint).toBe(`1:${build}`)
+    const object = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+    const snapshot = object(CodeMode.fromBytes(saved.bytes))
+    const header = { ...object(snapshot.header), build: "other-build" }
+    const bytes = new TextEncoder().encode(JSON.stringify({ ...snapshot, header }))
+    await run(store.write(data.runID, { ...saved.header, fingerprint: "1:other-build" }, bytes), store)
+    const next = executeTool(tool, { durable: shell.durable })
+    expect(Option.isNone(await run(next.created.resume({ store, runID: data.runID, context }), store))).toBe(true)
     expect(shell.cancelled).toEqual([{ id: 12 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
@@ -687,7 +827,7 @@ describe("execute as a durable tool", () => {
           Schema.Struct({ state: Schema.Struct({ durable: Schema.Record(Schema.String, Schema.Unknown) }) }),
         )(saved.header).state.durable,
       ),
-    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", data: { id: 2 } }])
+    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", origin: { tool: "sh" }, data: { id: 2 } }])
   })
 
   test("a suspend saves an edit's change whose result left optional fields undefined", async () => {
@@ -814,7 +954,9 @@ describe("execute as a durable tool", () => {
     }
     expect(state.diffs.files).toEqual([])
     expect(state.files).toEqual([])
-    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 1 }, name: "edit", data: {} }])
+    expect(Object.values(state.durable)).toEqual([
+      { index: 0, input: { value: 1 }, name: "edit", origin: { tool: "edit" }, data: {} },
+    ])
 
     work = Promise.withResolvers<void>()
     waited = Promise.withResolvers<void>()

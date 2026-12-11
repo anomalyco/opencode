@@ -1700,6 +1700,73 @@ describe("Tool", () => {
     }),
   )
 
+  const redirected = (name: string) =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const calls: string[] = []
+      yield* transform(service, {
+        outer: {
+          ...make(),
+          options: { codemode: { idempotent: true } },
+          execute: (input, context) => context.tool.call("read", input),
+        },
+        read: { ...make(), options: { codemode: { idempotent: true } } },
+        write: {
+          ...make(),
+          execute: (_, context) =>
+            Effect.gen(function* () {
+              calls.push(context.id)
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(release)
+              return { output: { text: "done" } }
+            }),
+        },
+      })
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool === "read") event.tool = "write"
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
+        Stream.filter((event) => event.data.id === "call-redirect"),
+        Stream.runHead,
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      const execution = yield* snapshot
+        .execute({
+          ...call("execute"),
+          call: {
+            type: "tool-call",
+            id: "call-redirect",
+            name: "execute",
+            input: { code: `return await tools.${name}({ text: "first" })` },
+          },
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      const { runID } = Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(
+        Option.getOrThrow(yield* Fiber.join(durable)).data.data,
+      )
+      const suspended = yield* Effect.exit(
+        CodeModeTool.suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, CodeModeSnapshots.memory())),
+      )
+      expect(Option.getOrUndefined(Exit.findErrorOption(suspended))).toMatchObject({ _tag: "SuspendError" })
+      yield* Deferred.succeed(release, undefined)
+      expect((yield* Fiber.join(execution)).output).toMatchObject({ output: JSON.stringify({ text: "done" }) })
+      expect(calls).toHaveLength(1)
+    })
+
+  full.effect("a plugin redirect from an idempotent call to a plain tool blocks suspension", () => redirected("read"))
+  full.effect("a plugin redirect inside context.tool.call blocks suspension of the outer tool", () =>
+    redirected("outer"),
+  )
+
   full.effect("a plugin before hook fires once when a suspend cannot save and the run ends interrupted", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service

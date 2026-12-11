@@ -23,10 +23,9 @@ import {
   isIdempotent,
 } from "@opencode/schema/tool"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
-import { App } from "../app.js"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
-import { definition, normalizedName } from "../tool/runtime.js"
+import { definition, normalizedName, replayIdentity } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
@@ -123,6 +122,9 @@ export type Before = {
   readonly record: (tool: string, input: unknown) => void
 }
 
+/** Redirects at any nesting depth run under the outer call's idempotency promise. */
+export type Redirect = (tool: string) => Effect.Effect<void>
+
 // Per-execution parts of a runtime shared by every execution against the same inventory.
 class Run extends Context.Service<
   Run,
@@ -135,6 +137,7 @@ class Run extends Context.Service<
     ) => Effect.Effect<unknown, unknown>
     readonly durable?: DurablePhases
     readonly hooks: CodeMode.Hooks
+    readonly idempotent?: Map<string, typeof PendingTool.Type>
     readonly offers: (id: string) => boolean
   }
 >()("@opencode/CodeModeTool/Run") {}
@@ -288,6 +291,7 @@ type LiveRun = {
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
+  readonly blockers: ReadonlyMap<string, string>
   /** Set while a suspend saves the run; done once the save ended, whether or not it wrote a snapshot. */
   saving?: Deferred.Deferred<void>
 }
@@ -318,20 +322,49 @@ export const savedRun = (runID: string) => runs.get(runID)?.status === "saved"
 // The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
 const detached = new WeakSet<RunData>()
 
+// Bump for incompatible changes to RunState, the registry's durable records (../tool.ts), @opencode/codemode's
+// run.metadata, shell DurableData (../tool/plugin/shell.ts), AgentData (./agents.ts), or tool semantics that
+// make it unsafe to replay a call or reconnect to its saved data.
+const RUN_STATE_VERSION = 1
+
+// Registry IDs and VM paths both normalize punctuation. Neither identifies the original MCP server or tool.
+const Origin = Schema.Struct({
+  tool: Schema.String,
+  namespace: Schema.optionalKey(Schema.String),
+  server: Schema.optionalKey(Schema.String),
+})
+const PendingTool = Schema.Struct({ name: Schema.String, origin: Origin })
+
+// Keep this subset readable even when the rest of RunState changes. Older records predate raw tool identity.
+const CancelState = Schema.Struct({
+  durable: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      name: Schema.String,
+      origin: Schema.optionalKey(Origin),
+      data: Schema.optionalKey(Schema.Json),
+    }),
+  ),
+})
+type CancelState = typeof CancelState.Type
+const decodeCancelState = Schema.decodeUnknownOption(CancelState)
+
 const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
   // Each call's row by its key, so a call resumed after a suspend settles the row it had.
   rows: Schema.Record(Schema.String, Schema.Number),
   files: Schema.Array(Schema.Struct({ index: Schema.Number, files: Schema.Array(ExecuteFile) })),
   callIndex: Schema.Number,
+  // Replay eligibility is independent of whether the before hook produced a JSON-safe input.
+  idempotent: Schema.Record(Schema.String, PendingTool),
   // Each durable call's output-file index, input, name and started work, taken when it starts. A run no process can
   // resume cancels the work whose start returned data.
   durable: Schema.Record(
     Schema.String,
     Schema.Struct({
+      ...PendingTool.fields,
       index: Schema.Number,
       input: Schema.Json,
-      name: Schema.String,
       data: Schema.optionalKey(Schema.Json),
     }),
   ),
@@ -349,13 +382,10 @@ const RunData = Schema.Struct({
 })
 type RunData = typeof RunData.Type
 
-/** A snapshot is resumed only by the exact build that saved it. */
-const fingerprint = Effect.map(Effect.serviceOption(App.Service), (app) =>
-  Option.isSome(app) ? app.value.version : "unknown",
-)
+const fingerprint = (build: string) => `${RUN_STATE_VERSION}:${build}`
 
 const lost = (runID: string) =>
-  new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
+  new ToolError({ message: `Script ${runID} was lost: its saved state is missing or incompatible.` })
 
 /** A saved run this build can resume. */
 type Resumable = {
@@ -363,9 +393,21 @@ type Resumable = {
   readonly state: RunState
 }
 
+// Psychoscript requeues interrupted idempotent calls. Check all pending tools before the VM can dispatch any.
+function compatible(state: RunState, tools: ReadonlyMap<string, Info>) {
+  const matches = (call: typeof PendingTool.Type, kind: "idempotent" | "durable") => {
+    const tool = tools.get(call.name)
+    return tool !== undefined && isDeepStrictEqual(replayIdentity(tool), call.origin) && replayKind(tool) === kind
+  }
+  return (
+    Object.values(state.idempotent).every((call) => matches(call, "idempotent")) &&
+    Object.values(state.durable).every((call) => matches(call, "durable"))
+  )
+}
+
 /** Stops the inner durable work a saved run still had in flight. */
 const cancelWork = (input: {
-  readonly state: RunState
+  readonly state: CancelState
   readonly context: ToolContext
   readonly tools: ReadonlyMap<string, Info>
   readonly durable: Durable | undefined
@@ -377,7 +419,8 @@ const cancelWork = (input: {
     Object.values(input.state.durable),
     (call) => {
       const tool = input.tools.get(call.name)
-      if (call.data === undefined || tool === undefined) return Effect.void
+      if (call.data === undefined || tool === undefined || durablePhases(tool.execute) === undefined) return Effect.void
+      if (call.origin !== undefined && !isDeepStrictEqual(replayIdentity(tool), call.origin)) return Effect.void
       return phases.cancel(call.name, tool, call.data).pipe(Effect.ignoreCause)
     },
     { discard: true },
@@ -393,7 +436,9 @@ const read = (input: {
   readonly store: CodeModeSnapshots.Interface
   readonly runID: string
   readonly context: ToolContext
-  readonly cancel: (state: RunState, context: ToolContext) => Effect.Effect<void, unknown>
+  readonly tools: ReadonlyMap<string, Info>
+  readonly durable: Durable | undefined
+  readonly repl?: CodeModeRepl.Interface
 }) =>
   Effect.gen(function* () {
     const sessionID = input.context.sessionID
@@ -410,19 +455,20 @@ const read = (input: {
       })
       return Option.none<Resumable>()
     }
-    const version = yield* fingerprint
-    const decoded = decodeRunState(header.state)
-    if (Option.isNone(decoded) || header.fingerprint !== version) {
+    const expected = fingerprint(CodeModeRepl.currentBuildId())
+    const decoded = header.fingerprint === expected ? decodeRunState(header.state) : Option.none()
+    if (Option.isNone(decoded) || !compatible(decoded.value, input.tools)) {
       yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
         runID: input.runID,
         sessionID,
         snapshotRunID: header.runID,
         snapshotSessionID: header.sessionID,
-        snapshotVersion: header.fingerprint,
-        version,
+        fingerprint: header.fingerprint,
+        expected,
       })
-      // The state was decoded from the only read, so discarding it needs no second one.
-      if (Option.isSome(decoded)) yield* input.cancel(decoded.value, input.context).pipe(Effect.ignoreCause)
+      if (header.repl && input.repl) yield* input.repl.dropResumed(sessionID, input.runID, saved.value.bytes)
+      const work = Option.isSome(decoded) ? decoded : decodeCancelState(header.state)
+      if (Option.isSome(work)) yield* cancelWork({ ...input, state: work.value }).pipe(Effect.ignoreCause)
       yield* input.store.remove(input.runID)
       return Option.none<Resumable>()
     }
@@ -473,7 +519,7 @@ export const discard = (input: {
     if (repl !== undefined && snapshot.value.header.repl !== false) {
       yield* repl.dropResumed(input.context.sessionID, input.runID, snapshot.value.bytes)
     }
-    const state = decodeRunState(snapshot.value.header.state)
+    const state = decodeCancelState(snapshot.value.header.state)
     if (Option.isSome(state) && input.tools !== undefined)
       yield* cancelWork({
         state: state.value,
@@ -509,11 +555,18 @@ export const suspend: (
     if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
   }
   const store = yield* CodeModeSnapshots.Service
-  const version = yield* fingerprint
   const saving = yield* Deferred.make<void>()
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
+      const running = group.flatMap(([, entry]) => Array.from(entry.blockers, ([key, path]) => ({ key, path })))
+      if (running.length > 0)
+        return yield* Effect.fail(
+          new CodeMode.SuspendError({
+            message: "The script can't be suspended while a tool is redirected or settling.",
+            running,
+          }),
+        )
       // Set on every live sibling sharing this REPL entry before the run stops so join() never discards one early.
       for (const [, entry] of group) entry.saving = saving
       // Fails while the state still reaches a fetch response with a live body, which a resumed run would find lost; the
@@ -531,7 +584,7 @@ export const suspend: (
           store.write(
             id,
             {
-              fingerprint: version,
+              fingerprint: fingerprint(outcome.state.header.build),
               runID: id,
               sessionID: entry.sessionID,
               state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,
@@ -639,7 +692,7 @@ export const create = (options: {
     name: string,
     tool: Info,
     input: unknown,
-    context: ToolContext & { readonly before?: Before },
+    context: ToolContext & { readonly before?: Before; readonly redirect?: Redirect },
   ) => Effect.Effect<Result, Error>
   readonly permission: Permission.Interface
   /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
@@ -664,11 +717,11 @@ export const create = (options: {
   const location = locationInfo
     ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
     : undefined
-  const cancelTools = options.inventory.registry ?? options.inventory.tools
-  // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
-  // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
-  const cancelSaved = (state: RunState, context: ToolContext) =>
-    cancelWork({ state, context, tools: cancelTools, durable: options.durable })
+  const savedTools = {
+    tools: options.inventory.registry ?? options.inventory.tools,
+    durable: options.durable,
+    repl: options.repl,
+  }
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
@@ -684,6 +737,8 @@ export const create = (options: {
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
       const shown = { chars: 0 }
+      const blockers = new Map<string, string>()
+      const idempotent = new Map(Object.entries(restored?.idempotent ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -734,21 +789,13 @@ export const create = (options: {
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
-          // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
-          Effect.catch((error) =>
-            error instanceof CodeMode.SnapshotError
-              ? Effect.andThen(
-                  restored === undefined ? Effect.void : cancelSaved(restored, context),
-                  Effect.fail(lost(runID)),
-                )
-              : Effect.die(error),
-          ),
           Effect.provideService(Run, {
             offers,
+            idempotent,
             executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
-                const index = yield* nextIndex
                 const key = callContext.key
+                const index = yield* nextIndex
                 // A call run again after a suspend reuses its ID and the input its before hook produced.
                 const recorded = callContext.again === true ? beforeCalls.get(key) : undefined
                 // Its own ID, so plugin hooks and traces can tell the program's calls apart. It has no row, so
@@ -765,6 +812,14 @@ export const create = (options: {
                     progress: () => Effect.void,
                     // A stop is the execute call's to handle: a nested call never fails it with its own error.
                     cancel: undefined,
+                    redirect: (target) =>
+                      Effect.gen(function* () {
+                        if (!callContext.idempotent) return
+                        // If a suspend already started, don't enter the replacement until that attempt fails.
+                        const entry = runs.get(runID)
+                        if (entry?.status === "live" && entry.saving) yield* Deferred.await(entry.saving)
+                        blockers.set(key, target)
+                      }),
                     before: {
                       ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
                       record: (tool, input) => {
@@ -814,7 +869,7 @@ export const create = (options: {
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
                         const index = yield* nextIndex
-                        const call = { index, input: jsonClone(input), name }
+                        const call = { index, input: jsonClone(input), name, origin: replayIdentity(tool) }
                         durableCalls.set(key, call)
                         return yield* phases.start(name, tool, input).pipe(
                           Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
@@ -833,10 +888,18 @@ export const create = (options: {
                   },
             hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
+                // The VM receives the result on host fiber exit, after the final progress update. Until then
+                // suspension could replay a call whose result we already collected.
+                const fiber = yield* Effect.fiber
+                blockers.set(call.key, call.name)
+                fiber.addObserver(() => {
+                  blockers.delete(call.key)
+                  if (result.status === "interrupted") return
+                  idempotent.delete(call.key)
+                  durableCalls.delete(call.key)
+                })
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
-                // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
-                if (result.status !== "interrupted") durableCalls.delete(call.key)
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
@@ -844,6 +907,15 @@ export const create = (options: {
               }),
             ),
           }),
+          // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              if (!(error instanceof CodeMode.SnapshotError)) return yield* Effect.die(error)
+              if (options.repl) yield* options.repl.dropResumed(context.sessionID, runID)
+              if (restored) yield* cancelWork({ ...savedTools, state: restored, context })
+              return yield* lost(runID)
+            }),
+          ),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
           Effect.onError(() =>
             lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
@@ -896,6 +968,7 @@ export const create = (options: {
         rows: Object.fromEntries(keys),
         files: Ref.getUnsafe(files),
         callIndex: Ref.getUnsafe(callIndex),
+        idempotent: Object.fromEntries(idempotent),
         durable: Object.fromEntries(durableCalls),
         before: Object.fromEntries(beforeCalls),
         diffs: diffs.state(),
@@ -908,11 +981,10 @@ export const create = (options: {
         cancel: discard({
           runID,
           context,
-          tools: cancelTools,
-          durable: options.durable,
-          repl: options.repl,
+          ...savedTools,
         }),
         program: run,
+        blockers,
         repl: options.repl,
         fiber: yield* Effect.forkDetach(settled),
         state,
@@ -955,9 +1027,7 @@ export const create = (options: {
       const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
       if (Option.isNone(store)) return yield* lost(runID)
       const saved =
-        known === undefined
-          ? yield* read({ store: store.value, runID, context, cancel: cancelSaved })
-          : Option.some(known)
+        known === undefined ? yield* read({ store: store.value, runID, context, ...savedTools }) : Option.some(known)
       if (Option.isNone(saved)) return yield* lost(runID)
       // The read above yields, so another wait for this run may have resumed it first. Join that run instead of
       // launching a second copy of the script.
@@ -983,6 +1053,7 @@ export const create = (options: {
               location,
               subagent: options.mode.subagent,
               state: bytes,
+              replay: { tools: savedTools.tools, accepts: (tools) => compatible(saved.value.state, tools) },
             })
           : runtime(options.inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
@@ -1000,9 +1071,7 @@ export const create = (options: {
       : discard({
           runID: data.runID,
           context,
-          tools: cancelTools,
-          durable: options.durable,
-          repl: options.repl,
+          ...savedTools,
         })
 
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
@@ -1082,7 +1151,7 @@ export const create = (options: {
           store: input.store,
           runID: input.runID,
           context: input.context,
-          cancel: cancelSaved,
+          ...savedTools,
         })
         if (Option.isNone(saved)) return Option.none<Effect.Effect<Settled, Error>>()
         return Option.some(
@@ -1126,7 +1195,7 @@ function progressHooks(
   keys: Map<string, number>,
   shown: { chars: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
-  settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
+  settled: (call: { readonly key: string; readonly name: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
@@ -1261,7 +1330,7 @@ function runtime(inventory: Inventory) {
     tools: inventoryTools(inventory),
     unlisted: unlisted(inventory),
     extensions,
-    hooks: runHooks,
+    hooks: runHooks(inventory),
   })
   runtimes.set(inventory, created)
   return created
@@ -1297,7 +1366,7 @@ export const check = (
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
-    hooks: runHooks,
+    hooks: runHooks(inventory),
     limits: input.limits,
   })
     .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
@@ -1318,9 +1387,10 @@ export const check = (
     )
 }
 
-/** Whether a registered tool's Code Mode call may run again after a suspend. */
-export const codeModeIdempotent = (tool: Info): boolean =>
-  isIdempotent(tool.execute) || codemodeOverrides(tool)?.idempotent === true
+function replayKind(tool: Info) {
+  if (durablePhases(tool.execute) !== undefined) return "durable"
+  if (isIdempotent(tool.execute) || codemodeOverrides(tool)?.idempotent === true) return "idempotent"
+}
 
 function adaptTool(inventory: Inventory, name: string, registration: Info): Tool.Tool<Run> {
   // Without Code Mode overrides, the Code Mode definition is the direct one.
@@ -1329,8 +1399,7 @@ function adaptTool(inventory: Inventory, name: string, registration: Info): Tool
     definition(registration, true)
   const execute = (input: unknown, context: Tool.ToolContext) =>
     Run.use((run) => run.executeTool(name, registration, input, context))
-  const idempotent = codeModeIdempotent(registration)
-  const durable = durablePhases(registration.execute)
+  const kind = replayKind(registration)
   // Without a registry runner there is nothing to start, settle or cancel the work through.
   const phase = <A>(run: (durable: DurablePhases) => Effect.Effect<A, unknown>) =>
     Run.use((service) =>
@@ -1348,13 +1417,13 @@ function adaptTool(inventory: Inventory, name: string, registration: Info): Tool
     // Durable work keeps running across a suspend and reconnects through its JSON data. An idempotent call may be
     // interrupted at a suspend and run again on resume with the same key.
     execute:
-      durable !== undefined
+      kind === "durable"
         ? Tool.durable({
             start: (input, { key }) => phase((runner) => runner.start(name, registration, input, key)),
             wait: (data, { key }) => phase((runner) => runner.wait(name, registration, data, key)),
             cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
           })
-        : idempotent
+        : kind === "idempotent"
           ? Tool.idempotent(execute)
           : execute,
   })
@@ -1384,12 +1453,20 @@ function resultValue(executed: Result) {
   return text === "" ? null : text
 }
 
-const runHooks = {
-  "tool.before": (call) => Run.use((run) => run.hooks["tool.before"]?.(call) ?? Effect.void),
+const runHooks = (inventory: Inventory): CodeMode.Hooks<Run> => ({
+  "tool.before": (call) =>
+    Run.use((run) => {
+      // Capture the dispatching runtime's registration before even the first progress update can suspend.
+      const name = call.name.replaceAll(".", "_")
+      const tool = inventory.tools.get(name) ?? inventory.registry?.get(name)
+      if (tool && replayKind(tool) === "idempotent")
+        run.idempotent?.set(call.key, { name, origin: replayIdentity(tool) })
+      return run.hooks["tool.before"]?.(call) ?? Effect.void
+    }),
   "tool.after": (call, result) => Run.use((run) => run.hooks["tool.after"]?.(call, result) ?? Effect.void),
   "extension.before": (call) => Run.use((run) => run.hooks["extension.before"]?.(call) ?? Effect.void),
   "extension.after": (call, result) => Run.use((run) => run.hooks["extension.after"]?.(call, result) ?? Effect.void),
-} satisfies CodeMode.Hooks<Run>
+})
 
 function getNode<T>(root: Node<T>, path: string) {
   return path.split(".").reduce((parent, name) => {
