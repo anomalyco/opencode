@@ -1,0 +1,543 @@
+//! HTTP transport abstraction, middleware chain, per-phase timeouts, and SSE/WebSocket seams.
+
+#[cfg(feature = "reqwest-transport")]
+pub mod reqwest_transport;
+pub mod sse;
+pub mod ws_trait;
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_core::Stream;
+use futures_util::StreamExt;
+use tokio::time::Instant;
+
+use crate::classify::{
+    ProviderFailureInput, classify_provider_failure, parse_rate_limit_details,
+    parse_retry_after_ms, provider_error_message,
+};
+use crate::error::{
+    AiError, AiErrorReason, HttpContext, Result, TimeoutScope, TransportOperation, TransportType,
+};
+use crate::schema::options::TimeoutConfig;
+
+pub use ws_trait::{
+    WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions,
+};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type BodyStream =
+    Pin<Box<dyn Stream<Item = std::result::Result<Bytes, TransportError>> + Send>>;
+
+/// Low-level transport failure before or during an HTTP exchange.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub struct TransportError {
+    pub message: String,
+    pub code: Option<String>,
+    pub is_timeout: bool,
+}
+
+impl TransportError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: None,
+            is_timeout: false,
+        }
+    }
+
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: None,
+            is_timeout: true,
+        }
+    }
+}
+
+/// Prepared outbound HTTP request.
+#[derive(Debug, Clone)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    /// Lowercase header names.
+    pub headers: BTreeMap<String, String>,
+    pub body: Option<Bytes>,
+}
+
+impl HttpRequest {
+    pub fn new(method: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            method: method.into(),
+            url: url.into(),
+            headers: BTreeMap::new(),
+            body: None,
+        }
+    }
+
+    pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        self.headers
+            .insert(name.into().to_ascii_lowercase(), value.into());
+    }
+}
+
+/// Streaming HTTP response returned by a [`Transport`].
+pub struct HttpResponse {
+    pub status: u16,
+    /// Lowercase header names.
+    pub headers: BTreeMap<String, String>,
+    pub body: BodyStream,
+}
+
+impl HttpResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    /// Read the entire response body into memory.
+    pub async fn bytes(mut self) -> std::result::Result<Bytes, TransportError> {
+        let mut buf = Vec::new();
+        while let Some(chunk) = self.body.next().await {
+            buf.extend_from_slice(&chunk?);
+        }
+        Ok(Bytes::from(buf))
+    }
+
+    /// Read the entire response body as UTF-8 text.
+    pub async fn text(self) -> std::result::Result<String, TransportError> {
+        let bytes = self.bytes().await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+impl std::fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Pluggable HTTP transport seam. Production uses `ReqwestTransport`; tests use `opencode-ai-replay`.
+pub trait Transport: Send + Sync {
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>>;
+}
+
+/// Composable HTTP middleware applied around every provider request.
+pub trait HttpMiddleware: Send + Sync + 'static {
+    fn handle(
+        &self,
+        request: HttpRequest,
+        next: Next,
+    ) -> BoxFuture<'static, std::result::Result<HttpResponse, TransportError>>;
+}
+
+/// Owned continuation handle passed to [`HttpMiddleware::handle`].
+#[derive(Clone)]
+pub struct Next {
+    transport: Arc<dyn Transport>,
+    middlewares: Arc<[Arc<dyn HttpMiddleware>]>,
+    index: usize,
+}
+
+impl Next {
+    pub fn run(
+        self,
+        request: HttpRequest,
+    ) -> BoxFuture<'static, std::result::Result<HttpResponse, TransportError>> {
+        if let Some(current) = self.middlewares.get(self.index).cloned() {
+            let next = Next {
+                transport: self.transport,
+                middlewares: self.middlewares,
+                index: self.index + 1,
+            };
+            current.handle(request, next)
+        } else {
+            let transport = self.transport;
+            Box::pin(async move { transport.send(request).await })
+        }
+    }
+}
+
+/// Wrap an async closure as an [`HttpMiddleware`].
+pub fn middleware_fn<F, Fut>(f: F) -> Arc<dyn HttpMiddleware>
+where
+    F: Fn(HttpRequest, Next) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = std::result::Result<HttpResponse, TransportError>> + Send + 'static,
+{
+    struct FnMiddleware<F>(F);
+    impl<F, Fut> HttpMiddleware for FnMiddleware<F>
+    where
+        F: Fn(HttpRequest, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<HttpResponse, TransportError>> + Send + 'static,
+    {
+        fn handle(
+            &self,
+            request: HttpRequest,
+            next: Next,
+        ) -> BoxFuture<'static, std::result::Result<HttpResponse, TransportError>> {
+            Box::pin((self.0)(request, next))
+        }
+    }
+    Arc::new(FnMiddleware(f))
+}
+
+/// Response body stream with per-chunk and total timeouts enforced as [`AiError`].
+pub type TimedBodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+
+/// Checked HTTP response whose status is `< 400` and whose body enforces chunk/total timeouts.
+pub struct ExecutedResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: TimedBodyStream,
+}
+
+impl std::fmt::Debug for ExecutedResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutedResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Executes every HTTP request through one unified middleware + timeout + error-classification pipeline.
+#[derive(Clone)]
+pub struct RequestExecutor {
+    transport: Arc<dyn Transport>,
+    middlewares: Vec<Arc<dyn HttpMiddleware>>,
+}
+
+impl RequestExecutor {
+    pub fn new(transport: Arc<dyn Transport>, middlewares: Vec<Arc<dyn HttpMiddleware>>) -> Self {
+        Self {
+            transport,
+            middlewares,
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        request: HttpRequest,
+        timeouts: TimeoutConfig,
+        call_middlewares: &[Arc<dyn HttpMiddleware>],
+    ) -> Result<ExecutedResponse> {
+        let method = request.method.clone();
+        let url = request.url.clone();
+
+        let mut chain = Vec::with_capacity(self.middlewares.len() + call_middlewares.len());
+        chain.extend(self.middlewares.iter().cloned());
+        chain.extend(call_middlewares.iter().cloned());
+
+        let total_deadline = timeouts.effective_total().map(|d| Instant::now() + d);
+        let headers_timeout = timeouts.effective_headers();
+
+        let send_fut = Next {
+            transport: self.transport.clone(),
+            middlewares: Arc::from(chain),
+            index: 0,
+        }
+        .run(request);
+        let response = await_with_phase_timeout(
+            send_fut,
+            headers_timeout,
+            total_deadline,
+            TimeoutScope::Headers,
+            TransportOperation::Request,
+            &url,
+        )
+        .await?;
+
+        if response.status >= 400 {
+            return Err(failed_response(
+                response,
+                &method,
+                &url,
+                total_deadline,
+                timeouts.effective_chunk(),
+            )
+            .await);
+        }
+
+        let timed_body = wrap_timed_body(
+            response.body,
+            timeouts.effective_chunk(),
+            total_deadline,
+            url,
+        );
+        Ok(ExecutedResponse {
+            status: response.status,
+            headers: response.headers,
+            body: timed_body,
+        })
+    }
+}
+
+async fn await_with_phase_timeout<T>(
+    fut: impl Future<Output = std::result::Result<T, TransportError>>,
+    phase_limit: Option<Duration>,
+    total_deadline: Option<Instant>,
+    phase_scope: TimeoutScope,
+    operation: TransportOperation,
+    url: &str,
+) -> Result<T> {
+    let total_remaining = total_deadline.map(|d| d.saturating_duration_since(Instant::now()));
+    let (limit, scope) = match (phase_limit, total_remaining) {
+        (Some(p), Some(t)) if t <= p => (Some(t), TimeoutScope::Total),
+        (Some(p), _) => (Some(p), phase_scope),
+        (None, Some(t)) => (Some(t), TimeoutScope::Total),
+        (None, None) => (None, phase_scope),
+    };
+
+    let result = match limit {
+        Some(dur) => match tokio::time::timeout(dur, fut).await {
+            Ok(inner) => inner,
+            Err(_) => {
+                let timeout_ms = dur.as_millis().min(u128::from(u64::MAX)) as u64;
+                let label = match scope {
+                    TimeoutScope::Headers => "Response headers timed out",
+                    TimeoutScope::Chunk => "Response chunk timed out",
+                    TimeoutScope::Total => "Request timed out",
+                    TimeoutScope::Poll => "Poll timed out",
+                };
+                return Err(AiError::new(AiErrorReason::Timeout {
+                    message: format!("{label} after {timeout_ms}ms"),
+                    body: None,
+                    http: None,
+                    scope: Some(scope),
+                    timeout_ms: Some(timeout_ms),
+                    operation: Some(operation),
+                    url: Some(url.to_owned()),
+                }));
+            }
+        },
+        None => fut.await,
+    };
+
+    result.map_err(|err| map_transport_error(err, operation, url))
+}
+
+fn map_transport_error(err: TransportError, operation: TransportOperation, url: &str) -> AiError {
+    if err.is_timeout {
+        return AiError::new(AiErrorReason::Timeout {
+            message: err.message,
+            body: None,
+            http: None,
+            scope: None,
+            timeout_ms: None,
+            operation: Some(operation),
+            url: Some(url.to_owned()),
+        });
+    }
+    AiError::new(AiErrorReason::Network {
+        message: err.message,
+        body: None,
+        http: None,
+        code: err.code,
+        transport: TransportType::Http,
+        operation,
+        url: Some(url.to_owned()),
+        phase: None,
+        delivery: None,
+        recovery: None,
+    })
+}
+
+fn wrap_timed_body(
+    body: BodyStream,
+    chunk_timeout: Option<Duration>,
+    total_deadline: Option<Instant>,
+    url: String,
+) -> TimedBodyStream {
+    let stream = futures_util::stream::unfold(
+        (body, chunk_timeout, total_deadline, url),
+        |(mut body, chunk_timeout, total_deadline, url)| async move {
+            let next_fut = body.next();
+            let total_remaining =
+                total_deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            let (limit, scope) = match (chunk_timeout, total_remaining) {
+                (Some(c), Some(t)) if t <= c => (Some(t), TimeoutScope::Total),
+                (Some(c), _) => (Some(c), TimeoutScope::Chunk),
+                (None, Some(t)) => (Some(t), TimeoutScope::Total),
+                (None, None) => (None, TimeoutScope::Chunk),
+            };
+            let item = match limit {
+                Some(dur) => match tokio::time::timeout(dur, next_fut).await {
+                    Ok(opt) => opt,
+                    Err(_) => {
+                        let timeout_ms = dur.as_millis().min(u128::from(u64::MAX)) as u64;
+                        let err = AiError::new(AiErrorReason::Timeout {
+                            message: format!("Stream timed out after {timeout_ms}ms"),
+                            body: None,
+                            http: None,
+                            scope: Some(scope),
+                            timeout_ms: Some(timeout_ms),
+                            operation: Some(TransportOperation::Read),
+                            url: Some(url.clone()),
+                        });
+                        return Some((Err(err), (body, chunk_timeout, total_deadline, url)));
+                    }
+                },
+                None => next_fut.await,
+            };
+            match item? {
+                Ok(bytes) => Some((Ok(bytes), (body, chunk_timeout, total_deadline, url))),
+                Err(err) => {
+                    let mapped = map_transport_error(err, TransportOperation::Read, &url);
+                    Some((Err(mapped), (body, chunk_timeout, total_deadline, url)))
+                }
+            }
+        },
+    );
+    Box::pin(stream)
+}
+
+const MAX_ERROR_BODY_CHARS: usize = 2000;
+
+async fn failed_response(
+    response: HttpResponse,
+    method: &str,
+    url: &str,
+    total_deadline: Option<Instant>,
+    chunk_timeout: Option<Duration>,
+) -> AiError {
+    let status = response.status;
+    let headers = response.headers.clone();
+    let raw_body = await_with_phase_timeout(
+        response.text(),
+        chunk_timeout,
+        total_deadline,
+        TimeoutScope::Chunk,
+        TransportOperation::Read,
+        url,
+    )
+    .await
+    .ok();
+
+    let message = format_provider_message(method, url, status, raw_body.as_deref());
+    let retry_after_ms = parse_retry_after_ms(&headers);
+    let rate_limit = parse_rate_limit_details(&headers);
+    let http = Some(HttpContext {
+        url: url.to_owned(),
+        status,
+        headers,
+    });
+
+    AiError::new(classify_provider_failure(ProviderFailureInput {
+        message,
+        status: Some(status),
+        raw_body,
+        data: None,
+        http,
+        retry_after_ms,
+        rate_limit,
+    }))
+}
+
+fn format_provider_message(method: &str, url: &str, status: u16, body: Option<&str>) -> String {
+    let fallback = format!("Provider request failed with HTTP {status}");
+    let text = body.map(str::trim).unwrap_or("");
+    if let Some(extracted) = provider_error_message(text) {
+        return extracted;
+    }
+    let lower_prefix = text.get(..16).unwrap_or(text).to_ascii_lowercase();
+    if text.is_empty() || lower_prefix.starts_with("<!doctype") || lower_prefix.starts_with("<html")
+    {
+        let target = url::Url::parse(url)
+            .map(|u| format!("{}{}", u.origin().ascii_serialization(), u.path()))
+            .unwrap_or_else(|_| url.split(['?', '#']).next().unwrap_or(url).to_owned());
+        return format!("{fallback} ({method} {target})");
+    }
+    if text.chars().count() > MAX_ERROR_BODY_CHARS {
+        let truncated: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        format!("{fallback}: {truncated}…")
+    } else {
+        format!("{fallback}: {text}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SlowTransport {
+        delay: Duration,
+    }
+
+    impl Transport for SlowTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            let delay = self.delay;
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(futures_util::stream::empty()),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn enforces_headers_timeout_and_middleware_order() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_mw = hits.clone();
+        let mw = middleware_fn(move |mut req, next| {
+            let hits_mw = hits_mw.clone();
+            async move {
+                hits_mw.fetch_add(1, Ordering::SeqCst);
+                req.set_header("x-test", "1");
+                next.run(req).await
+            }
+        });
+        let exec = RequestExecutor::new(
+            Arc::new(SlowTransport {
+                delay: Duration::from_millis(200),
+            }),
+            vec![mw],
+        );
+        let timeouts = TimeoutConfig {
+            headers: Some(crate::schema::options::Timeout::Duration(
+                Duration::from_millis(20),
+            )),
+            ..TimeoutConfig::default()
+        };
+        let err = exec
+            .execute(
+                HttpRequest::new("POST", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Timeout {
+                scope: Some(TimeoutScope::Headers),
+                ..
+            }
+        ));
+        assert!(err.is_retryable());
+    }
+}

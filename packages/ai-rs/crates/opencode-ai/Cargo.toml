@@ -1,0 +1,52 @@
+[package]
+name = "opencode-ai"
+description = "Schema-first multi-provider AI SDK for Rust (Rust port of @opencode/ai)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["ai", "llm", "openai", "anthropic", "streaming"]
+categories = ["api-bindings", "asynchronous", "web-programming::http-client"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["rustls-ring", "openai-compatible", "opencode"]
+
+# Transport & TLS
+reqwest-transport = ["dep:reqwest"]
+rustls-ring = [
+  "reqwest-transport",
+  "reqwest/rustls-no-provider",
+  "dep:rustls",
+  "dep:rustls-platform-verifier",
+  "dep:ring",
+]
+native-tls = ["reqwest-transport", "reqwest/native-tls"]
+websocket = []
+
+# Protocols & Providers (parallel PRs add one feature per provider/protocol)
+openai-compatible = []
+opencode = ["openai-compatible"]
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
