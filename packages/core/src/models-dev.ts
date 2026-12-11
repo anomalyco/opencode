@@ -702,12 +702,14 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
 }
 
 const decodeServiceTier = Schema.decodeUnknownOption(Schema.Struct({ equals: Schema.optional(Schema.String) }))
-// ISO dates (YYYY-MM-DD), which compare as strings.
+// ISO dates (YYYY-MM-DD), which compare as strings. A multiplier with any other date is skipped, since the day after
+// it can't be worked out.
+const IsoDay = Schema.String.check(Schema.isPattern(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/))
 const DateCondition = Schema.Struct({
-  lt: Schema.optional(Schema.String),
-  lte: Schema.optional(Schema.String),
-  gt: Schema.optional(Schema.String),
-  gte: Schema.optional(Schema.String),
+  lt: Schema.optional(IsoDay),
+  lte: Schema.optional(IsoDay),
+  gt: Schema.optional(IsoDay),
+  gte: Schema.optional(IsoDay),
 })
 type DateRange = typeof DateCondition.Type
 const decodeDate = Schema.decodeUnknownOption(DateCondition)

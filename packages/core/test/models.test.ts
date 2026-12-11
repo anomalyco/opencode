@@ -677,6 +677,32 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("skips a multiplier whose date is not an ISO day instead of failing the catalog", () =>
+    Effect.gen(function* () {
+      const priced = (multipliers: readonly unknown[]) =>
+        sourceModel("acme-1", { cost: { text: { input: { price: 2 }, output: { price: 10 } }, multipliers } })
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            invalid: { ...priced([{ when: { date: { lte: "not-a-date" } }, factor: 0.5 }]), id: "invalid" },
+            last: { ...priced([{ when: { date: { lte: "+275760-09-13" } }, factor: 0.5 }]), id: "last" },
+            month: { ...priced([{ when: { date: { lte: "2026-13-01" } }, factor: 0.5 }]), id: "month" },
+          },
+        },
+      })
+      const [acme] = yield* ModelsDev.decodeSnapshot(catalog)
+      const { snapshots } = yield* ModelsDev.decodeSnapshotForCompile(catalog)
+
+      expect(acme?.models.map((model) => [String(model.id), model.experimental?.promotion])).toEqual([
+        ["invalid", undefined],
+        ["last", undefined],
+        ["month", undefined],
+      ])
+      expect(snapshots[0]?.models).toHaveLength(3)
+    }),
+  )
+
   it.effect("keeps the ID of a mode the catalog lists for a service tier", () =>
     Effect.gen(function* () {
       const catalog = JSON.stringify({
@@ -1105,6 +1131,26 @@ describe("ModelsDev Service", () => {
         settings: { baseURL: "https://api.acme.test/v1" },
       })
       expect(acme?.models.map((model) => model.id)).toEqual([Model.ID.make("acme-1"), Model.ID.make("acme-1-fast")])
+    }),
+  )
+
+  it.effect("keeps v2 providers in a catalog that also lists a v1 provider", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          ...fixture,
+          beta: {
+            id: "beta",
+            name: "Beta",
+            env: ["BETA_API_KEY"],
+            npm: "@ai-sdk/openai-compatible",
+            api: "https://api.beta.test/v1",
+            models: { "beta-1": { id: "beta-1", name: "Beta One", release_date: "2026-01-01" } },
+          },
+        }),
+      )
+
+      expect(snapshots.map((snapshot) => String(snapshot.info.id)).toSorted()).toEqual(["acme", "beta"])
     }),
   )
 
