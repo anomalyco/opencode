@@ -12,7 +12,8 @@ const patterns = [
   // Cloudflare Workers AI reports this as HTTP 413.
   /exceeded this model context window limit/i,
   /exceeds the context window/i,
-  /exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))/i,
+  // Some OpenAI-compatible gateways omit the token count: "Your request exceeds the model's maximum context length."
+  /exceeds (?:the )?(?:model'?s )?maximum context length/i,
   /input token count.*exceeds the maximum/i,
   // Amazon Nova on Bedrock reports this as a mid-stream validationException.
   /number of input tokens exceeds maximum length/i,
@@ -87,6 +88,10 @@ const exclusions = [
   /max[_ ]tokens must be less than/i,
   // Bedrock phrases throttling as "Too many tokens[, per day], please wait..."; it is a 429 to retry, not overflow.
   /too many tokens(?: per day)?, please wait/i,
+  // Throttle wording that must not read as overflow when a gateway wraps it in an HTTP 200 body,
+  // where the 429 guard below does not apply (Cerebras: "too many tokens processed").
+  /too many tokens processed/i,
+  /too many tokens per (?:second|minute|hour|day)/i,
 ]
 
 export const isContextOverflowMessage = (message: string) =>
@@ -252,6 +257,9 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   // (e.g. overflow phrases nested in a JSON error body) still classify.
   const text = [input.message, body].filter((value) => value.length > 0).join("\n")
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
+  // Some gateways wrap an upstream rejection in an HTTP 200 error body, so only a 5xx
+  // contradicts overflow evidence.
+  const overflowScoped = input.status === undefined || input.status < 500
 
   const mediaStatus = input.status === undefined || input.status === 400 || input.status === 413 || input.status === 422
   if (
@@ -271,7 +279,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   )
     return new AIError.PayloadTooLarge(details)
   if (
-    clientScoped &&
+    overflowScoped &&
     (codes.includes("context_length_exceeded") ||
       codes.includes("model_context_window_exceeded") ||
       // 429 bodies are throttles even when their wording matches an overflow phrase, e.g. Cerebras's
