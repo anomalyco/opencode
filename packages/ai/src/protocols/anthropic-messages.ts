@@ -27,6 +27,7 @@ import {
 } from "../schema/index.js"
 import { JsonObject, knownString, optionalNull, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
+import { StructuredOutput } from "./utils/structured-output.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
@@ -941,7 +942,13 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
   const options = yield* decodeOptions(request.native ?? {})
   const management = options.contextManagement
   const outputConfig = options.output_config ?? options.outputConfig
-  const format = outputConfig?.format ?? undefined
+  const nativeFormat = outputConfig?.format ?? undefined
+  if (request.outputSchema !== undefined && nativeFormat !== undefined)
+    return yield* ProviderShared.invalidRequest("Cannot set both `schema` and native `outputConfig.format`")
+  const format =
+    request.outputSchema !== undefined
+      ? { type: "json_schema" as const, schema: StructuredOutput.prepareAnthropicSchema(request.outputSchema) }
+      : nativeFormat
   const updates = resolveEffortUpdates(request, options.effort ?? outputConfig?.effort ?? undefined)
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
@@ -1508,6 +1515,8 @@ export const protocol = Protocol.make({
   },
   supportsEffortUpdates,
   toolUpdates,
+  structuredOutput: (request) =>
+    request.outputSchema !== undefined && StructuredOutput.supportsAnthropicNativeSchema(request.outputSchema),
 })
 
 export const transport = <

@@ -7,8 +7,12 @@ import { ai, StreamEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
+import { Alibaba } from "../src/providers/alibaba.js"
+import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../src/providers/anthropic.js"
+import { Google } from "../src/providers/google.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { Venice } from "../src/providers/venice.js"
 import { toDefinitions, tool } from "../src/tool.js"
 import { TestLLM } from "../src/testing.js"
 import { it, testEffect } from "./lib/effect.js"
@@ -487,17 +491,477 @@ describe("schema on ai.stream and ai.loop", () => {
         ),
       )
 
+      const events = Array.from(
+        yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
+      )
+      expect(events.some((event) => "name" in event && event.name === "generate_object")).toBe(false)
+
+      yield* client.push(
+        TestLLM.toolCalls(
+          StreamEvent.toolCall({ id: "call-1", name: "echo", input: { value: "Paris" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "generate_object", input: { city: "Paris" } }),
+        ),
+      )
+
       const result = yield* ai.collect(ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }))
 
-      expect(yield* client.requests()).toHaveLength(1)
+      expect(yield* client.requests()).toHaveLength(2)
       expect(result.object).toEqual({ city: "Paris" })
-      expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "tool"])
-      expect(Message.toolCalls(result.messages[0]).map((call) => call.id)).toEqual(["call-1", "call-2"])
-      expect(result.messages.slice(1).map((message) => message.content[0])).toEqual([
+      expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool"])
+      expect(result.messages[0].content).toEqual([
+        expect.objectContaining({ type: "tool-call", id: "call-1", name: "echo" }),
+        expect.objectContaining({ type: "text", text: '{"city":"Paris"}' }),
+      ])
+      expect(result.messages[1].content).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "Paris" } }),
-        expect.objectContaining({ id: "call-2", result: { type: "text", value: "Received." } }),
       ])
       expect(result.message).toBe(result.messages[0])
+    }),
+  )
+
+  scripted.effect("stream translates hidden fallback tool deltas into text events that agree with finish.message", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(
+        TestLLM.toolCalls(
+          StreamEvent.toolInputStart({ id: "call-1", name: "generate_object" }),
+          StreamEvent.toolInputDelta({ id: "call-1", name: "generate_object", text: '{"city":' }),
+          StreamEvent.toolInputDelta({ id: "call-1", name: "generate_object", text: '"Paris"}' }),
+          StreamEvent.toolInputEnd({ id: "call-1", name: "generate_object" }),
+          StreamEvent.toolCall({ id: "call-1", name: "generate_object", input: { city: "Paris" } }),
+        ),
+      )
+
+      const events = Array.from(
+        yield* ai.stream({ model, prompt: "Pick a city.", schema: City }).pipe(Stream.runCollect),
+      )
+
+      expect(events.map((event) => event.type)).toEqual(["text-start", "text-delta", "text-delta", "text-end", "finish"])
+      expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual([
+        '{"city":',
+        '"Paris"}',
+      ])
+      const finish = events.at(-1)
+      expect(finish?.type === "finish" && finish.reason).toBe("stop")
+      expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
+      expect(finish?.type === "finish" && finish.message?.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+    }),
+  )
+
+  scripted.effect("stream turns hidden fallback tool-input-error into a StructuredOutput decode error without leaking tool events", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(
+        TestLLM.toolCalls(
+          StreamEvent.toolInputStart({ id: "call-1", name: "generate_object" }),
+          StreamEvent.toolInputDelta({ id: "call-1", name: "generate_object", text: '{"city":' }),
+          StreamEvent.toolInputError({ id: "call-1", name: "generate_object", raw: '{"city":' }),
+        ),
+      )
+
+      const seen: Array<StreamEvent> = []
+      const error = yield* ai
+        .stream({ model, prompt: "Pick a city.", schema: City })
+        .pipe(
+          Stream.tap((event) => Effect.sync(() => void seen.push(event))),
+          Stream.runDrain,
+          Effect.flip,
+        )
+
+      expect(seen.map((event) => event.type)).toEqual(["text-start", "text-delta", "text-end"])
+      expect(error.reason).toMatchObject({ _tag: "StructuredOutput", problem: "decode" })
+      expect(error.partial?.text).toBe('{"city":')
+    }),
+  )
+
+  scripted.effect("rejects conflicting toolChoice options with InvalidRequest instead of silently overwriting", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const nativeModel = { ...model, capabilities: { structuredOutput: true } }
+      const cases = [
+        ai.generate({ model, prompt: "Pick a city.", schema: City, toolChoice: "none" }),
+        ai.generate({ model, prompt: "Pick a city.", schema: City, toolChoice: "auto" }),
+        ai.generate({ model, prompt: "Pick a city.", schema: City, tools: [echo], toolChoice: "required" }),
+        ai.generate({
+          model,
+          prompt: "Pick a city.",
+          schema: City,
+          tools: [echo],
+          toolChoice: { type: "tool", name: "echo" },
+        }),
+        ai.stream({ model, prompt: "Pick a city.", schema: City, toolChoice: "none" }).pipe(Stream.runDrain),
+        ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City, toolChoice: "none" }).pipe(Stream.runDrain),
+        ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City, toolChoice: "auto" }).pipe(Stream.runDrain),
+        ai.loop({ model, prompt: "Pick a city.", tools: [], schema: City, toolChoice: "required" }).pipe(Stream.runDrain),
+        ai.generate({
+          model: nativeModel,
+          prompt: "Pick a city.",
+          schema: City,
+          tools: [echo],
+          toolChoice: { type: "tool", name: "echo" },
+        }),
+        ai.generate({
+          model: nativeModel,
+          prompt: "Pick a city.",
+          schema: City,
+          tools: [echo],
+          toolChoice: "required",
+        }),
+        ai.loop({
+          model,
+          prompt: "Pick a city.",
+          tools: [echo],
+          schema: City,
+          // Untyped cast to verify the hidden fallback tool cannot be forced by name.
+          toolChoice: { type: "tool", name: "generate_object" } as never,
+        }).pipe(Stream.runDrain),
+      ]
+
+      for (const call of cases) {
+        const error = yield* call.pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+      expect(yield* client.requests()).toHaveLength(0)
+    }),
+  )
+
+  scripted.effect("user tool named generate_object does not collide with the hidden fallback tool", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const userTool = tool({
+        name: "generate_object",
+        description: "User-defined generate_object tool.",
+        input: Schema.Struct({ query: Schema.String }),
+        execute: ({ query }) => Effect.succeed(`found:${query}`),
+      })
+      yield* client.push(
+        TestLLM.toolCall("call-1", "generate_object", { query: "france" }),
+        TestLLM.toolCall("call-2", "generate_object_1", { city: "Paris" }),
+      )
+
+      const events = Array.from(
+        yield* ai.loop({ model, prompt: "Pick a city.", tools: [userTool], schema: City }).pipe(Stream.runCollect),
+      )
+
+      const requests = yield* client.requests()
+      expect(requests[0].tools.map((entry) => entry.name)).toEqual(["generate_object", "generate_object_1"])
+      expect(events.some((event) => "name" in event && event.name === "generate_object_1")).toBe(false)
+      expect(events.filter((event) => event.type === "tool-result").map((event) => event.name)).toEqual([
+        "generate_object",
+      ])
+      const finish = events.at(-1)
+      expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
+    }),
+  )
+
+  scripted.effect("native structured output honors toolChoice none/auto and decodes JSON text directly", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const nativeModel = { ...model, capabilities: { structuredOutput: true } }
+      yield* client.push(TestLLM.text('{"city":"Tokyo"}', "text-1"))
+
+      const response = yield* ai.generate({
+        model: nativeModel,
+        prompt: "Pick a city.",
+        tools: [echo],
+        toolChoice: "none",
+        schema: City,
+      })
+
+      const [sent] = yield* client.requests()
+      expect(sent.outputSchema).toMatchObject({ type: "object", required: ["city"] })
+      expect(sent.tools.map((entry) => entry.name)).toEqual(["echo"])
+      expect(sent.toolChoice).toEqual({ type: "none" })
+      expect(response.object).toEqual({ city: "Tokyo" })
+      expect(response.message.content).toEqual([{ type: "text", text: '{"city":"Tokyo"}' }])
+    }),
+  )
+
+  scripted.effect("native structured output works across loop steps and honors step-1 forced toolChoice", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const nativeModel = { ...model, capabilities: { structuredOutput: true } }
+      yield* client.push(
+        TestLLM.toolCall("call-1", "echo", { value: "Paris" }),
+        TestLLM.text('{"city":"Paris"}', "text-1"),
+      )
+
+      const result = yield* ai.collect(
+        ai.loop({
+          model: nativeModel,
+          prompt: "Pick a city.",
+          tools: [echo],
+          toolChoice: { type: "tool", name: "echo" },
+          schema: City,
+        }),
+      )
+
+      const requests = yield* client.requests()
+      expect(requests.map((req) => req.toolChoice)).toEqual([
+        { type: "tool", name: "echo" },
+        { type: "auto", disableParallelToolUse: undefined },
+      ])
+      expect(requests.every((req) => req.outputSchema !== undefined)).toBe(true)
+      expect(result.object).toEqual({ city: "Paris" })
+      expect(result.message.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+    }),
+  )
+
+  scripted.effect("native structured output reports missing, invalid JSON, schema mismatch and Incomplete errors", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const nativeModel = { ...model, capabilities: { structuredOutput: true } }
+      const cases = [
+        { response: TestLLM.complete({ reason: "length" }, StreamEvent.textDelta({ id: "t1", text: '{"ci' })), reason: { _tag: "Incomplete", finish: { reason: "length" } } },
+        { response: TestLLM.complete({ reason: "content-filter", raw: "refusal" }), reason: { _tag: "Incomplete", finish: { reason: "content-filter", raw: "refusal" } } },
+        { response: TestLLM.stop(), reason: { _tag: "StructuredOutput", problem: "missing" } },
+        { response: TestLLM.text("not json", "t1"), reason: { _tag: "StructuredOutput", problem: "decode" } },
+        { response: TestLLM.text('{"city":123}', "t1"), reason: { _tag: "StructuredOutput", problem: "decode" } },
+      ] as const
+      for (const item of cases) {
+        yield* client.push(item.response)
+        const error = yield* ai.object({ model: nativeModel, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject(item.reason)
+      }
+    }),
+  )
+})
+
+describe("native structured output protocol lowering", () => {
+  const City = Schema.Struct({ city: Schema.String, country: Schema.String })
+  const Weather = z.object({ city: z.string(), unit: z.enum(["C", "F"]).default("C") })
+  const Open = { type: "object", properties: { name: { type: "string" } }, additionalProperties: true } as const
+  const echo = tool({
+    name: "echo",
+    description: "Echo a value.",
+    input: Schema.Struct({ value: Schema.String }),
+  })
+
+  const capture = (target: Parameters<typeof ai.request>[0]["model"], extra: Record<string, unknown>) =>
+    Effect.gen(function* () {
+      const bodies: Array<Record<string, unknown>> = []
+      const layer = dynamicResponse((input) =>
+        Effect.sync(() => {
+          bodies.push(decodeJson(input.text) as Record<string, unknown>)
+          return input.respond(JSON.stringify({ error: { message: "captured" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          })
+        }),
+      )
+      yield* ai
+        .generate({ model: target, prompt: "Pick a city.", ...extra } as Parameters<typeof ai.generate>[0])
+        .pipe(Effect.provide(layer), Effect.exit)
+      return bodies[0]
+    })
+
+  it.effect("OpenAI Responses sends text.format with strict: true for strict schemas and strict: false for optional ones", () =>
+    Effect.gen(function* () {
+      const target = OpenAI.openai({ apiKey: "test", baseURL: "https://api.openai.test/v1" }).model("gpt-4.1-mini")
+      const strictBody = yield* capture(target, { schema: City })
+      expect(strictBody?.tools).toBeUndefined()
+      expect(strictBody?.text).toEqual({
+        format: {
+          type: "json_schema",
+          name: "response",
+          schema: {
+            type: "object",
+            properties: { city: { type: "string" }, country: { type: "string" } },
+            required: ["city", "country"],
+            additionalProperties: false,
+          },
+          strict: true,
+        },
+      })
+
+      const nonStrictBody = yield* capture(target, { schema: Weather })
+      expect(nonStrictBody?.text).toMatchObject({
+        format: {
+          type: "json_schema",
+          name: "response",
+          strict: false,
+        },
+      })
+    }),
+  )
+
+  it.effect("OpenAI Chat and wrappers send response_format without clobbering it", () =>
+    Effect.gen(function* () {
+      const target = OpenAI.openai({ apiKey: "test", baseURL: "https://api.openai.test/v1" }).model("gpt-4o-mini", {
+        api: "chat-completions",
+        capabilities: { structuredOutput: true },
+      })
+      const body = yield* capture(target, { schema: City })
+      expect(body?.tools).toBeUndefined()
+      expect(body?.response_format).toEqual({
+        type: "json_schema",
+        json_schema: {
+          name: "response",
+          schema: {
+            type: "object",
+            properties: { city: { type: "string" }, country: { type: "string" } },
+            required: ["city", "country"],
+            additionalProperties: false,
+          },
+          strict: true,
+        },
+      })
+
+      const alibabaModel = {
+        ...Alibaba.alibaba({ apiKey: "test", region: "eu-central-1", workspaceID: "ws" }).model("qwen-plus"),
+        capabilities: { structuredOutput: true },
+      }
+      const alibabaBody = yield* capture(alibabaModel, { schema: City })
+      expect(alibabaBody?.response_format).toMatchObject({ type: "json_schema" })
+
+      const veniceModel = {
+        ...Venice.venice({ apiKey: "test" }).model("venice-model"),
+        capabilities: { structuredOutput: true },
+      }
+      const veniceBody = yield* capture(veniceModel, { schema: City })
+      expect(veniceBody?.response_format).toMatchObject({ type: "json_schema" })
+    }),
+  )
+
+  it.effect("Anthropic sends output_config.format (including Claude 5.5) and falls back for open objects when forced tools are supported", () =>
+    Effect.gen(function* () {
+      const opus55 = Anthropic.anthropic({ apiKey: "test", baseURL: "https://api.anthropic.test/v1" }).model(
+        "claude-opus-5-5",
+      )
+      const nativeBody = yield* capture(opus55, { schema: z.object({ city: z.string() }), native: { effort: "low" } })
+      expect(nativeBody?.tools).toBeUndefined()
+      expect(nativeBody?.output_config).toEqual({
+        effort: "low",
+        format: {
+          type: "json_schema",
+          schema: {
+            type: "object",
+            properties: { city: { type: "string" } },
+            required: ["city"],
+            additionalProperties: false,
+          },
+        },
+      })
+
+      // Sonnet 4.6 supports forced tools, so an open object schema falls back to the hidden tool.
+      const sonnet46 = Anthropic.anthropic({ apiKey: "test", baseURL: "https://api.anthropic.test/v1" }).model(
+        "claude-sonnet-4-6",
+      )
+      const fallbackBody = yield* capture(sonnet46, { schema: Open })
+      expect(fallbackBody?.output_config).toBeUndefined()
+      expect(fallbackBody?.tool_choice).toEqual({ type: "tool", name: "generate_object" })
+
+      // Opus 5.5 rejects forced tool choice, so an open object schema fails cleanly with InvalidRequest.
+      const error = yield* ai
+        .generate({ model: opus55, prompt: "Pick a city.", schema: Open })
+        .pipe(
+          Effect.provide(dynamicResponse(() => Effect.die("should not send HTTP"))),
+          Effect.flip,
+        )
+      expect(error.reason._tag).toBe("InvalidRequest")
+    }),
+  )
+
+  it.effect("Gemini uses native responseJsonSchema without tools or on Gemini 3+, and falls back with tools on Gemini 2.5", () =>
+    Effect.gen(function* () {
+      const gemini25 = {
+        ...Google.google({ apiKey: "test" }).model("gemini-2.5-flash"),
+        capabilities: { structuredOutput: true },
+      }
+      const native25 = yield* capture(gemini25, { schema: City })
+      expect(native25?.tools).toBeUndefined()
+      expect(native25?.generationConfig).toMatchObject({
+        responseMimeType: "application/json",
+        responseJsonSchema: { type: "object", required: ["city", "country"] },
+      })
+
+      const withTools25 = yield* capture(gemini25, { schema: City, tools: [echo] })
+      expect(withTools25?.generationConfig).toBeUndefined()
+      expect(withTools25?.toolConfig).toEqual({ functionCallingConfig: { mode: "ANY" } })
+
+      const gemini3 = {
+        ...Google.google({ apiKey: "test" }).model("gemini-3-flash"),
+        capabilities: { structuredOutput: true },
+      }
+      const withTools3 = yield* capture(gemini3, { schema: City, tools: [echo] })
+      expect(withTools3?.generationConfig).toMatchObject({
+        responseMimeType: "application/json",
+        responseJsonSchema: { type: "object", required: ["city", "country"] },
+      })
+    }),
+  )
+
+  it.effect("Bedrock Converse lowers outputSchema to outputConfig.textFormat", () =>
+    Effect.gen(function* () {
+      const bedrock = {
+        ...AmazonBedrock.amazonBedrock({ apiKey: "test", region: "us-east-1" }).model(
+          "us.anthropic.claude-sonnet-4-6-v1:0",
+        ),
+        capabilities: { structuredOutput: true },
+      }
+      const body = yield* capture(bedrock, { schema: City })
+      expect(body?.toolConfig).toBeUndefined()
+      expect(body?.outputConfig).toEqual({
+        textFormat: {
+          type: "json_schema",
+          structure: {
+            jsonSchema: {
+              name: "response",
+              schema: encodeJson({
+                type: "object",
+                properties: { city: { type: "string" }, country: { type: "string" } },
+                required: ["city", "country"],
+                additionalProperties: false,
+              }),
+            },
+          },
+        },
+      })
+    }),
+  )
+
+  it.effect("rejects conflicting native structured output fields alongside schema", () =>
+    Effect.gen(function* () {
+      const noHttp = dynamicResponse(() => Effect.die("should not send HTTP"))
+      const openaiResp = OpenAI.openai({ apiKey: "test" }).model("gpt-4.1-mini")
+      const openaiChat = OpenAI.openai({ apiKey: "test" }).model("gpt-4o-mini", {
+        api: "chat-completions",
+        capabilities: { structuredOutput: true },
+      })
+      const anthropic = Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-6")
+      const gemini = {
+        ...Google.google({ apiKey: "test" }).model("gemini-2.5-flash"),
+        capabilities: { structuredOutput: true },
+      }
+      const bedrock = {
+        ...AmazonBedrock.amazonBedrock({ apiKey: "test", region: "us-east-1" }).model(
+          "us.anthropic.claude-sonnet-4-6-v1:0",
+        ),
+        capabilities: { structuredOutput: true },
+      }
+
+      const calls = [
+        ai.generate({ model: openaiResp, prompt: "Hi", schema: City, native: { text: { format: { type: "text" } } } }),
+        ai.generate({ model: openaiChat, prompt: "Hi", schema: City, native: { response_format: { type: "json_object" } } }),
+        ai.generate({
+          model: anthropic,
+          prompt: "Hi",
+          schema: City,
+          native: { outputConfig: { format: { type: "json_schema", schema: { type: "object" } } } },
+        }),
+        ai.generate({ model: gemini, prompt: "Hi", schema: City, native: { responseMimeType: "application/json" } }),
+        ai.generate({
+          model: bedrock,
+          prompt: "Hi",
+          schema: City,
+          native: { outputFormat: { type: "json_schema", schema: { type: "object" } } },
+        }),
+      ]
+
+      for (const call of calls) {
+        const error = yield* call.pipe(Effect.provide(noHttp), Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
     }),
   )
 })

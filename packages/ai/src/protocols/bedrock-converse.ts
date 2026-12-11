@@ -21,6 +21,7 @@ import {
 } from "../schema/index.js"
 import { BedrockEventStream } from "./bedrock-event-stream.js"
 import { classifyProviderFailure } from "../provider-error.js"
+import { StructuredOutput } from "./utils/structured-output.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
@@ -515,6 +516,8 @@ const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
   const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
   const options = yield* decodeOptions(request.native ?? {})
+  if (request.outputSchema !== undefined && options.outputFormat !== undefined)
+    return yield* ProviderShared.invalidRequest("Cannot set both `schema` and native `outputFormat`")
   const maxTokens =
     isNova2(request.model) && (options.effort === "high" || isHighReasoningEffort(request.http?.body))
       ? undefined
@@ -593,9 +596,8 @@ const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
             streamProcessingMode: options.guardrail.streamProcessingMode,
           },
     outputConfig:
-      options.outputFormat === undefined
-        ? undefined
-        : {
+      options.outputFormat !== undefined
+        ? {
             textFormat: {
               type: options.outputFormat.type,
               structure: {
@@ -606,7 +608,20 @@ const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
                 },
               },
             },
-          },
+          }
+        : request.outputSchema !== undefined
+          ? {
+              textFormat: {
+                type: "json_schema" as const,
+                structure: {
+                  jsonSchema: {
+                    schema: ProviderShared.encodeJson(request.outputSchema),
+                    name: "response",
+                  },
+                },
+              },
+            }
+          : undefined,
     requestMetadata: options.requestMetadata,
   }
 })
@@ -895,6 +910,8 @@ export const protocol = Protocol.make({
   },
   nativeKeys: Object.keys(Options.fields),
   nativeField: "additionalModelRequestFields",
+  structuredOutput: (request) =>
+    request.outputSchema !== undefined && StructuredOutput.isObjectSchema(request.outputSchema),
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({

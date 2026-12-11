@@ -701,7 +701,77 @@ describe("AI promise client", () => {
     })
 
     expect(response.object.city).toBe("Paris")
+    expect(response.finish.reason).toBe("stop")
     await ai.dispose()
+  })
+
+  test("stream with schema translates hidden tool deltas to text events, rejects conflicting toolChoice, and avoids generate_object name clash", async () => {
+    const fallbackModel = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    const City = Schema.Struct({ city: Schema.String })
+    const userGenerateObject = tool({
+      name: "generate_object",
+      description: "User tool named generate_object.",
+      input: Schema.Struct({ q: Schema.String }),
+      execute: async ({ q }) => `looked-up:${q}`,
+    })
+
+    // 1. Stream translates hidden tool deltas into text events matching finish.message.
+    const streamClient = AI.make({
+      fetch: handlerFetch((input) =>
+        Effect.succeed(
+          input.respond(
+            sseEvents(
+              { choices: [{ delta: { tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: "generate_object", arguments: '{"city":' } }] } }] },
+              { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"Paris"}' } }] } }] },
+              finishChunk("tool_calls"),
+            ),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        ),
+      ),
+    })
+    const events: Array<{ readonly type: string; readonly text?: string; readonly name?: string }> = []
+    for await (const event of streamClient.stream({ model: fallbackModel, prompt: "Pick a city.", schema: City })) {
+      events.push(event as { readonly type: string; readonly text?: string; readonly name?: string })
+    }
+    expect(events.map((event) => event.type)).toEqual(["text-start", "text-delta", "text-delta", "text-end", "finish"])
+    expect(events.some((event) => event.name === "generate_object")).toBe(false)
+    const finish = events.at(-1) as { readonly reason?: string; readonly object?: unknown; readonly message?: { readonly content: unknown } }
+    expect(finish.reason).toBe("stop")
+    expect(finish.object).toEqual({ city: "Paris" })
+    expect(finish.message?.content).toEqual([{ type: "text", text: '{"city":"Paris"}' }])
+
+    // 2. Conflicting toolChoice rejects with AIError InvalidRequest without calling fetch.
+    const conflict = await streamClient
+      .generate({ model: fallbackModel, prompt: "Pick a city.", schema: City, toolChoice: "none" })
+      .catch((error: unknown) => error)
+    expect(conflict).toBeInstanceOf(AIError)
+    expect(conflict instanceof AIError && conflict.reason._tag).toBe("InvalidRequest")
+    await streamClient.dispose()
+
+    // 3. User tool named generate_object runs cleanly alongside schema in loop.
+    let step = 0
+    const loopClient = AI.make({
+      fetch: handlerFetch((input) =>
+        Effect.sync(() => {
+          step++
+          const body = JSON.parse(input.text) as { readonly tools?: ReadonlyArray<{ readonly function: { readonly name: string } }> }
+          expect(body.tools?.map((entry) => entry.function.name)).toEqual(["generate_object", "generate_object_1"])
+          return input.respond(
+            step === 1
+              ? sseEvents(toolCallChunk("call-1", "generate_object", JSON.stringify({ q: "fr" })), finishChunk("tool_calls"))
+              : sseEvents(toolCallChunk("call-2", "generate_object_1", JSON.stringify({ city: "Paris" })), finishChunk("tool_calls")),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        }),
+      ),
+    })
+    const collected = await loopClient.collect(
+      loopClient.loop({ model: fallbackModel, prompt: "Pick a city.", tools: [userGenerateObject], schema: City }),
+    )
+    expect(collected.object).toEqual({ city: "Paris" })
+    expect(collected.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
+    await loopClient.dispose()
   })
 
   test("compacts through the endpoint and the trigger, and rejects unsupported routes with AIError", async () => {

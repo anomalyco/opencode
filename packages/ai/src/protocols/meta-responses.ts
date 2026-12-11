@@ -247,6 +247,7 @@ export const protocol = Protocol.make({
     terminal: OpenResponses.terminal,
   },
   supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
+  structuredOutput: OpenResponses.protocol.structuredOutput,
 })
 
 export const httpTransport = OpenResponses.httpTransport

@@ -263,7 +263,7 @@ export class Incomplete extends Schema.TaggedError<Incomplete>("AI.Error.Incompl
   }
 }
 
-/** A `schema` answer that couldn't be read: the model didn't call the answer tool (`missing`), or its input doesn't decode (`decode`). */
+/** A `schema` answer that couldn't be read: the model returned no structured answer (`missing`), or it doesn't decode (`decode`). */
 export class StructuredOutput extends Schema.TaggedError<StructuredOutput>("AI.Error.StructuredOutput")(
   "StructuredOutput",
   {

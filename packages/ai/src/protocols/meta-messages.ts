@@ -46,6 +46,7 @@ export const protocol = Protocol.make({
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,
+  structuredOutput: AnthropicMessages.protocol.structuredOutput,
 })
 
 /** Anthropic Messages with Meta's hosted tools. */

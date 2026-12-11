@@ -93,6 +93,7 @@ export const protocol = Protocol.make({
   nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(Options.fields), "contextManagement"],
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
   supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
+  structuredOutput: OpenResponses.protocol.structuredOutput,
 })
 
 const compactFlat = ResponsesCompaction.make(adapter, (request) =>

@@ -35,11 +35,6 @@ describe("pendingCalls", () => {
     expect(pendingCalls(cutOff(read, invalid), [invalid])).toEqual([])
   })
 
-  test("returns nothing when the answer tool is the step's only client call", () => {
-    expect(pendingCalls(step(answer), [], "generate_object")).toEqual([])
-    expect(pendingCalls(step(hosted, answer), [], "generate_object")).toEqual([])
-    expect(pendingCalls(step(answer), []).map((item) => item.call.id)).toEqual(["call-3"])
-  })
 })
 
 describe("nextRequest", () => {
@@ -47,7 +42,7 @@ describe("nextRequest", () => {
     const request = ai.request({ model, prompt: "Read the file." })
     const response = step(read)
     const results = [{ result: { type: "text", value: "hello" } as const, events: [] }]
-    const next = nextRequest(request, response, [{ call: read }], results, false)
+    const next = nextRequest(request, response, [{ call: read }], results)
 
     expect(next.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"])
     expect(next.messages[1]).toBe(response.message)
@@ -56,23 +51,36 @@ describe("nextRequest", () => {
     )
   })
 
-  test("resets a forced toolChoice unless it is kept, and adds the replayed call for invalid input", () => {
-    const request = ai.request({ model, prompt: "Read the file.", toolChoice: "required" })
+  test("resets a forced toolChoice without answerTool, relaxes user toolChoice to required with answerTool, and adds replayed invalid calls", () => {
+    const required = ai.request({ model, prompt: "Read the file.", toolChoice: "required" })
+    const forced = ai.request({
+      model,
+      prompt: "Read the file.",
+      toolChoice: { type: "tool", name: "read_file", disableParallelToolUse: true },
+    })
     const response = step(invalid)
     const calls = pendingCalls(response, [invalid])
     const results = [{ result: { type: "error", value: "bad" } as const, events: [] }]
 
-    expect(nextRequest(request, response, calls, results, false).toolChoice?.type).toBe("auto")
-    expect(nextRequest(request, response, calls, results, true).toolChoice?.type).toBe("required")
-    expect(nextRequest(request, response, calls, results, false).messages[1].content).toEqual([calls[0].call])
+    expect(nextRequest(required, response, calls, results).toolChoice?.type).toBe("auto")
+    expect(nextRequest(required, response, calls, results, "generate_object").toolChoice?.type).toBe("required")
+    expect(nextRequest(forced, response, calls, results).toolChoice).toEqual({
+      type: "auto",
+      disableParallelToolUse: true,
+    })
+    expect(nextRequest(forced, response, calls, results, "generate_object").toolChoice).toEqual({
+      type: "required",
+      disableParallelToolUse: true,
+    })
+    expect(nextRequest(required, response, calls, results).messages[1].content).toEqual([calls[0].call])
   })
 
-  test("does not replay an answer call the assistant message already holds", () => {
+  test("keeps answer call untouched in history when no answerTool is active", () => {
     const request = ai.request({ model, prompt: "Read the file." })
     const response = step(read, answer)
-    const calls = pendingCalls(response, [], "generate_object")
+    const calls = pendingCalls(response, [])
     const results = calls.map(() => ({ result: { type: "text", value: "ok" } as const, events: [] }))
-    const next = nextRequest(request, response, calls, results, true)
+    const next = nextRequest(request, response, calls, results)
 
     expect(next.messages[1]).toBe(response.message)
     expect(next.messages.slice(2).map((message) => message.content[0])).toEqual([

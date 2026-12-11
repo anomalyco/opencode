@@ -21,6 +21,7 @@ import {
   type UserMessage,
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
+import { StructuredOutput } from "./utils/structured-output.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { explicitCache, placesMarkers, requestTTL } from "../cache-policy.js"
@@ -169,6 +170,14 @@ export type OpenAIChatBody = {
     | "required"
     | { readonly type: "function"; readonly function: { readonly name: string } }
     | { readonly type: "custom"; readonly custom: { readonly name: string } }
+  readonly response_format?: {
+    readonly type: "json_schema"
+    readonly json_schema: {
+      readonly name: string
+      readonly schema: JsonObject
+      readonly strict: boolean
+    }
+  }
   readonly stream: true
   readonly stream_options?: { readonly include_usage: boolean }
   readonly store?: boolean
@@ -825,6 +834,11 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
 ): Effect.fn.Return<OpenAIChatBody, AIError> {
   // `fromRequest` returns the provider body only. Endpoint, auth, framing,
   // and HTTP execution are composed by the text runtime.
+  if (
+    request.outputSchema !== undefined &&
+    (request.native?.response_format !== undefined || request.native?.responseFormat !== undefined)
+  )
+    return yield* ProviderShared.invalidRequest("Cannot set both `schema` and native `response_format`")
   const reasoningField = request.model.compatibility?.reasoningField
   if (reasoningField && RESERVED_REASONING_FIELDS.has(reasoningField))
     return yield* ProviderShared.invalidRequest(
@@ -853,6 +867,18 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
           : undefined
         : definitions.map((tool) => lowerTool(tool, lowering, supportsStrictMode, custom.get(tool.name))),
     tool_choice: hasActiveTools && request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined,
+    ...(request.outputSchema === undefined
+      ? {}
+      : {
+          response_format: {
+            type: "json_schema" as const,
+            json_schema: {
+              name: "response",
+              schema: request.outputSchema,
+              strict: StructuredOutput.isOpenAIStrictSchema(request.outputSchema),
+            },
+          },
+        }),
     stream: true as const,
     ...((request.model.capabilities?.streamUsage ?? true) ? { stream_options: { include_usage: true } } : {}),
     ...(zaiToolStream && hasActiveTools ? { tool_stream: true } : {}),
@@ -1328,6 +1354,8 @@ export const protocol = Protocol.make({
     from: fromRequest,
   },
   nativeKeys,
+  structuredOutput: (request) =>
+    request.outputSchema !== undefined && StructuredOutput.isObjectSchema(request.outputSchema),
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({

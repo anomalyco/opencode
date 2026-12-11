@@ -66,6 +66,7 @@ export function gatewayProtocol<Body, Event, State>(
     toolUpdates: protocol.toolUpdates,
     namespaces: protocol.namespaces,
     sanitizer: protocol.sanitizer,
+    structuredOutput: protocol.structuredOutput,
     nativeKeys: [...protocol.nativeKeys, ...input.nativeKeys],
     nativeField: protocol.nativeField,
     stream: {

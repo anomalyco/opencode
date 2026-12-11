@@ -204,12 +204,17 @@ Anthropic Messages folds them like any model without async tools, even when `cap
 
 ### Structured output
 
-Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded
-into `object` (typed from an Effect Schema or a Standard Schema such as Zod, Valibot or ArkType, or an unvalidated
-`unknown` for a raw JSON Schema object). A Standard Schema must implement Standard JSON Schema, as tools need. In the
-returned
-`message` the hidden call becomes a text part holding the answer's JSON, as a native JSON mode would have written it,
-so the message can go straight into the history and later turns can refer to the answer:
+Pass `schema` to `object`, `generate`, `stream` or `loop` to decode the model's answer into `object` (typed from an
+Effect Schema or a Standard Schema such as Zod, Valibot or ArkType, or an unvalidated `unknown` for a raw JSON Schema
+object). A Standard Schema must implement Standard JSON Schema, as tools need.
+
+When the model's `capabilities.structuredOutput` is `true` and its protocol supports the schema natively (OpenAI
+Responses `text.format`, OpenAI Chat `response_format`, Anthropic `output_config.format`, Gemini
+`responseJsonSchema`, Bedrock Converse `outputConfig.textFormat`), the request uses native structured output.
+Otherwise it falls back to a hidden tool call whose name avoids colliding with any user tool (including a user tool
+named `generate_object`). In both modes, `stream` and `loop` emit the structured JSON as ordinary `text-start` /
+`text-delta` / `text-end` events — never hidden tool events — so the stream and the final `message` always agree and
+can go straight into conversation history:
 
 ```ts
 const City = Schema.Struct({ city: Schema.String })
@@ -220,11 +225,11 @@ res.object.city
 
 `stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. Without
 `until`, a `loop` finish always has `object`; with `until`, `object` is optional, since `until` can end the loop before
-the model answers. When a
-`loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
-answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
-in the history has a result. A decode failure is an `AIError` whose `partial.text` holds the answer's JSON; in that case the
-step's other tools don't run.
+the model answers. Conflicting `toolChoice` options (such as forcing another tool in a single-step `generate`/`stream`,
+or `"none"` / `"auto"` when falling back to tool-based structured output) fail with `AIError` `InvalidRequest` instead
+of being silently overwritten; on `loop`, a forced `toolChoice` is honored on step 1 and relaxed on later steps. A
+decode failure is an `AIError` whose `partial.text` holds the answer's JSON; in that case a step's other tools don't
+run.
 
 ### Outcomes
 

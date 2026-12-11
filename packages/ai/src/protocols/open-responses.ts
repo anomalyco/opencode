@@ -20,6 +20,8 @@ import {
   type UserMessage,
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
+import { isRecord } from "../utils/record.js"
+import { StructuredOutput } from "./utils/structured-output.js"
 import type { Media } from "../media.js"
 import { JsonObject, lenient, optionalNull, optionalNullish, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
@@ -281,7 +283,15 @@ export type CoreBody = {
     readonly effort?: OpenResponsesOptions.ReasoningEffort
     readonly summary?: "auto" | "concise" | "detailed"
   }
-  readonly text?: { readonly verbosity?: OpenResponsesOptions.TextVerbosity }
+  readonly text?: {
+    readonly verbosity?: OpenResponsesOptions.TextVerbosity
+    readonly format?: {
+      readonly type: "json_schema"
+      readonly name: string
+      readonly schema: JsonObject
+      readonly strict: boolean
+    }
+  }
   readonly max_output_tokens?: number
   readonly max_tool_calls?: number
   readonly parallel_tool_calls?: boolean
@@ -833,7 +843,23 @@ export const lowerGeneration = (request: LLMRequest, options = OpenResponsesOpti
     ...(options.reasoningEffort || options.reasoningSummary
       ? { reasoning: { effort: options.reasoningEffort, summary: options.reasoningSummary } }
       : {}),
-    ...(options.textVerbosity ? { text: { verbosity: options.textVerbosity } } : {}),
+    ...(options.textVerbosity || request.outputSchema !== undefined
+      ? {
+          text: {
+            ...(options.textVerbosity ? { verbosity: options.textVerbosity } : {}),
+            ...(request.outputSchema === undefined
+              ? {}
+              : {
+                  format: {
+                    type: "json_schema" as const,
+                    name: "response",
+                    schema: request.outputSchema,
+                    strict: StructuredOutput.isOpenAIStrictSchema(request.outputSchema),
+                  },
+                }),
+          },
+        }
+      : {}),
     ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
     ...(options.maxToolCalls !== undefined ? { max_tool_calls: options.maxToolCalls } : {}),
     ...(parallelToolCalls !== undefined ? { parallel_tool_calls: parallelToolCalls } : {}),
@@ -862,10 +888,16 @@ export const allowedToolChoice = (
 }
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
+export const validateOutputSchema = (request: LLMRequest): Effect.Effect<void, AIError> =>
+  request.outputSchema !== undefined && isRecord(request.native?.text) && request.native.text.format !== undefined
+    ? ProviderShared.invalidRequest("Cannot set both `schema` and native `text.format`")
+    : Effect.void
+
 export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAdapter")(function* (
   request: LLMRequest,
   adapter: ProviderAdapter,
 ): Effect.fn.Return<OpenResponsesBody, AIError> {
+  yield* validateOutputSchema(request)
   const definitions = ProviderShared.flattenTools(request.tools)
   const options = OpenResponsesOptions.resolve(request)
   const custom = OpenAIFreeform.tools(request)
@@ -1615,6 +1647,8 @@ export const protocol = Protocol.make({
   },
   // Not every Open Responses server accepts `configuration_update`, so only models that opt in get it.
   supportsEffortUpdates: (request) => request.model.capabilities?.reasoning?.updates === true,
+  structuredOutput: (request) =>
+    request.outputSchema !== undefined && StructuredOutput.isObjectSchema(request.outputSchema),
 })
 
 export const httpTransport = HttpTransport.sseJson.with<OpenResponsesBody>()

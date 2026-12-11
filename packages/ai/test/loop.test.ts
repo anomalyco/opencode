@@ -249,7 +249,7 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("keeps the answer tool forced on every step with schema", () =>
+  it.effect("honors forced toolChoice on step 1 with schema, then requires a tool on later steps in fallback mode", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
@@ -267,7 +267,10 @@ describe("ai.loop", () => {
         })
         .pipe(Stream.runDrain)
 
-      expect((yield* client.requests()).map((request) => request.toolChoice?.type)).toEqual(["required", "required"])
+      expect((yield* client.requests()).map((request) => request.toolChoice)).toEqual([
+        { type: "tool", name: "read_file" },
+        { type: "required", disableParallelToolUse: undefined },
+      ])
     }),
   )
 

@@ -17,28 +17,16 @@ import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
  * Client calls to answer after a step. A call whose input was not valid JSON carries the error the model gets back,
- * so it can retry. None are left when the step hits the output token limit, which may have cut its calls off, or
- * when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets a success result, so
- * every call in the history has one.
+ * so it can retry. None are left when the step hits the output token limit, which may have cut its calls off.
  */
 export const pendingCalls = (
   response: TextResponse,
   invalid: ReadonlyArray<ToolInputError>,
-  answerTool?: string,
 ): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
   const calls = Message.toolCalls(response.message).filter((call) => call.providerExecuted !== true)
-  if (
-    answerTool !== undefined &&
-    invalid.length === 0 &&
-    calls.length > 0 &&
-    calls.every((call) => call.name === answerTool)
-  )
-    return []
   return [
-    ...calls.map((call) =>
-      call.name === answerTool ? { call, result: { type: "text" as const, value: "Received." } } : { call },
-    ),
+    ...calls.map((call) => ({ call })),
     ...invalid.map((event) => ({
       call: invalidCall(event),
       error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
@@ -81,22 +69,31 @@ export const stepMessages = (
 
 /**
  * The request for the step after `response`, with its messages and tool results appended. A caller's forced
- * `toolChoice` applies to the first step only; with `keepForcedChoice` (the answer tool's) it stays.
+ * `toolChoice` applies to the first step only: without `answerTool` it relaxes to `auto`; with `answerTool` a
+ * user tool forced on step 1 relaxes to `required` so the model can finish with the answer tool.
  */
 export const nextRequest = (
   request: LLMRequest,
   response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
-  keepForcedChoice: boolean,
-): LLMRequest => ({
-  ...request,
-  toolChoice:
-    !keepForcedChoice && (request.toolChoice?.type === "required" || request.toolChoice?.type === "tool")
-      ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
-      : request.toolChoice,
-  messages: [...request.messages, ...stepMessages(response, calls, results)],
-})
+  answerTool?: string,
+): LLMRequest => {
+  const choice = request.toolChoice
+  const nextChoice =
+    answerTool === undefined
+      ? choice?.type === "required" || choice?.type === "tool"
+        ? { type: "auto" as const, disableParallelToolUse: choice.disableParallelToolUse }
+        : choice
+      : choice?.type === "tool" && choice.name !== answerTool
+        ? { type: "required" as const, disableParallelToolUse: choice.disableParallelToolUse }
+        : choice
+  return {
+    ...request,
+    toolChoice: nextChoice,
+    messages: [...request.messages, ...stepMessages(response, calls, results)],
+  }
+}
 
 /** Sum usage across steps. */
 export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {

@@ -181,7 +181,7 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
     top_logprobs: options.topLogprobs,
     max_temp: options.maxTemp,
     min_temp: options.minTemp,
-    response_format: options.responseFormat,
+    ...(options.responseFormat === undefined ? {} : { response_format: options.responseFormat }),
     user: options.user,
   }
 })
@@ -301,6 +301,7 @@ export const protocol = Protocol.make({
   id: "venice-chat",
   body: { from: fromRequest },
   nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
+  structuredOutput: OpenAIChat.protocol.structuredOutput,
   stream: {
     event: Schema.Union([Schema.Literal("[DONE]"), Protocol.jsonEvent(Event)]),
     initial: (request): State => ({

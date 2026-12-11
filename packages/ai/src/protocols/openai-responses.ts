@@ -272,6 +272,7 @@ const lowerToolChoice = (
 const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
   request: LLMRequest,
 ): Effect.fn.Return<OpenAIResponsesBody, AIError> {
+  yield* OpenResponses.validateOutputSchema(request)
   const management = yield* ProviderShared.validateWith(
     Schema.decodeUnknownEffect(Schema.UndefinedOr(ContextManagement)),
   )(request.native?.contextManagement)
@@ -377,6 +378,7 @@ export const protocol = Protocol.make({
   toolUpdates,
   namespaces: true,
   asyncTools: true,
+  structuredOutput: OpenResponses.protocol.structuredOutput,
 })
 
 export const httpTransport = HttpTransport.sseJson.with<OpenAIResponsesBody>()

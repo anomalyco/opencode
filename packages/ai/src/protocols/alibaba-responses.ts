@@ -77,6 +77,7 @@ export const protocol = Protocol.make({
     )
   }),
   supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
+  structuredOutput: OpenResponses.protocol.structuredOutput,
 })
 
 export const api = Api.http({

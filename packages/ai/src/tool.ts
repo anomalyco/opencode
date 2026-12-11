@@ -317,13 +317,37 @@ export const project = (tool: AnyTool, input: unknown, id: ToolCallPart["id"], o
   return { type: "content", value: content }
 }
 
+/** @internal Compiles an Effect Schema, Standard Schema, or raw JSON Schema into its JSON Schema and decoder. */
+export const compileSchema = (
+  schema: ToolInput,
+  subject = "Output",
+): {
+  readonly jsonSchema: JsonSchema
+  readonly decode: (input: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+} => {
+  if (Schema.isSchema(schema))
+    return {
+      jsonSchema: emptyInputJsonSchema(schema) ?? toJsonSchema(schema),
+      decode: Schema.decodeUnknownEffect(schema as Schema.Codec<unknown, unknown, never, never>),
+    }
+  if (isStandardSchema(schema))
+    return {
+      jsonSchema: standardJsonSchema(subject, "input", schema),
+      decode: validate(schema),
+    }
+  return {
+    jsonSchema: schema as JsonSchema,
+    decode: Effect.succeed,
+  }
+}
+
 const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
   const input: ToolInput = tool.input
   const output: ToolOutputSchema | JsonSchema | undefined = tool.output
   const outputSchema: JsonSchema | undefined = Schema.isSchema(output)
     ? toJsonSchema(output)
     : isStandardSchema(output)
-      ? standardJsonSchema(tool.name, "output", output)
+      ? standardJsonSchema(`Tool \`${tool.name}\`'s`, "output", output)
       : (output as JsonSchema | undefined)
   if (!Schema.isSchema(input) && !isStandardSchema(input))
     return {
@@ -339,10 +363,9 @@ const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
         async: tool.async,
       }),
     }
+  const compiledInput = compileSchema(input, `Tool \`${tool.name}\`'s`)
   return {
-    decode: Schema.isSchema(input)
-      ? Schema.decodeUnknownEffect(input as Schema.Codec<unknown, unknown, never, never>)
-      : validate(input),
+    decode: compiledInput.decode,
     encode: Schema.isSchema(output)
       ? Schema.encodeEffect(output as Schema.Codec<unknown, unknown, never, never>)
       : isStandardSchema(output)
@@ -352,9 +375,7 @@ const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
     definition: definition({
       name: tool.name,
       description: tool.description,
-      inputSchema: Schema.isSchema(input)
-        ? (emptyInputJsonSchema(input) ?? toJsonSchema(input))
-        : standardJsonSchema(tool.name, "input", input),
+      inputSchema: compiledInput.jsonSchema,
       outputSchema,
       freeform: tool.freeform,
       async: tool.async,
@@ -443,22 +464,27 @@ const toIssue = (issue: StandardSchemaV1.Issue) => {
 const hasJsonSchema = (schema: StandardSchemaV1): schema is StandardSchemaV1 & StandardJSONSchemaV1 =>
   "jsonSchema" in schema["~standard"]
 
-const standardJsonSchema = (name: string, direction: "input" | "output", schema: StandardSchemaV1): JsonSchema => {
+const standardJsonSchema = (
+  subject: string,
+  direction: "input" | "output",
+  schema: StandardSchemaV1,
+): JsonSchema => {
+  const label = subject === "Output" ? `Output ${schema["~standard"].vendor}` : `${subject} ${schema["~standard"].vendor} ${direction}`
   if (!hasJsonSchema(schema))
     throw new Error(
-      `Tool \`${name}\`'s ${schema["~standard"].vendor} ${direction} schema can't produce JSON Schema. Use a schema that implements Standard JSON Schema (https://standardschema.dev/json-schema), such as a Valibot schema wrapped with \`toStandardJsonSchema\` from @valibot/to-json-schema.`,
+      `${label} schema can't produce JSON Schema. Use a schema that implements Standard JSON Schema (https://standardschema.dev/json-schema), such as a Valibot schema wrapped with \`toStandardJsonSchema\` from @valibot/to-json-schema.`,
     )
-  const { $schema, ...rest } = convert(name, direction, schema)
+  const { $schema, ...rest } = convert(label, direction, schema)
   return rest
 }
 
-// Libraries throw for schemas they can't represent, such as a Zod transform, so name the tool in the error.
-const convert = (name: string, direction: "input" | "output", schema: StandardSchemaV1 & StandardJSONSchemaV1) => {
+// Libraries throw for schemas they can't represent, such as a Zod transform, so name the source in the error.
+const convert = (label: string, direction: "input" | "output", schema: StandardSchemaV1 & StandardJSONSchemaV1) => {
   try {
     return schema["~standard"].jsonSchema[direction]({ target: "draft-2020-12" })
   } catch (error) {
     throw new Error(
-      `Tool \`${name}\`'s ${schema["~standard"].vendor} ${direction} schema can't be converted to JSON Schema: ${error instanceof Error ? error.message : String(error)}`,
+      `${label} schema can't be converted to JSON Schema: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     )
   }

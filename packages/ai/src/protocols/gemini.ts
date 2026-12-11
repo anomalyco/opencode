@@ -19,6 +19,9 @@ import {
   type ToolDefinition,
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
+import { addsTools } from "../tool-updates.js"
+import { isRecord } from "../utils/record.js"
+import { StructuredOutput } from "./utils/structured-output.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Media } from "../media.js"
 import { JsonObject, knownString, lenient, optionalNull, ProviderShared } from "./shared.js"
@@ -164,6 +167,8 @@ export type GeminiBody = {
     readonly presencePenalty?: number
     readonly seed?: number
     readonly stopSequences?: ReadonlyArray<string>
+    readonly responseMimeType?: string
+    readonly responseJsonSchema?: JsonObject
     readonly thinkingConfig?: {
       readonly thinkingBudget?: number
       readonly includeThoughts?: boolean
@@ -404,6 +409,19 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
 const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   request: LLMRequest,
 ): Effect.fn.Return<GeminiBody, AIError> {
+  if (request.outputSchema !== undefined) {
+    const native = request.native
+    const gen = isRecord(native?.generationConfig) ? native.generationConfig : undefined
+    if (
+      native?.responseSchema !== undefined ||
+      native?.responseJsonSchema !== undefined ||
+      native?.responseMimeType !== undefined ||
+      gen?.responseSchema !== undefined ||
+      gen?.responseJsonSchema !== undefined ||
+      gen?.responseMimeType !== undefined
+    )
+      return yield* ProviderShared.invalidRequest("Cannot set both `schema` and native Gemini response schema")
+  }
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0
   const options = yield* decodeOptions(request.native ?? {})
@@ -416,6 +434,12 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
     presencePenalty: request.presencePenalty,
     seed: request.seed,
     stopSequences: request.stop,
+    ...(request.outputSchema === undefined
+      ? {}
+      : {
+          responseMimeType: "application/json",
+          responseJsonSchema: request.outputSchema,
+        }),
     // Gemini accepts a budget above `maxOutputTokens`, but thinking then leaves the answer empty.
     thinkingConfig:
       options.thinkingConfig === undefined
@@ -862,6 +886,11 @@ export const protocol = Protocol.make({
   nativeField: "generationConfig",
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
   sanitizer: "gemini",
+  // Gemini <= 2.5 rejects combining tools and responseJsonSchema; Gemini 3+ accepts both.
+  structuredOutput: (request) =>
+    request.outputSchema !== undefined &&
+    StructuredOutput.isObjectSchema(request.outputSchema) &&
+    ((request.tools.length === 0 && !addsTools(request)) || /^gemini-3/i.test(request.model.id)),
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent]),
     initial: (request): ParserState => ({

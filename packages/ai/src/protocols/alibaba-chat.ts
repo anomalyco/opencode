@@ -73,13 +73,14 @@ export const protocol = Protocol.make({
           (req.toolChoice?.disableParallelToolUse === undefined ? undefined : !req.toolChoice.disableParallelToolUse),
         repetition_penalty: opts.repetitionPenalty,
         top_k: req.topK,
-        response_format: opts.responseFormat,
+        ...(opts.responseFormat === undefined ? {} : { response_format: opts.responseFormat }),
         enable_search: opts.enableSearch,
         search_options: opts.searchOptions,
       }
     }),
   },
   stream: OpenAIChat.protocol.stream,
+  structuredOutput: OpenAIChat.protocol.structuredOutput,
 })
 
 /** Alibaba's Chat Completions dialect. */

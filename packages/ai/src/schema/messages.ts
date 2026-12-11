@@ -9,6 +9,7 @@ import {
   NativeMetadata,
   ReasoningEffort,
   type GenerationOptionsFields,
+  type JsonSchema,
 } from "./options.js"
 import { ProviderID } from "./ids.js"
 import { Media } from "../media.js"
@@ -492,6 +493,8 @@ export interface LLMRequest<Model extends LanguageModel = LanguageModel>
   readonly messages: ReadonlyArray<Message>
   readonly tools: ReadonlyArray<ToolEntry>
   readonly toolChoice?: ToolChoice
+  /** JSON Schema for native structured output when lowered by a protocol that supports it. */
+  readonly outputSchema?: JsonSchema
   readonly cache?: CachePolicy
   /** Stable cache affinity for protocols that support provider-managed prompt caching. */
   readonly affinity?: string
