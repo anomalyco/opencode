@@ -27,7 +27,7 @@ opencode-ai = { path = "crates/opencode-ai" }
 base64 = "0.23"
 bytes = "1"
 futures-core = "0.3"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
@@ -39,6 +39,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 url = "2"
 
 [profile.dev]

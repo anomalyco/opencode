@@ -7,10 +7,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use serde_json::Value;
+
 use crate::api::{Api, ApiKind};
+use crate::catalog::Catalog;
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::schema::events::CompactionMechanism;
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, NativeOptions, deep_merge_json,
+    Capabilities, Compatibility, HttpOptions, ModelLimits, ModelModalities, NativeOptions,
+    deep_merge_json,
 };
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, HttpRequest};
@@ -287,6 +292,9 @@ pub struct ModelDefinition {
     pub compatibility: Compatibility,
     pub http: HttpOptions,
     pub native_defaults: NativeOptions,
+    pub limits: Option<ModelLimits>,
+    pub cost: Option<Value>,
+    pub modalities: Option<ModelModalities>,
 }
 
 impl ModelDefinition {
@@ -316,6 +324,11 @@ impl ModelDefinition {
         deep_merge_json(&mut self.native_defaults, defaults);
         self
     }
+
+    pub fn limits(mut self, limits: ModelLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
 }
 
 /// Plain model value produced exclusively by a configured [`Provider`].
@@ -334,6 +347,9 @@ pub struct Model {
     compatibility: Compatibility,
     native_defaults: NativeOptions,
     default_top_p: Option<f64>,
+    limits: Option<ModelLimits>,
+    cost: Option<Value>,
+    modalities: Option<ModelModalities>,
 }
 
 impl Model {
@@ -391,6 +407,23 @@ impl Model {
 
     pub fn default_top_p(&self) -> Option<f64> {
         self.default_top_p
+    }
+
+    pub fn limits(&self) -> Option<&ModelLimits> {
+        self.limits.as_ref()
+    }
+
+    pub fn cost(&self) -> Option<&Value> {
+        self.cost.as_ref()
+    }
+
+    pub fn modalities(&self) -> Option<&ModelModalities> {
+        self.modalities.as_ref()
+    }
+
+    /// Whether this model's API supports the requested compaction mechanism.
+    pub fn can_compact(&self, mechanism: CompactionMechanism) -> bool {
+        self.api.supports_compaction(mechanism)
     }
 
     /// Return a copy of this model with an updated `base_url`.
@@ -462,6 +495,7 @@ pub struct Provider {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
+    bundled_catalog: Option<Catalog>,
 }
 
 impl Provider {
@@ -480,11 +514,20 @@ impl Provider {
             capabilities: Capabilities::default(),
             compatibility: Compatibility::default(),
             native_defaults: NativeOptions::new(),
+            bundled_catalog: None,
         }
     }
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// All model IDs bundled in this provider's models.dev catalog (empty if none).
+    pub fn models(&self) -> Vec<&str> {
+        self.bundled_catalog
+            .as_ref()
+            .map(Catalog::model_ids)
+            .unwrap_or_default()
     }
 
     /// Return a modified copy of this provider with an explicit API key (keeping auth header/prefix).
@@ -566,9 +609,28 @@ impl Provider {
         self
     }
 
-    /// Build a language [`Model`] on this provider's default (first listed) language API.
+    /// Build a language [`Model`] on this provider's default (first listed) language API,
+    /// consulting the provider's bundled models.dev catalog when present.
     pub fn model(&self, model_id: impl Into<String>) -> Model {
-        self.model_for_kind(ApiKind::Language, model_id, ModelDefinition::default())
+        let id = model_id.into();
+        let definition = self
+            .bundled_catalog
+            .as_ref()
+            .and_then(|cat| cat.model_definition(&id))
+            .map(|mut def| {
+                if let Some(ref api_name) = def.api {
+                    let has_api = self
+                        .apis
+                        .get(&ApiKind::Language)
+                        .is_some_and(|list| list.iter().any(|a| a.name() == api_name));
+                    if !has_api {
+                        def.api = None;
+                    }
+                }
+                def
+            })
+            .unwrap_or_default();
+        self.model_for_kind(ApiKind::Language, id, definition)
             .expect("language provider serves at least one language API")
     }
 
@@ -682,7 +744,8 @@ impl Provider {
         model_id: impl Into<String>,
         definition: ModelDefinition,
     ) -> Result<Model> {
-        let model_id = model_id.into();
+        let model_id: String = model_id.into();
+
         let list = self
             .apis
             .get(&kind)
@@ -733,6 +796,9 @@ impl Provider {
                         ),
                         http: cat_def.http.merge(&definition.http),
                         native_defaults,
+                        limits: definition.limits.or(cat_def.limits),
+                        cost: definition.cost.or(cat_def.cost),
+                        modalities: definition.modalities.or(cat_def.modalities),
                     };
                     (merged, cat_api)
                 } else {
@@ -867,6 +933,9 @@ impl Provider {
             compatibility,
             native_defaults,
             default_top_p,
+            limits: definition.limits,
+            cost: definition.cost,
+            modalities: definition.modalities,
         })
     }
 }
@@ -885,6 +954,7 @@ pub struct ProviderBuilder {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
+    bundled_catalog: Option<Catalog>,
 }
 
 impl ProviderBuilder {
@@ -900,6 +970,11 @@ impl ProviderBuilder {
 
     pub fn metadata_key(mut self, key: impl Into<String>) -> Self {
         self.metadata_key = Some(key.into());
+        self
+    }
+
+    pub(crate) fn catalog(mut self, catalog: Catalog) -> Self {
+        self.bundled_catalog = Some(catalog);
         self
     }
 
@@ -985,6 +1060,7 @@ impl ProviderBuilder {
             capabilities: self.capabilities,
             compatibility: self.compatibility,
             native_defaults: self.native_defaults,
+            bundled_catalog: self.bundled_catalog,
         })
     }
 }
@@ -992,7 +1068,10 @@ impl ProviderBuilder {
 fn merge_capabilities(base: &Capabilities, overlay: &Capabilities) -> Capabilities {
     let tools = match (&base.tools, &overlay.tools) {
         (Some(b), Some(o)) => Some(crate::schema::options::ToolCapabilities {
+            supported: o.supported.or(b.supported),
             strict: o.strict.or(b.strict),
+            choice: o.choice.clone().or_else(|| b.choice.clone()),
+            search: o.search.or(b.search),
             freeform: o.freeform.clone().or_else(|| b.freeform.clone()),
             updates: o.updates.clone().or_else(|| b.updates.clone()),
             async_tools: o.async_tools.or(b.async_tools),
@@ -1029,6 +1108,12 @@ fn merge_capabilities(base: &Capabilities, overlay: &Capabilities) -> Capabiliti
             .clone()
             .or_else(|| base.freeform_tools.clone()),
         tools,
+        reasoning: overlay.reasoning.clone().or_else(|| base.reasoning.clone()),
+        cache: overlay.cache.clone().or_else(|| base.cache.clone()),
+        service_tier: overlay
+            .service_tier
+            .clone()
+            .or_else(|| base.service_tier.clone()),
     }
 }
 

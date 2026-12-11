@@ -1673,6 +1673,7 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     let foreign_compaction = Message::assistant(AssistantMessage::new(vec![
         AssistantContentPart::Compaction(CompactionPart {
             provider: Some("other".into()),
+            id: None,
             text: Some(Some("summary".into())),
             summary: None,
             encrypted: None,

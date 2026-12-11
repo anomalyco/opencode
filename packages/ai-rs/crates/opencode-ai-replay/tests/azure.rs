@@ -173,7 +173,11 @@ fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
         .use_deployment_based_urls(true)
         .build()
         .unwrap()
-        .model("my-gpt-deployment");
+        .model_with(
+            "my-gpt-deployment",
+            ModelDefinition::api("chat-completions"),
+        )
+        .unwrap();
     let compiled = client
         .compile_request(&Request::prompt(deployment_model, "Hi"))
         .unwrap();
@@ -188,7 +192,8 @@ fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
         .query_param("tenant", "acme")
         .build()
         .unwrap()
-        .model("Kimi-K2.5");
+        .model_with("Kimi-K2.5", ModelDefinition::api("chat-completions"))
+        .unwrap();
     let compiled_foundry = client
         .compile_request(&Request::prompt(foundry_model, "Hi"))
         .unwrap();
@@ -202,7 +207,8 @@ fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
         .api_key("k")
         .build()
         .unwrap()
-        .model("gpt-4.1-mini");
+        .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
+        .unwrap();
     let compiled_explicit = client
         .compile_request(&Request::prompt(explicit_azure, "Hi"))
         .unwrap();
@@ -218,7 +224,9 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
     let provider = azure::resource("fixture").api_key("k").build().unwrap();
 
     // GPT-5 reasoning model gets store=false + reasoning_effort=medium
-    let gpt5 = provider.model("gpt-5.4");
+    let gpt5 = provider
+        .model_with("gpt-5.4", ModelDefinition::api("chat-completions"))
+        .unwrap();
     let compiled5 = client
         .compile_request(
             &Request::prompt(gpt5, "Hi")
@@ -233,7 +241,9 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
 
     // gpt-5-chat and non-gpt-5 get store=false without reasoning_effort
     for id in ["gpt-5-chat", "gpt-5-pro", "gpt-4.1-mini"] {
-        let m = provider.model(id);
+        let m = provider
+            .model_with(id, ModelDefinition::api("chat-completions"))
+            .unwrap();
         let body = client
             .compile_request(&Request::prompt(m, "Hi"))
             .unwrap()
@@ -483,4 +493,126 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
         Some("from-provider-method")
     );
     assert!(!msg_req.http_request.headers.contains_key("authorization"));
+}
+// =============================================================================
+// 4. AZURE OPENAI RESPONSES (3 / 3 recorded cassettes)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_azure_responses_streams_text() {
+    let (client, transport) = client_for("azure/responses-streams-text");
+    let model = azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .model("gpt-5.6-luna");
+    assert_eq!(model.api().name(), "responses");
+
+    let res = client
+        .generate(Request::prompt(
+            model,
+            "Reply with exactly one word: bonjour",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().to_ascii_lowercase().contains("bonjour"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_azure_responses_calls_a_tool() {
+    let (client, transport) = client_for("azure/responses-calls-a-tool");
+    let model = azure::responses_model(
+        azure::resource("aiden-azury-group").api_key("fixture"),
+        "gpt-5.6-luna",
+    )
+    .unwrap();
+    let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({
+        "type": "object",
+        "properties": { "city": { "type": "string" } },
+        "required": ["city"]
+    }))
+    .unwrap();
+    let tool = ToolDefinition::new(
+        "lookup_weather",
+        "Look up the current weather for a city",
+        schema,
+    );
+
+    let res = client
+        .generate(
+            Request::prompt(
+                model,
+                "What is the weather in Paris? Use the lookup_weather tool.",
+            )
+            .tools([tool]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::ToolCalls);
+    let calls = res.message.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "lookup_weather");
+    assert_eq!(calls[0].input["city"], "Paris");
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_azure_responses_continues_after_a_tool_result() {
+    let (client, transport) = client_for("azure/responses-continues-after-a-tool-result");
+    let model = azure::responses_model(
+        azure::resource("aiden-azury-group").api_key("fixture"),
+        "gpt-5.6-luna",
+    )
+    .unwrap();
+    let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({
+        "type": "object",
+        "properties": { "city": { "type": "string" } },
+        "required": ["city"]
+    }))
+    .unwrap();
+    let tool = ToolDefinition::new(
+        "lookup_weather",
+        "Look up the current weather for a city",
+        schema,
+    );
+
+    let res = client
+        .generate(
+            Request::messages(
+                model,
+                [
+                    opencode_ai::Message::user("What is the weather in Paris?"),
+                    opencode_ai::Message::assistant_parts([
+                        opencode_ai::AssistantContentPart::ToolCall(
+                            opencode_ai::ToolCallPart::new(
+                                "call_paris_1",
+                                "lookup_weather",
+                                json!({ "city": "Paris" }),
+                            ),
+                        ),
+                    ]),
+                    opencode_ai::Message::tool(opencode_ai::ToolResultPart::new(
+                        "call_paris_1",
+                        "lookup_weather",
+                        opencode_ai::ToolResultValue::text("18C, light rain"),
+                    )),
+                ],
+            )
+            .tools([tool]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().contains("18"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
 }

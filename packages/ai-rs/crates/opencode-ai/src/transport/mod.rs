@@ -5,6 +5,7 @@ pub mod continuation;
 #[cfg(feature = "reqwest-transport")]
 pub mod reqwest_transport;
 pub mod sse;
+pub mod websocket;
 pub mod ws_trait;
 
 use std::collections::BTreeMap;
@@ -28,8 +29,17 @@ use crate::error::{
 use crate::schema::options::TimeoutConfig;
 
 pub use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt, MemoryContinuation};
+#[cfg(feature = "websocket")]
+pub use websocket::TungsteniteConnector;
+pub use websocket::{
+    ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
+    WebSocketChannelExchange, WebSocketChannelExecution, WebSocketEvent, WebSocketEventType,
+    WebSocketFallback, WebSocketHookContext, WebSocketPool, WebSocketPoolSettings, WebSocketSource,
+    to_websocket_url,
+};
 pub use ws_trait::{
-    WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions,
+    SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
+    WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

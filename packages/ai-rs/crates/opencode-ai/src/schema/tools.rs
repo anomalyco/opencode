@@ -83,8 +83,10 @@ impl ToolResultValue {
         }
     }
 
-    pub fn content(parts: Vec<ToolResultContentPart>) -> Self {
-        Self::Content { value: parts }
+    pub fn content(parts: impl IntoIterator<Item = ToolResultContentPart>) -> Self {
+        Self::Content {
+            value: parts.into_iter().collect(),
+        }
     }
 
     /// Default wire representation for a raw tool result value: a string is text, anything else is JSON.
@@ -113,7 +115,7 @@ pub struct ToolDefinition {
     pub native: Option<Map<String, Value>>,
     #[serde(rename = "async", skip_serializing_if = "Option::is_none")]
     pub is_async: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freeform: Option<Freeform>,
 }
 
@@ -148,6 +150,10 @@ impl ToolDefinition {
     pub fn with_freeform(mut self, freeform: Freeform) -> Self {
         self.freeform = Some(freeform);
         self
+    }
+
+    pub fn with_native(self, native: Map<String, Value>) -> Self {
+        self.native(native)
     }
 
     pub fn with_async(mut self, is_async: bool) -> Self {

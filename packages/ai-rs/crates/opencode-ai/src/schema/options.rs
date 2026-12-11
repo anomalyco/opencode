@@ -176,6 +176,16 @@ pub enum CachePolicy {
     Custom(CachePolicyObject),
 }
 
+impl CachePolicy {
+    /// Requested cache lifetime (`ttl`) when explicitly specified on the policy.
+    pub fn ttl(&self) -> Option<&str> {
+        match self {
+            Self::Custom(obj) => obj.ttl.as_deref(),
+            Self::Auto | Self::None => None,
+        }
+    }
+}
+
 /// Targets that accept inline cache breakpoints on an endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -398,57 +408,247 @@ pub enum ToolSchemaSanitizer {
     Gemini,
 }
 
-/// Tool-specific capabilities on a model or provider.
+/// Tool capabilities advertised by a model or catalog entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCapabilities {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freeform: Option<Vec<FreeformFormat>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<Vec<ToolUpdateKind>>,
-    #[serde(rename = "async", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "async", default, skip_serializing_if = "Option::is_none")]
     pub async_tools: Option<bool>,
+}
+
+/// Reasoning token budget bounds advertised by a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningBudget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u64>,
+}
+
+/// Default reasoning configuration advertised by a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningDefault {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+/// Reasoning capabilities advertised by a model or catalog entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<ReasoningBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ReasoningDefault>,
+}
+
+/// Implicit or explicit prompt-caching tier descriptor from the models.dev catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CacheTierConfig {
+    Enabled(bool),
+    Detailed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl: Option<Vec<String>>,
+        #[serde(
+            rename = "maxBreakpoints",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_breakpoints: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        targets: Option<Vec<String>>,
+        #[serde(rename = "minTokens", default, skip_serializing_if = "Option::is_none")]
+        min_tokens: Option<u64>,
+    },
+}
+
+/// Prompt-cache capabilities advertised by a model (`false` or detailed object).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CacheCapabilities {
+    Enabled(bool),
+    Detailed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        implicit: Option<CacheTierConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explicit: Option<CacheTierConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        affinity: Option<bool>,
+    },
+}
+
+/// Context and token limits advertised for a model in the bundled catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+}
+
+/// Input and output MIME modalities advertised for a model in the bundled catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelModalities {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output: Vec<String>,
 }
 
 /// Model/host capability flags read by protocols when lowering requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
-    #[serde(rename = "streamUsage", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "streamUsage",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub stream_usage: Option<bool>,
-    #[serde(rename = "structuredOutput", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "structuredOutput",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub structured_output: Option<bool>,
-    #[serde(rename = "strictTools", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "strictTools",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub strict_tools: Option<bool>,
-    #[serde(rename = "affinity", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "affinity", default, skip_serializing_if = "Option::is_none")]
     pub affinity: Option<bool>,
-    #[serde(rename = "explicitCache", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "explicitCache",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub explicit_cache: Option<ExplicitCacheCapability>,
-    #[serde(rename = "systemUpdates", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "systemUpdates",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub system_updates: Option<bool>,
-    #[serde(rename = "reasoningUpdates", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "reasoningUpdates",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reasoning_updates: Option<bool>,
     #[serde(
         rename = "reasoningBlockBinding",
+        default,
         skip_serializing_if = "Option::is_none"
     )]
     pub reasoning_block_binding: Option<bool>,
-    #[serde(rename = "toolUpdates", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "toolUpdates",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tool_updates: Option<Vec<ToolUpdateKind>>,
-    #[serde(rename = "messageThreads", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "messageThreads",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub message_threads: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<bool>,
-    #[serde(rename = "topP", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "topP", default, skip_serializing_if = "Option::is_none")]
     pub top_p: Option<bool>,
-    #[serde(rename = "topK", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "topK", default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<bool>,
     #[serde(rename = "freeformTools", skip_serializing_if = "Option::is_none")]
     pub freeform_tools: Option<Vec<FreeformFormat>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheCapabilities>,
+    #[serde(
+        rename = "serviceTier",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub service_tier: Option<Vec<String>>,
+}
+
+impl Capabilities {
+    /// Whether the model accepts `prompt_cache_key` / request affinity in the wire body.
+    pub fn accepts_affinity(&self) -> Option<bool> {
+        if let Some(flag) = self.affinity {
+            return Some(flag);
+        }
+        match &self.cache {
+            Some(CacheCapabilities::Enabled(false)) => None,
+            Some(CacheCapabilities::Detailed { affinity, .. }) => *affinity,
+            _ => None,
+        }
+    }
+
+    /// Whether the model declares support for async tool execution (`tools.async == true`).
+    pub fn async_tools(&self) -> bool {
+        self.tools
+            .as_ref()
+            .and_then(|t| t.async_tools)
+            .unwrap_or(false)
+    }
+
+    /// Mid-conversation tool update kinds advertised by the model.
+    pub fn tool_updates(&self) -> &[ToolUpdateKind] {
+        self.tool_updates
+            .as_deref()
+            .or_else(|| self.tools.as_ref().and_then(|t| t.updates.as_deref()))
+            .unwrap_or(&[])
+    }
+
+    /// Unified typed freeform formats from either `freeform_tools` or catalog `tools.freeform`.
+    pub fn effective_freeform_tools(&self) -> &[FreeformFormat] {
+        self.freeform_tools
+            .as_deref()
+            .or_else(|| self.tools.as_ref().and_then(|t| t.freeform.as_deref()))
+            .unwrap_or(&[])
+    }
+
+    /// Explicit override for mid-conversation reasoning effort updates (`configuration_update`).
+    pub fn reasoning_updates(&self) -> Option<bool> {
+        self.reasoning_updates
+            .or_else(|| self.reasoning.as_ref().and_then(|r| r.updates))
+    }
+
+    /// Whether `strict` tools are supported (`strict_tools` or `tools.strict`).
+    pub fn supports_strict_tools(&self) -> Option<bool> {
+        self.strict_tools
+            .or_else(|| self.tools.as_ref().and_then(|t| t.strict))
+    }
 }
 
 /// Where a System One decision host reads media inputs.
@@ -463,30 +663,53 @@ pub enum MediaInput {
 /// Host/model compatibility overrides read by protocols.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compatibility {
-    #[serde(rename = "maxTokensField", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "maxTokensField",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_tokens_field: Option<MaxTokensField>,
-    #[serde(rename = "reasoningField", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "reasoningField",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reasoning_field: Option<String>,
-    #[serde(rename = "requireReasoning", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "requireReasoning",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub require_reasoning: Option<bool>,
-    #[serde(rename = "requireSignature", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "requireSignature",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub require_signature: Option<bool>,
     #[serde(
         rename = "requireFinishReason",
+        default,
         skip_serializing_if = "Option::is_none"
     )]
     pub require_finish_reason: Option<bool>,
     #[serde(
         rename = "requireAssistantContent",
+        default,
         skip_serializing_if = "Option::is_none"
     )]
     pub require_assistant_content: Option<bool>,
     #[serde(
         rename = "requireAssistantAfterTool",
+        default,
         skip_serializing_if = "Option::is_none"
     )]
     pub require_assistant_after_tool: Option<bool>,
-    #[serde(rename = "zaiToolStream", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "zaiToolStream",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub zai_tool_stream: Option<bool>,
     #[serde(rename = "mediaInput", skip_serializing_if = "Option::is_none")]
     pub media_input: Option<MediaInput>,

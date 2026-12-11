@@ -25,3 +25,7 @@ divan = "0.1.21"
 [[bench]]
 name = "pipeline"
 harness = false
+
+[[bench]]
+name = "responses"
+harness = false

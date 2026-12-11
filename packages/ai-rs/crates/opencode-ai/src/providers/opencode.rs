@@ -14,7 +14,7 @@ pub const DEFAULT_SYSTEM_ONE_BASE_URL: &str = "https://opencode.ai/inference/sys
 
 /// Build the OpenCode provider reading `OPENCODE_API_KEY` lazily on each request.
 ///
-/// Parallel PRs register additional OpenCode APIs (`responses`, ...) onto this provider.
+/// OpenCode provider serving Chat Completions, Anthropic Messages, OpenAI Responses, Gemini, and Interactions.
 pub fn provider() -> Provider {
     let mut builder = Provider::builder("opencode")
         .auth(AuthSource::bearer_env(["OPENCODE_API_KEY"]))
@@ -45,6 +45,16 @@ pub fn provider() -> Provider {
                 ));
                 o.metadata_key = Some("google".to_owned());
             }));
+    }
+    #[cfg(feature = "openai-responses")]
+    {
+        builder = builder.api(crate::protocols::openai_responses::api().with(|o| {
+            o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+            o.metadata_key = Some("openai".to_owned());
+            o.native_defaults_fn = Some(std::sync::Arc::new(
+                crate::protocols::shared::openai_responses_default_options,
+            ));
+        }));
     }
     #[cfg(feature = "embedding")]
     {
@@ -115,6 +125,10 @@ pub fn provider() -> Provider {
             .api(crate::protocols::minimax_video::api().with(|o| {
                 o.base_url = Some(DEFAULT_MINIMAX_VIDEO_BASE_URL.to_owned());
             }));
+    }
+    #[cfg(feature = "catalog")]
+    {
+        builder = builder.catalog(crate::catalog::opencode().clone());
     }
     builder
         .build()

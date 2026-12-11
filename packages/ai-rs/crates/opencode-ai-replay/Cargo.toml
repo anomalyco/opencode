@@ -18,6 +18,8 @@ decision = ["opencode-ai/decision"]
 embedding = ["opencode-ai/embedding"]
 experimental = ["opencode-ai/experimental"]
 typesafe-ai = ["opencode-ai/typesafe-ai"]
+websocket = ["opencode-ai/websocket"]
+
 
 [dependencies]
 opencode-ai.workspace = true
@@ -32,3 +34,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true

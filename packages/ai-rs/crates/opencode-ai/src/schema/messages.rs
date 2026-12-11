@@ -5,6 +5,25 @@ use crate::schema::media::MediaAsset;
 use crate::schema::options::{CacheHint, NativeMetadata, ReasoningEffort};
 use crate::schema::tools::{ToolChanges, ToolResultValue};
 
+/// Intentionally strict assistant message phase in OpenAI Responses and compaction.
+///
+/// Unknown phase strings are rejected rather than passed through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePhase {
+    Commentary,
+    FinalAnswer,
+}
+
+impl MessagePhase {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Commentary => "commentary",
+            Self::FinalAnswer => "final_answer",
+        }
+    }
+}
+
 /// Text part inside a system prompt or system message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemPart {
@@ -69,6 +88,10 @@ impl TextPart {
         self.native = Some(native);
         self
     }
+
+    pub fn with_native(self, native: NativeMetadata) -> Self {
+        self.native(native)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +123,10 @@ impl ReasoningPart {
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
+    }
+
+    pub fn with_native(self, native: NativeMetadata) -> Self {
+        self.native(native)
     }
 }
 
@@ -137,6 +164,10 @@ impl MediaPart {
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
+    }
+
+    pub fn with_native(self, native: NativeMetadata) -> Self {
+        self.native(native)
     }
 }
 
@@ -182,6 +213,15 @@ impl ToolCallPart {
         self.namespace = Some(namespace.into());
         self
     }
+
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    pub fn with_native(self, native: NativeMetadata) -> Self {
+        self.native(native)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -191,7 +231,8 @@ pub struct ToolResultPart {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     pub result: ToolResultValue,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// When `true`, this is an interim "still running" placeholder for an async tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
@@ -220,9 +261,18 @@ impl ToolResultPart {
         self
     }
 
+    pub fn with_running(mut self, running: bool) -> Self {
+        self.running = if running { Some(true) } else { None };
+        self
+    }
+
     pub fn provider_executed(mut self, executed: bool) -> Self {
         self.provider_executed = Some(executed);
         self
+    }
+
+    pub fn with_provider_executed(self, executed: bool) -> Self {
+        self.provider_executed(executed)
     }
 
     pub fn native(mut self, native: NativeMetadata) -> Self {
@@ -239,6 +289,10 @@ impl ToolResultPart {
         self.running = if running { Some(true) } else { None };
         self
     }
+
+    pub fn with_native(self, native: NativeMetadata) -> Self {
+        self.native(native)
+    }
 }
 
 fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -250,8 +304,10 @@ where
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CompactionPart {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Anthropic compaction text: `Some(Some(summary))` on success, `Some(None)` on failed compaction (`null`).
     #[serde(
         default,
@@ -259,12 +315,52 @@ pub struct CompactionPart {
         skip_serializing_if = "Option::is_none"
     )]
     pub text: Option<Option<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl CompactionPart {
+    /// Construct an encrypted compaction checkpoint (e.g. OpenAI Responses `/compact` or trigger).
+    pub fn encrypted(
+        provider: impl Into<String>,
+        id: Option<String>,
+        encrypted: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider: Some(provider.into()),
+            id,
+            text: None,
+            summary: None,
+            encrypted: Some(encrypted.into()),
+            native: None,
+        }
+    }
+
+    /// Construct a summary-text compaction checkpoint.
+    pub fn summary(
+        provider: impl Into<String>,
+        id: Option<String>,
+        summary: Option<String>,
+    ) -> Self {
+        Self {
+            provider: Some(provider.into()),
+            id,
+            text: Some(summary.clone()),
+            summary,
+            encrypted: None,
+            native: None,
+        }
+    }
+
+    /// Verify this checkpoint carries a valid, non-ambiguous representation
+    /// (cannot carry both `encrypted` and `summary`/`text`).
+    pub fn has_valid_representation(&self) -> bool {
+        !(self.encrypted.is_some() && (self.summary.is_some() || self.text.is_some()))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -273,6 +369,12 @@ pub struct EffortPart {
     pub effort: Option<ReasoningEffort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<ReasoningEffort>,
+}
+
+impl EffortPart {
+    pub fn new(effort: Option<ReasoningEffort>, previous: Option<ReasoningEffort>) -> Self {
+        Self { effort, previous }
+    }
 }
 
 /// Content parts permitted inside a user message.
@@ -320,7 +422,7 @@ pub enum AssistantContentPart {
     Effort(EffortPart),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemMessage {
     #[serde(default)]
     pub content: Vec<SystemPart>,
@@ -330,19 +432,45 @@ pub struct SystemMessage {
     pub tools: Option<ToolChanges>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserMessage {
     pub content: Vec<UserContentPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeMetadata>,
+}
+
+impl UserMessage {
+    pub fn new(content: Vec<UserContentPart>) -> Self {
+        Self {
+            content,
+            native: None,
+        }
+    }
+
+    pub fn with_native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AssistantMessage {
     pub content: Vec<AssistantContentPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeMetadata>,
 }
 
 impl AssistantMessage {
     pub fn new(content: Vec<AssistantContentPart>) -> Self {
-        Self { content }
+        Self {
+            content,
+            native: None,
+        }
+    }
+
+    pub fn with_native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
     }
 
     /// Concatenate all visible text parts of this assistant message.
@@ -444,17 +572,23 @@ impl Message {
     pub fn user(text: impl Into<String>) -> Self {
         Self::User(UserMessage {
             content: vec![UserContentPart::Text(TextPart::new(text))],
+            native: None,
         })
     }
 
     pub fn user_parts(parts: impl IntoIterator<Item = UserContentPart>) -> Self {
         Self::User(UserMessage {
             content: parts.into_iter().collect(),
+            native: None,
         })
     }
 
     pub fn assistant(message: AssistantMessage) -> Self {
         Self::Assistant(message)
+    }
+
+    pub fn assistant_parts(parts: impl IntoIterator<Item = AssistantContentPart>) -> Self {
+        Self::Assistant(AssistantMessage::new(parts.into_iter().collect()))
     }
 
     pub fn assistant_text(text: impl Into<String>) -> Self {

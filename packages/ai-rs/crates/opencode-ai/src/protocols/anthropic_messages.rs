@@ -3023,6 +3023,7 @@ impl ParserState {
             OpenBlock::Compaction { content } => {
                 Ok(vec![StreamEvent::Compaction(CompactionPart {
                     provider: Some(self.provider.clone()),
+                    id: None,
                     text: Some(content.clone()),
                     summary: content,
                     encrypted: None,

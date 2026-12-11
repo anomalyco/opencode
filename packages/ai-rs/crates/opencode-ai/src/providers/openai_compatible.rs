@@ -26,6 +26,7 @@ pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> P
         .api(open_responses::api().with(|o| {
             o.native_defaults = open_responses::stateless_responses();
         }));
+
     #[cfg(feature = "embedding")]
     {
         builder = builder.api(crate::protocols::openai_embeddings::api());

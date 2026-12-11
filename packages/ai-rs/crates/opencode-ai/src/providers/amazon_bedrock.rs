@@ -15,7 +15,7 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::anthropic_messages::{self, AnthropicMessagesProtocol, claude_version};
 use crate::protocols::bedrock_converse;
 use crate::protocols::openai_chat;
-use crate::protocols::shared::openai_default_options;
+use crate::protocols::shared::{openai_default_options, openai_responses_default_options};
 use crate::provider::{Model, ModelDefinition, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
@@ -274,6 +274,13 @@ impl AmazonBedrockBuilder {
                 o.metadata_key = Some("bedrock".to_owned());
                 o.default_top_p = top_p;
             }))
+            .api(crate::protocols::open_responses::api().with(|o| {
+                o.base_url = Some(mantle_chat_url.clone());
+                o.auth = Some(mantle_auth.clone());
+                o.metadata_key = Some("mantle".to_owned());
+                o.native_defaults_fn = Some(Arc::new(openai_responses_default_options));
+                o.default_top_p = top_p;
+            }))
             .api(openai_chat::api().with(|o| {
                 o.base_url = Some(mantle_chat_url);
                 o.auth = Some(mantle_auth.clone());
@@ -299,6 +306,16 @@ impl AmazonBedrockBuilder {
 /// Convenience subpath helpers mirroring `providers/amazon-bedrock/mantle/*` in `@opencode/ai`.
 pub mod mantle {
     use super::*;
+
+    /// Build a Bedrock Mantle Responses [`Model`] from an [`AmazonBedrockBuilder`].
+    pub fn responses_model(
+        builder: AmazonBedrockBuilder,
+        model_id: impl Into<String>,
+    ) -> Result<Model> {
+        builder
+            .build()?
+            .model_with(model_id, ModelDefinition::api("responses"))
+    }
 
     /// Build a Bedrock Mantle Chat Completions [`Model`] from an [`AmazonBedrockBuilder`].
     pub fn chat_model(builder: AmazonBedrockBuilder, model_id: impl Into<String>) -> Result<Model> {
