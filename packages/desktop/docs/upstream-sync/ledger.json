@@ -5,7 +5,7 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5352dcb00a",
+  "rune_desktop_head": "fed807e136",
   "post_1114_commit_count": 1860,
   "post_1114_in_ledger": 561,
   "post_1114_skipped": 1299,
@@ -16002,7 +16002,7 @@
       "size": "XS",
       "status": "not applicable",
       "rune_files": [],
-      "status_evidence": "Web/Electron JavaScript Intl.Locale RangeError guard only (packages/app/src/shell/navigation/view.ts:635-647 + view.test.ts:501-503), follow-up to opencode#69418 (Group by Date in New navigation, pending in open PR #3717). Rune desktop never invokes JavaScript Intl.Locale at runtime across apps/, crates/, features/, or plugins/ (apps/web/boot.js parses navigator.languages with plain string splitting, and crates/opencode-i18n uses compiled CLDR data plus rune_i18n::system_languages()). On dev, Group by Date is not yet merged, and open PR #3717's crates/opencode-i18n/src/date.rs::week_start() extracts a 2-letter ASCII region subtag via infallible split(['-', '_']).skip(1).find(...) with region.map_or(1, ...) so empty, POSIX (C, C.UTF-8), or unrecognized tags never panic and fall back to Monday (1).",
+      "status_evidence": "[verified-hunks] Web/Electron JavaScript Intl.Locale RangeError guard only (packages/app/src/shell/navigation/view.ts:635-648 wraps new Intl.Locale(locale) in try/catch via weekLocale() with optional chaining in localeWeekStart(); packages/app/src/shell/navigation/view.test.ts:501-503 tests \"\", \"C\", \"C.UTF-8\", and \"en_US\"), follow-up to opencode#69418 (Group by Date in New navigation, pending in open PR #3717). Rune desktop has zero references to Intl.Locale, getWeekInfo, weekInfo, or localeWeekStart across apps/, crates/, features/, and plugins/ (the only runtime JS Intl call is wasm32 timezone lookup in apps/desktop/src/surfaces/automations/format.rs:579-586 with an empty locale array; crates/opencode-i18n/sync.ts is offline catalog generation only). Web boot locale selection (apps/web/boot.js:326-346) parses navigator.languages with plain string .toLowerCase()/.split('-') and falls back to 'en', while native i18n uses compiled CLDR catalogs plus rune_i18n::system_languages() (crates/opencode-i18n/src/lib.rs:164-167; crates/opencode-i18n/src/date.rs:1-267 has no week_start() yet). On dev, New navigation Group by Date is not yet merged (features/settings/src/new_navigation.rs:34-39 and apps/desktop/src/shell/navigation/view_model.rs:300-380 handle only None, Status, Project, and Server), Consolidated navigation List view uses a rolling 7-day window (apps/desktop/src/shell/view/sidebar/recent_view.rs:437-449), and open PR #3717's crates/opencode-i18n/src/date.rs:270-297 (week_start()/first_day()) extracts a 2-letter ASCII region subtag via infallible split(['-', '_']).skip(1).find(...) with region.map_or(1, ...) so empty, POSIX (C, C.UTF-8), or unrecognized tags never panic and fall back to Monday (1). Independently verified against dev fed807e136.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
