@@ -80,6 +80,27 @@ describe("toSessionError", () => {
       retryAfterMs: 3_600_000,
     })
 
+    const goActiveBody = {
+      type: "error",
+      error: {
+        type: "FreeLimitGoActiveError",
+        message:
+          "Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going.",
+      },
+      metadata: { workspace: "wrk_go_active", reason: "go_active" },
+    }
+    const goActive = fail("https://opencode.ai/inference/openai/v1/chat/completions", goActiveBody, {
+      "retry-after": "3600",
+    })
+    expect(goActive.isRetryable).toBe(false)
+    expect(toSessionError(goActive)).toEqual({
+      type: "provider.go-active",
+      message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+      status: 429,
+      response: { body: JSON.stringify(goActiveBody) },
+      retryAfterMs: 3_600_000,
+    })
+
     const paid = fail(
       "https://opencode.ai/inference/openai/v1/chat/completions",
       { error: { type: "server_error", message: "Upstream request failed: Rate limit exceeded." } },

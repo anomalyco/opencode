@@ -498,6 +498,110 @@ for (const action of ["tray", "picker"] as const) {
   })
 }
 
+test("a Go-active free limit restores the prompt and opens Go's models", async ({ page, context }) => {
+  await page.clock.setFixedTime(T0)
+  await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))
+  const sessionID = "ses_go_active"
+  const model = { id: "big-pickle", providerID: "opencode" }
+
+  const view = await openSession(page, {
+    name: "GoActive",
+    sessions: [{ id: sessionID, agent: "build", model }],
+    provider: () => ({
+      all: [
+        {
+          id: "opencode",
+          name: "OpenCode",
+          models: {
+            "big-pickle": {
+              id: "big-pickle",
+              name: "Big Pickle",
+              cost: { input: 0, output: 0 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+        {
+          id: "opencode-go",
+          name: "OpenCode Go",
+          models: {
+            "glm-5-go": {
+              id: "glm-5-go",
+              name: "GLM-5 Go",
+              cost: { input: 1, output: 1 },
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      ],
+      connected: ["opencode", "opencode-go"],
+      default: { build: "opencode/big-pickle" },
+    }),
+    pageMessages: () => ({
+      items: [
+        { id: "msg_go_active_user", type: "user", text: "Refactor the parser", time: { created: T0 } },
+        {
+          id: "msg_go_active_assistant",
+          type: "assistant",
+          agent: "build",
+          model,
+          content: [],
+          time: { created: T0 + 1 },
+        },
+      ],
+    }),
+  })
+
+  const body = {
+    type: "error",
+    error: {
+      type: "FreeLimitGoActiveError",
+      message:
+        "Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going.",
+    },
+    metadata: { workspace: "wrk_go_active", reason: "go_active" },
+  }
+
+  await view.push([
+    {
+      id: "evt_go_active_1",
+      created: T0 + 2,
+      type: "session.step.failed",
+      location: { directory: view.directory },
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      data: {
+        sessionID,
+        assistantMessageID: "msg_go_active_assistant",
+        error: {
+          type: "provider.go-active",
+          message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+          status: 429,
+          response: { body: JSON.stringify(body) },
+        },
+      },
+    },
+  ])
+
+  const tray = page.locator('[data-component="session-go-limit-tray"]')
+
+  await expect(tray).toContainText("OpenCode Go is active.")
+  await expect(tray).toContainText("Switch to an OpenCode Go model to keep going.")
+  await expect(tray.getByRole("button", { name: "Turn on Use balance", exact: true })).toHaveCount(0)
+  await expect(tray.getByRole("button", { name: "Switch to a free model", exact: true })).toHaveCount(0)
+  await expect(view.editor).toHaveText("Refactor the parser")
+
+  await tray.getByRole("button", { name: "Choose a Go model", exact: true }).click()
+
+  const picker = page.getByRole("dialog", { name: "Select model", exact: true })
+  await expect(picker.getByRole("option", { name: /GLM-5 Go/ })).toBeVisible()
+  await expect(picker.getByRole("option", { name: /Big Pickle/ })).toHaveCount(0)
+  await picker.getByRole("option", { name: /GLM-5 Go/ }).click()
+
+  await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
+  await expect(tray).toHaveCount(0)
+  await expect(view.editor).toHaveText("Refactor the parser")
+})
+
 test("a Go refusal's timeline line keeps Console's step after a reload", async ({ page, context }) => {
   await page.clock.setFixedTime(T0)
   await context.route("https://opencode.ai/**", (route) => route.fulfill({ body: "Go" }))

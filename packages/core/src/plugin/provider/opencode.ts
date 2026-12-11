@@ -538,23 +538,35 @@ export const OpencodePlugin = define<
     // Console inference rejects a missing SSO sign-in with a generic 401/403. Re-check the Console config, which
     // reports the reason, and replace the response with instructions when the connection needs the user.
     // A client retrying rejected inference would otherwise send one config request per failed response.
-    const explain = (event: SessionHttpResponse) =>
-      Effect.gen(function* () {
-        if (event.response.status !== 401 && event.response.status !== 403) return
-        yield* check(Duration.seconds(30))
-        const status = reported
-        if (!status) return
-        void event.response.body?.cancel()
-        event.response = Response.json(
-          {
-            error: {
-              type: "authentication_error",
-              message: `${status.message}.`,
-            },
-          },
-          { status: event.response.status },
+    const explain = Effect.fnUntraced(function* (event: SessionHttpResponse) {
+      // A free-limit refusal that names OpenCode Go means this client is still on a free model in a workspace with Go.
+      // Re-check the Console config now so the Go provider and models arrive without waiting for the next poll.
+      if (event.response.status === 429) {
+        const body = yield* Effect.tryPromise({
+          try: () => event.response.clone().text(),
+          catch: () => "",
+        }).pipe(
+          Effect.timeout(Duration.seconds(2)),
+          Effect.orElseSucceed(() => ""),
         )
-      })
+        if (body.includes("FreeLimitGoActiveError")) yield* check(Duration.seconds(30))
+        return
+      }
+      if (event.response.status !== 401 && event.response.status !== 403) return
+      yield* check(Duration.seconds(30))
+      const status = reported
+      if (!status) return
+      void event.response.body?.cancel()
+      event.response = Response.json(
+        {
+          error: {
+            type: "authentication_error",
+            message: `${status.message}.`,
+          },
+        },
+        { status: event.response.status },
+      )
+    })
     // Hooks are scoped per provider so requests to unrelated providers skip the HTTP hook path.
     const guard = Effect.fn("OpencodePlugin.guard")(function* (next: typeof snapshot) {
       yield* Effect.forEach(explainers, (registration) => registration.dispose, { discard: true })
