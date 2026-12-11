@@ -465,8 +465,7 @@ pub fn fuzz_data_url(data: &[u8]) {
         let _ = asset.decode_inline_bytes();
     }
     let _ = MediaAsset::from_data_url(s);
-    let _ = MediaAsset::make(s, None);
-    let _ = MediaAsset::make(s, Some("image/png"));
-    let _ = MediaAsset::image(s, None);
+    let _ = MediaAsset::from_url(s).media_type("image/png").kind();
+    let _ = MediaAsset::from_base64(s, "image/png").decode_inline_bytes();
     let _ = MediaAsset::from_tool_file(Some(s), None, "image/png");
 }

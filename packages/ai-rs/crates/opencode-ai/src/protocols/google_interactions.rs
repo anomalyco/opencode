@@ -76,6 +76,7 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
 
 /// Typed provider-native options for Google Interactions; unknown keys pass through unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsOptions {
     #[serde(
         rename = "previousInteractionId",

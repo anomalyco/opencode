@@ -573,7 +573,7 @@ fn cohere_validates_media_and_thinking_budget() {
         .compile_request(&Request::messages(
             prov.model("command-a-03-2025"),
             [Message::user_parts([UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64("Zm9v", "audio/wav")),
+                MediaPart::new(MediaAsset::from_base64("Zm9v", "audio/wav")),
             )])],
         ))
         .unwrap_err();
@@ -1983,14 +1983,12 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
         .compile_request(&Request::messages(
             model,
             [Message::user_parts([
-                UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                    "https://example.com/a.png",
-                    "image/png",
-                ))),
-                UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                    "https://example.com/a.pdf",
-                    "application/pdf",
-                ))),
+                UserContentPart::Media(MediaPart::new(
+                    MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
+                )),
+                UserContentPart::Media(MediaPart::new(
+                    MediaAsset::from_url("https://example.com/a.pdf").media_type("application/pdf"),
+                )),
             ])],
         ))
         .unwrap();

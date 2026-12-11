@@ -122,12 +122,11 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .start(
             VideoRequest::new(model.clone(), "Make the water crash down")
                 .start(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
-                .end(MediaAsset::url_only("https://example.test/last.png"))
-                .reference(MediaAsset::provider_ref_only("xai", "file_1"))
-                .reference(MediaAsset::url(
-                    "https://example.test/voice.mp3",
-                    "audio/mpeg",
-                ))
+                .end(MediaAsset::from_url("https://example.test/last.png"))
+                .reference(MediaAsset::from_provider_ref("xai", "file_1"))
+                .reference(
+                    MediaAsset::from_url("https://example.test/voice.mp3").media_type("audio/mpeg"),
+                )
                 .duration(std::time::Duration::from_secs(10))
                 .aspect("16:9")
                 .resolution("720p")
@@ -171,7 +170,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .start(MediaAsset::url_only("https://example.test/first.png"))
+                .start(MediaAsset::from_url("https://example.test/first.png"))
                 .aspect("auto"),
         )
         .await
@@ -234,8 +233,8 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .start(MediaAsset::url_only("https://example.test/frame?id=7"))
-                .end(MediaAsset::provider_ref_only("xai", "file_1")),
+                .start(MediaAsset::from_url("https://example.test/frame?id=7"))
+                .end(MediaAsset::from_provider_ref("xai", "file_1")),
         )
         .await
         .unwrap();
@@ -254,12 +253,9 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .unwrap();
     let e_ref_vid = c_no
         .video()
-        .start(
-            VideoRequest::new(model.clone(), "x").reference(MediaAsset::url(
-                "https://example.test/motion.mp4",
-                "video/mp4",
-            )),
-        )
+        .start(VideoRequest::new(model.clone(), "x").reference(
+            MediaAsset::from_url("https://example.test/motion.mp4").media_type("video/mp4"),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -290,7 +286,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .end(MediaAsset::url("https://example.test/a.mp3", "audio/mpeg")),
+                .end(MediaAsset::from_url("https://example.test/a.mp3").media_type("audio/mpeg")),
         )
         .await
         .unwrap_err();
@@ -639,9 +635,10 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         .transport(Arc::new(t_ch.clone()))
         .build()
         .unwrap();
-    let asset = MediaAsset::url("https://vidgen.x.ai/out.mp4", "video/mp4")
+    let asset = MediaAsset::from_url("https://vidgen.x.ai/out.mp4")
+        .media_type("video/mp4")
         .with_download_header("x-key", "k");
-    let mut ch = c_ch.chunks(&asset).await.unwrap();
+    let mut ch = c_ch.media().chunks(&asset).await.unwrap();
     let mut buf = Vec::new();
     while let Some(c) = ch.next().await {
         buf.extend_from_slice(&c.unwrap());
@@ -653,7 +650,8 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     );
 
     let mut ch_inline = c_no
-        .chunks(&MediaAsset::bytes(vec![4, 5], "video/mp4"))
+        .media()
+        .chunks(&MediaAsset::from_bytes(vec![4, 5], "video/mp4"))
         .await
         .unwrap();
     assert_eq!(
@@ -744,11 +742,13 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
         .start(
             VideoRequest::new(model.clone(), "Morph")
                 .start(img.clone())
-                .end(MediaAsset::provider_ref(
-                    "google",
-                    "https://generativelanguage.googleapis.com/v1beta/files/last",
-                    "image/jpeg",
-                )),
+                .end(
+                    MediaAsset::from_provider_ref(
+                        "google",
+                        "https://generativelanguage.googleapis.com/v1beta/files/last",
+                    )
+                    .media_type("image/jpeg"),
+                ),
         )
         .await
         .unwrap();
@@ -757,10 +757,9 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
         .start(
             VideoRequest::new(model.clone(), "Play")
                 .reference(img.clone())
-                .reference(MediaAsset::url(
-                    "https://example.test/motion.mp4",
-                    "video/mp4",
-                )),
+                .reference(
+                    MediaAsset::from_url("https://example.test/motion.mp4").media_type("video/mp4"),
+                ),
         )
         .await
         .unwrap();
@@ -882,7 +881,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
 
     let uri_res = c_res.video().result(&model, "v1_abc").await.unwrap();
     assert_eq!(
-        c_res.bytes(&uri_res.videos[0]).await.unwrap(),
+        c_res.media().bytes(&uri_res.videos[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     assert_eq!(
@@ -974,15 +973,13 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
         .start(
             VideoRequest::new(model.clone(), "Make the water crash down")
                 .reference(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
-                .reference(MediaAsset::url(
-                    "https://example.test/motion.mp4",
-                    "video/mp4",
-                ))
-                .reference(MediaAsset::url(
-                    "https://example.test/voice.mp3",
-                    "audio/mpeg",
-                ))
-                .reference(MediaAsset::provider_ref_only("minimax", "file_1"))
+                .reference(
+                    MediaAsset::from_url("https://example.test/motion.mp4").media_type("video/mp4"),
+                )
+                .reference(
+                    MediaAsset::from_url("https://example.test/voice.mp3").media_type("audio/mpeg"),
+                )
+                .reference(MediaAsset::from_provider_ref("minimax", "file_1"))
                 .duration(std::time::Duration::from_secs(6))
                 .aspect("16:9")
                 .resolution("768p")
@@ -1014,8 +1011,8 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
         .video()
         .start(
             VideoRequest::new(model.clone(), "test")
-                .start(MediaAsset::url_only("https://example.test/first.png"))
-                .end(MediaAsset::url_only("https://example.test/last.png"))
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .end(MediaAsset::from_url("https://example.test/last.png"))
                 .aspect("auto")
                 .resolution("2k"),
         )
@@ -1124,7 +1121,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
         .start(
             VideoRequest::new(model.clone(), "A red balloon floats up")
                 .start(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
-                .end(MediaAsset::url_only("https://example.test/last.png"))
+                .end(MediaAsset::from_url("https://example.test/last.png"))
                 .duration(std::time::Duration::from_secs(6))
                 .aspect("16:9")
                 .resolution("4k")
@@ -1148,7 +1145,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .reference(MediaAsset::bytes(vec![0, 0, 0], "video/mp4")),
+                .reference(MediaAsset::from_bytes(vec![0, 0, 0], "video/mp4")),
         )
         .await
         .unwrap_err();
@@ -1163,7 +1160,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .reference(MediaAsset::bytes(vec![0x49, 0x44, 0x33], "audio/mpeg")),
+                .reference(MediaAsset::from_bytes(vec![0x49, 0x44, 0x33], "audio/mpeg")),
         )
         .await
         .unwrap_err();
@@ -1193,7 +1190,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
         UsageCostSource::Provider
     );
     assert_eq!(
-        client.bytes(&own.videos[0]).await.unwrap(),
+        client.media().bytes(&own.videos[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
 
@@ -1206,7 +1203,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
     assert!(other.videos[0].download_headers().is_empty());
     assert!(other.videos[0].download_middlewares().is_empty());
     assert_eq!(
-        client.bytes(&other.videos[0]).await.unwrap(),
+        client.media().bytes(&other.videos[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
 
@@ -1308,15 +1305,13 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .video()
         .start(
             VideoRequest::new(volc.clone(), "Match @Image1")
-                .reference(MediaAsset::provider_ref_only("volcengine", "asset-123"))
-                .reference(MediaAsset::url(
-                    "https://example.test/motion.mp4",
-                    "video/mp4",
-                ))
-                .reference(MediaAsset::url(
-                    "https://example.test/voice.mp3",
-                    "audio/mpeg",
-                ))
+                .reference(MediaAsset::from_provider_ref("volcengine", "asset-123"))
+                .reference(
+                    MediaAsset::from_url("https://example.test/motion.mp4").media_type("video/mp4"),
+                )
+                .reference(
+                    MediaAsset::from_url("https://example.test/voice.mp3").media_type("audio/mpeg"),
+                )
                 .aspect("auto"),
         )
         .await
@@ -1341,7 +1336,7 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
     client
         .video()
         .start(
-            VideoRequest::new(bp, "x").reference(MediaAsset::provider_ref_only("byteplus", "a1")),
+            VideoRequest::new(bp, "x").reference(MediaAsset::from_provider_ref("byteplus", "a1")),
         )
         .await
         .unwrap();
@@ -1370,7 +1365,7 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .video()
         .start(
             VideoRequest::new(volc.clone(), "x")
-                .reference(MediaAsset::provider_ref_only("xai", "file_1")),
+                .reference(MediaAsset::from_provider_ref("xai", "file_1")),
         )
         .await
         .unwrap_err();

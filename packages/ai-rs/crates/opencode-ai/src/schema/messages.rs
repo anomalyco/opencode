@@ -96,14 +96,10 @@ impl TextPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
-    }
-
-    /// Return a copy with updated native.
-    pub fn with_native(self, native: NativeMetadata) -> Self {
-        self.native(native)
     }
 }
 
@@ -141,14 +137,10 @@ impl ReasoningPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
-    }
-
-    /// Return a copy with updated native.
-    pub fn with_native(self, native: NativeMetadata) -> Self {
-        self.native(native)
     }
 }
 
@@ -192,14 +184,10 @@ impl MediaPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
-    }
-
-    /// Return a copy with updated native.
-    pub fn with_native(self, native: NativeMetadata) -> Self {
-        self.native(native)
     }
 }
 
@@ -247,6 +235,7 @@ impl ToolCallPart {
     }
 
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -256,17 +245,6 @@ impl ToolCallPart {
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
         self
-    }
-
-    /// Return a copy with updated namespace.
-    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
-        self.namespace = Some(namespace.into());
-        self
-    }
-
-    /// Return a copy with updated native.
-    pub fn with_native(self, native: NativeMetadata) -> Self {
-        self.native(native)
     }
 }
 
@@ -317,24 +295,14 @@ impl ToolResultPart {
         self
     }
 
-    /// Return a copy with updated running.
-    pub fn with_running(mut self, running: bool) -> Self {
-        self.running = if running { Some(true) } else { None };
-        self
-    }
-
     /// Set provider executed.
     pub fn provider_executed(mut self, executed: bool) -> Self {
         self.provider_executed = Some(executed);
         self
     }
 
-    /// Return a copy with updated provider executed.
-    pub fn with_provider_executed(self, executed: bool) -> Self {
-        self.provider_executed(executed)
-    }
-
     /// Set native.
+    /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -350,11 +318,6 @@ impl ToolResultPart {
     pub fn running(mut self, running: bool) -> Self {
         self.running = if running { Some(true) } else { None };
         self
-    }
-
-    /// Return a copy with updated native.
-    pub fn with_native(self, native: NativeMetadata) -> Self {
-        self.native(native)
     }
 }
 
@@ -520,6 +483,7 @@ impl EffortPart {
 /// Content parts permitted inside a user message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum UserContentPart {
     /// Text variant.
     Text(TextPart),
@@ -554,6 +518,7 @@ impl From<MediaPart> for UserContentPart {
 /// Content parts permitted inside an assistant message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum AssistantContentPart {
     /// Text variant.
     Text(TextPart),
@@ -604,8 +569,8 @@ impl UserMessage {
         }
     }
 
-    /// Return a copy with updated native.
-    pub fn with_native(mut self, native: NativeMetadata) -> Self {
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
@@ -630,8 +595,8 @@ impl AssistantMessage {
         }
     }
 
-    /// Return a copy with updated native.
-    pub fn with_native(mut self, native: NativeMetadata) -> Self {
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }

@@ -838,21 +838,21 @@ pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
 #[cfg(feature = "google")]
 pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> MediaAsset {
     if let Some(b64) = data {
-        return MediaAsset::base64(b64, mime);
+        return MediaAsset::from_base64(b64, mime);
     }
     let Some(uri) = uri else {
-        return MediaAsset::base64("", mime);
+        return MediaAsset::from_base64("", mime);
     };
     if mime.to_ascii_lowercase().starts_with("video/") && uri.starts_with("gs://") {
-        return MediaAsset::provider_ref("google", uri, mime);
+        return MediaAsset::from_provider_ref("google", uri).media_type(mime);
     }
     if let Some(parsed) = MediaAsset::parse_data_url(uri) {
-        return MediaAsset::base64(parsed.inline_base64().unwrap_or_default(), mime);
+        return MediaAsset::from_base64(parsed.inline_base64().unwrap_or_default(), mime);
     }
     if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("gs://") {
-        return MediaAsset::url(uri, mime);
+        return MediaAsset::from_url(uri).media_type(mime);
     }
-    MediaAsset::base64(uri, mime)
+    MediaAsset::from_base64(uri, mime)
 }
 
 /// Finish reasons for which Gemini / Interactions stop output on safety or policy grounds.

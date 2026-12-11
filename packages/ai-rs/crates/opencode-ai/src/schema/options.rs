@@ -603,18 +603,39 @@ impl TimeoutConfig {
 }
 
 /// Client TLS identity (PEM certificate and private key) for mutual TLS.
+///
+/// Private key and passphrase are stored as [`crate::Secret`] so `Debug` never prints credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientTls {
-    /// Cert pem.
+    /// PEM-encoded client certificate chain.
     pub cert_pem: String,
-    /// Key pem.
-    pub key_pem: String,
-    /// Passphrase.
-    pub passphrase: Option<String>,
+    /// PEM-encoded client private key (redacted in `Debug`).
+    pub key_pem: crate::secret::Secret,
+    /// Optional passphrase decrypting `key_pem` (redacted in `Debug`).
+    pub passphrase: Option<crate::secret::Secret>,
+}
+
+impl ClientTls {
+    /// Construct a client TLS identity from a PEM certificate and private key.
+    pub fn new(cert_pem: impl Into<String>, key_pem: impl Into<crate::secret::Secret>) -> Self {
+        Self {
+            cert_pem: cert_pem.into(),
+            key_pem: key_pem.into(),
+            passphrase: None,
+        }
+    }
+
+    /// Attach an optional private-key passphrase.
+    pub fn passphrase(mut self, passphrase: impl Into<crate::secret::Secret>) -> Self {
+        self.passphrase = Some(passphrase.into());
+        self
+    }
 }
 
 /// HTTP transport overrides shared across providers, models, and requests.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct HttpOptions {
     /// HTTP headers associated with the request or response.
     pub headers: BTreeMap<String, String>,

@@ -579,7 +579,7 @@ fn lower_native_options(
                 request
                     .tool_choice
                     .as_ref()
-                    .and_then(|c| c.disable_parallel_tool_use().map(|d| !d))
+                    .and_then(|c| c.parallel_tool_use_disabled().map(|d| !d))
             });
         if let Some(p) = parallel {
             body.insert("parallel_tool_calls".into(), Value::Bool(p));

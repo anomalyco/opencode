@@ -723,23 +723,20 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let req = Request::prompt_parts(
         model.clone(),
         [
-            MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "file_id": "file_img", "transformations": { "oversized_image": "downsize" } }),
                 ))
                 .into(),
-            MediaPart::new(MediaAsset::url(
-                "https://example.com/report.pdf",
-                "application/pdf",
-            ))
+            MediaPart::new(MediaAsset::from_url("https://example.com/report.pdf").media_type("application/pdf"))
             .filename("report.pdf")
             .native(meta_entry(
                 "anthropic",
                 json!({ "context": "Q3", "citations": { "enabled": true } }),
             ))
             .into(),
-            MediaPart::new(MediaAsset::base64("aGk=", "text/plain"))
+            MediaPart::new(MediaAsset::from_base64("aGk=", "text/plain"))
                 .filename("notes.txt")
                 .native(meta_entry("anthropic", json!({ "title": "Notes" })))
                 .into(),
@@ -775,7 +772,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let bad_opt = client
         .compile_request(&Request::prompt_parts(
             model.clone(),
-            [MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            [MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "transformations": { "oversized_image": "shrink" } }),
@@ -831,10 +828,13 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let vid_req = Request::prompt_parts(
         custom_model,
         [
-            MediaPart::new(MediaAsset::base64("AAECAw==", "video/mp4"))
+            MediaPart::new(MediaAsset::from_base64("AAECAw==", "video/mp4"))
                 .cache(CacheHint::ephemeral())
                 .into(),
-            MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4")).into(),
+            MediaPart::new(
+                MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+            )
+            .into(),
         ],
     )
     .cache(CachePolicy::None);
@@ -858,10 +858,10 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
         .compile_request(
             &Request::prompt_parts(
                 model,
-                [
-                    MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4"))
-                        .into(),
-                ],
+                [MediaPart::new(
+                    MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+                )
+                .into()],
             )
             .cache(CachePolicy::None),
         )

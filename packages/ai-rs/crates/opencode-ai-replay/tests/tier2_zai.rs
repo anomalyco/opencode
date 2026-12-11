@@ -851,7 +851,7 @@ async fn replays_all_zai_capability_cassettes() {
                     UserContentPart::from(
                         "Read the three words in this image. Reply with only the words in order.",
                     ),
-                    UserContentPart::Media(MediaPart::new(MediaAsset::bytes(
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(
                         restroom_png(),
                         "image/png",
                     ))),

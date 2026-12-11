@@ -161,7 +161,7 @@ impl LanguageProtocol for MistralChatProtocol {
             request
                 .tool_choice
                 .as_ref()
-                .and_then(|c| (c.disable_parallel_tool_use() == Some(true)).then_some(false))
+                .and_then(|c| (c.parallel_tool_use_disabled() == Some(true)).then_some(false))
         });
         if let Some(p) = parallel {
             body.insert("parallel_tool_calls".into(), Value::Bool(p));

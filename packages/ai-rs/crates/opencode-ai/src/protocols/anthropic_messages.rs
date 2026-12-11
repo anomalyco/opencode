@@ -346,6 +346,7 @@ impl AnthropicCacheControl {
 
 /// Typed per-provider options for Anthropic Messages.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicOptions {
     /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1580,10 +1581,10 @@ fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Resu
             parsed.media_type = mime.to_owned();
             return Ok(parsed);
         }
-        return Ok(MediaAsset::url(u, mime));
+        return Ok(MediaAsset::from_url(u).media_type(mime));
     }
     if let Some(b64) = data {
-        return Ok(MediaAsset::base64(b64, mime));
+        return Ok(MediaAsset::from_base64(b64, mime));
     }
     Err(AiError::invalid_request(
         "Tool result file item must specify either `uri` or `data`",

@@ -431,8 +431,9 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
                                     .with_download_middlewares(creds.middlewares)
                             } else {
                                 match mt {
-                                    Some(m) => MediaAsset::provider_ref(ROUTE.provider, uri, m),
-                                    None => MediaAsset::provider_ref_only(ROUTE.provider, uri),
+                                    Some(m) => MediaAsset::from_provider_ref(ROUTE.provider, uri)
+                                        .media_type(m),
+                                    None => MediaAsset::from_provider_ref(ROUTE.provider, uri),
                                 }
                             }
                         } else {

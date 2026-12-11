@@ -355,7 +355,7 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
     bad_native.insert("openai".into(), bad_fields);
     let bad_msg = Message::Assistant(
         AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("hi"))])
-            .with_native(bad_native),
+            .native(bad_native),
     );
     let err = client
         .compile_request(&Request::messages(openai_model("gpt-5.4"), [bad_msg]))
@@ -373,7 +373,7 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
 
     let msg = Message::assistant_parts([
         AssistantContentPart::ToolCall(ToolCallPart::new("c1", "lookup", json!({}))),
-        AssistantContentPart::Text(TextPart::new("working...").with_native(comment_native)),
+        AssistantContentPart::Text(TextPart::new("working...").native(comment_native)),
     ]);
 
     let openai_compiled = client
@@ -731,7 +731,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
             "required": ["code"]
         })),
     )
-    .with_freeform(Freeform::Text);
+    .freeform(Freeform::Text);
 
     let client = Client::builder().build().unwrap();
     let compiled = client
@@ -841,7 +841,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
                     "required": ["code"]
                 })),
             )
-            .with_freeform(Freeform::Text)]),
+            .freeform(Freeform::Text)]),
         )
         .await
         .unwrap();

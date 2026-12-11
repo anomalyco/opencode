@@ -161,6 +161,7 @@ impl GeminiThinkingConfig {
 /// Typed provider-native options for Gemini GenerateContent; unknown keys pass through into
 /// `generationConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GeminiOptions {
     /// Cached content.
     #[serde(rename = "cachedContent", skip_serializing_if = "Option::is_none")]
@@ -1521,7 +1522,7 @@ impl ParserState {
                     signature,
                 } => {
                     events.push(StreamEvent::Media(MediaEvent {
-                        media: MediaAsset::base64(data, mime_type),
+                        media: MediaAsset::from_base64(data, mime_type),
                         native: signature_metadata(&self.metadata_key, signature),
                     }));
                 }

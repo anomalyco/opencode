@@ -322,7 +322,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
                 return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
             };
 
-            let mut asset = MediaAsset::url(url, "video/mp4");
+            let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
             if let Some(dur) = task.duration {
                 asset = asset.with_info(MediaInfo {
                     duration_seconds: Some(dur),

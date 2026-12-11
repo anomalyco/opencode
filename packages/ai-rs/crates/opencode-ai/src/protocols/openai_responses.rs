@@ -299,6 +299,7 @@ impl ContextManagementEntry {
 
 /// Typed OpenAI Responses native options with unknown pass-through via `extra`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiResponsesOptions {
     /// Store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1187,12 +1188,12 @@ fn tool_file_to_media_part(
         if let Some(parsed) = MediaAsset::parse_data_url(u) {
             parsed
         } else {
-            MediaAsset::url(u, mime)
+            MediaAsset::from_url(u).media_type(mime)
         }
     } else if let Some(d) = data {
-        MediaAsset::base64(d, mime)
+        MediaAsset::from_base64(d, mime)
     } else {
-        MediaAsset::base64("", mime)
+        MediaAsset::from_base64("", mime)
     };
     let mut part = MediaPart::new(asset);
     if let Some(f) = filename {
@@ -1868,7 +1869,7 @@ pub(crate) fn insert_generation_fields(
         request
             .tool_choice
             .as_ref()
-            .and_then(ToolChoice::disable_parallel_tool_use)
+            .and_then(ToolChoice::parallel_tool_use_disabled)
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {

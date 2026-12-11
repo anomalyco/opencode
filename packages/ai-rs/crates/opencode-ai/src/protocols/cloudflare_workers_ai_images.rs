@@ -173,7 +173,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
             if !is_json {
                 let bytes = response.bytes().await?;
                 return Ok(ImageResponse {
-                    images: vec![MediaAsset::bytes_sniffed(bytes, None)],
+                    images: vec![MediaAsset::bytes_opt(bytes, None)],
                     usage: None,
                     native: None,
                     warnings: None,

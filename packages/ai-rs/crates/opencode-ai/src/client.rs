@@ -93,6 +93,7 @@ enum ClientBackend {
         websocket: Option<WebSocketSource>,
         owned_websocket_pool: Option<Arc<WebSocketPool>>,
     },
+    #[cfg(feature = "testing")]
     Test(Arc<crate::testing::TestBackend>),
 }
 
@@ -149,6 +150,7 @@ impl Client {
             .expect("default HTTP client builds")
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn from_test_backend(backend: Arc<crate::testing::TestBackend>) -> Self {
         Self {
             inner: Arc::new(ClientInner {
@@ -183,6 +185,7 @@ impl Client {
         Ok(())
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn test_backend(&self) -> Option<&Arc<crate::testing::TestBackend>> {
         match &self.inner.backend {
             ClientBackend::Test(backend) => Some(backend),
@@ -218,46 +221,9 @@ impl Client {
         crate::media::video::VideoClient::new(self)
     }
 
-    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
-    pub async fn bytes(&self, asset: &MediaAsset) -> Result<Bytes> {
-        self.ensure_not_disposed()?;
-        crate::media::io::bytes(self, asset).await
-    }
-
-    /// Read an asset's base64 payload.
-    pub async fn base64(&self, asset: &MediaAsset) -> Result<String> {
-        self.ensure_not_disposed()?;
-        crate::media::io::base64(self, asset).await
-    }
-
-    /// Read an asset as a `data:<mediaType>;base64,...` URL.
-    pub async fn data_url(&self, asset: &MediaAsset) -> Result<String> {
-        self.ensure_not_disposed()?;
-        crate::media::io::data_url(self, asset).await
-    }
-
-    /// Stream an asset's bytes without buffering uncached `Url` downloads.
-    pub async fn chunks(&self, asset: &MediaAsset) -> Result<TimedBodyStream> {
-        self.ensure_not_disposed()?;
-        crate::media::io::chunks(self, asset).await
-    }
-
-    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
-    pub async fn materialize(&self, asset: &MediaAsset) -> Result<MediaAsset> {
-        self.ensure_not_disposed()?;
-        crate::media::io::materialize(self, asset).await
-    }
-
-    /// Read a local file into an owned `Bytes` [`MediaAsset`].
-    pub async fn file(&self, path: impl AsRef<Path>) -> Result<MediaAsset> {
-        self.ensure_not_disposed()?;
-        crate::media::io::file(path).await
-    }
-
-    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
-    pub async fn write(&self, asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
-        self.ensure_not_disposed()?;
-        crate::media::io::write(self, asset, path).await
+    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `file`, `write`).
+    pub fn media(&self) -> MediaClient<'_> {
+        MediaClient { client: self }
     }
 
     /// Compile a language [`Request`] into its exact wire [`HttpRequest`] and JSON body without sending it.
@@ -272,12 +238,14 @@ impl Client {
         options: RunOptions,
     ) -> Result<EventStream> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("stream"));
             };
             return handler(request.clone()).await;
         }
+        #[allow(irrefutable_let_patterns)]
         let ClientBackend::Live {
             executor,
             websocket,
@@ -413,6 +381,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<TextResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             if let Some(handler) = &test.generate {
                 return handler(request).await;
@@ -493,6 +462,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<CompactionResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.compact else {
                 return Err(crate::testing::TestBackend::not_implemented("compact"));
@@ -539,12 +509,14 @@ impl Client {
         options: RunOptions,
     ) -> Result<CompactionCheckpointResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.compact_checkpoint else {
                 return Err(crate::testing::TestBackend::not_implemented("compact"));
             };
             return handler(request).await;
         }
+        #[allow(irrefutable_let_patterns)]
         let ClientBackend::Live {
             executor,
             websocket,
@@ -605,6 +577,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::embedding::EmbeddingResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.embedding else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -633,6 +606,7 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::decision::DecisionResponse> {
         self.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let ClientBackend::Test(test) = &self.inner.backend {
             let Some(handler) = &test.decision else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -680,6 +654,7 @@ impl Client {
         self.ensure_not_disposed()?;
         match &self.inner.backend {
             ClientBackend::Live { executor, .. } => Ok(executor),
+            #[cfg(feature = "testing")]
             ClientBackend::Test(_) => Err(AiError::unsupported(
                 "http",
                 "TestAI client does not have an HTTP transport",
@@ -841,7 +816,51 @@ define_request_call! {
     }
 }
 
-/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`] and `ai::agent_loop`.
+/// Sub-client for [`MediaAsset`] I/O operations returned by [`Client::media`].
+#[derive(Clone, Copy)]
+pub struct MediaClient<'a> {
+    client: &'a Client,
+}
+
+impl<'a> MediaClient<'a> {
+    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
+    pub async fn bytes(&self, asset: &MediaAsset) -> Result<Bytes> {
+        asset.bytes(self.client).await
+    }
+
+    /// Read an asset's base64 payload.
+    pub async fn base64(&self, asset: &MediaAsset) -> Result<String> {
+        asset.base64(self.client).await
+    }
+
+    /// Read an asset as a `data:<mediaType>;base64,...` URL.
+    pub async fn data_url(&self, asset: &MediaAsset) -> Result<String> {
+        asset.data_url(self.client).await
+    }
+
+    /// Stream an asset's bytes without buffering uncached `Url` downloads.
+    pub async fn chunks(&self, asset: &MediaAsset) -> Result<TimedBodyStream> {
+        asset.chunks(self.client).await
+    }
+
+    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
+    pub async fn materialize(&self, asset: &MediaAsset) -> Result<MediaAsset> {
+        asset.materialize(self.client).await
+    }
+
+    /// Asynchronously read a local file into an owned `Bytes` [`MediaAsset`].
+    pub async fn file(&self, path: impl AsRef<Path>) -> Result<MediaAsset> {
+        self.client.ensure_not_disposed()?;
+        MediaAsset::from_file(path).await
+    }
+
+    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
+    pub async fn write(&self, asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
+        asset.write(self.client, path).await
+    }
+}
+
+/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`].
 ///
 /// Awaiting the builder directly streams [`crate::StreamEvent`]s (`Result<EventStream>`).
 /// Call [`.collect().await`](Self::collect) to fold all steps and tool results into a

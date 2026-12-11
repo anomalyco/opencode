@@ -257,7 +257,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
                 return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
             };
 
-            let mut asset = MediaAsset::url(url, "video/mp4");
+            let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
             if let Some(dur) = decoded.video.as_ref().and_then(|v| v.duration) {
                 asset = asset.with_info(MediaInfo {
                     duration_seconds: Some(dur),

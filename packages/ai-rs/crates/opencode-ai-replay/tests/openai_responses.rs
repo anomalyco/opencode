@@ -164,8 +164,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     // Mirror TS golden scenario assistantMessageFromResponse (reasoning with native + plain text).
     let assistant_msg = Message::assistant_parts([
         AssistantContentPart::Reasoning(
-            opencode_ai::ReasoningPart::new(first.message.reasoning())
-                .with_native(reasoning_native),
+            opencode_ai::ReasoningPart::new(first.message.reasoning()).native(reasoning_native),
         ),
         AssistantContentPart::Text(TextPart::new(first.message.text())),
     ]);
@@ -392,7 +391,7 @@ fn async_weather_tool() -> ToolDefinition {
         "Read a weather snapshot for a city. Slow: the result arrives later.",
         schema,
     )
-    .with_async(true)
+    .is_async(true)
 }
 
 const ASYNC_SYSTEM: &str = "Start the weather lookup and answer the independent question without waiting for it. Use the weather result only once it arrives, and never invent it. While a lookup is running and you have nothing else to do, wait for it.";
@@ -441,7 +440,7 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
 
@@ -492,7 +491,7 @@ async fn replays_async_tools_history_with_running_call() {
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
 
@@ -545,7 +544,7 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
     let second = client
@@ -991,7 +990,7 @@ async fn replays_pdf_openai_user_input() {
         model,
         [
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+                MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                     .filename("verification.pdf"),
             ),
             UserContentPart::Text(TextPart::new(

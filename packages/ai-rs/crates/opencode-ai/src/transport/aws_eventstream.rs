@@ -42,7 +42,7 @@ const CRC32_TABLE: [u32; 256] = {
 };
 
 /// Compute standard IEEE CRC-32 matching AWS Event-Stream prelude and message checksums.
-pub fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
         let idx = ((crc ^ u32::from(b)) & 0xFF) as usize;
@@ -214,7 +214,7 @@ impl TypedEventStreamFrame {
 
 /// Encode string headers and payload bytes into a valid AWS binary event-stream frame with CRC-32 checksums.
 #[cfg(test)]
-pub fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     let mut header_bytes = Vec::new();
     for (name, value) in headers {
         let name_b = name.as_bytes();
@@ -295,9 +295,11 @@ pub(crate) fn decode_typed_frame(
 
 /// Decode one complete AWS event-stream frame slice, verifying length bounds and both CRC-32 checksums.
 #[cfg(test)]
-pub fn decode_raw_frame(frame: &[u8]) -> std::result::Result<DecodedRawFrame, String> {
+pub(crate) fn decode_raw_frame(frame: &[u8]) -> crate::error::Result<DecodedRawFrame> {
     let bytes = Bytes::copy_from_slice(frame);
-    let (headers, payload) = decode_typed_frame(&bytes).map_err(|err| err.to_string())?;
+    let (headers, payload) = decode_typed_frame(&bytes).map_err(|err| {
+        crate::error::AiError::invalid_output("aws-eventstream", err.to_string(), None)
+    })?;
     Ok(DecodedRawFrame {
         headers: headers_to_json_map(&headers),
         payload: payload.to_vec(),
@@ -645,6 +647,7 @@ mod tests {
         assert!(
             decode_raw_frame(&bad_prelude)
                 .unwrap_err()
+                .message()
                 .contains("Prelude CRC")
         );
 
@@ -655,6 +658,7 @@ mod tests {
         assert!(
             decode_raw_frame(&bad_msg)
                 .unwrap_err()
+                .message()
                 .contains("Message CRC")
         );
     }
