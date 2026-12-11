@@ -1,6 +1,7 @@
 //! Continuous leaky-bucket Adaptive Drip state machine for one streaming assistant text part.
 
 use super::snap::{initial_stream_seed, next_reveal_offset, snap_stream_slice_with};
+use super::wake::EARLY_WAKE_GUARD;
 
 /// How long a reply's remaining buffer drains once its turn ends: 90 ms, linearly.
 const DRAIN: f64 = 0.09;
@@ -8,8 +9,15 @@ const DRAIN: f64 = 0.09;
 const STALL_SNAP_SECS: f64 = 0.25;
 /// Quiet pause after which a held partial Markdown table row releases instead of stranding.
 const TABLE_HOLD_MAX_SECS: f64 = 0.18;
-/// Upper bound on boundary-aligned streaming wakes (strictly below the 100 ms `dt` clamp and `STALL_SNAP_SECS`).
-const MAX_BOUNDARY_WAIT: f64 = 0.08;
+/// Per-step integration clamp during streaming (below `TABLE_HOLD_MAX_SECS` and `STALL_SNAP_SECS`).
+const MAX_STREAM_DT: f64 = 0.14;
+/// Upper bound on boundary-aligned streaming wakes: below both `MAX_STREAM_DT` (0.14 s, leaving
+/// headroom for 60 Hz frame quantization) and the decelerating `smooth_tau` (0.14 s), keeping
+/// cursor advance strictly monotonic over `[0, MAX_STREAM_DT]`.
+const MAX_BOUNDARY_WAIT: f64 = 0.12;
+/// Small margin above [`EARLY_WAKE_GUARD`] so boundary, hold, and drain wakes land on or after
+/// their target threshold on the first poll.
+const WAKE_MARGIN: f64 = EARLY_WAKE_GUARD + 0.5e-4;
 /// Upper bound on a legitimately armed wake horizon (matches `STALL_SNAP_SECS`, guards against backward clock jumps).
 pub(super) const MAX_ARMED_SPAN: f64 = STALL_SNAP_SECS;
 
@@ -173,30 +181,15 @@ impl Drip {
                 _ => DripPhase::Done,
             }
         };
-        let dt = if was_behind { (now - self.last_tick).clamp(0.0, 0.1) } else { step_dt };
+        let dt = if was_behind { (now - self.last_tick).clamp(0.0, MAX_STREAM_DT) } else { step_dt };
         self.last_tick = now;
-        let mut streaming_v_target = 0.0f64;
         let target = match self.phase {
             DripPhase::Streaming | DripPhase::HoldingTable { .. } => {
                 if self.cursor < len as f64 {
-                    if now - self.last_arrival > self.ema_batch_dt * 1.25 && dt > 0.0 {
-                        self.arr_rate = (self.arr_rate * (-dt / 0.45).exp()).max(24.0);
-                    }
-                    let backlog = len as f64 - self.cursor;
-                    let tau = (self.ema_batch_dt * 1.45).clamp(0.075, 0.260);
-                    let c_des = self.arr_rate * (self.ema_batch_dt * 0.65).clamp(0.025, 0.140);
-                    let v_target = if backlog >= c_des {
-                        self.arr_rate + (backlog - c_des) / tau
-                    } else {
-                        (self.arr_rate * (backlog / c_des.max(8.0))).max(backlog / tau).max(18.0)
-                    };
-                    streaming_v_target = v_target;
-                    let smooth_tau = if v_target > self.rate { 0.065 } else { 0.140 };
-                    let alpha = if dt > 0.0 { 1.0 - (-dt / smooth_tau).exp() } else { 0.0 };
-                    self.rate += (v_target - self.rate) * alpha;
-                    if dt > 0.0 {
-                        self.cursor = (self.cursor + self.rate * dt).min(len as f64);
-                    }
+                    let (arr_rate, rate, cursor) = self.advance_streaming(len, now, dt);
+                    self.arr_rate = arr_rate;
+                    self.rate = rate;
+                    self.cursor = cursor;
                 }
                 self.cursor.floor() as usize
             }
@@ -239,25 +232,78 @@ impl Drip {
         let next_wake = match self.phase {
             DripPhase::Streaming if self.cursor < len as f64 => {
                 let next_k = next_reveal_offset(text, target, self.shown, quiet_release);
-                let eff_rate = self.rate.max(streaming_v_target).max(18.0);
-                let dt_to_next = ((next_k as f64 - self.cursor).max(0.0) + 0.05) / eff_rate;
-                Some(dt_to_next.clamp(step_dt, MAX_BOUNDARY_WAIT.max(step_dt)))
+                Some(self.wake_dt_to_boundary(len, now, next_k, step_dt))
             }
-            DripPhase::HoldingTable { release_at } => Some((release_at - now).max(0.001)),
+            DripPhase::HoldingTable { release_at } => Some((release_at - now + WAKE_MARGIN).max(0.001)),
             DripPhase::Draining { started_at, from } if self.shown < len => {
                 let rem = (started_at + DRAIN - now).max(0.0);
                 let next_k = next_reveal_offset(text, target, self.shown, true);
                 let dt_to_next = if next_k >= len || len <= from {
-                    rem
+                    rem + WAKE_MARGIN
                 } else {
                     let frac = (next_k.saturating_sub(from) as f64) / ((len - from) as f64);
-                    (started_at + frac * DRAIN - now).max(0.0)
+                    (started_at + frac * DRAIN - now).max(0.0) + WAKE_MARGIN
                 };
-                Some(dt_to_next.max(step_dt).min(rem))
+                Some(dt_to_next.max(step_dt).min(rem + WAKE_MARGIN))
             }
             _ => None,
         };
         DripEffects { shown_changed, next_wake }
+    }
+
+    /// Evaluates one leaky-bucket advance of `dt` seconds at timestamp `at`, shared by
+    /// [`Self::step`] and [`Self::wake_dt_to_boundary`] so boundary wakes match the actual cursor
+    /// trajectory. Decay applies only to the post-quiet portion of `dt` so `cursor(dt)` is
+    /// continuous and strictly increasing across the quiet threshold on `[0, MAX_STREAM_DT]`.
+    fn advance_streaming(&self, len: usize, at: f64, dt: f64) -> (f64, f64, f64) {
+        let quiet_threshold = self.ema_batch_dt * 1.25;
+        let dt_post = ((at - self.last_arrival) - quiet_threshold).clamp(0.0, dt.max(0.0));
+        let arr_rate = if dt_post > 0.0 {
+            (self.arr_rate * (-dt_post / 0.45).exp()).max(24.0)
+        } else {
+            self.arr_rate
+        };
+        let backlog = len as f64 - self.cursor;
+        let tau = (self.ema_batch_dt * 1.45).clamp(0.075, 0.260);
+        let c_des = arr_rate * (self.ema_batch_dt * 0.65).clamp(0.025, 0.140);
+        let v_target = if backlog >= c_des {
+            arr_rate + (backlog - c_des) / tau
+        } else {
+            (arr_rate * (backlog / c_des.max(8.0))).max(backlog / tau).max(18.0)
+        };
+        let smooth_tau = if v_target > self.rate { 0.065 } else { 0.140 };
+        let alpha = if dt > 0.0 { 1.0 - (-dt / smooth_tau).exp() } else { 0.0 };
+        let rate = self.rate + (v_target - self.rate) * alpha;
+        let cursor = if dt > 0.0 { (self.cursor + rate * dt).min(len as f64) } else { self.cursor };
+        (arr_rate, rate, cursor)
+    }
+
+    /// Solves for the earliest wake delay in `[step_dt, max_wait]` at which `cursor` crosses
+    /// `next_k` via 10-step monotonic bisection (~120 µs resolution + `WAKE_MARGIN`), avoiding
+    /// premature sub-word `noView` timer polls while `rate` ramps or decelerates. New SSE
+    /// arrivals bypass the wake via transcript version changes.
+    fn wake_dt_to_boundary(&self, len: usize, now: f64, next_k: usize, step_dt: f64) -> f64 {
+        let max_wait = MAX_BOUNDARY_WAIT.max(step_dt);
+        let goal = next_k.min(len) as f64;
+        let reaches = |dt: f64| self.advance_streaming(len, now + dt, dt).2 >= goal;
+        let min_probe = (step_dt - WAKE_MARGIN).max(0.0);
+        if reaches(min_probe) {
+            return step_dt;
+        }
+        let max_probe = (max_wait - WAKE_MARGIN).max(min_probe);
+        if !reaches(max_probe) {
+            return max_wait;
+        }
+        let (mut lo, mut hi) = (min_probe, max_probe);
+        for _ in 0..10 {
+            let mid = 0.5 * (lo + hi);
+            if reaches(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (hi + WAKE_MARGIN).clamp(step_dt, max_wait)
     }
 
     fn snap_to_end(&mut self, len: usize, now: f64) {

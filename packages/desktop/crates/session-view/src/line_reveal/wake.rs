@@ -4,6 +4,11 @@ use std::{cell::Cell, sync::atomic::{AtomicU64, Ordering}};
 
 use rune::{Tx, WakeKey};
 
+/// Tolerance (seconds) within which an armed wake is treated as due in `watch::poll_watched`,
+/// shared with `drip::WAKE_MARGIN` so boundary, hold, and drain wakes land on or after their
+/// target threshold on the first poll.
+pub(super) const EARLY_WAKE_GUARD: f64 = 1e-4;
+
 /// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys and
 /// static ASCII keys) so multiple `Hold` instances in one runtime never collide.
 static NEXT_LINE_REVEAL_WAKE_KEY: AtomicU64 = AtomicU64::new(0xD100_0000_0000_0002);
@@ -82,7 +87,7 @@ impl WakeState {
                 WakeEffect::Cancel(key)
             }
             (Self::Armed { due: armed, .. }, WakeEvent::Arm { now, wait })
-                if armed > now + 1e-6 && armed <= now + wait + 1e-6 =>
+                if armed > now + EARLY_WAKE_GUARD && (armed - (now + wait)).abs() <= 1e-6 =>
             {
                 WakeEffect::None
             }

@@ -27,6 +27,9 @@ pub(super) fn initial_stream_seed(text: &str) -> usize {
     snap_stream_slice_with(text, i, false)
 }
 
+/// Byte length above which an unfinished Markdown table row releases instead of waiting for `\n`.
+const TABLE_LONG_ROW_BYTES: usize = 280;
+
 #[inline]
 fn is_word_sep(c: u8) -> bool {
     matches!(c, b' ' | b'\n' | b'\t' | b'.' | b',' | b'!' | b'?' | b';' | b':' | b')' | b']')
@@ -57,15 +60,44 @@ pub(super) fn next_reveal_offset(text: &str, target: usize, shown: usize, allow_
             pos
         } else { k };
         if m >= len || snap_stream_slice_with(text, m, allow_partial_table) > shown { return m.min(len); }
-        if !allow_partial_table {
-            let ls = text[..m].rfind('\n').map_or(0, |i| i + 1);
-            if text[ls..m].trim_start().starts_with('|') {
-                m = text[m..].find('\n').map_or(len, |off| m + off);
+        let ls = text[..m].rfind('\n').map_or(0, |i| i + 1);
+        let line_rest = text[ls..m].trim_start();
+        if line_rest.is_empty() {
+            let nl = text[m..].find('\n').map_or(len, |off| m + off);
+            m = text[m..nl]
+                .char_indices()
+                .find(|&(_, c)| !c.is_whitespace())
+                .map_or(nl, |(i, _)| m + i);
+        } else if !allow_partial_table && line_rest.starts_with('|') {
+            let nl = text[m..].find('\n').map_or(len, |off| m + off);
+            let lead_ws = (m - ls) - line_rest.len();
+            let first_row = ls == 0 || {
+                let before = text[..ls - 1].trim_end_matches([' ', '\t']);
+                let prev_ls = before.rfind('\n').map_or(0, |i| i + 1);
+                !before[prev_ls..].trim().starts_with('|')
+            };
+            let mut probe = m.max(ls.saturating_add(TABLE_LONG_ROW_BYTES).saturating_add(if first_row { lead_ws } else { 0 }));
+            while probe < nl && !text.is_char_boundary(probe) { probe += 1; }
+            if probe < nl
+                && first_row
+                && text[ls + lead_ws..probe].trim_end().len() < TABLE_LONG_ROW_BYTES
+            {
+                probe = text[probe..nl]
+                    .char_indices()
+                    .find(|&(_, c)| !c.is_whitespace())
+                    .map_or(nl, |(i, c)| probe + i + c.len_utf8());
             }
+            if probe > m && probe < nl {
+                k = probe;
+                continue;
+            }
+            m = nl;
         }
         k = m.saturating_add(1);
     }
-    k.min(len)
+    let mut end = k.min(len);
+    while end < len && !text.is_char_boundary(end) { end += 1; }
+    end
 }
 
 /// Snaps `n` back to a clean word boundary and strips any dangling bare block marker (`1. `,
@@ -88,14 +120,14 @@ pub(super) fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: 
     // until either the row completes or `TABLE_HOLD_MAX_SECS` elapses.
     if !allow_partial_table {
         let cur_ls = text[..n].rfind('\n').map_or(0, |i| i + 1);
-        if text[cur_ls..n].trim_start().starts_with('|') && (n - cur_ls) < 280 { n = cur_ls.saturating_sub(1); }
+        if text[cur_ls..n].trim_start().starts_with('|') && (n - cur_ls) < TABLE_LONG_ROW_BYTES { n = cur_ls.saturating_sub(1); }
     }
     loop {
         let trimmed = text[..n].trim_end_matches([' ', '\t']);
         if trimmed.is_empty() { return 0; }
         let ls = trimmed.rfind('\n').map_or(0, |i| i + 1);
         let last = trimmed[ls..].trim();
-        let drop_line = is_bare_block_prefix(last) || (!allow_partial_table && last.starts_with('|') && last.len() < 280 && (ls == 0 || {
+        let drop_line = is_bare_block_prefix(last) || (!allow_partial_table && last.starts_with('|') && last.len() < TABLE_LONG_ROW_BYTES && (ls == 0 || {
             let before = trimmed[..ls - 1].trim_end_matches([' ', '\t']);
             let prev_ls = before.rfind('\n').map_or(0, |i| i + 1);
             !before[prev_ls..].trim().starts_with('|')

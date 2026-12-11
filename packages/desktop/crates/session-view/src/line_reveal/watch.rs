@@ -4,7 +4,7 @@
 use rune::Tx;
 
 use super::drip::{Drip, DripEvent, DripPhase, DripRole, MAX_ARMED_SPAN, drip_step};
-use super::wake::{WakeEvent, WakeState, apply_wake};
+use super::wake::{EARLY_WAKE_GUARD, WakeEvent, WakeState, apply_wake};
 use super::{Hold, Poll, PollOutcome, drip_mut, set_watching};
 use crate::TimelineHost;
 
@@ -41,7 +41,7 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             // An armed wake guarantees the next visible word boundary or hold release is at `due`,
             // while matching `(session, version, live, instant)` ensures no transcript or control
             // state changed since `due` was computed.
-            if matches!(hold.wake.get(), WakeState::Armed { due, .. } if now + 1e-4 < due && due - now <= MAX_ARMED_SPAN) {
+            if matches!(hold.wake.get(), WakeState::Armed { due, .. } if now + EARLY_WAKE_GUARD < due && due - now <= MAX_ARMED_SPAN) {
                 PollSkip::Armed
             } else if hold.pending.borrow().is_empty() {
                 PollSkip::Steady

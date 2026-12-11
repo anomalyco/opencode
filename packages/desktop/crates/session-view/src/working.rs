@@ -764,8 +764,11 @@ fn sheen(run: Run, words: &str, font: TextStyle, lit: Color, b: Band) -> El {
     let (a, c) = (b.x0 / w, b.x1 / w);
     let delay = run.delay(b.period);
     let spec = |x0: f32, x1: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [x0, 0.0], [x1, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
-    let copy = el().key("lit").absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
-        .child(text(words.to_owned()).key("a").font(font).color(lit).absolute(0.0, 0.0));
+    // Keep the counter-sliding child and its text leaf unkeyed under `.key("sheen")` so Rune's
+    // `SlideKind::Counter` (`counter_has_rewind_target`) stays false and never rejects `loop_step`
+    // under Rewind while positional identity preserves `LoopTrack::retime` across label updates.
+    let copy = el().absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
+        .child(text(words.to_owned()).font(font).color(lit).absolute(0.0, 0.0));
     el().key("sheen").absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c)).child(copy)
 }
 
