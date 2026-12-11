@@ -3,13 +3,12 @@
 //! Port of `packages/ai/src/protocols/bedrock-converse.ts`, `bedrock-cache.ts`, `bedrock-media.ts`,
 //! `claude-model.ts`, and `mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, LazyLock};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -41,7 +40,9 @@ use crate::schema::options::{
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
-use crate::transport::aws_eventstream::AwsEventStream;
+use crate::transport::aws_eventstream::{
+    TypedAwsEventStream, TypedEventKind, TypedEventStreamFrame,
+};
 
 const ADAPTER: &str = "bedrock-converse";
 const MIN_THINKING_BUDGET: u64 = 1_024;
@@ -72,11 +73,9 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
 
-static NOVA_2_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bamazon\.nova-2-").expect("valid nova 2 regex"));
-
-static MISTRAL_VALID_ID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9]{9}$").expect("valid mistral id regex"));
+fn is_valid_mistral_id(id: &str) -> bool {
+    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
 
 // =============================================================================
 // Typed Provider Options (unknown keys pass through to additionalModelRequestFields)
@@ -307,57 +306,63 @@ impl LanguageProtocol for BedrockConverseProtocol {
             headers: response.headers.clone(),
         };
         let state = ParserState::new(request.model.metadata_key().to_owned(), http.clone());
-        let event_stream = AwsEventStream::new(response.body, ADAPTER, Some(http));
+        let event_stream = TypedAwsEventStream::new(response.body, ADAPTER, Some(http));
 
         let stream = futures_util::stream::unfold(
             (
                 event_stream,
                 state,
                 VecDeque::<StreamEvent>::new(),
-                false,
+                DecodePhase::Reading,
                 include_raw,
             ),
-            |(mut frames, mut state, mut pending, mut finished, include_raw)| async move {
+            |(mut frames, mut state, mut pending, mut phase, include_raw)| async move {
                 loop {
                     if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (frames, state, pending, finished, include_raw)));
+                        return Some((Ok(ev), (frames, state, pending, phase, include_raw)));
                     }
-                    if finished {
+                    if phase == DecodePhase::Done {
                         return None;
                     }
                     match frames.next().await {
                         Some(Ok(frame)) => {
                             if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: frame.event.clone(),
-                                }));
+                                match frame.to_wrapped_json() {
+                                    Ok(data) => {
+                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
+                                    }
+                                    Err(err) => {
+                                        phase = DecodePhase::Done;
+                                        return Some((
+                                            Err(state.invalid_payload_err(&frame, &err.to_string())),
+                                            (frames, state, pending, phase, include_raw),
+                                        ));
+                                    }
+                                }
                             }
-                            match state.step(&frame.event, &frame.raw_body) {
+                            match state.step_frame(&frame) {
                                 Ok(events) => pending.extend(events),
                                 Err(err) => {
-                                    finished = true;
+                                    phase = DecodePhase::Done;
                                     return Some((
                                         Err(err),
-                                        (frames, state, pending, finished, include_raw),
+                                        (frames, state, pending, phase, include_raw),
                                     ));
                                 }
                             }
                         }
                         Some(Err(err)) => {
-                            finished = true;
-                            return Some((
-                                Err(err),
-                                (frames, state, pending, finished, include_raw),
-                            ));
+                            phase = DecodePhase::Done;
+                            return Some((Err(err), (frames, state, pending, phase, include_raw)));
                         }
                         None => {
-                            finished = true;
+                            phase = DecodePhase::Done;
                             match state.finalize() {
                                 Ok(events) => pending.extend(events),
                                 Err(err) => {
                                     return Some((
                                         Err(err),
-                                        (frames, state, pending, finished, include_raw),
+                                        (frames, state, pending, phase, include_raw),
                                     ));
                                 }
                             }
@@ -400,7 +405,19 @@ fn supports_adaptive_thinking(model_id: &str) -> bool {
 }
 
 fn is_nova2(model_id: &str) -> bool {
-    NOVA_2_RE.is_match(model_id)
+    let needle = "amazon.nova-2-";
+    let bytes = model_id.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = model_id[start..].find(needle) {
+        let abs = start + pos;
+        let word_boundary =
+            abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        if word_boundary {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
 }
 
 fn http_body_is_high_reasoning_effort(http_body: Option<&Map<String, Value>>) -> bool {
@@ -513,14 +530,10 @@ impl MistralIdNormalizer {
                 Message::Assistant(a) => {
                     for p in &a.content {
                         match p {
-                            AssistantContentPart::ToolCall(tc)
-                                if MISTRAL_VALID_ID_RE.is_match(&tc.id) =>
-                            {
+                            AssistantContentPart::ToolCall(tc) if is_valid_mistral_id(&tc.id) => {
                                 used.insert(tc.id.clone());
                             }
-                            AssistantContentPart::ToolResult(tr)
-                                if MISTRAL_VALID_ID_RE.is_match(&tr.id) =>
-                            {
+                            AssistantContentPart::ToolResult(tr) if is_valid_mistral_id(&tr.id) => {
                                 used.insert(tr.id.clone());
                             }
                             _ => {}
@@ -529,7 +542,7 @@ impl MistralIdNormalizer {
                 }
                 Message::Tool(t) => {
                     for tr in &t.content {
-                        if MISTRAL_VALID_ID_RE.is_match(&tr.id) {
+                        if is_valid_mistral_id(&tr.id) {
                             used.insert(tr.id.clone());
                         }
                     }
@@ -544,7 +557,7 @@ impl MistralIdNormalizer {
     }
 
     fn normalize(&mut self, id: &str) -> String {
-        if MISTRAL_VALID_ID_RE.is_match(id) {
+        if is_valid_mistral_id(id) {
             return id.to_owned();
         }
         if let Some(existing) = self.normalized.get(id) {
@@ -727,18 +740,30 @@ fn lower_media_blocks(
 // Request Lowering
 // =============================================================================
 
+fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverseOptions> {
+    if native.is_empty() {
+        return Ok(BedrockConverseOptions::default());
+    }
+    let mut typed = Map::new();
+    for &key in NATIVE_KEYS {
+        if let Some(val) = native.get(key) {
+            typed.insert(key.to_owned(), val.clone());
+        }
+    }
+    if typed.is_empty() {
+        return Ok(BedrockConverseOptions::default());
+    }
+    serde_json::from_value(Value::Object(typed)).map_err(|err| {
+        AiError::invalid_request(format!("Invalid Bedrock Converse native options: {err}"))
+    })
+}
+
 fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     let declared_tools: HashSet<String> = definitions.iter().map(|t| t.name.clone()).collect();
 
-    // Parse typed options from request.native
-    let options: BedrockConverseOptions = if request.native.is_empty() {
-        BedrockConverseOptions::default()
-    } else {
-        serde_json::from_value(Value::Object(request.native.clone())).map_err(|err| {
-            AiError::invalid_request(format!("Invalid Bedrock Converse native options: {err}"))
-        })?
-    };
+    // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
+    let options = decode_bedrock_options(&request.native)?;
 
     let merged_http = request.model.http().merge(&request.http);
     let http_body = merged_http.body.as_ref();
@@ -1308,20 +1333,10 @@ fn lower_messages(
 // Stream Parser State Machine
 // =============================================================================
 
-#[derive(Debug, Deserialize)]
-struct WireBedrockEvent {
-    #[serde(rename = "messageStart")]
-    message_start: Option<Value>,
-    #[serde(rename = "contentBlockStart")]
-    content_block_start: Option<WireContentBlockStart>,
-    #[serde(rename = "contentBlockDelta")]
-    content_block_delta: Option<WireContentBlockDelta>,
-    #[serde(rename = "contentBlockStop")]
-    content_block_stop: Option<WireContentBlockStop>,
-    #[serde(rename = "messageStop")]
-    message_stop: Option<WireMessageStop>,
-    metadata: Option<WireMetadata>,
-    exception: Option<WireException>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecodePhase {
+    Reading,
+    Done,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1392,13 +1407,6 @@ struct WireMetadata {
 }
 
 #[derive(Debug, Deserialize)]
-struct WireException {
-    #[serde(rename = "type")]
-    _kind: String,
-    details: WireExceptionDetails,
-}
-
-#[derive(Debug, Deserialize)]
 struct WireExceptionDetails {
     message: Option<String>,
     #[serde(rename = "originalMessage")]
@@ -1414,18 +1422,33 @@ struct OpenTool {
     input: String,
 }
 
+/// Exclusive per-index state of an open Bedrock Converse content block.
+enum OpenBlock {
+    Text {
+        id: String,
+    },
+    Reasoning {
+        id: String,
+        signature: Option<String>,
+        redacted: Option<Vec<u8>>,
+    },
+    Tool(OpenTool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParserPhase {
+    Active,
+    Finalized,
+}
+
 struct ParserState {
     metadata_key: String,
     http: HttpContext,
-    open_text: BTreeSet<usize>,
-    open_reasoning: BTreeSet<usize>,
-    open_tools: BTreeMap<usize, OpenTool>,
-    reasoning_signatures: BTreeMap<usize, String>,
-    reasoning_redacted: BTreeMap<usize, Vec<Vec<u8>>>,
+    blocks: BTreeMap<usize, OpenBlock>,
     finish: Option<FinishDetails>,
     usage: Option<Usage>,
-    has_tool_calls: bool,
-    finalized: bool,
+    tool_calls_seen: usize,
+    phase: ParserPhase,
 }
 
 impl ParserState {
@@ -1433,15 +1456,11 @@ impl ParserState {
         Self {
             metadata_key,
             http,
-            open_text: BTreeSet::new(),
-            open_reasoning: BTreeSet::new(),
-            open_tools: BTreeMap::new(),
-            reasoning_signatures: BTreeMap::new(),
-            reasoning_redacted: BTreeMap::new(),
+            blocks: BTreeMap::new(),
             finish: None,
             usage: None,
-            has_tool_calls: false,
-            finalized: false,
+            tool_calls_seen: 0,
+            phase: ParserPhase::Active,
         }
     }
 
@@ -1453,249 +1472,313 @@ impl ParserState {
         meta
     }
 
-    fn step(&mut self, raw: &Value, raw_body: &str) -> Result<Vec<StreamEvent>> {
-        let parsed: WireBedrockEvent = serde_json::from_value(raw.clone()).map_err(|err| {
-            let code = reported_code(Some(raw_body), Some(&self.http));
-            AiError::new(AiErrorReason::InvalidOutput {
-                message: format!("Failed to decode Bedrock Converse event: {err}"),
-                body: Some(raw_body.to_owned()),
-                http: Some(self.http.clone()),
-                code,
-                route: Some(ADAPTER.to_owned()),
-            })
-        })?;
+    fn invalid_payload_err(&self, frame: &TypedEventStreamFrame, detail: &str) -> AiError {
+        let raw_body = frame.diagnostic_raw_body();
+        let code = reported_code(Some(&raw_body), Some(&self.http));
+        AiError::new(AiErrorReason::InvalidOutput {
+            message: format!("Failed to decode Bedrock Converse event: {detail}"),
+            body: Some(raw_body),
+            http: Some(self.http.clone()),
+            code,
+            route: Some(ADAPTER.to_owned()),
+        })
+    }
 
-        if let Some(exc) = parsed.exception {
-            let message = exc
-                .details
-                .message
-                .or(exc.details.original_message)
-                .unwrap_or_else(|| "Bedrock Converse stream error".to_owned());
-            let body = serde_json::to_string(raw).unwrap_or_else(|_| raw_body.to_owned());
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message,
-                    status: exc.details.original_status_code,
-                    raw_body: Some(body),
-                    data: Some(raw.clone()),
-                    http: Some(self.http.clone()),
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+    fn decode_payload<T: for<'de> Deserialize<'de>>(
+        &self,
+        frame: &TypedEventStreamFrame,
+    ) -> Result<T> {
+        serde_json::from_slice(&frame.payload)
+            .map_err(|err| self.invalid_payload_err(frame, &err.to_string()))
+    }
+
+    fn step_frame(&mut self, frame: &TypedEventStreamFrame) -> Result<Vec<StreamEvent>> {
+        match &frame.kind {
+            TypedEventKind::Exception { .. } => {
+                let details: WireExceptionDetails = self.decode_payload(frame)?;
+                let message = details
+                    .message
+                    .or(details.original_message)
+                    .unwrap_or_else(|| "Bedrock Converse stream error".to_owned());
+                let raw_val = frame.to_wrapped_json().ok();
+                let body = raw_val
+                    .as_ref()
+                    .and_then(|v| serde_json::to_string(v).ok())
+                    .unwrap_or_else(|| frame.diagnostic_raw_body());
+                Err(AiError::new(classify_provider_failure(
+                    ProviderFailureInput {
+                        message,
+                        status: details.original_status_code,
+                        raw_body: Some(body),
+                        data: raw_val,
+                        http: Some(self.http.clone()),
+                        retry_after_ms: None,
+                        rate_limit: None,
+                    },
+                )))
+            }
+            TypedEventKind::Event { event_type } => match event_type.as_str() {
+                "contentBlockStart" => {
+                    let start: WireContentBlockStart = self.decode_payload(frame)?;
+                    if let Some(tool_use) = start.start.and_then(|s| s.tool_use) {
+                        self.blocks.insert(
+                            start.content_block_index,
+                            OpenBlock::Tool(OpenTool {
+                                id: tool_use.tool_use_id.clone(),
+                                name: tool_use.name.clone(),
+                                input: String::new(),
+                            }),
+                        );
+                        return Ok(vec![StreamEvent::ToolInputStart(ToolInputStartEvent {
+                            id: tool_use.tool_use_id,
+                            name: tool_use.name,
+                            namespace: None,
+                            provider_executed: None,
+                            native: None,
+                        })]);
+                    }
+                    Ok(Vec::new())
+                }
+                "contentBlockDelta" => {
+                    let delta_wrap: WireContentBlockDelta = self.decode_payload(frame)?;
+                    self.on_content_block_delta(delta_wrap, frame)
+                }
+                "contentBlockStop" => {
+                    let stop: WireContentBlockStop = self.decode_payload(frame)?;
+                    Ok(self.on_content_block_stop(stop.content_block_index))
+                }
+                "messageStop" => {
+                    let msg_stop: WireMessageStop = self.decode_payload(frame)?;
+                    if matches!(
+                        msg_stop.stop_reason.as_str(),
+                        "malformed_model_output" | "malformed_tool_use"
+                    ) {
+                        let body = frame
+                            .to_wrapped_json()
+                            .ok()
+                            .and_then(|v| serde_json::to_string(&v).ok())
+                            .unwrap_or_else(|| frame.diagnostic_raw_body());
+                        return Err(AiError::new(AiErrorReason::InvalidOutput {
+                            message: format!(
+                                "Bedrock Converse stopped with {}",
+                                msg_stop.stop_reason
+                            ),
+                            body: Some(body),
+                            http: Some(self.http.clone()),
+                            code: None,
+                            route: Some(ADAPTER.to_owned()),
+                        }));
+                    }
+                    let reason = map_finish_reason(&msg_stop.stop_reason);
+                    self.finish = Some(FinishDetails::new(reason).with_raw(msg_stop.stop_reason));
+                    Ok(Vec::new())
+                }
+                "metadata" => {
+                    let meta: WireMetadata = self.decode_payload(frame)?;
+                    if let Some(usage_val) = meta.usage.as_ref()
+                        && let Some(mapped) = map_usage(usage_val, &self.metadata_key)
+                    {
+                        self.usage = Some(mapped);
+                    }
+                    Ok(Vec::new())
+                }
+                "messageStart" => {
+                    let _: serde::de::IgnoredAny = self.decode_payload(frame)?;
+                    Ok(Vec::new())
+                }
+                _ => {
+                    let _: Map<String, Value> = self.decode_payload(frame)?;
+                    Ok(Vec::new())
+                }
+            },
         }
+    }
 
-        if let Some(start) = parsed.content_block_start
-            && let Some(tool_use) = start.start.and_then(|s| s.tool_use)
+    fn on_content_block_delta(
+        &mut self,
+        delta_wrap: WireContentBlockDelta,
+        frame: &TypedEventStreamFrame,
+    ) -> Result<Vec<StreamEvent>> {
+        let index = delta_wrap.content_block_index;
+        let Some(delta) = delta_wrap.delta else {
+            return Ok(Vec::new());
+        };
+        let mut events = Vec::new();
+
+        if let Some(text) = delta.text
+            && !text.is_empty()
         {
-            self.open_tools.insert(
-                start.content_block_index,
-                OpenTool {
-                    id: tool_use.tool_use_id.clone(),
-                    name: tool_use.name.clone(),
-                    input: String::new(),
-                },
-            );
-            return Ok(vec![StreamEvent::ToolInputStart(ToolInputStartEvent {
-                id: tool_use.tool_use_id,
-                name: tool_use.name,
-                namespace: None,
-                provider_executed: None,
-                native: None,
-            })]);
-        }
-
-        if let Some(delta_wrap) = parsed.content_block_delta {
-            let index = delta_wrap.content_block_index;
-            let Some(delta) = delta_wrap.delta else {
-                return Ok(Vec::new());
-            };
-            let mut events = Vec::new();
-
-            if let Some(text) = delta.text
-                && !text.is_empty()
-            {
-                let id = format!("text-{index}");
-                if self.open_text.insert(index) {
+            let id = match self.blocks.get(&index) {
+                Some(OpenBlock::Text { id }) => id.clone(),
+                _ => {
+                    let id = format!("text-{index}");
+                    self.blocks
+                        .insert(index, OpenBlock::Text { id: id.clone() });
                     events.push(StreamEvent::TextStart(TextStartEvent {
                         id: id.clone(),
                         native: None,
                     }));
+                    id
                 }
-                events.push(StreamEvent::TextDelta(TextDeltaEvent {
-                    id,
-                    text,
-                    native: None,
-                }));
-                return Ok(events);
-            }
+            };
+            events.push(StreamEvent::TextDelta(TextDeltaEvent {
+                id,
+                text,
+                native: None,
+            }));
+            return Ok(events);
+        }
 
-            if let Some(reasoning) = delta.reasoning_content {
-                let id = format!("reasoning-{index}");
-                let redacted_chunk = match &reasoning.redacted_content {
-                    Some(b64) => {
-                        let bytes = STANDARD.decode(b64).map_err(|err| {
-                            AiError::new(AiErrorReason::InvalidOutput {
-                                message: format!(
-                                    "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data: {err}"
-                                ),
-                                body: Some(raw_body.to_owned()),
-                                http: Some(self.http.clone()),
-                                code: None,
-                                route: Some(ADAPTER.to_owned()),
-                            })
-                        })?;
-                        Some(bytes)
+        if let Some(reasoning) = delta.reasoning_content {
+            let redacted_chunk = match &reasoning.redacted_content {
+                Some(b64) => {
+                    let bytes = STANDARD.decode(b64).map_err(|err| {
+                        AiError::new(AiErrorReason::InvalidOutput {
+                            message: format!(
+                                "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data: {err}"
+                            ),
+                            body: Some(frame.diagnostic_raw_body()),
+                            http: Some(self.http.clone()),
+                            code: None,
+                            route: Some(ADAPTER.to_owned()),
+                        })
+                    })?;
+                    Some(bytes)
+                }
+                None => None,
+            };
+
+            let non_empty_sig = reasoning.signature.filter(|s| !s.is_empty());
+            let metadata = if let Some(sig) = non_empty_sig.as_ref() {
+                Some(self.meta("signature", sig.clone()))
+            } else if redacted_chunk.is_none()
+                && let Some(data) = reasoning.data.as_ref()
+            {
+                Some(self.meta("redactedData", data.clone()))
+            } else {
+                None
+            };
+
+            let emit_delta = reasoning.text.is_some() || metadata.is_some();
+            let open_needed = emit_delta || redacted_chunk.is_some();
+
+            if open_needed {
+                let id = match self.blocks.get_mut(&index) {
+                    Some(OpenBlock::Reasoning {
+                        id,
+                        signature,
+                        redacted,
+                    }) => {
+                        if let Some(chunk) = redacted_chunk {
+                            redacted
+                                .get_or_insert_with(Vec::new)
+                                .extend_from_slice(&chunk);
+                        } else if reasoning.data.is_some() {
+                            *redacted = None;
+                        }
+                        if let Some(sig) = non_empty_sig {
+                            *signature = Some(sig);
+                        }
+                        id.clone()
                     }
-                    None => None,
-                };
-                if let Some(chunk) = &redacted_chunk {
-                    self.reasoning_redacted
-                        .entry(index)
-                        .or_default()
-                        .push(chunk.clone());
-                } else if reasoning.data.is_some() {
-                    self.reasoning_redacted.remove(&index);
-                }
-                if let Some(sig) = &reasoning.signature
-                    && !sig.is_empty()
-                {
-                    self.reasoning_signatures.insert(index, sig.clone());
-                }
-
-                let metadata = if let Some(sig) = reasoning.signature.filter(|s| !s.is_empty()) {
-                    Some(self.meta("signature", sig))
-                } else if redacted_chunk.is_none()
-                    && let Some(data) = reasoning.data
-                {
-                    Some(self.meta("redactedData", data))
-                } else {
-                    None
-                };
-
-                if reasoning.text.is_some() || metadata.is_some() {
-                    if self.open_reasoning.insert(index) {
+                    _ => {
+                        let id = format!("reasoning-{index}");
+                        self.blocks.insert(
+                            index,
+                            OpenBlock::Reasoning {
+                                id: id.clone(),
+                                signature: non_empty_sig,
+                                redacted: redacted_chunk,
+                            },
+                        );
                         events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
                             id: id.clone(),
                             native: None,
                         }));
+                        id
                     }
+                };
+                if emit_delta {
                     events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
                         id,
                         text: reasoning.text.unwrap_or_default(),
                         native: metadata,
                     }));
-                } else if redacted_chunk.is_some() && self.open_reasoning.insert(index) {
-                    events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
-                        id,
-                        native: None,
-                    }));
                 }
-                return Ok(events);
             }
-
-            if let Some(tool_delta) = delta.tool_use {
-                let Some(tool) = self.open_tools.get_mut(&index) else {
-                    return Ok(Vec::new());
-                };
-                if !tool_delta.input.is_empty() {
-                    tool.input.push_str(&tool_delta.input);
-                    events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
-                        id: tool.id.clone(),
-                        name: tool.name.clone(),
-                        namespace: None,
-                        text: tool_delta.input,
-                        input: None,
-                    }));
-                }
-                return Ok(events);
-            }
+            return Ok(events);
         }
 
-        if let Some(stop) = parsed.content_block_stop {
-            let index = stop.content_block_index;
-            let mut events = Vec::new();
-            if let Some(tool) = self.open_tools.remove(&index) {
-                events.push(StreamEvent::ToolInputEnd(ToolInputEndEvent {
+        if let Some(tool_delta) = delta.tool_use {
+            if let Some(OpenBlock::Tool(tool)) = self.blocks.get_mut(&index)
+                && !tool_delta.input.is_empty()
+            {
+                tool.input.push_str(&tool_delta.input);
+                events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    namespace: None,
+                    text: tool_delta.input,
+                    input: None,
+                }));
+            }
+            return Ok(events);
+        }
+
+        Ok(events)
+    }
+
+    fn on_content_block_stop(&mut self, index: usize) -> Vec<StreamEvent> {
+        let Some(block) = self.blocks.remove(&index) else {
+            return Vec::new();
+        };
+        match block {
+            OpenBlock::Tool(tool) => {
+                let end = StreamEvent::ToolInputEnd(ToolInputEndEvent {
                     id: tool.id.clone(),
                     name: tool.name.clone(),
                     namespace: None,
                     native: None,
-                }));
+                });
                 let call_ev =
                     tool_call_from_json_text(tool.id, tool.name, None, tool.input, None, None);
                 if matches!(
                     call_ev,
                     StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)
                 ) {
-                    self.has_tool_calls = true;
+                    self.tool_calls_seen += 1;
                 }
-                events.push(call_ev);
-                return Ok(events);
+                vec![end, call_ev]
             }
-
-            if self.open_text.remove(&index) {
-                events.push(StreamEvent::TextEnd(TextEndEvent {
-                    id: format!("text-{index}"),
-                    text: None,
-                    native: None,
-                }));
-            }
-            let sig = self.reasoning_signatures.remove(&index);
-            let redacted = self.reasoning_redacted.remove(&index);
-            if self.open_reasoning.remove(&index) {
-                let native = if let Some(signature) = sig {
-                    Some(self.meta("signature", signature))
+            OpenBlock::Text { id } => vec![StreamEvent::TextEnd(TextEndEvent {
+                id,
+                text: None,
+                native: None,
+            })],
+            OpenBlock::Reasoning {
+                id,
+                signature,
+                redacted,
+            } => {
+                let native = if let Some(sig) = signature {
+                    Some(self.meta("signature", sig))
                 } else {
-                    redacted.map(|chunks| {
-                        let flat: Vec<u8> = chunks.into_iter().flatten().collect();
-                        self.meta("redactedData", STANDARD.encode(flat))
-                    })
+                    redacted.map(|bytes| self.meta("redactedData", STANDARD.encode(bytes)))
                 };
-                events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
-                    id: format!("reasoning-{index}"),
+                vec![StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                    id,
                     text: None,
                     native,
-                }));
+                })]
             }
-            return Ok(events);
         }
-
-        if let Some(msg_stop) = parsed.message_stop {
-            if matches!(
-                msg_stop.stop_reason.as_str(),
-                "malformed_model_output" | "malformed_tool_use"
-            ) {
-                let body = serde_json::to_string(raw).unwrap_or_else(|_| raw_body.to_owned());
-                return Err(AiError::new(AiErrorReason::InvalidOutput {
-                    message: format!("Bedrock Converse stopped with {}", msg_stop.stop_reason),
-                    body: Some(body),
-                    http: Some(self.http.clone()),
-                    code: None,
-                    route: Some(ADAPTER.to_owned()),
-                }));
-            }
-            let reason = map_finish_reason(&msg_stop.stop_reason);
-            self.finish = Some(FinishDetails::new(reason).with_raw(msg_stop.stop_reason));
-            return Ok(Vec::new());
-        }
-
-        if let Some(meta) = parsed.metadata
-            && let Some(usage_val) = meta.usage.as_ref()
-            && let Some(mapped) = map_usage(usage_val, &self.metadata_key)
-        {
-            self.usage = Some(mapped);
-        }
-
-        let _ = parsed.message_start;
-        Ok(Vec::new())
     }
 
     fn finalize(&mut self) -> Result<Vec<StreamEvent>> {
-        if self.finalized {
+        if self.phase == ParserPhase::Finalized {
             return Ok(Vec::new());
         }
-        self.finalized = true;
+        self.phase = ParserPhase::Finalized;
 
         let Some(mut finish) = self.finish.take() else {
             return Err(AiError::new(AiErrorReason::Provider {
@@ -1708,43 +1791,45 @@ impl ParserState {
             }));
         };
 
-        let mut events = Vec::new();
-
-        // Close any reasoning blocks whose contentBlockStop was omitted, preserving signature/redacted data.
-        let open_reasoning: Vec<usize> = self.open_reasoning.iter().copied().collect();
-        self.open_reasoning.clear();
-        for index in open_reasoning {
-            let sig = self.reasoning_signatures.remove(&index);
-            let redacted = self.reasoning_redacted.remove(&index);
-            let native = if let Some(signature) = sig {
-                Some(self.meta("signature", signature))
-            } else {
-                redacted.map(|chunks| {
-                    let flat: Vec<u8> = chunks.into_iter().flatten().collect();
-                    self.meta("redactedData", STANDARD.encode(flat))
-                })
-            };
-            events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
-                id: format!("reasoning-{index}"),
-                text: None,
-                native,
-            }));
+        let remaining = std::mem::take(&mut self.blocks);
+        let mut reasoning_ends = Vec::new();
+        let mut text_ends = Vec::new();
+        for (_, block) in remaining {
+            match block {
+                OpenBlock::Reasoning {
+                    id,
+                    signature,
+                    redacted,
+                } => {
+                    let native = if let Some(sig) = signature {
+                        Some(self.meta("signature", sig))
+                    } else {
+                        redacted.map(|bytes| self.meta("redactedData", STANDARD.encode(bytes)))
+                    };
+                    reasoning_ends.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                        id,
+                        text: None,
+                        native,
+                    }));
+                }
+                OpenBlock::Text { id } => {
+                    text_ends.push(StreamEvent::TextEnd(TextEndEvent {
+                        id,
+                        text: None,
+                        native: None,
+                    }));
+                }
+                OpenBlock::Tool(_) => {}
+            }
         }
 
-        let open_text: Vec<usize> = self.open_text.iter().copied().collect();
-        self.open_text.clear();
-        for index in open_text {
-            events.push(StreamEvent::TextEnd(TextEndEvent {
-                id: format!("text-{index}"),
-                text: None,
-                native: None,
-            }));
-        }
-
-        if finish.reason == FinishReason::Stop && self.has_tool_calls {
+        if finish.reason == FinishReason::Stop && self.tool_calls_seen > 0 {
             finish.reason = FinishReason::ToolCalls;
         }
 
+        let mut events = Vec::with_capacity(reasoning_ends.len() + text_ends.len() + 1);
+        events.extend(reasoning_ends);
+        events.extend(text_ends);
         events.push(StreamEvent::Finish(FinishEvent {
             finish,
             usage: self.usage.take(),
@@ -1829,8 +1914,8 @@ mod tests {
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
         let h1 = mistral_hash("a");
         let h2 = mistral_hash("tooluse_GQn7COr2AN8bw2oVKYyYzZ");
-        assert!(MISTRAL_VALID_ID_RE.is_match(&h1));
-        assert!(MISTRAL_VALID_ID_RE.is_match(&h2));
+        assert!(is_valid_mistral_id(&h1));
+        assert!(is_valid_mistral_id(&h2));
         assert_eq!(h1, mistral_hash("a"));
         assert_ne!(h1, h2);
     }

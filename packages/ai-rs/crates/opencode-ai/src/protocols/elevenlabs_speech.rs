@@ -1,7 +1,7 @@
 //! ElevenLabs Speech (`/v1/text-to-speech/{voice}`) protocol mirroring
 //! `packages/ai/src/protocols/elevenlabs-speech.ts`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -18,7 +18,7 @@ use crate::media::{LinesStream, MediaBody, MediaMode, SentBodyMeta, read_documen
 use crate::protocols::shared::json_number_f64;
 use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, header_plan_credits, pcm,
-    timestamps_event,
+    pull_raw_audio_stream, timestamps_event,
 };
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
@@ -252,119 +252,145 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
         let request_id = response.header("request-id").map(str::to_owned);
         let usage = header_plan_credits(response.header("character-cost"));
 
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<SpeechEvent>>(32);
-        tokio::spawn(async move {
-            let mut chunks: Vec<Bytes> = Vec::new();
+        let native = request_id.map(|rid| {
+            BTreeMap::from([(
+                metadata_key,
+                Map::from_iter([("requestId".to_owned(), Value::String(rid))]),
+            )])
+        });
+        let desc = describe_output(&output_format);
 
-            if with_timestamps {
-                if mode == MediaMode::Stream {
-                    let mut lines = LinesStream::new(response.body);
-                    while let Some(item) = lines.next().await {
-                        let line = match item {
-                            Ok(l) => l,
-                            Err(err) => {
-                                let _ = tx.send(Err(err)).await;
-                                return;
-                            }
-                        };
-                        if !handle_timestamped_record(&route_id, line, &mut chunks, &tx).await {
-                            return;
-                        }
-                    }
-                } else {
-                    let doc = match read_document(response.body).await {
-                        Ok(d) => d,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    if !handle_timestamped_record(&route_id, doc, &mut chunks, &tx).await {
-                        return;
-                    }
+        if !with_timestamps {
+            return pull_raw_audio_stream(response.body, route_id, desc, usage, native);
+        }
+
+        enum InputPhase {
+            Lines(LinesStream<crate::transport::TimedBodyStream>),
+            Document(Option<crate::transport::TimedBodyStream>),
+            Finish,
+            Done,
+        }
+
+        struct Driver {
+            route_id: String,
+            desc: AudioOutputDesc,
+            usage: Option<crate::schema::events::Usage>,
+            native: Option<crate::schema::options::NativeMetadata>,
+            chunks: Vec<Bytes>,
+            pending: VecDeque<SpeechEvent>,
+            phase: InputPhase,
+        }
+
+        let phase = if mode == MediaMode::Stream {
+            InputPhase::Lines(LinesStream::new(response.body))
+        } else {
+            InputPhase::Document(Some(response.body))
+        };
+
+        let driver = Driver {
+            route_id,
+            desc,
+            usage,
+            native,
+            chunks: Vec::new(),
+            pending: VecDeque::new(),
+            phase,
+        };
+
+        SpeechEventStream::new(futures_util::stream::unfold(driver, |mut drv| async move {
+            loop {
+                if let Some(ev) = drv.pending.pop_front() {
+                    return Some((Ok(ev), drv));
                 }
-            } else {
-                let mut body_stream = response.body;
-                while let Some(item) = body_stream.next().await {
-                    let chunk = match item {
-                        Ok(b) => b,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
+                match &mut drv.phase {
+                    InputPhase::Done => return None,
+                    InputPhase::Finish => {
+                        drv.phase = InputPhase::Done;
+                        let chunks = std::mem::take(&mut drv.chunks);
+                        let desc = drv.desc.clone();
+                        let res = finish_audio(
+                            &drv.route_id,
+                            chunks,
+                            desc,
+                            drv.usage.take(),
+                            drv.native.take(),
+                            None,
+                        );
+                        return Some((res, drv));
+                    }
+                    InputPhase::Lines(lines) => match lines.next().await {
+                        Some(Ok(line)) => {
+                            match decode_timestamped_record(&drv.route_id, line, &mut drv.chunks) {
+                                Ok(events) => drv.pending.extend(events),
+                                Err(err) => {
+                                    drv.phase = InputPhase::Done;
+                                    return Some((Err(err), drv));
+                                }
+                            }
                         }
-                    };
-                    if !chunk.is_empty() {
-                        chunks.push(chunk.clone());
-                        if tx
-                            .send(Ok(SpeechEvent::AudioDelta { chunk }))
-                            .await
-                            .is_err()
-                        {
-                            return;
+                        Some(Err(err)) => {
+                            drv.phase = InputPhase::Done;
+                            return Some((Err(err), drv));
+                        }
+                        None => drv.phase = InputPhase::Finish,
+                    },
+                    InputPhase::Document(body_slot) => {
+                        let Some(body) = body_slot.take() else {
+                            drv.phase = InputPhase::Finish;
+                            continue;
+                        };
+                        match read_document(body).await {
+                            Ok(doc) => {
+                                match decode_timestamped_record(&drv.route_id, doc, &mut drv.chunks)
+                                {
+                                    Ok(events) => {
+                                        drv.pending.extend(events);
+                                        drv.phase = InputPhase::Finish;
+                                    }
+                                    Err(err) => {
+                                        drv.phase = InputPhase::Done;
+                                        return Some((Err(err), drv));
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                drv.phase = InputPhase::Done;
+                                return Some((Err(err), drv));
+                            }
                         }
                     }
                 }
             }
-
-            let native = request_id.map(|rid| {
-                BTreeMap::from([(
-                    metadata_key,
-                    Map::from_iter([("requestId".to_owned(), Value::String(rid))]),
-                )])
-            });
-            let desc = describe_output(&output_format);
-            let _ = tx
-                .send(finish_audio(&route_id, chunks, desc, usage, native, None))
-                .await;
-        });
-
-        SpeechEventStream::new(futures_util::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
         }))
     }
 }
 
-async fn handle_timestamped_record(
+fn decode_timestamped_record(
     route_id: &str,
     frame: String,
     chunks: &mut Vec<Bytes>,
-    tx: &tokio::sync::mpsc::Sender<Result<SpeechEvent>>,
-) -> bool {
-    let record: TimestampedRecord = match serde_json::from_str(&frame) {
-        Ok(r) => r,
-        Err(err) => {
-            let _ = tx
-                .send(Err(AiError::invalid_output(
-                    route_id,
-                    format!("ElevenLabs sent an invalid stream event: {err}"),
-                    Some(frame),
-                )))
-                .await;
-            return false;
-        }
-    };
-    let decoded = match STANDARD.decode(&record.audio_base64) {
-        Ok(b) => Bytes::from(b),
-        Err(err) => {
-            let _ = tx
-                .send(Err(AiError::invalid_output(
-                    route_id,
-                    format!("ElevenLabs sent invalid audio_base64: {err}"),
-                    Some(frame),
-                )))
-                .await;
-            return false;
-        }
-    };
+) -> Result<Vec<SpeechEvent>> {
+    let record: TimestampedRecord = serde_json::from_str(&frame).map_err(|err| {
+        AiError::invalid_output(
+            route_id,
+            format!("ElevenLabs sent an invalid stream event: {err}"),
+            Some(frame.clone()),
+        )
+    })?;
+    let decoded = STANDARD
+        .decode(&record.audio_base64)
+        .map(Bytes::from)
+        .map_err(|err| {
+            AiError::invalid_output(
+                route_id,
+                format!("ElevenLabs sent invalid audio_base64: {err}"),
+                Some(frame),
+            )
+        })?;
+    let mut events = Vec::with_capacity(2);
     if !decoded.is_empty() {
         chunks.push(decoded.clone());
-        if tx
-            .send(Ok(SpeechEvent::AudioDelta { chunk: decoded }))
-            .await
-            .is_err()
-        {
-            return false;
-        }
+        events.push(SpeechEvent::AudioDelta { chunk: decoded });
     }
     if let Some(alignment) = record.alignment
         && let Some(ev) = timestamps_event(
@@ -372,11 +398,10 @@ async fn handle_timestamped_record(
             &alignment.character_start_times_seconds,
             &alignment.character_end_times_seconds,
         )
-        && tx.send(Ok(ev)).await.is_err()
     {
-        return false;
+        events.push(ev);
     }
-    true
+    Ok(events)
 }
 
 /// Construct the reusable ElevenLabs Speech [`Api`].

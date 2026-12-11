@@ -18,7 +18,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::provider::AuthResolver;
@@ -251,7 +251,7 @@ struct AdcState {
 pub struct GoogleAdcAuth {
     env: EnvReader,
     transport: Option<Arc<dyn Transport>>,
-    state: Mutex<AdcState>,
+    state: RwLock<AdcState>,
 }
 
 impl GoogleAdcAuth {
@@ -260,7 +260,7 @@ impl GoogleAdcAuth {
         Self {
             env: system_env_reader(),
             transport: None,
-            state: Mutex::new(AdcState::default()),
+            state: RwLock::new(AdcState::default()),
         }
     }
 
@@ -270,13 +270,25 @@ impl GoogleAdcAuth {
         Self {
             env,
             transport: Some(transport),
-            state: Mutex::new(AdcState::default()),
+            state: RwLock::new(AdcState::default()),
         }
     }
 
     /// Fetch or return a cached OAuth2 bearer access token.
+    ///
+    /// Uses a read lock on the hot cached-token fast path so concurrent callers do not serialize
+    /// behind a mutex; upgrades to a write lock only when refreshing an expired/missing token.
     pub async fn access_token(&self) -> Result<Secret> {
-        let mut guard = self.state.lock().await;
+        {
+            let guard = self.state.read().await;
+            if let Some(cached) = &guard.token
+                && Instant::now() + TOKEN_REFRESH_SKEW < cached.expires_at
+            {
+                return Ok(cached.access_token.clone());
+            }
+        }
+
+        let mut guard = self.state.write().await;
         if let Some(cached) = &guard.token
             && Instant::now() + TOKEN_REFRESH_SKEW < cached.expires_at
         {

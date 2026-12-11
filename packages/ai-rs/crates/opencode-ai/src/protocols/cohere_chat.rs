@@ -295,65 +295,73 @@ impl LanguageProtocol for CohereChatProtocol {
             },
         );
 
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum StreamPhase {
+            Reading,
+            Done,
+        }
+
         let stream = futures_util::stream::unfold(
             (
                 sse,
                 state,
                 VecDeque::<StreamEvent>::new(),
-                false,
+                StreamPhase::Reading,
                 include_raw,
             ),
-            |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
+            |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
                 loop {
                     if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
+                        return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
                     }
-                    if finished {
+                    if phase == StreamPhase::Done {
                         return None;
                     }
                     match sse.next().await {
                         Some(Ok(frame)) => {
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!("Invalid JSON in Cohere Chat SSE chunk: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
+                            let step_res = if !include_raw
+                                && let Some(fast) = state.try_step_content_delta(&frame.data)
+                            {
+                                fast
+                            } else {
+                                match serde_json::from_str::<Value>(&frame.data) {
+                                    Ok(raw_json) => {
+                                        if include_raw {
+                                            pending.push_back(StreamEvent::Raw(RawEvent {
+                                                data: raw_json.clone(),
+                                            }));
+                                        }
+                                        state.step(&raw_json, &frame.data)
+                                    }
+                                    Err(err) => Err(AiError::invalid_output(
+                                        ADAPTER,
+                                        format!("Invalid JSON in Cohere Chat SSE chunk: {err}"),
+                                        Some(frame.data),
+                                    )),
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
-                            match state.step(&raw_json, &frame.data) {
+                            match step_res {
                                 Ok(events) => {
                                     pending.extend(events);
                                     if state.finished {
-                                        finished = true;
+                                        phase = StreamPhase::Done;
                                     }
                                 }
                                 Err(err) => {
-                                    finished = true;
+                                    phase = StreamPhase::Done;
                                     return Some((
                                         Err(err),
-                                        (sse, state, pending, finished, include_raw),
+                                        (sse, state, pending, phase, include_raw),
                                     ));
                                 }
                             }
                         }
                         Some(Err(err)) => {
-                            finished = true;
-                            return Some((Err(err), (sse, state, pending, finished, include_raw)));
+                            phase = StreamPhase::Done;
+                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
                         }
                         None => {
-                            finished = true;
+                            phase = StreamPhase::Done;
                             if !state.finished {
                                 return Some((
                                     Err(AiError::new(AiErrorReason::Provider {
@@ -365,7 +373,7 @@ impl LanguageProtocol for CohereChatProtocol {
                                         problem: ProviderProblem::IncompleteStream,
                                         retry_after_ms: None,
                                     })),
-                                    (sse, state, pending, finished, include_raw),
+                                    (sse, state, pending, phase, include_raw),
                                 ));
                             }
                         }
@@ -431,6 +439,74 @@ struct CohereStreamState {
 }
 
 impl CohereStreamState {
+    fn try_step_content_delta(&mut self, raw_str: &str) -> Option<Result<Vec<StreamEvent>>> {
+        #[derive(serde::Deserialize)]
+        struct WireContent<'a> {
+            #[serde(borrow, default)]
+            text: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow, default)]
+            thinking: Option<std::borrow::Cow<'a, str>>,
+        }
+        #[derive(serde::Deserialize)]
+        struct WireMessage<'a> {
+            #[serde(borrow)]
+            content: WireContent<'a>,
+        }
+        #[derive(serde::Deserialize)]
+        struct WireDelta<'a> {
+            #[serde(borrow)]
+            message: WireMessage<'a>,
+        }
+        #[derive(serde::Deserialize)]
+        struct HotContentDelta<'a> {
+            #[serde(rename = "type", borrow)]
+            ev_type: std::borrow::Cow<'a, str>,
+            index: u64,
+            #[serde(borrow)]
+            delta: WireDelta<'a>,
+        }
+
+        let parsed: HotContentDelta<'_> = serde_json::from_str(raw_str).ok()?;
+        if parsed.ev_type != "content-delta" {
+            return None;
+        }
+        let id = parsed.index.to_string();
+        let mut events = Vec::with_capacity(2);
+        if let Some(th) = parsed.delta.message.content.thinking {
+            if self.open_reasoning.insert(id.clone()) {
+                events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
+                    id: id.clone(),
+                    native: None,
+                }));
+            }
+            if !th.is_empty() {
+                events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
+                    id,
+                    text: th.into_owned(),
+                    native: None,
+                }));
+            }
+        } else {
+            let txt = parsed.delta.message.content.text;
+            if self.open_text.insert(id.clone()) {
+                events.push(StreamEvent::TextStart(TextStartEvent {
+                    id: id.clone(),
+                    native: None,
+                }));
+            }
+            if let Some(txt) = txt
+                && !txt.is_empty()
+            {
+                events.push(StreamEvent::TextDelta(TextDeltaEvent {
+                    id,
+                    text: txt.into_owned(),
+                    native: None,
+                }));
+            }
+        }
+        Some(Ok(events))
+    }
+
     fn step(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
         let Some(obj) = raw.as_object() else {
             return Err(AiError::invalid_output(

@@ -1,12 +1,14 @@
 //! Shared helpers for streaming speech protocols mirroring `packages/ai/src/protocols/utils/speech-stream.ts`.
 
 use bytes::{Bytes, BytesMut};
+use futures_util::StreamExt;
 
 use crate::error::{AiError, Result};
-use crate::media::speech::{SpeechEvent, SpeechFinishEvent, SpeechTimestamp};
+use crate::media::speech::{SpeechEvent, SpeechEventStream, SpeechFinishEvent, SpeechTimestamp};
 use crate::schema::events::{ExperimentalUsage, Usage};
 use crate::schema::media::{MediaAsset, MediaInfo};
 use crate::schema::options::NativeMetadata;
+use crate::transport::TimedBodyStream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PcmEncoding {
@@ -180,4 +182,70 @@ pub fn finish_audio(
         usage,
         native,
     })))
+}
+
+/// Pull-based stream forwarding raw binary audio chunks as `AudioDelta` and emitting `Finish` at EOF.
+///
+/// Drives `body` directly with pull back-pressure and instant drop cancellation (no background task).
+pub(crate) fn pull_raw_audio_stream(
+    body: TimedBodyStream,
+    route_id: String,
+    desc: AudioOutputDesc,
+    usage: Option<Usage>,
+    native: Option<NativeMetadata>,
+) -> SpeechEventStream {
+    struct Reading {
+        body: TimedBodyStream,
+        chunks: Vec<Bytes>,
+        desc: AudioOutputDesc,
+        usage: Option<Usage>,
+        native: Option<NativeMetadata>,
+    }
+
+    enum Phase {
+        Reading(Box<Reading>),
+        Done,
+    }
+
+    let state = (
+        route_id,
+        Phase::Reading(Box::new(Reading {
+            body,
+            chunks: Vec::new(),
+            desc,
+            usage,
+            native,
+        })),
+    );
+
+    SpeechEventStream::new(futures_util::stream::unfold(
+        state,
+        |(route_id, mut phase)| async move {
+            loop {
+                match phase {
+                    Phase::Done => return None,
+                    Phase::Reading(mut st) => match st.body.next().await {
+                        Some(Ok(chunk)) => {
+                            if chunk.is_empty() {
+                                phase = Phase::Reading(st);
+                                continue;
+                            }
+                            st.chunks.push(chunk.clone());
+                            return Some((
+                                Ok(SpeechEvent::AudioDelta { chunk }),
+                                (route_id, Phase::Reading(st)),
+                            ));
+                        }
+                        Some(Err(err)) => return Some((Err(err), (route_id, Phase::Done))),
+                        None => {
+                            let finish = finish_audio(
+                                &route_id, st.chunks, st.desc, st.usage, st.native, None,
+                            );
+                            return Some((finish, (route_id, Phase::Done)));
+                        }
+                    },
+                }
+            }
+        },
+    ))
 }

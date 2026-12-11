@@ -7,11 +7,11 @@
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use regex::Regex;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -53,21 +53,56 @@ pub const NATIVE_KEYS: &[&str] = &[
     "thinkingConfig",
 ];
 
-static LEGACY_TOOL_MEDIA_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)gemini-2[.-]5(?:[.-]|$)").expect("valid static regex"));
-static GEMINI_MAJOR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^gemini(?:-live)?-(\d+)").expect("valid static regex"));
-
-fn routes_legacy_tool_media(model_id: &str) -> bool {
-    LEGACY_TOOL_MEDIA_RE.is_match(model_id)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolCallIdMode {
+    Keep,
+    Omit,
 }
 
-fn omits_function_call_ids(model_id: &str) -> bool {
-    GEMINI_MAJOR_RE
-        .captures(model_id)
-        .and_then(|c| c.get(1))
-        .and_then(|m| m.as_str().parse::<u32>().ok())
-        .is_some_and(|major| major < 3)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamPhase {
+    Reading,
+    Done,
+}
+
+fn routes_legacy_tool_media(model_id: &str) -> bool {
+    let bytes = model_id.as_bytes();
+    if bytes.len() < 10 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 10 {
+        if bytes[i..i + 8].eq_ignore_ascii_case(b"gemini-2")
+            && matches!(bytes[i + 8], b'.' | b'-')
+            && bytes[i + 9] == b'5'
+            && bytes.get(i + 10).is_none_or(|b| matches!(b, b'.' | b'-'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn tool_call_id_mode(model_id: &str) -> ToolCallIdMode {
+    let bytes = model_id.as_bytes();
+    let rest = if bytes.len() >= 12 && bytes[..12].eq_ignore_ascii_case(b"gemini-live-") {
+        &model_id[12..]
+    } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"gemini-") {
+        &model_id[7..]
+    } else {
+        return ToolCallIdMode::Keep;
+    };
+    let digits_end = rest
+        .as_bytes()
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if digits_end == 0 {
+        return ToolCallIdMode::Keep;
+    }
+    match rest[..digits_end].parse::<u32>() {
+        Ok(major) if major < 3 => ToolCallIdMode::Omit,
+        _ => ToolCallIdMode::Keep,
+    }
 }
 
 /// Safety setting shared by Gemini GenerateContent and Google Interactions.
@@ -229,15 +264,15 @@ impl LanguageProtocol for GeminiProtocol {
                 sse,
                 state,
                 VecDeque::<StreamEvent>::new(),
-                false,
+                StreamPhase::Reading,
                 include_raw,
             ),
-            |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
+            |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
                 loop {
                     if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
+                        return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
                     }
-                    if finished {
+                    if phase == StreamPhase::Done {
                         return None;
                     }
                     match sse.next().await {
@@ -245,14 +280,14 @@ impl LanguageProtocol for GeminiProtocol {
                             let raw_json: Value = match serde_json::from_str(&frame.data) {
                                 Ok(v) => v,
                                 Err(_) => {
-                                    finished = true;
+                                    phase = StreamPhase::Done;
                                     return Some((
                                         Err(invalid_stream_event(
                                             &state.route,
                                             Some(frame.data),
                                             Some(state.http.clone()),
                                         )),
-                                        (sse, state, pending, finished, include_raw),
+                                        (sse, state, pending, phase, include_raw),
                                     ));
                                 }
                             };
@@ -264,20 +299,20 @@ impl LanguageProtocol for GeminiProtocol {
                             match state.step(&raw_json, &frame.data) {
                                 Ok(events) => pending.extend(events),
                                 Err(err) => {
-                                    finished = true;
+                                    phase = StreamPhase::Done;
                                     return Some((
                                         Err(err),
-                                        (sse, state, pending, finished, include_raw),
+                                        (sse, state, pending, phase, include_raw),
                                     ));
                                 }
                             }
                         }
                         Some(Err(err)) => {
-                            finished = true;
-                            return Some((Err(err), (sse, state, pending, finished, include_raw)));
+                            phase = StreamPhase::Done;
+                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
                         }
                         None => {
-                            finished = true;
+                            phase = StreamPhase::Done;
                             pending.extend(state.finish());
                         }
                     }
@@ -476,7 +511,7 @@ pub(crate) fn execute_gemini_stream(
                     drv.parser.begin_next_request();
                     let mut next_body = drv.compiled.body.clone();
                     next_body.insert("continuationToken".into(), Value::String(tok));
-                    let bytes = serde_json::to_vec(&Value::Object(next_body)).map_err(|err| {
+                    let bytes = serde_json::to_vec(&next_body).map_err(|err| {
                         AiError::invalid_request(format!(
                             "Failed to serialize continuation body: {err}"
                         ))
@@ -730,9 +765,9 @@ pub(crate) fn lower_gemini_media(route: &str, asset: &MediaAsset) -> Result<Map<
     )))
 }
 
-fn lower_tool_call(call: &ToolCallPart, omit_ids: bool, signature: Option<&str>) -> Value {
+fn lower_tool_call(call: &ToolCallPart, id_mode: ToolCallIdMode, signature: Option<&str>) -> Value {
     let mut fc = Map::new();
-    if !omit_ids {
+    if id_mode == ToolCallIdMode::Keep {
         fc.insert("id".into(), Value::String(call.id.clone()));
     }
     fc.insert("name".into(), Value::String(call.name.clone()));
@@ -760,7 +795,7 @@ fn has_function_response(turn: &Value) -> bool {
 fn lower_messages(request: &Request) -> Result<Vec<Value>> {
     let mut contents: Vec<Value> = Vec::new();
     let metadata_key = request.model.metadata_key();
-    let omit_ids = omits_function_call_ids(request.model.id());
+    let id_mode = tool_call_id_mode(request.model.id());
     let legacy_tool_media = routes_legacy_tool_media(request.model.id());
     let mut pending_media: Vec<Value> = Vec::new();
 
@@ -856,7 +891,7 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                             let effective_sig = sig
                                 .or((!has_signed_tool_call)
                                     .then_some(SKIP_THOUGHT_SIGNATURE_VALIDATOR));
-                            parts.push(lower_tool_call(call, omit_ids, effective_sig));
+                            parts.push(lower_tool_call(call, id_mode, effective_sig));
                             if sig.is_some() {
                                 has_signed_tool_call = true;
                             }
@@ -897,7 +932,7 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                                 }
                             }
                             let mut fr = Map::new();
-                            if !omit_ids {
+                            if id_mode == ToolCallIdMode::Keep {
                                 fr.insert("id".into(), Value::String(part.id.clone()));
                             }
                             fr.insert("name".into(), Value::String(part.name.clone()));
@@ -912,7 +947,7 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
                         }
                         _ => {
                             let mut fr = Map::new();
-                            if !omit_ids {
+                            if id_mode == ToolCallIdMode::Keep {
                                 fr.insert("id".into(), Value::String(part.id.clone()));
                             }
                             fr.insert("name".into(), Value::String(part.name.clone()));

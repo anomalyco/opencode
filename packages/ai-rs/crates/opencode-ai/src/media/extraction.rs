@@ -374,7 +374,7 @@ pub(crate) async fn execute_extraction(
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
-    let bytes = serde_json::to_vec(&Value::Object(body)).map_err(|err| {
+    let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!(
             "Failed to serialize extraction request body: {err}"
         ))

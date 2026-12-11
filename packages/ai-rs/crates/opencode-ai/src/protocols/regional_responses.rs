@@ -1888,21 +1888,27 @@ pub(crate) fn decode_stream_with_adapter(
         },
     );
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StreamPhase {
+        Reading,
+        Done,
+    }
+
     let stream = futures_util::stream::unfold(
         (
             sse,
             state,
             adapter,
             VecDeque::<StreamEvent>::new(),
-            false,
+            StreamPhase::Reading,
             include_raw,
         ),
-        |(mut sse, mut state, adapter, mut pending, mut done, include_raw)| async move {
+        |(mut sse, mut state, adapter, mut pending, mut phase, include_raw)| async move {
             loop {
                 if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, adapter, pending, done, include_raw)));
+                    return Some((Ok(ev), (sse, state, adapter, pending, phase, include_raw)));
                 }
-                if done {
+                if phase == StreamPhase::Done {
                     return None;
                 }
                 match sse.next().await {
@@ -1910,14 +1916,14 @@ pub(crate) fn decode_stream_with_adapter(
                         let raw_json: Value = match serde_json::from_str(&frame.data) {
                             Ok(v) => v,
                             Err(err) => {
-                                done = true;
+                                phase = StreamPhase::Done;
                                 return Some((
                                     Err(AiError::invalid_output(
                                         state.adapter_id,
                                         format!("Invalid JSON in Open Responses SSE chunk: {err}"),
                                         Some(frame.data),
                                     )),
-                                    (sse, state, adapter, pending, done, include_raw),
+                                    (sse, state, adapter, pending, phase, include_raw),
                                 ));
                             }
                         };
@@ -1927,14 +1933,14 @@ pub(crate) fn decode_stream_with_adapter(
                             }));
                         }
                         let Value::Object(obj) = raw_json else {
-                            done = true;
+                            phase = StreamPhase::Done;
                             return Some((
                                 Err(AiError::invalid_output(
                                     state.adapter_id,
                                     "Expected JSON object in Open Responses SSE chunk",
                                     Some(frame.data),
                                 )),
-                                (sse, state, adapter, pending, done, include_raw),
+                                (sse, state, adapter, pending, phase, include_raw),
                             ));
                         };
                         let mut normalized = state.normalize(obj);
@@ -1952,20 +1958,23 @@ pub(crate) fn decode_stream_with_adapter(
                         match step_res {
                             Ok(events) => pending.extend(events),
                             Err(err) => {
-                                done = true;
+                                phase = StreamPhase::Done;
                                 return Some((
                                     Err(err),
-                                    (sse, state, adapter, pending, done, include_raw),
+                                    (sse, state, adapter, pending, phase, include_raw),
                                 ));
                             }
                         }
                     }
                     Some(Err(err)) => {
-                        done = true;
-                        return Some((Err(err), (sse, state, adapter, pending, done, include_raw)));
+                        phase = StreamPhase::Done;
+                        return Some((
+                            Err(err),
+                            (sse, state, adapter, pending, phase, include_raw),
+                        ));
                     }
                     None => {
-                        done = true;
+                        phase = StreamPhase::Done;
                     }
                 }
             }

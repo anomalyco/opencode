@@ -145,7 +145,7 @@ impl GeminiMetadata {
 
     pub fn to_usage(&self, metadata_key: &str) -> Option<Usage> {
         let raw = self.usage.as_ref()?;
-        let parsed: GeminiUsageMetadata = serde_json::from_value(raw.clone()).ok()?;
+        let parsed: GeminiUsageMetadata = GeminiUsageMetadata::deserialize(raw).ok()?;
         let input = parsed.prompt_token_count;
         let output = parsed.candidates_token_count;
         let total = parsed.total_token_count.or_else(|| match (input, output) {
@@ -187,7 +187,7 @@ fn parse_modality_details(items: Option<&[Value]>) -> Vec<ModalityTokenCount> {
     items
         .unwrap_or(&[])
         .iter()
-        .filter_map(|v| serde_json::from_value::<ModalityTokenCount>(v.clone()).ok())
+        .filter_map(|v| ModalityTokenCount::deserialize(v).ok())
         .collect()
 }
 

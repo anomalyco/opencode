@@ -7,8 +7,11 @@ use opencode_ai::api::LanguageProtocol;
 use opencode_ai::protocols::anthropic_messages::{
     AnthropicMessagesProtocol, AnthropicOptions, AnthropicThinking,
 };
+use opencode_ai::protocols::bedrock_converse::BedrockConverseProtocol;
+use opencode_ai::protocols::google_interactions::GoogleInteractionsProtocol;
+use opencode_ai::protocols::open_responses::OpenResponsesProtocol;
 use opencode_ai::protocols::openai_chat::OpenAiChatProtocol;
-use opencode_ai::providers::{anthropic, openai_compatible, opencode};
+use opencode_ai::providers::{amazon_bedrock, anthropic, google, openai_compatible, opencode};
 use opencode_ai::response::ResponseFold;
 use opencode_ai::schema::events::{
     FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent, StreamEvent,
@@ -22,6 +25,7 @@ use opencode_ai::schema::options::CachePolicy;
 use opencode_ai::schema::tools::{ToolChoice, ToolDefinition, ToolResultValue};
 use opencode_ai::transport::sse::{SseDecoder, SseOptions};
 use opencode_ai::transport::{ExecutedResponse, TimedBodyStream};
+use opencode_ai::transport::{HttpRequest, Transport};
 use opencode_ai::{Client, ModelDefinition, Request};
 use opencode_ai_replay::{Cassette, CassetteTransport, Interaction, RedactOptions, load_cassette};
 use serde_json::{Map, json};
@@ -66,6 +70,40 @@ static GEMINI_INTERACTIONS_SSE: LazyLock<Bytes> = LazyLock::new(|| {
     first_http_response_bytes(
         "google-interactions/streams-reasoning-and-retains-thought-signatures",
     )
+});
+static BEDROCK_EVENTSTREAM: LazyLock<Bytes> = LazyLock::new(|| {
+    let loaded = load_cassette(
+        "bedrock-converse-thinking-binding/keeps-a-session-working-after-the-system-prompt-changes",
+    )
+    .expect("bedrock cassette");
+    let first_req = loaded
+        .cassette
+        .interactions
+        .iter()
+        .find_map(|ix| match ix {
+            Interaction::Http(h) => Some(h.request.clone()),
+            Interaction::Websocket(_) => None,
+        })
+        .expect("bedrock http interaction");
+    let transport = CassetteTransport::from_cassette(
+        "bedrock-bench",
+        loaded.cassette,
+        RedactOptions::default(),
+        None,
+        None,
+    );
+    let mut req = HttpRequest::new(first_req.method, first_req.url);
+    req.headers = first_req.headers;
+    req.body = Some(Bytes::from(first_req.body.into_bytes()));
+    RUNTIME.block_on(async {
+        transport
+            .send(req)
+            .await
+            .expect("replay bedrock bytes")
+            .bytes()
+            .await
+            .expect("read bedrock bytes")
+    })
 });
 
 static TOGETHER_CASSETTE: LazyLock<Cassette> = LazyLock::new(|| {
@@ -260,6 +298,77 @@ mod protocol_decode {
                     );
                     let stream = protocol.decode_stream(&req, resp);
                     divan::black_box(stream.collect_response().await.expect("decode anthropic"))
+                })
+            });
+    }
+
+    #[divan::bench]
+    fn bedrock_converse_decode_and_fold(bencher: divan::Bencher) {
+        let raw = &*BEDROCK_EVENTSTREAM;
+        let model = amazon_bedrock::provider().model("us.anthropic.claude-sonnet-4-6-v1:0");
+        let req = Request::prompt(model, "bench");
+        let protocol = BedrockConverseProtocol;
+
+        bencher
+            .counter(BytesCount::of_slice(raw.as_ref()))
+            .bench(|| {
+                RUNTIME.block_on(async {
+                    let resp = executed_response(
+                        "https://bedrock-runtime.us-east-1.amazonaws.com/model/bench/converse-stream",
+                        chunked_body(raw, 256),
+                    );
+                    let stream = protocol.decode_stream(&req, resp);
+                    divan::black_box(stream.collect_response().await.expect("decode bedrock"))
+                })
+            });
+    }
+
+    #[divan::bench]
+    fn open_responses_decode_and_fold(bencher: divan::Bencher) {
+        let raw = &*OPENAI_RESPONSES_SSE;
+        let model = opencode::provider().api_key("bench").model("gpt-5.5");
+        let req = Request::prompt(model, "bench");
+        let protocol = OpenResponsesProtocol;
+
+        bencher
+            .counter(BytesCount::of_slice(raw.as_ref()))
+            .bench(|| {
+                RUNTIME.block_on(async {
+                    let resp = executed_response(
+                        "https://api.openai.com/v1/responses",
+                        chunked_body(raw, 256),
+                    );
+                    let stream = protocol.decode_stream(&req, resp);
+                    divan::black_box(stream.collect_response().await.expect("decode responses"))
+                })
+            });
+    }
+
+    #[divan::bench]
+    fn google_interactions_decode_and_fold(bencher: divan::Bencher) {
+        let raw = &*GEMINI_INTERACTIONS_SSE;
+        let model = google::provider()
+            .api_key("bench")
+            .model_with("gemini-2.5-flash", ModelDefinition::api("interactions"))
+            .expect("google interactions model");
+        let req = Request::prompt(model, "bench");
+        let protocol = GoogleInteractionsProtocol;
+
+        bencher
+            .counter(BytesCount::of_slice(raw.as_ref()))
+            .bench(|| {
+                RUNTIME.block_on(async {
+                    let resp = executed_response(
+                        "https://generativelanguage.googleapis.com/v1beta/interactions",
+                        chunked_body(raw, 256),
+                    );
+                    let stream = protocol.decode_stream(&req, resp);
+                    divan::black_box(
+                        stream
+                            .collect_response()
+                            .await
+                            .expect("decode interactions"),
+                    )
                 })
             });
     }
