@@ -108,9 +108,9 @@ fn requires_resource_name_or_base_url() {
     let err = azure::Azure::builder().api_key("k").build().unwrap_err();
     assert!(matches!(
         err.reason(),
-        AiErrorReason::ProviderConfiguration { provider, message }
-            if provider == "azure" && message == "Azure requires resourceName or baseURL"
+        AiErrorReason::ProviderConfiguration { provider } if provider == "azure"
     ));
+    assert_eq!(err.message(), "Azure requires resourceName or baseURL");
 }
 
 #[test]
@@ -236,7 +236,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
         .compile_request(
             &Request::prompt(gpt5, "Hi")
                 .affinity("session-abc")
-                .native_entry("future_azure_param", json!("enabled")),
+                .http(HttpOptions::default().body(json!({ "future_azure_param": "enabled" }))),
         )
         .unwrap();
     assert_eq!(compiled5.body["store"], json!(false));

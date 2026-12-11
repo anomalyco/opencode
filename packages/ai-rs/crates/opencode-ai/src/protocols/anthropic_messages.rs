@@ -110,8 +110,9 @@ pub struct ThinkingBlockBinding {
 pub enum AnthropicThinking {
     /// Enabled variant.
     Enabled {
-        /// Budget tokens.
-        budget_tokens: u64,
+        /// Optional maximum reasoning token budget.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        budget_tokens: Option<u64>,
         /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
@@ -138,7 +139,17 @@ impl AnthropicThinking {
     /// Enabled.
     pub fn enabled(budget_tokens: u64) -> Self {
         Self::Enabled {
-            budget_tokens,
+            budget_tokens: Some(budget_tokens),
+            display: None,
+            block_binding: None,
+        }
+    }
+
+    /// Enable thinking without an explicit token budget (for compatible Messages hosts such as
+    /// Z.AI and Alibaba that accept `{"type": "enabled"}` directly).
+    pub fn enabled_without_budget() -> Self {
+        Self::Enabled {
+            budget_tokens: None,
             display: None,
             block_binding: None,
         }
@@ -195,16 +206,16 @@ pub struct JsonOutputFormat {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
-    /// Schema.
-    pub schema: Map<String, Value>,
+    /// JSON Schema object describing the required structured output.
+    pub schema: Value,
 }
 
 impl JsonOutputFormat {
-    /// JSON schema.
-    pub fn json_schema(schema: Map<String, Value>) -> Self {
+    /// Construct a `json_schema` output format from a JSON Schema value.
+    pub fn json_schema(schema: impl Into<Value>) -> Self {
         Self {
             kind: "json_schema".into(),
-            schema,
+            schema: schema.into(),
         }
     }
 }
@@ -241,7 +252,7 @@ pub enum AnthropicContainer {
         id: Option<String>,
         /// Skills.
         #[serde(skip_serializing_if = "Option::is_none")]
-        skills: Option<Vec<Map<String, Value>>>,
+        skills: Option<Vec<Value>>,
     },
 }
 
@@ -333,21 +344,23 @@ impl AnthropicCacheControl {
     }
 }
 
-/// Typed provider-native options for Anthropic Messages with open `extra` pass-through.
+/// Typed per-provider options for Anthropic Messages.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicOptions {
     /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<AnthropicThinking>,
     /// Requested reasoning effort level.
+    /// Reasoning effort hint.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    /// Service tier.
+    pub effort: Option<crate::schema::options::ReasoningEffort>,
+    /// Service tier (`auto`, `standard_only`, etc.).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
-    /// Playback speed multiplier.
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    /// Inference speed mode (`standard`, `fast`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speed: Option<String>,
+    pub speed: Option<crate::schema::options::AnthropicSpeed>,
     /// Metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<AnthropicMetadata>,
@@ -366,9 +379,6 @@ pub struct AnthropicOptions {
     /// Context management.
     #[serde(rename = "contextManagement", skip_serializing_if = "Option::is_none")]
     pub context_management: Option<ContextManagement>,
-    /// Unknown Anthropic-native options pass through unchanged to the wire body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl AnthropicOptions {
@@ -383,20 +393,20 @@ impl AnthropicOptions {
         self
     }
 
-    /// Set effort.
-    pub fn effort(mut self, effort: impl Into<String>) -> Self {
+    /// Set reasoning effort.
+    pub fn effort(mut self, effort: impl Into<crate::schema::options::ReasoningEffort>) -> Self {
         self.effort = Some(effort.into());
         self
     }
 
     /// Set service tier.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
-    /// Set speed.
-    pub fn speed(mut self, speed: impl Into<String>) -> Self {
+    /// Set inference speed mode.
+    pub fn speed(mut self, speed: impl Into<crate::schema::options::AnthropicSpeed>) -> Self {
         self.speed = Some(speed.into());
         self
     }
@@ -434,12 +444,6 @@ impl AnthropicOptions {
     /// Set context management.
     pub fn context_management(mut self, context_management: ContextManagement) -> Self {
         self.context_management = Some(context_management);
-        self
-    }
-
-    /// Set extra.
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -964,7 +968,7 @@ fn decode_thinking(val: &Value) -> Result<AnthropicThinking> {
             let display = decode_opt_string(obj.get("display"), "thinking.display")?;
             let block_binding = decode_block_binding(obj.get("block_binding"))?;
             Ok(AnthropicThinking::Enabled {
-                budget_tokens: budget,
+                budget_tokens: Some(budget),
                 display,
                 block_binding,
             })
@@ -1192,8 +1196,8 @@ impl Breakpoints {
         self.remaining -= 1;
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("ephemeral".into()));
-        if let Some(ttl) = &hint.ttl {
-            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        if let Some(ttl) = hint.ttl_wire() {
+            obj.insert("ttl".into(), Value::String(ttl));
         }
         Some(Value::Object(obj))
     }
@@ -1261,11 +1265,8 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
             display,
             block_binding,
         } => AnthropicThinking::Enabled {
-            budget_tokens: fit_thinking_budget(
-                budget_tokens,
-                Some(max_tokens),
-                MIN_THINKING_BUDGET,
-            ),
+            budget_tokens: budget_tokens
+                .map(|b| fit_thinking_budget(b, Some(max_tokens), MIN_THINKING_BUDGET)),
             display,
             block_binding,
         },
@@ -1425,10 +1426,7 @@ fn lower_tool(breakpoints: &mut Breakpoints, tool: &ToolDefinition) -> Value {
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "input_schema".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("input_schema".into(), tool.input_schema.clone());
     if let Some(cc) = breakpoints.take(tool.cache.as_ref()) {
         obj.insert("cache_control".into(), cc);
     }
@@ -1524,9 +1522,10 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .and_then(|m| m.get("result"))
         .cloned()
         .unwrap_or_else(|| match &part.result {
-            ToolResultValue::Json { value }
-            | ToolResultValue::Text { value }
-            | ToolResultValue::Error { value } => value.clone(),
+            ToolResultValue::Json { value } => value.clone(),
+            ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
+                Value::String(value.clone())
+            }
             ToolResultValue::Content { value } => {
                 serde_json::to_value(value).unwrap_or(Value::Null)
             }
@@ -1540,14 +1539,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
 
 fn tool_result_text(part: &ToolResultPart) -> String {
     match &part.result {
-        ToolResultValue::Text { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
-        ToolResultValue::Error { value } => match value {
-            Value::String(s) => s.clone(),
-            other => serde_json::to_string(other).unwrap_or_default(),
-        },
+        ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
         ToolResultValue::Json { value } => {
             serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
         }
@@ -1589,10 +1581,10 @@ fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Resu
             parsed.media_type = mime.to_owned();
             return Ok(parsed);
         }
-        return Ok(MediaAsset::url(u, mime));
+        return Ok(MediaAsset::from_url(u).media_type(mime));
     }
     if let Some(b64) = data {
-        return Ok(MediaAsset::base64(b64, mime));
+        return Ok(MediaAsset::from_base64(b64, mime));
     }
     Err(AiError::invalid_request(
         "Tool result file item must specify either `uri` or `data`",
@@ -2060,11 +2052,7 @@ fn lower_messages(
                 for part in &assistant.content {
                     match part {
                         AssistantContentPart::Compaction(c) => {
-                            let text_opt = c
-                                .text
-                                .as_ref()
-                                .cloned()
-                                .or_else(|| c.summary.clone().map(Some));
+                            let text_opt = c.summary_text().map(|opt| opt.map(str::to_owned));
                             let Some(compaction_text) = text_opt.filter(|_| {
                                 c.provider.as_deref() == Some(request.model.provider())
                             }) else {
@@ -2515,13 +2503,15 @@ impl ParserState {
 
     fn invalid_event(&self, message: impl Into<String>, body: Option<String>) -> AiError {
         let code = crate::classify::reported_code(body.as_deref(), Some(&self.http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body,
-            http: Some(self.http_ctx.clone()),
-            code,
-            route: Some(ADAPTER.into()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(ADAPTER.into()),
+            },
+            message.into(),
+        )
+        .with_body(body)
+        .with_http(Some(self.http_ctx.clone()))
+        .with_code(code)
     }
 
     fn invalid_event_raw(&self, raw: &str) -> AiError {
@@ -2804,7 +2794,7 @@ impl ParserState {
                     meta_inner.insert("blockType".into(), Value::String(other.to_owned()));
                     meta_inner.insert("result".into(), content.clone());
                     let result = if is_error {
-                        ToolResultValue::Error { value: content }
+                        ToolResultValue::error_from_value(content)
                     } else {
                         ToolResultValue::Json { value: content }
                     };
@@ -3091,16 +3081,9 @@ impl ParserState {
             return Ok(Vec::new());
         };
         match block {
-            OpenBlock::Compaction { content } => {
-                Ok(vec![StreamEvent::Compaction(CompactionPart {
-                    provider: Some(self.provider.clone()),
-                    id: None,
-                    text: Some(content.clone()),
-                    summary: content,
-                    encrypted: None,
-                    native: None,
-                })])
-            }
+            OpenBlock::Compaction { content } => Ok(vec![StreamEvent::Compaction(
+                CompactionPart::summary(self.provider.clone(), None, content),
+            )]),
             OpenBlock::Tool(tool) => self.finish_tool(tool),
             OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
@@ -3296,7 +3279,7 @@ impl ParserState {
             (Some(t), None) => t.to_owned(),
             (None, None) => "Anthropic Messages stream error".to_owned(),
         };
-        AiError::new(classify_provider_failure(ProviderFailureInput {
+        classify_provider_failure(ProviderFailureInput {
             message,
             status: None,
             raw_body: Some(raw_str.to_owned()),
@@ -3304,7 +3287,7 @@ impl ParserState {
             http: None,
             retry_after_ms: None,
             rate_limit: None,
-        }))
+        })
     }
 
     fn on_error(&self, obj: &Map<String, Value>, raw_str: &str) -> AiError {

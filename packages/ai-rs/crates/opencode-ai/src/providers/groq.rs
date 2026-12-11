@@ -42,17 +42,39 @@ const GROQ_NATIVE_KEYS: &[&str] = &[
     "user",
 ];
 
-/// Typed native options helper for Groq requests.
-#[derive(Debug, Clone, Default)]
+/// Typed options for Groq Chat Completions requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
 pub struct GroqOptions {
-    /// Include reasoning.
+    #[serde(
+        rename = "includeReasoning",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Whether to include reasoning tokens in the response.
     pub include_reasoning: Option<bool>,
-    /// Reasoning effort.
+    /// Reasoning effort level (`"default"`, `"none"`, `"low"`, `"medium"`, `"high"`).
+    #[serde(
+        rename = "reasoningEffort",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reasoning_effort: Option<String>,
-    /// Parallel tool calls.
+    /// Whether the model may invoke tools in parallel.
+    #[serde(
+        rename = "parallelToolCalls",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub parallel_tool_calls: Option<bool>,
-    /// Service tier.
-    pub service_tier: Option<String>,
+    /// Service tier (`"auto"`, `"flex"`, `"on_demand"`, `"performance"`).
+    #[serde(
+        rename = "serviceTier",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// User.
     pub user: Option<String>,
 }
@@ -76,8 +98,8 @@ impl GroqOptions {
         self
     }
 
-    /// Set service tier.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Groq service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
@@ -102,7 +124,7 @@ impl From<GroqOptions> for NativeOptions {
             map.insert("parallelToolCalls".into(), Value::Bool(v));
         }
         if let Some(v) = opts.service_tier {
-            map.insert("serviceTier".into(), Value::String(v));
+            map.insert("serviceTier".into(), Value::String(v.as_str().to_owned()));
         }
         if let Some(v) = opts.user {
             map.insert("user".into(), Value::String(v));

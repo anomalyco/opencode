@@ -6,7 +6,8 @@
 mod example {
     use std::time::Duration;
 
-    use opencode_ai::{Client, ImageRequest, PollConfig, Result, providers::google};
+    use opencode_ai::providers::google::{self, GoogleInteractionsImageOptions};
+    use opencode_ai::{Client, ImageRequest, PollConfig, Result};
     use serde_json::json;
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, usize)> {
@@ -31,8 +32,11 @@ mod example {
                 )
                 .aspect("1:1")
                 .resolution("1K")
-                .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-                .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+                .provider_options(GoogleInteractionsImageOptions {
+                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                    generation_config: Some(json!({ "thinking_level": "minimal" })),
+                    ..Default::default()
+                }),
             )
             .poll(poll)
             .await?;
@@ -53,13 +57,16 @@ mod example {
                 ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
                     .aspect("1:1")
                     .resolution("1K")
-                    .native_entry("previous_interaction_id", interaction_id)
-                    .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
-                    .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
+                    .provider_options(GoogleInteractionsImageOptions {
+                        previous_interaction_id: Some(interaction_id),
+                        response_format: Some(json!({ "mime_type": "image/jpeg" })),
+                        generation_config: Some(json!({ "thinking_level": "minimal" })),
+                        ..Default::default()
+                    }),
             )
             .poll(poll)
             .await?;
-        let bytes = client.bytes(&edited.images[0]).await?;
+        let bytes = client.media().bytes(&edited.images[0]).await?;
         // #endregion
         Ok((edited.images[0].media_type.clone(), bytes.len()))
     }

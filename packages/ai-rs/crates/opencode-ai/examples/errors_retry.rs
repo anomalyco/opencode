@@ -1,4 +1,4 @@
-//! Retry loop driven by `AiError::is_retryable` and `retry_after_ms` — mirrors `packages/ai/examples/errors/retry.ts`.
+//! Retry loop driven by `AiError::is_retryable` and `retry_after` — mirrors `packages/ai/examples/errors/retry.ts`.
 
 use std::future::IntoFuture;
 use std::time::Duration;
@@ -18,8 +18,7 @@ where
             Err(err) if remaining <= 1 || !err.is_retryable() => return Err(err),
             Err(err) => {
                 remaining -= 1;
-                tokio::time::sleep(Duration::from_millis(err.retry_after_ms().unwrap_or(1000)))
-                    .await;
+                tokio::time::sleep(err.retry_after().unwrap_or(Duration::from_secs(1))).await;
             }
         }
     }

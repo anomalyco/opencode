@@ -28,9 +28,6 @@ pub struct GoogleDecisionOptions {
     /// `"ultra_high"` applies to images only.
     #[serde(rename = "mediaResolution", skip_serializing_if = "Option::is_none")]
     pub media_resolution: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleDecisionOptions> for NativeOptions {
@@ -112,7 +109,7 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
             }
         }
 
-        let mut body = merge_json_records(&passthrough, request.http.body.as_ref());
+        let mut body = merge_json_records(&passthrough, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -246,15 +243,17 @@ fn encode_media_part(
         MediaKind::Video => "video",
         _ if lower_mime == "application/pdf" => "document",
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "decision.media".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "{NAME} takes images, audio, video and PDFs; got {}",
                     asset.media_type
                 ),
-                operation: "decision.media".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 

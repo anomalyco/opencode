@@ -453,7 +453,7 @@ mod request_lower {
             .tool_choice(ToolChoice::tool("tool_0"))
             .max_tokens(8192)
             .cache(CachePolicy::Auto)
-            .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2048)));
+            .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2048)));
 
         bencher
             .bench(|| divan::black_box(client.compile_request(&req).expect("compile anthropic")));

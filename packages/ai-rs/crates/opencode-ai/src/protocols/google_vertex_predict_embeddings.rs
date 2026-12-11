@@ -35,9 +35,6 @@ pub struct GoogleVertexPredictEmbeddingOptions {
     /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleVertexPredictEmbeddingOptions> for NativeOptions {
@@ -97,15 +94,17 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
             match value {
                 EmbeddingValue::Text(s) => contents.push(s.as_str()),
                 EmbeddingValue::Media(_) => {
-                    return Err(AiError::new(AiErrorReason::Unsupported {
-                        message: format!(
+                    return Err(AiError::new(
+                        AiErrorReason::Unsupported {
+                            operation: "embedding.media".into(),
+                            provider: Some(request.model.provider().to_owned()),
+                            route: Some(request.model.api().name().to_owned()),
+                        },
+                        format!(
                             "{} on Vertex :predict embeds text only; use gemini-embedding-2 for media values",
                             request.model.id()
                         ),
-                        operation: "embedding.media".into(),
-                        provider: Some(request.model.provider().to_owned()),
-                        route: Some(request.model.api().name().to_owned()),
-                    }));
+                    ));
                 }
             }
         }
@@ -155,7 +154,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         if !parameters.is_empty() {
             base.insert("parameters".into(), Value::Object(parameters));
         }
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

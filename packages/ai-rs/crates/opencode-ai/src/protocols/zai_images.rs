@@ -36,9 +36,6 @@ pub struct ZaiImageOptions {
     /// User ID.
     #[serde(rename = "userID", skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<ZaiImageOptions> for NativeOptions {
@@ -111,8 +108,8 @@ impl ImageRouteProtocol for ZaiImagesProtocol {
         }
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(ROUTE, shape, model_limits(request.model.id()))?;
 
@@ -145,7 +142,7 @@ impl ImageRouteProtocol for ZaiImagesProtocol {
         }
         deep_merge_json(&mut body, native_out);
 
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

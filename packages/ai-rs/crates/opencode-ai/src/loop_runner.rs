@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -84,7 +83,7 @@ impl LoopOptions {
     }
 }
 
-/// Folded result of [`Client::collect`] (`ai::collect` / `EventStream::collect_loop`): every step
+/// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step
 /// of a `stream` or `loop_stream` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collected {
@@ -575,14 +574,13 @@ fn incomplete_stream_error(
     message: impl Into<String>,
     partial: Option<crate::PartialResponse>,
 ) -> AiError {
-    AiError::new(AiErrorReason::Provider {
-        message: message.into(),
-        body: None,
-        http: None,
-        code: None,
-        problem: ProviderProblem::IncompleteStream,
-        retry_after_ms: None,
-    })
+    AiError::new(
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            retry_after: None,
+        },
+        message.into(),
+    )
     .with_partial(partial)
 }
 
@@ -618,12 +616,12 @@ pub(crate) fn incomplete_answer_error(response: &TextResponse) -> Option<AiError
         FinishReason::Unknown => format!("The model stopped without saying why{raw_suffix}"),
     };
     Some(
-        AiError::new(AiErrorReason::Incomplete {
+        AiError::new(
+            AiErrorReason::Incomplete {
+                finish: finish.clone(),
+            },
             message,
-            body: None,
-            http: None,
-            finish: finish.clone(),
-        })
+        )
         .with_partial(Some(ResponseFold::partial_of(&response.message))),
     )
 }

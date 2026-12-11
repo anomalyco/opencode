@@ -31,6 +31,7 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
 #[cfg(feature = "video")]
 pub use crate::protocols::openrouter_video::OpenRouterVideoOptions;
+pub use crate::schema::provider_options::OpenRouterOptions;
 
 const OPENROUTER_CHAT_NATIVE_KEYS: &[&str] = &[
     // OpenAI Chat native keys
@@ -246,10 +247,13 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
                 let mut map = Map::new();
                 if let Some(aspect) = &request.aspect {
-                    map.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                    map.insert(
+                        "aspect_ratio".into(),
+                        Value::String(aspect.as_str().to_owned()),
+                    );
                 }
                 if let Some(res) = &request.resolution {
-                    let upper = res.to_ascii_uppercase();
+                    let upper = res.as_str().to_ascii_uppercase();
                     let mapped = match upper.as_str() {
                         "0.5K" => "512",
                         "0.75K" => "768",

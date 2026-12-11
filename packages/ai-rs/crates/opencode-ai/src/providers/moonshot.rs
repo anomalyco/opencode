@@ -15,6 +15,7 @@ use crate::schema::events::EventStream;
 use crate::schema::options::{
     Capabilities, Compatibility, ExplicitCacheCapability, MaxTokensField, ToolSchemaSanitizer,
 };
+pub use crate::schema::provider_options::MoonshotChatOptions;
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
@@ -52,11 +53,11 @@ struct MoonshotThinking<'a> {
     keep: KeepOption<'a>,
 }
 
-struct MoonshotChatOptions<'a> {
+struct ParsedMoonshotChatOptions<'a> {
     thinking: Option<MoonshotThinking<'a>>,
 }
 
-impl<'a> MoonshotChatOptions<'a> {
+impl<'a> ParsedMoonshotChatOptions<'a> {
     fn parse(native: &'a Map<String, Value>) -> Result<Self> {
         let _effort = parse_opt_str(native, "reasoningEffort")?;
         let thinking = parse_opt_obj(native, "thinking")?
@@ -97,7 +98,7 @@ impl LanguageProtocol for MoonshotChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = MoonshotChatOptions::parse(&request.native)?;
+        let opts = ParsedMoonshotChatOptions::parse(&request.native)?;
         let mut body = openai_chat::encode_request(request)?;
         if let Some(t) = opts.thinking {
             let keep_entry = match t.keep {

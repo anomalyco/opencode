@@ -60,9 +60,6 @@ pub struct OpenRouterVideoOptions {
     /// Session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<OpenRouterVideoOptions> for NativeOptions {
@@ -182,19 +179,22 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             body.insert("input_references".into(), Value::Array(input_refs));
         }
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && aspect != "auto"
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
             body.insert(
                 "resolution".into(),
-                Value::String(normalize_resolution(res)),
+                Value::String(normalize_resolution(res.as_str())),
             );
         }
         if let Some(sound) = request.sound {
@@ -208,7 +208,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

@@ -5,16 +5,19 @@ use opencode_ai::{AiError, AiErrorReason, Client, Request, Result};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, (String, bool, bool))> {
     // #region reasons
-    // Every failure is an `AiError`; `err.reason()` is a tagged enum carrying that failure's fields.
+    // Every failure is an `AiError`; shared diagnostics live once on `err` while `err.reason()` is minimal.
     let describe = |err: &AiError| match err.reason() {
-        AiErrorReason::RateLimit { retry_after_ms, .. } => {
-            format!("retry in {}ms", retry_after_ms.unwrap_or(1000))
+        AiErrorReason::RateLimit { retry_after, .. } => {
+            format!(
+                "retry in {:?}",
+                retry_after.unwrap_or(std::time::Duration::from_secs(1))
+            )
         }
-        AiErrorReason::InvalidRequest { http, code, .. } => {
-            format!("rejected: {:?} {:?}", http.as_ref().map(|h| h.status), code) // e.g. Some(404) Some("model_not_found")
+        AiErrorReason::InvalidRequest { .. } => {
+            format!("rejected: {:?} {:?}", err.status(), err.code()) // e.g. Some(404) Some("model_not_found")
         }
-        AiErrorReason::Authentication { .. } => {
-            format!("bad credentials: {:?}", err.status()) // .status(), .code(), .retry_after_ms() read the reason
+        AiErrorReason::Authentication => {
+            format!("bad credentials: {:?}", err.status()) // .status(), .code(), .retry_after(), .http(), .body()
         }
         other => format!("{other:?}"),
     };

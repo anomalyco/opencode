@@ -7,10 +7,12 @@
 //!   (`OpenAi::from_env().model(id)`, `Anthropic::from_env().model(id)`) or fallible
 //!   `Provider::try_model(id)` on custom providers.
 //! - **One error type:** every failure is an [`AiError`] with a typed [`AiErrorReason`],
-//!   [`AiError::is_retryable`], [`AiError::retry_after_ms`], and optional [`AiError::partial`].
-//! - **Open by default:** unknown `native` keys pass through unchanged on every API.
+//!   [`AiError::is_retryable`], [`AiError::retry_after`], and optional [`AiError::partial`].
+//! - **Typed provider options:** per-provider options validate against the target wire protocol,
+//!   with raw JSON wire overrides routed through [`HttpOptions::body`].
 
 #![deny(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod api;
 pub(crate) mod async_tools;
@@ -21,6 +23,7 @@ pub mod client;
 /// Unified error type (`AiError`), tagged failure reasons (`AiErrorReason`), and HTTP/transport diagnostics.
 pub mod error;
 #[cfg(feature = "experimental")]
+#[cfg_attr(docsrs, doc(cfg(feature = "experimental")))]
 pub mod experimental;
 pub(crate) mod generation;
 pub mod loop_runner;
@@ -34,13 +37,15 @@ pub(crate) mod response;
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
 pub mod secret;
+#[cfg(feature = "testing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 pub mod tool;
 pub mod transport;
 
 #[cfg(all(test, feature = "anthropic"))]
 mod anthropic_threads_unit_tests;
-#[cfg(fuzzing)]
+#[cfg(all(fuzzing, feature = "all-providers"))]
 #[doc(hidden)]
 pub mod fuzz_support;
 #[cfg(all(
@@ -148,8 +153,6 @@ pub mod ai {
     use std::path::Path;
     use std::sync::LazyLock;
 
-    use bytes::Bytes;
-
     #[cfg(feature = "decision")]
     use crate::client::DecideCall;
     #[cfg(feature = "embedding")]
@@ -160,11 +163,9 @@ pub mod ai {
         Client, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, StreamCall, TextCall,
     };
     use crate::error::Result;
-    use crate::loop_runner::Collected;
-    use crate::schema::events::{CompactionMechanism, EventStream};
+    use crate::schema::events::CompactionMechanism;
     use crate::schema::media::MediaAsset;
     use crate::schema::request::Request;
-    use crate::transport::TimedBodyStream;
 
     static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
 
@@ -193,14 +194,14 @@ pub mod ai {
         DEFAULT_CLIENT.agent_loop(request)
     }
 
-    /// Fold an [`EventStream`] from `stream` or `agent_loop` into a [`Collected`] result.
-    pub async fn collect(stream: EventStream) -> Result<Collected> {
-        DEFAULT_CLIENT.collect(stream).await
+    /// Asynchronously read a local media file into an owned `Bytes` [`MediaAsset`].
+    pub async fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
+        MediaAsset::from_file(path).await
     }
 
-    /// Read a local media file into a [`MediaAsset`].
-    pub fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
-        MediaAsset::from_file(path)
+    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `write`) on the default client.
+    pub fn media() -> crate::client::MediaClient<'static> {
+        DEFAULT_CLIENT.media()
     }
 
     /// Access image generation and editing verbs on the default client.
@@ -245,36 +246,6 @@ pub mod ai {
         DEFAULT_CLIENT.extract(request)
     }
 
-    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
-    pub async fn bytes(asset: &MediaAsset) -> Result<Bytes> {
-        DEFAULT_CLIENT.bytes(asset).await
-    }
-
-    /// Read an asset's base64 payload.
-    pub async fn base64(asset: &MediaAsset) -> Result<String> {
-        DEFAULT_CLIENT.base64(asset).await
-    }
-
-    /// Read an asset as a `data:<mediaType>;base64,...` URL.
-    pub async fn data_url(asset: &MediaAsset) -> Result<String> {
-        DEFAULT_CLIENT.data_url(asset).await
-    }
-
-    /// Stream an asset's bytes without buffering uncached `Url` downloads.
-    pub async fn chunks(asset: &MediaAsset) -> Result<TimedBodyStream> {
-        DEFAULT_CLIENT.chunks(asset).await
-    }
-
-    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
-    pub async fn materialize(asset: &MediaAsset) -> Result<MediaAsset> {
-        DEFAULT_CLIENT.materialize(asset).await
-    }
-
-    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
-    pub async fn write(asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
-        DEFAULT_CLIENT.write(asset, path).await
-    }
-
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
@@ -299,14 +270,15 @@ pub use client::EmbedCall;
 #[cfg(feature = "experimental")]
 pub use client::ExtractCall;
 pub use client::{
-    Client, ClientBuilder, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, RunOptions,
-    StreamCall, TextCall,
+    Client, ClientBuilder, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, MediaClient,
+    RunOptions, StreamCall, TextCall,
 };
 pub use error::{
     AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
     NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
     TransportType,
 };
+pub use futures_core::Stream;
 pub use loop_runner::{Collected, LoopOptions, LoopState};
 #[cfg(feature = "decision")]
 pub use media::decision::{
@@ -344,28 +316,45 @@ pub use media::video::{
 pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
     AudioMeter, CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
-    ExperimentalUsage, FinishEvent, ImageMeter, StreamEvent, TextResponse, Usage, UsageCost,
+    ExperimentalUsage, FinishEvent, ImageMeter, MediaEvent, RawEvent, ReasoningDeltaEvent,
+    ReasoningEndEvent, ReasoningStartEvent, StepFinishEvent, StepStartEvent, StreamEvent,
+    TextDeltaEvent, TextEndEvent, TextResponse, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage, UsageCost,
     UsageCostSource, UsageFlow, VideoMeter,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::ids::{ModelId, ProviderId};
 pub use schema::media::{
-    InlineMedia, MediaAsset, MediaAssetInput, MediaInfo, MediaKind, MediaSource, detect_media_type,
-    kind_of,
+    InlineMedia, MediaAsset, MediaInfo, MediaKind, MediaSource, detect_media_type, kind_of,
 };
 pub use schema::messages::{
-    AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
-    MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage,
-    ToolResultPart, UserContentPart, UserMessage,
+    AssistantContentPart, AssistantMessage, CompactionContent, CompactionPart, EffortPart,
+    MediaPart, Message, MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart,
+    ToolCallPart, ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
 pub use schema::options::{
-    CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy,
-    CachePolicyObject, CacheTarget, CacheTierConfig, Capabilities, ClientTls, Compatibility,
-    DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability, FreeformFormat,
-    HttpOptions, MaxTokensField, MediaInput, ModelLimits, ModelModalities, NativeMetadata,
-    NativeOptions, ReasoningBudget, ReasoningCapabilities, ReasoningDefault, ReasoningEffort,
-    RequestEncoding, Timeout, TimeoutConfig, ToolCapabilities, ToolSchemaSanitizer, ToolUpdateKind,
+    AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
+    CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
+    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
+    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost,
+    ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
+    ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
+    TextCost, Timeout, TimeoutConfig, TokenPrice, ToolCapabilities, ToolChoiceCapability,
+    ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
 };
+#[cfg(feature = "decision")]
+pub use schema::provider_options::DecisionProviderOptions;
+#[cfg(feature = "embedding")]
+pub use schema::provider_options::EmbeddingProviderOptions;
+#[cfg(feature = "image")]
+pub use schema::provider_options::ImageProviderOptions;
+pub use schema::provider_options::ProviderOptions;
+#[cfg(feature = "speech")]
+pub use schema::provider_options::SpeechProviderOptions;
+#[cfg(feature = "transcription")]
+pub use schema::provider_options::TranscriptionProviderOptions;
+#[cfg(feature = "video")]
+pub use schema::provider_options::VideoProviderOptions;
 pub use schema::request::Request;
 pub use schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
@@ -374,7 +363,8 @@ pub use schema::tools::{
 pub use schemars::JsonSchema;
 pub use secret::Secret;
 pub use tool::{
-    IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolModelOutputInput, TypedToolBuilder,
+    IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolHandler, ToolModelOutputInput,
+    TypedToolBuilder, TypedToolExecutor,
 };
 #[cfg(feature = "reqwest-transport")]
 pub use transport::ReqwestTransport;

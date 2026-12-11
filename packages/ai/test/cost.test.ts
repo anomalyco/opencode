@@ -52,6 +52,33 @@ const cases: ReadonlyArray<readonly [name: string, cost: Cost, usage: Usage, usd
     new Usage({ image: { output: { images: 2 } }, audio: { input: { seconds: 30 } } }),
     2 * 0.04 + 30 * 0.001,
   ],
+  [
+    "clamps negative fresh input, visible output, and media-subtracted tokens to zero",
+    {
+      text: { input: { price: 10, cache: { read: 1 } }, output: { price: 30, reasoning: 5 } },
+      image: { input: { price: 2 } },
+    },
+    new Usage({
+      inputTokens: 100,
+      cacheReadInputTokens: 200,
+      outputTokens: 10,
+      reasoningTokens: 50,
+      image: { input: { tokens: 20 } },
+    }),
+    (200 * 1 + 50 * 5 + 20 * 2) / 1_000_000,
+  ],
+  [
+    "clamps fresh input to zero when media input tokens exceed text input tokens",
+    {
+      text: { input: { price: 10 } },
+      image: { input: { price: 2 } },
+    },
+    new Usage({
+      inputTokens: 100,
+      image: { input: { tokens: 200 } },
+    }),
+    (200 * 2) / 1_000_000,
+  ],
 ]
 
 describe("estimateCost", () => {

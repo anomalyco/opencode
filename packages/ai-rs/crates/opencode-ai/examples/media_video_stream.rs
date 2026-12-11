@@ -6,7 +6,6 @@
 mod example {
     use std::time::Duration;
 
-    use futures_util::StreamExt;
     use opencode_ai::{Client, PollConfig, Result, VideoEvent, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<&'static str>> {
@@ -26,7 +25,7 @@ mod example {
                 )
                 .aspect("16:9")
                 .resolution("480p")
-                .duration(2.0),
+                .duration(Duration::from_secs(2)),
             )
             .poll(PollConfig::new().interval(Duration::from_secs(5)))
             .await?;

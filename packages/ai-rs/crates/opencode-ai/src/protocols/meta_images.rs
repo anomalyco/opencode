@@ -39,10 +39,7 @@ pub struct MetaImageOptions {
     pub reasoning_strength: Option<String>,
     /// Tool enablement.
     #[serde(rename = "toolEnablement", skip_serializing_if = "Option::is_none")]
-    pub tool_enablement: Option<Map<String, Value>>,
-    /// Extra.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+    pub tool_enablement: Option<Value>,
 }
 
 impl From<MetaImageOptions> for NativeOptions {
@@ -140,7 +137,7 @@ impl ImageRouteProtocol for MetaImagesProtocol {
             }
         }
         deep_merge_json(&mut body, rest);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

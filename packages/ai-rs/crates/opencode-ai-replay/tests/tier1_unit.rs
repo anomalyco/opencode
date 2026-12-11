@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, deepseek,
     digitalocean, fireworks, groq, mistral, openai_compatible, openrouter, togetherai, venice,
@@ -192,13 +191,12 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
             "qwen/qwen3.6-27b",
             ModelDefinition::default()
                 .http(HttpOptions::default().body(overlay))
-                .native_defaults(
+                .provider_options(
                     groq::GroqOptions::default()
                         .reasoning_effort("default")
                         .parallel_tool_calls(true)
                         .service_tier("flex")
-                        .user("test-user")
-                        .into(),
+                        .user("test-user"),
                 ),
         )
         .unwrap();
@@ -206,8 +204,11 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
         .compile_request(
             &Request::prompt(custom, "Hello")
                 .tools([weather_tool()])
-                .native_entry("parallelToolCalls", false)
-                .native_entry("includeReasoning", false),
+                .provider_options(
+                    groq::GroqOptions::default()
+                        .parallel_tool_calls(false)
+                        .include_reasoning(false),
+                ),
         )
         .unwrap();
     assert_eq!(
@@ -259,7 +260,10 @@ fn groq_sends_parallel_tool_calls_only_with_tools() {
         Some(&json!(false))
     );
     let without_tools = compiler()
-        .compile_request(&Request::prompt(oss, "Hello").native_entry("parallelToolCalls", true))
+        .compile_request(
+            &Request::prompt(oss, "Hello")
+                .provider_options(groq::GroqOptions::default().parallel_tool_calls(true)),
+        )
         .unwrap();
     assert!(!without_tools.body.contains_key("parallel_tool_calls"));
 }
@@ -284,8 +288,8 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
                     Message::user("Continue"),
                 ],
             )
-            .native_entry("reasoningEffort", "low")
-            .native_entry("includeReasoning", false),
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .provider_options(groq::GroqOptions::default().include_reasoning(false)),
         )
         .unwrap();
     assert_eq!(replayed.body.get("include_reasoning"), Some(&json!(false)));
@@ -320,7 +324,7 @@ fn groq_rejects_invalid_option_types() {
                 groq::Groq::from_env().api_key("fixture").model("qwen"),
                 "Hello",
             )
-            .native_entry("includeReasoning", "false"),
+            .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
         )
         .unwrap_err();
     assert!(matches!(bad.reason(), AiErrorReason::InvalidRequest { .. }));
@@ -377,7 +381,9 @@ fn cohere_lowers_native_history_thinking_tools_and_sampling() {
             ])
             .tools([lookup_tool()])
             .tool_choice(ToolChoice::required())
-            .native_entry("thinking", json!({ "tokenBudget": 128 }))
+            .provider_options(
+                cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(128))),
+            )
             .max_tokens(2048)
             .top_p(0.9)
             .top_k(10),
@@ -406,7 +412,7 @@ fn cohere_compatibility_omits_unsupported_openai_fields() {
                 .unwrap(),
                 "Hello",
             )
-            .native_entry("reasoningEffort", "high")
+            .reasoning_effort(opencode_ai::ReasoningEffort::High)
             .max_tokens(64),
         )
         .unwrap();
@@ -567,7 +573,7 @@ fn cohere_validates_media_and_thinking_budget() {
         .compile_request(&Request::messages(
             prov.model("command-a-03-2025"),
             [Message::user_parts([UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64("Zm9v", "audio/wav")),
+                MediaPart::new(MediaAsset::from_base64("Zm9v", "audio/wav")),
             )])],
         ))
         .unwrap_err();
@@ -578,8 +584,9 @@ fn cohere_validates_media_and_thinking_budget() {
 
     let bad_budget = compiler()
         .compile_request(
-            &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi")
-                .native_entry("thinking", json!({ "tokenBudget": 0 })),
+            &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi").provider_options(
+                cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(0))),
+            ),
         )
         .unwrap_err();
     assert!(matches!(
@@ -590,7 +597,10 @@ fn cohere_validates_media_and_thinking_budget() {
     let fitted = compiler()
         .compile_request(
             &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi")
-                .native_entry("thinking", json!({ "tokenBudget": 31_999 }))
+                .provider_options(
+                    cohere::CohereOptions::new()
+                        .thinking(cohere::CohereThinking::enabled(Some(31_999))),
+                )
                 .max_tokens(4096),
         )
         .unwrap();
@@ -667,12 +677,9 @@ async fn cohere_maps_http_errors_to_ai_error_reasons() {
             .unwrap_err();
         assert_eq!(err.is_retryable(), retry, "retry mismatch for {msg}");
         match kind {
-            "auth" => assert!(matches!(err.reason(), AiErrorReason::Authentication { .. })),
+            "auth" => assert!(matches!(err.reason(), AiErrorReason::Authentication)),
             "invalid" => assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. })),
-            "overflow" => assert!(matches!(
-                err.reason(),
-                AiErrorReason::ContextOverflow { .. }
-            )),
+            "overflow" => assert!(matches!(err.reason(), AiErrorReason::ContextOverflow)),
             "quota" => assert!(matches!(err.reason(), AiErrorReason::QuotaExceeded { .. })),
             "ratelimit" => assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. })),
             "provider" => assert!(matches!(err.reason(), AiErrorReason::Provider { .. })),
@@ -698,7 +705,8 @@ fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
         .compile_request(
             &Request::prompt(model, "Hello")
                 .system_parts([
-                    SystemPart::new("Base agent").cache(CacheHint::ephemeral_with_ttl("1h")),
+                    SystemPart::new("Base agent")
+                        .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600))),
                     SystemPart::new("Project instructions"),
                 ])
                 .tools([lookup_tool()])
@@ -1148,9 +1156,11 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
         .compile_request(
             &Request::prompt(prov.model("anthropic/claude-sonnet-4.6"), "Hi")
                 .max_tokens(4000)
-                .native_entry("usage", false)
-                .native_entry("reasoning", json!({ "max_tokens": 3500 }))
-                .native_entry("promptCacheKey", "ignored-native-key")
+                .provider_options(
+                    openrouter::OpenRouterOptions::new()
+                        .usage(json!(false))
+                        .reasoning(json!({ "max_tokens": 3500 })),
+                )
                 .affinity("real-affinity")
                 .cache(CachePolicy::None),
         )
@@ -1167,11 +1177,14 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
                     .unwrap(),
                 "Hi",
             )
-            .native_entry("provider", json!({ "order": ["openai"], "zdr": true }))
-            .native_entry("models", json!(["openai/gpt-5.4", "openai/gpt-5.4-mini"]))
-            .native_entry("user", "u-1")
-            .native_entry("debug", "not-an-object")
-            .native_entry("future_custom_key", json!({ "ok": true })),
+            .provider_options(
+                openrouter::OpenRouterOptions::new()
+                    .provider(json!({ "order": ["openai"], "zdr": true }))
+                    .models(["openai/gpt-5.4", "openai/gpt-5.4-mini"])
+                    .user("u-1")
+                    .debug(json!("not-an-object")),
+            )
+            .http(HttpOptions::default().body(json!({ "future_custom_key": { "ok": true } }))),
         )
         .unwrap();
     assert_eq!(
@@ -1346,16 +1359,13 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
                 SystemPart::new("Project"),
             ])
             .cache(CachePolicy::None)
-            .native_entry(
-                "gateway",
-                json!({ "only": ["anthropic", "bedrock"], "order": ["bedrock"], "zeroDataRetention": true }),
-            )
-            .native_entry(
-                "upstream",
-                json!({
-                    "anthropic": { "thinking": { "type": "adaptive" } },
-                    "bedrock": { "reasoningConfig": { "type": "adaptive" } }
-                }),
+            .provider_options(
+                vercel_ai_gateway::VercelAiGatewayOptions::new()
+                    .gateway(json!({ "only": ["anthropic", "bedrock"], "order": ["bedrock"], "zeroDataRetention": true }))
+                    .upstream(json!({
+                        "anthropic": { "thinking": { "type": "adaptive" } },
+                        "bedrock": { "reasoningConfig": { "type": "adaptive" } }
+                    })),
             ),
         )
         .unwrap();
@@ -1372,7 +1382,10 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
         .compile_request(&Request::prompt(
             gw.model_with(
                 "anthropic/claude-sonnet-5.5",
-                ModelDefinition::api("messages").native_default("reasoningEffort", "high"),
+                ModelDefinition::api("messages").provider_options(
+                    vercel_ai_gateway::VercelAiGatewayOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::High),
+                ),
             )
             .unwrap(),
             "Hello",
@@ -1386,14 +1399,20 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
             &Request::prompt(
                 gw.model_with(
                     "openai/gpt-6-luna",
-                    ModelDefinition::api("responses").native_default("reasoningEffort", "high"),
+                    ModelDefinition::api("responses").provider_options(
+                        vercel_ai_gateway::VercelAiGatewayOptions::new()
+                            .reasoning_effort(opencode_ai::ReasoningEffort::High),
+                    ),
                 )
                 .unwrap(),
                 "Hello",
             )
             .affinity("opaque-session")
-            .native_entry("cacheTTL", "1h")
-            .native_entry("cacheAnchorItems", 1),
+            .provider_options(
+                vercel_ai_gateway::VercelAiGatewayOptions::new()
+                    .cache_ttl("1h")
+                    .cache_anchor_items(1),
+            ),
         )
         .unwrap();
     assert_eq!(r_eff.body["reasoning"], json!({ "effort": "high" }));
@@ -1438,7 +1457,10 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
         .compile_request(&Request::prompt(
             gw.model_with(
                 "google/gemini-3.8-flash",
-                ModelDefinition::api("chat-completions").native_default("reasoningEffort", "high"),
+                ModelDefinition::api("chat-completions").provider_options(
+                    vercel_ai_gateway::VercelAiGatewayOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::High),
+                ),
             )
             .unwrap(),
             "Hello",
@@ -1539,7 +1561,7 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
             ))
             .await
             .unwrap_err();
-        assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
         assert_eq!(err.status(), Some(status));
         assert!(!err.is_retryable());
     }
@@ -1582,31 +1604,30 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
             &Request::prompt(model, "Hello")
                 .max_tokens(200)
                 .top_k(20)
-                .native_entry("reasoningEffort", "future-effort")
-                .native_entry(
-                    "reasoning",
-                    json!({ "effort": "high", "enabled": true, "summary": "concise" }),
-                )
-                .native_entry(
-                    "veniceParameters",
-                    json!({
-                        "includeVeniceSystemPrompt": true,
-                        "enableWebSearch": "auto",
-                        "stripThinkingResponse": false
-                    }),
-                )
-                .native_entry("parallelToolCalls", false)
-                .native_entry("maxCompletionTokens", 123)
-                .native_entry("minP", 0.1)
-                .native_entry("repetitionPenalty", 1.1)
-                .native_entry("stopTokenIds", json!([12]))
-                .native_entry("promptCacheRetention", "24h")
-                .native_entry("logprobs", true)
-                .native_entry("topLogprobs", 2)
-                .native_entry("minTemp", 0.1)
-                .native_entry("maxTemp", 1.5)
-                .native_entry("responseFormat", json!({ "type": "json_object" }))
-                .native_entry("user", "user-123"),
+                .provider_options(
+                    venice::VeniceOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::from("future-effort"))
+                        .reasoning(
+                            json!({ "effort": "high", "enabled": true, "summary": "concise" }),
+                        )
+                        .venice_parameters(json!({
+                            "includeVeniceSystemPrompt": true,
+                            "enableWebSearch": "auto",
+                            "stripThinkingResponse": false
+                        }))
+                        .parallel_tool_calls(false)
+                        .max_completion_tokens(123)
+                        .min_p(0.1)
+                        .repetition_penalty(1.1)
+                        .stop_token_ids(vec![12])
+                        .prompt_cache_retention("24h")
+                        .logprobs(true)
+                        .top_logprobs(2)
+                        .min_temp(0.1)
+                        .max_temp(1.5)
+                        .response_format(json!({ "type": "json_object" }))
+                        .user("user-123"),
+                ),
         )
         .unwrap();
     assert_eq!(opts_comp.body["max_completion_tokens"], json!(123));
@@ -1781,11 +1802,12 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     assert_eq!(comp.body["store"], json!(false));
     assert_eq!(comp.body["include"], json!(["reasoning.encrypted_content"]));
 
-    let opt_out = client
-        .compile_request(
-            &Request::prompt(model.clone(), "Hello").native_entry("include", json!([])),
-        )
-        .unwrap();
+    let opt_out =
+        client
+            .compile_request(&Request::prompt(model.clone(), "Hello").provider_options(
+                xai::XaiResponsesOptions::new().include(std::iter::empty::<&str>()),
+            ))
+            .unwrap();
     assert!(!opt_out.body.contains_key("include"));
 
     let sampling = client
@@ -1794,7 +1816,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
                 .top_k(20)
                 .presence_penalty(0.5)
                 .frequency_penalty(0.5)
-                .native_entry("minP", 0.1),
+                .provider_options(xai::XaiResponsesOptions::new().min_p(0.1)),
         )
         .unwrap();
     assert_eq!(sampling.body["top_k"], json!(20));
@@ -1803,9 +1825,15 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     assert!(!sampling.body.contains_key("frequency_penalty"));
 
     let cm_err = client
-        .compile_request(
-            &Request::prompt(model, "Hello").native_entry("contextManagement", json!({})),
-        )
+        .compile_request(&Request::prompt(model, "Hello").provider_options(
+            opencode_ai::providers::openai::OpenAiResponsesOptions::default().context_management(
+                vec![
+                    opencode_ai::providers::openai::ContextManagementEntry::compaction(Some(
+                        50_000,
+                    )),
+                ],
+            ),
+        ))
         .unwrap_err();
     assert!(matches!(
         cm_err.reason(),
@@ -1942,8 +1970,8 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
     let conflict = client
         .compile_request(
             &Request::prompt(model.clone(), "Hi")
-                .native_entry("reasoningEffort", "high")
-                .native_entry("promptMode", "reasoning"),
+                .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                .provider_options(mistral::MistralOptions::new().prompt_mode("reasoning")),
         )
         .unwrap_err();
     assert!(matches!(
@@ -1955,14 +1983,12 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
         .compile_request(&Request::messages(
             model,
             [Message::user_parts([
-                UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                    "https://example.com/a.png",
-                    "image/png",
-                ))),
-                UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                    "https://example.com/a.pdf",
-                    "application/pdf",
-                ))),
+                UserContentPart::Media(MediaPart::new(
+                    MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
+                )),
+                UserContentPart::Media(MediaPart::new(
+                    MediaAsset::from_url("https://example.com/a.pdf").media_type("application/pdf"),
+                )),
             ])],
         ))
         .unwrap();
@@ -2093,10 +2119,12 @@ fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
     assert_eq!(ns_comp.body["input"].as_array().unwrap().len(), 2);
     assert_eq!(ns_comp.body["input"][1]["role"], json!("developer"));
 
-    let mut native_tool = lookup_tool();
-    let mut nt_map = Map::new();
-    nt_map.insert("type".into(), json!("web_search"));
-    native_tool.native = Some(nt_map);
+    let native_tool = ToolDefinition::hosted(
+        "lookup",
+        "Look up",
+        "custom",
+        json!({ "type": "web_search" }),
+    );
     let err = client
         .compile_request(&Request::prompt(model, "Hi").tools([native_tool]))
         .unwrap_err();
@@ -2239,9 +2267,10 @@ fn simple_tier1_providers_config_and_unknown_native_passthrough() {
     for (model, expected_url, max_key) in models {
         let comp = client
             .compile_request(
-                &Request::prompt(model, "Hi")
-                    .max_tokens(32)
-                    .native_entry("experimental_vendor_flag", json!({ "enabled": true })),
+                &Request::prompt(model, "Hi").max_tokens(32).http(
+                    HttpOptions::default()
+                        .body(json!({ "experimental_vendor_flag": { "enabled": true } })),
+                ),
             )
             .unwrap();
         assert_eq!(comp.http_request.url, expected_url);

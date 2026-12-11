@@ -93,6 +93,7 @@ pub struct ProgressEvent {
 
 /// One status read of a submitted generation.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum JobStatus {
     /// Running variant.
     Running {
@@ -297,8 +298,7 @@ where
             Ok(val) => return Ok(val),
             Err(err) if err.is_retryable() && attempt < READ_RETRY_MAX_ATTEMPTS => {
                 let delay = err
-                    .retry_after_ms()
-                    .map(Duration::from_millis)
+                    .retry_after()
                     .map_or(backoff, |d| backoff.max(d))
                     .min(READ_RETRY_MAX_DELAY);
                 tokio::time::sleep(delay).await;
@@ -746,15 +746,15 @@ fn ceil_duration_ms(duration: Duration) -> u64 {
 
 pub(crate) fn poll_timeout_error(id: &str, timeout: Duration) -> AiError {
     let ms = ceil_duration_ms(timeout);
-    AiError::new(AiErrorReason::Timeout {
-        message: format!("Generation {id} did not finish within {ms}ms"),
-        body: None,
-        http: None,
-        scope: Some(TimeoutScope::Poll),
-        timeout_ms: Some(ms),
-        operation: None,
-        url: None,
-    })
+    AiError::new(
+        AiErrorReason::Timeout {
+            scope: Some(TimeoutScope::Poll),
+            timeout: Some(std::time::Duration::from_millis(ms)),
+            operation: None,
+            url: None,
+        },
+        format!("Generation {id} did not finish within {ms}ms"),
+    )
 }
 
 #[cfg(all(test, feature = "transcription"))]
@@ -842,9 +842,9 @@ mod poll_unit_tests {
             err.reason(),
             AiErrorReason::Timeout {
                 scope: Some(TimeoutScope::Poll),
-                timeout_ms: Some(5000),
+                timeout: Some(d),
                 ..
-            }
+            } if *d == Duration::from_millis(5000)
         ));
         assert!(err.message().contains("gen_1"));
         assert!(!err.is_retryable());
@@ -868,9 +868,9 @@ mod poll_unit_tests {
             sub_err.reason(),
             AiErrorReason::Timeout {
                 scope: Some(TimeoutScope::Poll),
-                timeout_ms: Some(1),
+                timeout: Some(d),
                 ..
-            }
+            } if *d == Duration::from_millis(1)
         ));
         assert!(!sub_err.is_retryable());
     }

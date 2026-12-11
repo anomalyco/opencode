@@ -9,7 +9,6 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::{Client, RunOptions};
@@ -25,8 +24,9 @@ use crate::media::protocol::{
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaAssetInput};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions};
+use crate::schema::media::MediaAsset;
+use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::VideoProviderOptions;
 use crate::secret::Secret;
 
 /// Normalized video generation request.
@@ -42,20 +42,21 @@ pub struct VideoRequest {
     pub end: Option<MediaAsset>,
     /// Images, videos, or audio that guide the subject or style without pinning a frame.
     pub references: Vec<MediaAsset>,
-    /// Output length in seconds (must be finite and > 0).
-    pub duration: Option<f64>,
-    /// `WIDTH:HEIGHT` aspect ratio, or `"auto"` to follow the input image.
-    pub aspect: Option<String>,
-    /// Output resolution (e.g. `"480p"`, `"720p"`, `"1080p"`, `"4k"`, or provider-specific).
-    pub resolution: Option<String>,
+    /// Output video length (must be > 0).
+    pub duration: Option<std::time::Duration>,
+    /// `WIDTH:HEIGHT` aspect ratio, or [`crate::AspectRatio::Auto`] to follow the input image.
+    pub aspect: Option<crate::schema::options::AspectRatio>,
+    /// Output resolution (e.g. [`crate::Resolution::P720`], [`crate::Resolution::K4`], or provider-specific).
+    pub resolution: Option<crate::schema::options::Resolution>,
     /// Whether the video has a generated soundtrack.
     pub sound: Option<bool>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider video options.
+    pub provider_options: Option<VideoProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl VideoRequest {
@@ -71,9 +72,10 @@ impl VideoRequest {
             aspect: None,
             resolution: None,
             sound: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -83,22 +85,10 @@ impl VideoRequest {
         self
     }
 
-    /// Normalize a plain image input for the start frame (rejects known non-images).
-    pub fn try_start(mut self, input: impl Into<MediaAssetInput>) -> Result<Self> {
-        self.start = Some(MediaAsset::image(input, None)?);
-        Ok(self)
-    }
-
     /// Set end.
     pub fn end(mut self, asset: MediaAsset) -> Self {
         self.end = Some(asset);
         self
-    }
-
-    /// Normalize a plain image input for the end frame (rejects known non-images).
-    pub fn try_end(mut self, input: impl Into<MediaAssetInput>) -> Result<Self> {
-        self.end = Some(MediaAsset::image(input, None)?);
-        Ok(self)
     }
 
     /// Set reference.
@@ -113,31 +103,20 @@ impl VideoRequest {
         self
     }
 
-    /// Set try references.
-    pub fn try_references<I>(mut self, inputs: impl IntoIterator<Item = I>) -> Result<Self>
-    where
-        I: Into<MediaAssetInput>,
-    {
-        for input in inputs {
-            self.references.push(MediaAsset::make(input, None)?);
-        }
-        Ok(self)
-    }
-
-    /// Set duration.
-    pub fn duration(mut self, seconds: f64) -> Self {
-        self.duration = Some(seconds);
+    /// Set the desired video length.
+    pub fn duration(mut self, duration: std::time::Duration) -> Self {
+        self.duration = Some(duration);
         self
     }
 
-    /// Set aspect.
-    pub fn aspect(mut self, aspect: impl Into<String>) -> Self {
+    /// Set the desired output aspect ratio.
+    pub fn aspect(mut self, aspect: impl Into<crate::schema::options::AspectRatio>) -> Self {
         self.aspect = Some(aspect.into());
         self
     }
 
-    /// Set resolution.
-    pub fn resolution(mut self, resolution: impl Into<String>) -> Self {
+    /// Set the desired output resolution tier.
+    pub fn resolution(mut self, resolution: impl Into<crate::schema::options::Resolution>) -> Self {
         self.resolution = Some(resolution.into());
         self
     }
@@ -148,21 +127,15 @@ impl VideoRequest {
         self
     }
 
-    /// Set native.
-    pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
-        self.native = native.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider video options.
+    pub fn provider_options(mut self, options: impl Into<VideoProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
@@ -200,6 +173,7 @@ pub struct VideoFinishEvent {
 /// Provider-neutral video stream event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum VideoEvent {
     /// Generation progress variant.
     GenerationProgress(ProgressEvent),
@@ -238,6 +212,11 @@ impl VideoEventStream {
         }
     }
 
+    /// Pull the next [`VideoEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<VideoEvent>> {
+        self.inner.next().await
+    }
+
     /// Consume the stream and fold its events into a [`VideoResponse`].
     pub async fn collect_response(mut self) -> Result<VideoResponse> {
         let mut events = Vec::new();
@@ -263,14 +242,13 @@ pub(crate) fn collect_video_response(events: &[VideoEvent]) -> Result<VideoRespo
         _ => None,
     });
     let Some((usage, native)) = finish else {
-        return Err(AiError::new(AiErrorReason::Provider {
-            message: "The video stream completed without a finish event".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::IncompleteStream,
-            retry_after_ms: None,
-        }));
+        return Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                retry_after: None,
+            },
+            "The video stream completed without a finish event",
+        ));
     };
     let videos = events
         .iter()
@@ -369,6 +347,7 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -400,6 +379,7 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("video.stream"));
@@ -435,6 +415,7 @@ impl<'a> VideoClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.start else {
                 return Err(crate::testing::TestBackend::not_implemented("video.start"));
@@ -467,6 +448,7 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.status else {
                 return Err(crate::testing::TestBackend::not_implemented("video.status"));
@@ -495,6 +477,7 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<VideoResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.result else {
                 return Err(crate::testing::TestBackend::not_implemented("video.result"));
@@ -518,6 +501,7 @@ impl<'a> VideoClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.cancel else {
                 return Err(crate::testing::TestBackend::not_implemented("video.cancel"));
@@ -528,16 +512,18 @@ impl<'a> VideoClient<'a> {
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,
-            None => Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            None => Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "video.cancel".into(),
+                    provider: Some(model.provider().to_owned()),
+                    route: Some(model.api().name().to_owned()),
+                },
+                format!(
                     "{}/{} has no way to cancel a video generation",
                     model.provider(),
                     model.api().name()
                 ),
-                operation: "video.cancel".into(),
-                provider: Some(model.provider().to_owned()),
-                route: Some(model.api().name().to_owned()),
-            })),
+            )),
         }
     }
 
@@ -547,6 +533,10 @@ impl<'a> VideoClient<'a> {
         protocol: &Arc<dyn VideoRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<VideoResponse>> {
+        if let Some(opts) = &request.provider_options {
+            opts.validate_for(protocol.id())?;
+            deep_merge_json(&mut request.native, opts.to_wire_map());
+        }
         request.native = merge_native_defaults(&request.model, &request.native);
         request.http = request.model.http().merge(&request.http);
         let exchange = Arc::new(resolve_exchange(
@@ -724,15 +714,15 @@ fn validate_video_request(request: &VideoRequest) -> Result<()> {
         )));
     }
     if let Some(duration) = request.duration
-        && (!duration.is_finite() || duration <= 0.0)
+        && duration.is_zero()
     {
-        return Err(AiError::invalid_request(format!(
-            "Video duration must be a positive finite number of seconds, got {duration}"
-        )));
+        return Err(AiError::invalid_request(
+            "Video duration must be greater than zero",
+        ));
     }
     if let Some(aspect) = &request.aspect
         && aspect != "auto"
-        && !is_valid_aspect_ratio(aspect)
+        && !is_valid_aspect_ratio(aspect.as_str())
     {
         return Err(AiError::invalid_request(format!(
             "Invalid video aspect ratio `{aspect}`; expected `WIDTH:HEIGHT` or `auto`"

@@ -367,15 +367,13 @@ impl LanguageProtocol for CohereChatProtocol {
                             phase = StreamPhase::Done;
                             if !state.finished {
                                 return Some((
-                                    Err(AiError::new(AiErrorReason::Provider {
-                                        message: "Cohere Chat stream ended without message-end"
-                                            .into(),
-                                        body: None,
-                                        http: None,
-                                        code: None,
-                                        problem: ProviderProblem::IncompleteStream,
-                                        retry_after_ms: None,
-                                    })),
+                                    Err(AiError::new(
+                                        AiErrorReason::Provider {
+                                            problem: ProviderProblem::IncompleteStream,
+                                            retry_after: None,
+                                        },
+                                        "Cohere Chat stream ended without message-end",
+                                    )),
                                     (sse, state, pending, phase, include_raw),
                                 ));
                             }

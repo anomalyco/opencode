@@ -10,6 +10,7 @@ use crate::api::ApiKind;
 use crate::protocols::{cohere_chat, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
+pub use crate::schema::provider_options::{CohereOptions, CohereThinking};
 
 pub(crate) const DEFAULT_BASE_URL: &str = cohere_chat::DEFAULT_BASE_URL;
 pub(crate) const COMPATIBILITY_BASE_URL: &str = "https://api.cohere.ai/compatibility/v1";

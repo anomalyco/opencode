@@ -3,6 +3,7 @@
 #[cfg(feature = "meta")]
 mod example {
     use opencode_ai::providers::meta::{self, WebSearchOptions};
+    use opencode_ai::providers::openai::OpenAiResponsesOptions;
     use opencode_ai::{Client, Message, Request, Result, Secret};
 
     pub async fn run(client: &Client) -> Result<String> {
@@ -20,7 +21,7 @@ mod example {
                     responses,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await?;
@@ -38,13 +39,10 @@ mod example {
             .generate(
                 Request::prompt(model.clone(), prompt)
                     .tools([meta::web_search(WebSearchOptions::default())])
-                    .native_entry("reasoningEffort", "low")
-                    .native_entry(
-                        "include",
-                        serde_json::json!([
-                            "reasoning.encrypted_content",
-                            "web_search_call.results"
-                        ]),
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                    .provider_options(
+                        OpenAiResponsesOptions::default()
+                            .include(["reasoning.encrypted_content", "web_search_call.results"]),
                     )
                     .max_tokens(2048),
             )
@@ -62,11 +60,11 @@ mod example {
                         ),
                     ],
                 )
-                .native_entry("reasoningEffort", "low")
-                .native_entry(
-                    "include",
-                    serde_json::json!(["reasoning.encrypted_content", "web_search_call.results"]),
-                )
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .provider_options(OpenAiResponsesOptions::default().include([
+                    "reasoning.encrypted_content",
+                    "web_search_call.results",
+                ]))
                 .max_tokens(2048),
             )
             .await?;

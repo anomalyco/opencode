@@ -15,18 +15,19 @@ struct ExpressionInput {
 pub async fn run(client: &Client, model: Model) -> Result<Vec<Value>> {
     // #region freeform
     // The model writes `expression` as raw text matching the grammar instead of JSON arguments.
-    let calculate = Tool::typed_decl::<ExpressionInput>(
+    let calculate = Tool::typed::<ExpressionInput>(
         "calculate",
         "Evaluate an arithmetic expression such as 12*7.",
     )
-    .with_freeform(Freeform::regex("^[0-9+*/() -]+$"))?;
+    .freeform(Freeform::regex("^[0-9+*/() -]+$"))?
+    .build();
 
     let response = client
         .generate(
             Request::prompt(model, "What is 12 times 7? Use the calculator.")
                 .tools([calculate])
                 .tool_choice(ToolChoice::required())
-                .native_entry("reasoningEffort", "low"),
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
         )
         .await?;
     let inputs: Vec<Value> = response

@@ -4,7 +4,6 @@
 
 #[cfg(feature = "image")]
 mod example {
-    use futures_util::StreamExt;
     use opencode_ai::providers::openai::{self, OpenAiImageOptions};
     use opencode_ai::{Client, ImageRequest, Result};
 
@@ -23,7 +22,7 @@ mod example {
                     provider.image("gpt-image-2"),
                     "A paper boat on a pond, flat illustration",
                 )
-                .native(
+                .provider_options(
                     OpenAiImageOptions::default()
                         .quality("low")
                         .partial_images(1)

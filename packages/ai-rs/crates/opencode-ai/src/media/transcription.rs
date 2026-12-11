@@ -7,7 +7,6 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
 
 use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
@@ -21,6 +20,7 @@ use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::TranscriptionProviderOptions;
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
@@ -147,12 +147,13 @@ pub struct TranscriptionRequest {
     pub diarize: Option<bool>,
     /// Expected or maximum speaker count for diarization.
     pub speakers: Option<SpeakerCount>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider transcription options.
+    pub provider_options: Option<TranscriptionProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl TranscriptionRequest {
@@ -166,9 +167,10 @@ impl TranscriptionRequest {
             timestamps: None,
             diarize: None,
             speakers: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
@@ -202,21 +204,15 @@ impl TranscriptionRequest {
         self
     }
 
-    /// Set native.
-    pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
-        self.native = native.into();
-        self
-    }
-
-    /// Set native entry.
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
+    /// Attach typed, protocol-checked per-provider transcription options.
+    pub fn provider_options(mut self, options: impl Into<TranscriptionProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
     /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
@@ -351,6 +347,11 @@ impl TranscriptionEventStream {
         Self {
             inner: Box::pin(stream),
         }
+    }
+
+    /// Pull the next [`TranscriptionEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<TranscriptionEvent>> {
+        self.inner.next().await
     }
 
     /// Set collect response.
@@ -564,6 +565,7 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -575,7 +577,7 @@ impl<'a> TranscriptionClient<'a> {
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
-                let resolved = prepare_request(request);
+                let resolved = prepare_request(request, protocol.id())?;
                 protocol.validate(&resolved, MediaMode::Generate)?;
                 let body = protocol.encode_request(&resolved, MediaMode::Generate)?;
                 let path = resolve_path(&resolved, protocol.as_ref(), MediaMode::Generate);
@@ -681,6 +683,7 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.stream else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -781,6 +784,7 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.start else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -809,6 +813,7 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.status else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -850,6 +855,7 @@ impl<'a> TranscriptionClient<'a> {
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.result else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -886,6 +892,7 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.cancel else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -932,7 +939,7 @@ impl<'a> TranscriptionClient<'a> {
         mode: MediaMode,
         options: RunOptions,
     ) -> Result<TranscriptionEventStream> {
-        let resolved = prepare_request(request);
+        let resolved = prepare_request(request, protocol.id())?;
         protocol.validate(&resolved, mode)?;
         let body = protocol.encode_request(&resolved, mode)?;
         let meta = SentBodyMeta::from_body(&body);
@@ -951,8 +958,8 @@ impl<'a> TranscriptionClient<'a> {
         .await?;
         let http_ctx = response.http_context();
         let raw_stream = protocol.decode_stream(&resolved, mode, &meta, response);
-        let mapped = raw_stream
-            .map(move |item| item.map_err(|err| err.with_http_if_missing(http_ctx.clone())));
+        let mapped =
+            raw_stream.map(move |item| item.map_err(|err| err.with_http_context(http_ctx.clone())));
         Ok(TranscriptionEventStream::new(mapped))
     }
 
@@ -962,7 +969,7 @@ impl<'a> TranscriptionClient<'a> {
         request: TranscriptionRequest,
         options: &RunOptions,
     ) -> Result<StartedJob> {
-        let resolved = prepare_request(request);
+        let resolved = prepare_request(request, protocol.id())?;
         protocol.validate(&resolved, MediaMode::Generate)?;
         let sender = MediaSender {
             executor: self.client.executor()?.clone(),
@@ -1020,14 +1027,21 @@ fn not_queued(model: &Model, operation: &str) -> AiError {
     )
 }
 
-fn prepare_request(mut request: TranscriptionRequest) -> TranscriptionRequest {
+fn prepare_request(
+    mut request: TranscriptionRequest,
+    protocol_id: &str,
+) -> Result<TranscriptionRequest> {
+    if let Some(opts) = &request.provider_options {
+        opts.validate_for(protocol_id)?;
+        deep_merge_json(&mut request.native, opts.to_wire_map());
+    }
     if !request.model.native_defaults().is_empty() {
         let mut merged = request.model.native_defaults().clone();
         deep_merge_json(&mut merged, request.native.clone());
         request.native = merged;
     }
     request.http = request.model.http().merge(&request.http);
-    request
+    Ok(request)
 }
 
 fn resolve_path(

@@ -2183,6 +2183,15 @@ declare module "opencode:plugin" {
     }>
   }
 
+  export type GenerateTranscriptionResult = {
+    text: string
+    language?: string
+    duration?: number
+    cost?: MoneyUSD
+    tokens?: GenerateUsage
+    native?: GenerateNative
+  }
+
   /** Token counts, when the provider reports them */
   export type GenerateUsage = {
     input?: number
@@ -5055,6 +5064,12 @@ declare module "opencode:plugin" {
         }) => Promise<{
           text: string
         }>
+        transcription: (input: {
+          model: ModelRef
+          audio: GenerateFile
+          language?: string
+          prompt?: string
+        }) => Promise<GenerateTranscriptionResult>
         video: {
           create: (input: {
             model: ModelRef

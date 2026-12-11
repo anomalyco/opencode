@@ -80,6 +80,7 @@ const generateLayer = Layer.succeed(
     text: () => Effect.succeed(""),
     image: () => Effect.die("unused"),
     decisions: () => Effect.die("unused"),
+    transcription: () => Effect.die("unused"),
     video: {
       start: () => Effect.die("unused"),
       status: () => Effect.die("unused"),

@@ -23,9 +23,10 @@ impl Drop for Killed {
     }
 }
 
-// Starts a copy of `sleep` at `path`.
+// Starts a copy of `sleep` at `path`. `cp` writes the copy, so this process never holds it open for writing: a child
+// forked meanwhile by a parallel test would inherit that descriptor, and running the copy would fail with ETXTBSY.
 fn start(sleep: &Path, path: &Path) -> Killed {
-    std::fs::copy(sleep, path).unwrap();
+    assert!(Command::new("cp").arg(sleep).arg(path).status().unwrap().success());
     Killed(Command::new(path).arg("60").spawn().unwrap())
 }
 

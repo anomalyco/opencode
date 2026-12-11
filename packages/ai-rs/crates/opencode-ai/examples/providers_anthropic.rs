@@ -15,7 +15,7 @@ mod example {
 
         // Typed Anthropic options (thinking, effort, speed, ...) merge cleanly alongside unknown native keys.
         let _thinking_req = Request::prompt(_claude, "Explain ownership.")
-            .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)));
+            .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)));
 
         // OpenCode serves Anthropic Messages under its `messages` API.
         let model = opencode::OpenCode::from_env()
