@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+mod machine;
+mod request;
 pub mod sign_in;
 mod ui;
 pub mod view;
@@ -12,11 +14,12 @@ pub mod view;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use opencode_kit::client::Server;
-use opencode_kit::integration::{Authorization, McpServer, McpStatus, MethodKind};
+use opencode_kit::integration::{Authorization, McpServer, McpStatus};
 use rune::machine::{Attempt, Seq};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
+use machine::{Effect, Event, step};
+pub use request::execute_request;
 pub use ui::{status_dot, status_ink};
 
 /// Overlay stack identifier for the MCPs dialog (`opencode_kernel::OverlayStack`).
@@ -64,7 +67,7 @@ pub enum ToggleOutcome {
 /// A background server request, timer, or next-poll deferred reply scheduled by the host.
 #[derive(Clone, Debug)]
 pub enum McpJob {
-    /// Run `request` against the live [`Server`] after `delay` (`Duration::ZERO` for immediate),
+    /// Run `request` against the live [`Server`](opencode_kit::client::Server) after `delay` (`Duration::ZERO` for immediate),
     /// then deliver the resulting [`McpReply`] via [`apply_reply`].
     Server { delay: Duration, request: McpRequest },
     /// Wait `delay` (without hitting the server) and deliver `reply` via [`apply_reply`].
@@ -178,154 +181,6 @@ impl Mcp {
     }
 }
 
-/// `McpEvent`, less the mounts, which only tell Desktop when to drop the state.
-enum Event<'a> {
-    /// A row's switch or sign-in button, or the error view's Disable or Try again.
-    ToggleRequested { dir: &'a str, name: &'a str, enabled: bool, status: Option<&'a McpStatus> },
-    /// The server started a browser sign-in; the toggle goes on to refresh the list.
-    ToggleAuthorizing { toggle: &'a Toggle, integration: String, auth: Authorization },
-    ToggleSucceeded { toggle: &'a Toggle },
-    /// `server`: the refreshed status failed, else a request threw.
-    ToggleFailed { toggle: &'a Toggle, error: String, server: bool },
-    ToggleTimedOut { toggle: &'a Toggle },
-    /// `focus`: opened from the list, so the view takes the keys from the search.
-    DetailOpened { name: &'a str, loaded: bool, status: Option<&'a McpStatus>, focus: bool },
-    /// Back or Escape in the error view.
-    DetailDismissed,
-    DetailCopied { error: String },
-    /// The open dialog's server list changed.
-    ServerSynced { loaded: bool, status: Option<&'a McpStatus> },
-}
-
-enum Effect {
-    RunToggle(Toggle, bool),
-    OpenExternal(String),
-    OpenSignIn { dir: String, name: String, integration: String, auth: Authorization },
-    /// The keys move to the error view, or back to the search.
-    Focus { search: bool },
-    ToastFailed(String),
-    ToastTimedOut(String),
-}
-
-/// `transitionMcp`.
-fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
-    // A result whose toggle the state no longer holds is stale.
-    if let Event::ToggleAuthorizing { toggle, .. } | Event::ToggleSucceeded { toggle } | Event::ToggleFailed { toggle, .. } | Event::ToggleTimedOut { toggle } = &event
-        && !mcp.toggles.contains(toggle)
-    {
-        return vec![];
-    }
-    match event {
-        Event::ToggleRequested { dir, name, enabled, status } => {
-            // One toggle per server at a time, from its row and its error view alike.
-            if mcp.toggles.iter().any(|t| t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
-                return vec![];
-            }
-            let toggle = Toggle { dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
-            mcp.toggles.push(toggle.clone());
-            vec![Effect::RunToggle(toggle, enabled)]
-        }
-        Event::ToggleAuthorizing { toggle, integration, auth } => {
-            // The browser takes over from the error view; the toggle still refreshes the list.
-            let mut effects = close_shown(mcp, toggle);
-            effects.push(Effect::OpenExternal(auth.url.clone()));
-            if auth.paste {
-                effects.push(Effect::OpenSignIn { dir: toggle.dir.clone(), name: toggle.name.clone(), integration, auth });
-            }
-            effects
-        }
-        Event::ToggleSucceeded { toggle } => {
-            mcp.toggles.retain(|t| t != toggle);
-            close_shown(mcp, toggle)
-        }
-        Event::ToggleTimedOut { toggle } => {
-            mcp.toggles.retain(|t| t != toggle);
-            vec![Effect::ToastTimedOut(toggle.name.clone())]
-        }
-        Event::ToggleFailed { toggle, error, server } => {
-            mcp.toggles.retain(|t| t != toggle);
-            // The open error view shows the server's new failure itself.
-            if server
-                && let Some(Detail::Open { name, error: shown, .. }) = detail_mut(mcp, &toggle.dir)
-                && *name == toggle.name
-            {
-                *shown = error;
-                return vec![];
-            }
-            vec![Effect::ToastFailed(if server { format!("{}: {error}", toggle.name) } else { error })]
-        }
-        Event::DetailOpened { name, loaded, status, focus } => {
-            let Some(open) = mcp.open.as_mut() else { return vec![] };
-            if !loaded {
-                open.detail = Detail::Opening { attempt: mcp.issued.next(), name: name.to_owned() };
-                return vec![];
-            }
-            // Only a failed server has an error to show.
-            let Some(McpStatus::Failed(error)) = status else {
-                open.detail = Detail::Closed;
-                return vec![];
-            };
-            open.detail = Detail::Open { attempt: mcp.issued.next(), name: name.to_owned(), error: error.clone(), copied: None };
-            if focus { vec![Effect::Focus { search: false }] } else { vec![] }
-        }
-        Event::DetailDismissed => {
-            let Some(open) = mcp.open.as_mut().filter(|o| matches!(o.detail, Detail::Open { .. })) else { return vec![] };
-            open.detail = Detail::Closed;
-            vec![Effect::Focus { search: true }]
-        }
-        Event::DetailCopied { error } => {
-            if let Some(Dialog { detail: Detail::Open { copied, .. }, .. }) = mcp.open.as_mut() {
-                *copied = Some(error);
-            }
-            vec![]
-        }
-        Event::ServerSynced { loaded, status } => {
-            let Some(open) = mcp.open.as_mut() else { return vec![] };
-            if !loaded {
-                return vec![];
-            }
-            match (&mut open.detail, status) {
-                (Detail::Closed, _) => vec![],
-                (Detail::Opening { attempt, name }, Some(McpStatus::Failed(error))) => {
-                    open.detail = Detail::Open { attempt: *attempt, name: std::mem::take(name), error: error.clone(), copied: None };
-                    vec![]
-                }
-                (Detail::Opening { .. }, _) => {
-                    open.detail = Detail::Closed;
-                    vec![]
-                }
-                // A reconnect, a disable or a removal, here or elsewhere, leaves nothing to show.
-                (Detail::Open { .. }, None | Some(McpStatus::Connected | McpStatus::Disabled)) => {
-                    open.detail = Detail::Closed;
-                    vec![Effect::Focus { search: true }]
-                }
-                // A retry stays open while it connects or asks to sign in, and a new failure
-                // replaces the error in place.
-                (Detail::Open { error: shown, .. }, Some(McpStatus::Failed(error))) => {
-                    shown.clone_from(error);
-                    vec![]
-                }
-                (Detail::Open { .. }, _) => vec![],
-            }
-        }
-    }
-}
-
-/// The error view of the folder `dir`'s dialog.
-fn detail_mut<'a>(mcp: &'a mut Mcp, dir: &str) -> Option<&'a mut Detail> {
-    mcp.open.as_mut().filter(|o| o.dir == dir).map(|o| &mut o.detail)
-}
-
-/// The error view of `toggle`'s server closes, and the keys go back to the search.
-fn close_shown(mcp: &mut Mcp, toggle: &Toggle) -> Vec<Effect> {
-    let Some(d) = detail_mut(mcp, &toggle.dir) else { return vec![] };
-    if !matches!(&*d, Detail::Open { name, .. } if *name == toggle.name) {
-        return vec![];
-    }
-    *d = Detail::Closed;
-    vec![Effect::Focus { search: true }]
-}
-
 /// `dir`'s servers by name, once read.
 pub fn servers<'a>(host: &'a dyn McpHost, dir: &str) -> Option<&'a [McpServer]> {
     host.mcp().servers(dir)
@@ -421,76 +276,6 @@ pub fn toggle_server(host: &mut dyn McpHost, dir: &str, name: &str, enabled: boo
     let status = servers(host, dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
     let effects = step(host.mcp_mut(), Event::ToggleRequested { dir, name, enabled, status: status.as_ref() });
     apply_effects(host, effects, &mut Tx::default());
-}
-
-/// Executes an [`McpRequest`] off the UI thread against the live [`Server`].
-pub fn execute_request(srv: &Server, request: McpRequest) -> McpReply {
-    match request {
-        McpRequest::ListServers { dir } => {
-            let result = srv.mcp_servers((!dir.is_empty()).then_some(dir.as_str()));
-            McpReply::ServersListed { dir, result }
-        }
-        McpRequest::Toggle { toggle, enabled } => {
-            let at = (!toggle.dir.is_empty()).then_some(toggle.dir.as_str());
-            let outcome = match toggle_on_server(srv, at, &toggle.name, enabled) {
-                Ok(outcome) => outcome,
-                Err(e) => ToggleOutcome::Threw(e),
-            };
-            McpReply::ToggleSettled { toggle, outcome }
-        }
-        McpRequest::OauthStatus { dir, integration, attempt, poll } => {
-            let at = (!dir.is_empty()).then_some(dir.as_str());
-            let outcome = match srv.oauth_status(&integration, &attempt, at) {
-                Ok(opencode_kit::integration::AttemptStatus::Pending(_)) => sign_in::PollOutcome::Pending,
-                Ok(opencode_kit::integration::AttemptStatus::Complete) => sign_in::PollOutcome::Complete,
-                Ok(opencode_kit::integration::AttemptStatus::Failed(m)) => sign_in::PollOutcome::Failed(m),
-                Ok(opencode_kit::integration::AttemptStatus::Expired) => sign_in::PollOutcome::Expired,
-                Err(e) => sign_in::PollOutcome::Unreachable(e),
-            };
-            McpReply::SignInPolled { attempt, poll, outcome }
-        }
-        McpRequest::OauthComplete { dir, integration, attempt, submit, code } => {
-            let at = (!dir.is_empty()).then_some(dir.as_str());
-            let result = srv.oauth_complete(&integration, &attempt, at, &code);
-            McpReply::SignInSubmitted { attempt, submit, result }
-        }
-        McpRequest::SyncAfterSignIn { dir, attempt, sync } => {
-            let at = (!dir.is_empty()).then_some(dir.as_str());
-            let result = srv.mcp_servers(at);
-            McpReply::SignInSynced { dir, attempt, sync, result }
-        }
-        McpRequest::OauthCancel { dir, integration, attempt } => {
-            let at = (!dir.is_empty()).then_some(dir.as_str());
-            drop(srv.oauth_cancel(&integration, &attempt, at));
-            McpReply::None
-        }
-    }
-}
-
-fn toggle_on_server(srv: &Server, at: Option<&str>, name: &str, enabled: bool) -> Result<ToggleOutcome, String> {
-    let found = srv.mcp_servers(at)?.into_iter().find(|s| s.name == name);
-    let Some(found) = found else {
-        return Ok(ToggleOutcome::Listed { list: srv.mcp_servers(at)?, started: None });
-    };
-    if !enabled || !matches!(found.status, McpStatus::NeedsAuth(_)) {
-        srv.mcp_toggle(name, at, enabled)?;
-    }
-    let list = srv.mcp_servers(at)?;
-    let current = list.iter().find(|s| s.name == name);
-    // A server that needs to sign in starts its browser sign-in.
-    let started = match current {
-        Some(McpServer { status: McpStatus::NeedsAuth(_), integration: Some(id), .. }) if enabled => {
-            let integration = srv.integration(id, at)?;
-            let method = integration
-                .methods
-                .iter()
-                .find(|m| m.kind == MethodKind::Oauth && m.form.is_empty())
-                .ok_or_else(|| format!("MCP server {name} requires an interactive authentication form"))?;
-            Some((id.clone(), srv.oauth_connect(id, at, method.id.as_deref().unwrap_or_default(), None)?))
-        }
-        _ => None,
-    };
-    Ok(ToggleOutcome::Listed { list, started })
 }
 
 /// Applies a completed [`McpReply`] back onto `host` on the UI thread.

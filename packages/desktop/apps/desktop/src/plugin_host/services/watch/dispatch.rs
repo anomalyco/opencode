@@ -1,0 +1,286 @@
+use std::collections::HashMap;
+
+use rune_psychoscript::Data;
+
+use super::{SessionInputs, observe_payload, observe_version, session_data, with_session_sweep};
+use crate::App;
+use crate::plugin_host::services::{app_meta, map, session};
+use crate::plugin_host::{aux_windows, fire_named, native};
+
+/// Updates `seen[name]` in place without cloning `name` when already present.
+/// Returns `true` only when `name` was already recorded with a different value.
+fn update_seen(seen: &mut HashMap<String, u64>, name: &str, v: u64) -> bool {
+    match seen.get_mut(name) {
+        Some(prev) if *prev == v => false,
+        Some(prev) => {
+            *prev = v;
+            true
+        }
+        None => {
+            seen.insert(name.to_owned(), v);
+            false
+        }
+    }
+}
+
+/// Reconciles `prefix + id` keys in `seen` against live `items`, pushing `(signal, id)` into
+/// `to_fire` (closed entries first, then new or changed entries) while reusing `key_buf`.
+fn diff_prefixed(
+    seen: &mut HashMap<String, u64>,
+    signal: &str,
+    prefix: &str,
+    items: Vec<(String, u64)>,
+    key_buf: &mut String,
+    to_fire: &mut Vec<(String, Data)>,
+) {
+    let mut gone: Vec<String> = Vec::new();
+    for k in seen.keys() {
+        if let Some(id) = k.strip_prefix(prefix)
+            && !items.iter().any(|(x, _)| x == id)
+        {
+            gone.push(id.to_owned());
+        }
+    }
+    for id in gone {
+        key_buf.clear();
+        key_buf.push_str(prefix);
+        key_buf.push_str(&id);
+        seen.remove(key_buf.as_str());
+        to_fire.push((signal.to_owned(), Data::String(id)));
+    }
+    for (id, v) in items {
+        key_buf.clear();
+        key_buf.push_str(prefix);
+        key_buf.push_str(&id);
+        let changed = match seen.get_mut(key_buf.as_str()) {
+            Some(prev) if *prev == v => false,
+            Some(prev) => {
+                *prev = v;
+                true
+            }
+            None => {
+                seen.insert(key_buf.clone(), v);
+                true
+            }
+        };
+        if changed {
+            to_fire.push((signal.to_owned(), Data::String(id)));
+        }
+    }
+}
+
+/// Fires plugin `i`'s watched signals whose state moved. True when any fired.
+pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
+    #[cfg(feature = "frame-profile")]
+    let _profile = crate::tab_profile::scope("plugin_watches");
+    let half = app.plugins.list[i].half.clone();
+    let mut to_fire: Vec<(String, Data)> = Vec::new();
+    {
+        let signals = half.signals.borrow();
+        let mut seen = half.seen.borrow_mut();
+        let mut key_buf = String::new();
+        for (v, name) in signals.keys() {
+            if *v != vm {
+                continue;
+            }
+            if name == "Sessions.Changed" {
+                let inputs = SessionInputs::read(app);
+                let previous = half.sessions_read.replace(Some(inputs.clone()));
+                if previous.as_ref().is_some_and(|p| p.same_effective(&inputs)) {
+                    continue;
+                }
+                let edited = previous
+                    .filter(|p| {
+                        p.server == inputs.server
+                            && p.shared == inputs.shared
+                            && p.sandboxes_ver == inputs.sandboxes_ver
+                            && p.transcript.0 == inputs.transcript.0
+                    })
+                    .and_then(|p| app.transcript_edits.edited_sessions(inputs.transcript.0, p.transcript.1, inputs.transcript.1));
+                if let Some(ids) = edited {
+                    for id in ids {
+                        if let Some(info) = app.session(id) {
+                            let ver = session::session_version_for(app, info, app.subtree_running(id));
+                            key_buf.clear();
+                            key_buf.push_str("Sessions.Changed:");
+                            key_buf.push_str(id);
+                            if update_seen(&mut seen, key_buf.as_str(), ver) {
+                                to_fire.push((name.clone(), session_data(app, id)));
+                            }
+                        }
+                    }
+                } else {
+                    let fired_ids = with_session_sweep(app, &inputs, |rows| {
+                        let mut moved = Vec::new();
+                        for (id, ver) in rows {
+                            key_buf.clear();
+                            key_buf.push_str("Sessions.Changed:");
+                            key_buf.push_str(id);
+                            if update_seen(&mut seen, key_buf.as_str(), *ver) {
+                                moved.push(id.clone());
+                            }
+                        }
+                        moved
+                    });
+                    for id in fired_ids {
+                        to_fire.push((name.clone(), session_data(app, &id)));
+                    }
+                }
+                continue;
+            }
+            // Each page whose address, title or loading moved, or that closed, by its id.
+            if name == "Browser.Changed" {
+                const PREFIX: &str = "Browser.Changed:";
+                let include_find = half.is_builtin("browser");
+                if !native::browser::has_pages(app, include_find) {
+                    let engine_hash = include_find
+                        .then(|| native::browser::engine_state_hash(app))
+                        .flatten();
+                    let has_stale = seen.keys().any(|k| {
+                        k.strip_prefix(PREFIX).is_some_and(|id| engine_hash.is_none() || !id.is_empty())
+                    });
+                    if !has_stale {
+                        if let Some(eh) = engine_hash {
+                            let changed = match seen.get_mut(PREFIX) {
+                                Some(prev) if *prev == eh => false,
+                                Some(prev) => {
+                                    *prev = eh;
+                                    true
+                                }
+                                None => {
+                                    seen.insert(PREFIX.to_owned(), eh);
+                                    true
+                                }
+                            };
+                            if changed {
+                                to_fire.push((name.clone(), Data::String(String::new())));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let pages = native::browser::pages(app, include_find);
+                diff_prefixed(&mut seen, name, PREFIX, pages, &mut key_buf, &mut to_fire);
+                continue;
+            }
+            if name == "App.HostWindowClosed" {
+                let (seq, counts) = app_meta::host_window_closed_since(half.host_window_closed_seq.get());
+                half.host_window_closed_seq.set(seq);
+                for remaining in counts {
+                    to_fire.push((name.clone(), Data::Integer(remaining as i64)));
+                }
+                continue;
+            }
+            if name == "Workspace.Removed" {
+                let (seq, items) = app_meta::workspace_removed_since(half.workspace_removed_seq.get());
+                half.workspace_removed_seq.set(seq);
+                for (server, directory) in items {
+                    to_fire.push((
+                        name.clone(),
+                        map([("server", Data::String(server)), ("directory", Data::String(directory))]),
+                    ));
+                }
+                continue;
+            }
+            if name == "Embeds.Changed" || name == "Windows.Changed" {
+                let is_embeds = name == "Embeds.Changed";
+                let prefix = if is_embeds { "Embeds.Changed:" } else { "Windows.Changed:" };
+                let has_live = if is_embeds {
+                    native::embeds::has_any(app, &half.id)
+                } else {
+                    !half.contribs.borrow().windows.is_empty()
+                };
+                if !has_live && !seen.keys().any(|k| k.starts_with(prefix)) {
+                    continue;
+                }
+                let items = if is_embeds {
+                    native::embeds::changes(app, &half.id)
+                } else {
+                    aux_windows::changes(app, &half.id)
+                };
+                diff_prefixed(&mut seen, name, prefix, items, &mut key_buf, &mut to_fire);
+                continue;
+            }
+            let Some(ver) = observe_version(app, &half.id, name) else { continue };
+            if update_seen(&mut seen, name, ver) {
+                to_fire.push((name.clone(), observe_payload(app, &half.id, name)));
+            }
+        }
+    }
+    if to_fire.is_empty() {
+        return false;
+    }
+    let mut fired = false;
+    for (idx, (name, mut payload)) in to_fire.into_iter().enumerate() {
+        // Re-observe plain signals after an earlier synchronous handler ran in the same pass,
+        // so a mutation such as `a.Changed` calling `b.Set(2)` delivers the fresh value once.
+        if idx > 0
+            && let Some(ver) = observe_version(app, &half.id, &name)
+        {
+            let stale = update_seen(&mut half.seen.borrow_mut(), &name, ver);
+            if stale {
+                payload = observe_payload(app, &half.id, &name);
+            }
+        }
+        fired |= fire_named(app, i, &name, payload);
+    }
+    fired
+}
+
+/// Records post-handler stamps for a plugin editor's `Changed` (and the browser's
+/// `AddressSelectionChanged`) after synchronous `input_changed` dispatch so the next poll does not
+/// fire a duplicate change or a spurious caret-moved event after `SetAddressSelection`.
+pub fn sync_editor_watches(app: &App, p: &crate::plugin_host::Plugin, index: usize) {
+    let changed = format!("editor.{index}.Changed");
+    let mut seen = p.half.seen.borrow_mut();
+    if let Some(v) = observe_version(app, &p.half.id, &changed) {
+        update_seen(&mut seen, &changed, v);
+    }
+    if p.half.is_builtin("browser")
+        && index == 0
+        && let Some(v) = observe_version(app, &p.half.id, "Browser.AddressSelectionChanged")
+    {
+        update_seen(&mut seen, "Browser.AddressSelectionChanged", v);
+    }
+}
+
+/// Takes what signal `name` of plugin half `half` follows as it is when the plugin connects to
+/// it, so a change between its setup and the next poll (a launch's routed session loading)
+/// fires it rather than becoming its first value.
+pub fn baseline(app: &App, half: &crate::plugin_host::Half, name: &str) {
+    if name == "Sessions.Changed" {
+        let inputs = SessionInputs::read(app);
+        with_session_sweep(app, &inputs, |rows| {
+            let mut seen = half.seen.borrow_mut();
+            for (id, v) in rows {
+                seen.entry(format!("Sessions.Changed:{id}")).or_insert(*v);
+            }
+        });
+        half.sessions_read.set(Some(inputs));
+        return;
+    }
+    let mut seen = half.seen.borrow_mut();
+    if name == "Embeds.Changed" {
+        for (id, v) in native::embeds::changes(app, &half.id) {
+            seen.entry(format!("Embeds.Changed:{id}")).or_insert(v);
+        }
+        return;
+    }
+    if name == "Windows.Changed" {
+        for (id, v) in aux_windows::changes(app, &half.id) {
+            seen.entry(format!("Windows.Changed:{id}")).or_insert(v);
+        }
+        return;
+    }
+    if name == "App.HostWindowClosed" {
+        half.host_window_closed_seq.set(app_meta::host_window_closed_seq());
+        return;
+    }
+    if name == "Workspace.Removed" {
+        half.workspace_removed_seq.set(app_meta::workspace_removed_seq());
+        return;
+    }
+    if let Some(v) = observe_version(app, &half.id, name) {
+        seen.entry(name.to_owned()).or_insert(v);
+    }
+}
