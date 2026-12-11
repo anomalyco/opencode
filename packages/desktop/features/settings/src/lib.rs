@@ -92,7 +92,7 @@ pub struct Settings {
     pub font_size: u16,
     /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); on by default.
     pub record_glitches: bool,
-    /// Desktop's Interface layout (`appearance.tabLayout`): side tabs unless changed. The shell
+    /// Desktop's Interface layout (`appearance.tabLayout`): top tabs unless changed. The shell
     /// renders [`Settings::effective_tab_layout`].
     pub tab_layout: TabLayout,
     /// The navigation prototype's Tabs or List (`appearance.navigation`, #64668).
