@@ -52,6 +52,8 @@ const Deployment = Schema.Struct({
         supports_vision: Supports,
         supports_pdf_input: Supports,
         supports_reasoning: Supports,
+        reasoning_effort_levels: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+        default_reasoning_effort: Schema.optional(Schema.NullOr(Schema.String)),
         input_cost_per_token: Count,
         output_cost_per_token: Count,
         cache_read_input_token_cost: Count,
@@ -147,6 +149,8 @@ type Discovered = {
   readonly vision: boolean
   readonly pdf: boolean
   readonly reasoning: boolean
+  readonly efforts?: readonly string[]
+  readonly defaultEffort?: string
   readonly cost?: Model.Info["cost"][number]
 }
 
@@ -384,7 +388,14 @@ export const LiteLLMPlugin = define({
           if (item.cost) model.cost = [item.cost]
           // LiteLLM forwards Claude's `cache_control` breakpoints to Anthropic, Bedrock and Vertex.
           if (item.claude) model.compatibility = { cacheFormat: "anthropic", ...model.compatibility }
-          if (item.reasoning) model.variants = [...Variant.resolve({ ...model, package: modelPackage })]
+          if (item.reasoning && item.defaultEffort !== undefined)
+            model.settings = { ...model.settings, reasoningEffort: item.defaultEffort }
+          if (item.reasoning)
+            model.variants = [
+              ...(item.efforts === undefined
+                ? Variant.resolve({ ...model, package: modelPackage })
+                : Variant.resolve({ ...model, package: modelPackage }, [{ type: "effort", values: item.efforts }])),
+            ]
         })
       }
     })
@@ -437,6 +448,21 @@ function fetchModels(
       (error) => !SharedCache.transient(error),
       () => listed,
     ),
+    Effect.tap((deployments: readonly Deployment[]) => {
+      const partial = [...Map.groupBy(deployments, (deployment) => deployment.model_name)]
+        .filter(([, items]) => {
+          const infos = items.map((item) => item.model_info ?? {})
+          if (!infos.every((info) => !info.mode || chatModes.has(info.mode))) return false
+          const declared = infos.map((info) => info.reasoning_effort_levels)
+          return declared.some(Array.isArray) && declared.some((levels) => !Array.isArray(levels))
+        })
+        .map(([id]) => id)
+      return partial.length === 0
+        ? Effect.void
+        : Effect.logDebug("LiteLLM declares reasoning efforts for only some deployments of these models", {
+            models: partial,
+          })
+    }),
     Effect.map(group),
   )
 }
@@ -450,6 +476,27 @@ function group(deployments: readonly Deployment[]): readonly Discovered[] {
     const first = infos[0]
     const all = (supports: (info: (typeof infos)[number]) => boolean | null | undefined) =>
       infos.every((info) => supports(info) === true)
+    const levels = infos.map((info) => info.reasoning_effort_levels)
+    const declared = levels.filter((levels): levels is string[] => Array.isArray(levels))
+    const efforts =
+      declared.length === 0
+        ? undefined
+        : declared.length === infos.length
+          ? [
+              ...new Set(
+                declared[0].filter(
+                  (effort) => effort !== "default" && declared.every((list) => list.includes(effort)),
+                ),
+              ),
+            ]
+          : []
+    const defaults = infos.map((info) => info.default_reasoning_effort)
+    const defaultEffort =
+      new Set(defaults).size === 1 &&
+      typeof defaults[0] === "string" &&
+      (efforts === undefined || efforts.includes(defaults[0]))
+        ? defaults[0]
+        : undefined
     return [
       {
         id,
@@ -460,6 +507,8 @@ function group(deployments: readonly Deployment[]): readonly Discovered[] {
         vision: all((info) => info.supports_vision),
         pdf: all((info) => info.supports_pdf_input),
         reasoning: all((info) => info.supports_reasoning),
+        ...(efforts !== undefined ? { efforts } : {}),
+        ...(defaultEffort !== undefined ? { defaultEffort } : {}),
         ...(typeof first?.input_cost_per_token === "number" && typeof first.output_cost_per_token === "number"
           ? {
               cost: {
