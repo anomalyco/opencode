@@ -47,7 +47,7 @@ const TranscriptionRequestSchema = Schema.Struct({
   /** Routes that cannot produce the requested granularity fail typed; routes may return more than asked. */
   timestamps: Schema.optional(TranscriptionTimestamps),
   diarize: Schema.optional(Schema.Boolean),
-  speakers: Schema.optional(Schema.Int),
+  speakers: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   native: Schema.optional(NativeOptions),
 })
 

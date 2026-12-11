@@ -1,0 +1,250 @@
+//! Alibaba Cloud Model Studio provider (`alibaba::provider(...)`).
+//!
+//! Port of `packages/ai/src/providers/alibaba.ts`.
+
+use serde_json::{Map, Value, json};
+
+use crate::error::{AiError, AiErrorReason, Result};
+use crate::protocols::{alibaba_chat, alibaba_messages, alibaba_responses};
+use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
+use crate::schema::options::Compatibility;
+use crate::schema::tools::ToolDefinition;
+
+#[cfg(feature = "image")]
+pub use crate::protocols::alibaba_images::AlibabaImageOptions;
+
+pub const REGION_AP_SOUTHEAST_1: &str = "ap-southeast-1";
+pub const REGION_CN_BEIJING: &str = "cn-beijing";
+pub const REGION_CN_HONGKONG: &str = "cn-hongkong";
+pub const REGION_US_EAST_1: &str = "us-east-1";
+pub const REGION_EU_CENTRAL_1: &str = "eu-central-1";
+pub const REGION_AP_NORTHEAST_1: &str = "ap-northeast-1";
+
+fn shared_host(region: &str) -> Option<&'static str> {
+    match region {
+        REGION_AP_SOUTHEAST_1 => Some("dashscope-intl.aliyuncs.com"),
+        REGION_CN_BEIJING => Some("dashscope.aliyuncs.com"),
+        REGION_CN_HONGKONG => Some("cn-hongkong.dashscope.aliyuncs.com"),
+        REGION_US_EAST_1 => Some("dashscope-us.aliyuncs.com"),
+        _ => None,
+    }
+}
+
+/// Endpoint placement configuration for Alibaba Model Studio.
+#[derive(Debug, Clone, Default)]
+pub struct AlibabaConfig {
+    pub region: Option<String>,
+    pub workspace_id: Option<String>,
+    /// Replaces every API's complete base URL, including its version prefix.
+    pub base_url: Option<String>,
+}
+
+impl AlibabaConfig {
+    pub fn region(region: impl Into<String>) -> Self {
+        Self {
+            region: Some(region.into()),
+            workspace_id: None,
+            base_url: None,
+        }
+    }
+
+    pub fn base_url(base_url: impl Into<String>) -> Self {
+        Self {
+            region: None,
+            workspace_id: None,
+            base_url: Some(base_url.into()),
+        }
+    }
+
+    pub fn workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = Some(workspace_id.into());
+        self
+    }
+
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = Some(base_url.into());
+        self
+    }
+}
+
+/// Build an Alibaba Model Studio [`Provider`] from explicit placement [`AlibabaConfig`].
+///
+/// Auth resolves from explicit `.api_key(...)` / `.auth(...)`, then `DASHSCOPE_API_KEY`,
+/// then `ALIBABA_API_KEY`.
+///
+/// Serves `chat-completions` (default), `messages`, and `responses`.
+struct AlibabaUrls {
+    compatible: String,
+    messages: String,
+    #[cfg_attr(not(feature = "image"), allow(dead_code))]
+    images: String,
+}
+
+pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
+    let urls = if let Some(base_url) = config.base_url {
+        AlibabaUrls {
+            compatible: base_url.clone(),
+            messages: base_url.clone(),
+            images: base_url,
+        }
+    } else {
+        let region = config.region.as_deref().ok_or_else(|| {
+            AiError::new(AiErrorReason::ProviderConfiguration {
+                provider: "alibaba".into(),
+                message: "Alibaba requires region or baseURL".into(),
+            })
+        })?;
+        let host = match config.workspace_id.as_deref() {
+            Some(ws) => format!("{ws}.{region}.maas.aliyuncs.com"),
+            None => shared_host(region)
+                .ok_or_else(|| {
+                    AiError::new(AiErrorReason::ProviderConfiguration {
+                        provider: "alibaba".into(),
+                        message: format!("Alibaba region {region} requires workspaceID or baseURL"),
+                    })
+                })?
+                .to_owned(),
+        };
+        urls_for_host(&host)
+    };
+
+    Ok(build_alibaba_provider(urls))
+}
+
+fn urls_for_host(host: &str) -> AlibabaUrls {
+    AlibabaUrls {
+        compatible: format!("https://{host}/compatible-mode/v1"),
+        messages: format!("https://{host}/apps/anthropic/v1"),
+        images: format!("https://{host}/api/v1"),
+    }
+}
+
+fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
+    let mut pb = Provider::builder("alibaba")
+        .auth(AuthSource::bearer_env([
+            "DASHSCOPE_API_KEY",
+            "ALIBABA_API_KEY",
+        ]))
+        .api(alibaba_chat::api().with(|o| {
+            o.base_url = Some(urls.compatible.clone());
+        }))
+        .api(alibaba_messages::api().with(|o| {
+            o.base_url = Some(urls.messages);
+            o.compatibility = Compatibility {
+                require_signature: Some(false),
+                ..Compatibility::default()
+            };
+        }))
+        .api(alibaba_responses::api().with(|o| {
+            o.base_url = Some(urls.compatible.clone());
+        }));
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::alibaba_images::api().with(|o| {
+            o.base_url = Some(urls.images);
+        }));
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
+            o.base_url = Some(urls.compatible);
+        }));
+    }
+    pb.build_builtin()
+}
+
+/// Build an Alibaba Model Studio provider for a shared region (e.g. `ap-southeast-1`).
+pub fn provider(region: impl Into<String>) -> Result<Provider> {
+    try_provider(AlibabaConfig::region(region))
+}
+
+/// Build an Alibaba Model Studio provider for a workspace-dedicated host.
+pub fn provider_workspace(region: impl Into<String>, workspace_id: impl Into<String>) -> Provider {
+    let host = format!(
+        "{}.{}.maas.aliyuncs.com",
+        workspace_id.into(),
+        region.into()
+    );
+    build_alibaba_provider(urls_for_host(&host))
+}
+
+/// Build an Alibaba Model Studio provider with a complete base URL override across all APIs.
+pub fn provider_base_url(base_url: impl Into<String>) -> Provider {
+    let base_url = base_url.into();
+    build_alibaba_provider(AlibabaUrls {
+        compatible: base_url.clone(),
+        messages: base_url.clone(),
+        images: base_url,
+    })
+}
+
+/// Alibaba's hosted `web_search` tool for Responses.
+pub fn web_search() -> ToolDefinition {
+    hosted_tool(
+        "web_search",
+        "Search the web with Alibaba's hosted search tool.",
+    )
+}
+
+/// Alibaba's hosted `web_extractor` tool for Responses.
+pub fn web_extractor() -> ToolDefinition {
+    hosted_tool(
+        "web_extractor",
+        "Extract web page content with Alibaba's hosted tool.",
+    )
+}
+
+/// Alibaba's hosted `code_interpreter` tool for Responses.
+pub fn code_interpreter() -> ToolDefinition {
+    hosted_tool(
+        "code_interpreter",
+        "Execute code with Alibaba's hosted interpreter.",
+    )
+}
+
+fn hosted_tool(tool_type: &str, description: &str) -> ToolDefinition {
+    let mut schema = Map::new();
+    schema.insert("type".into(), Value::String("object".into()));
+    schema.insert("properties".into(), Value::Object(Map::new()));
+    let mut native = Map::new();
+    native.insert("alibaba".into(), json!({ "type": tool_type }));
+    let mut def = ToolDefinition::new(tool_type, description, schema);
+    def.native = Some(native);
+    def
+}
+
+/// Build a Chat Completions model on an Alibaba [`Provider`].
+pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("chat-completions"),
+        "alibaba serves chat-completions",
+    )
+}
+
+/// Build a Messages model on an Alibaba [`Provider`].
+pub fn messages_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("messages"),
+        "alibaba serves messages",
+    )
+}
+
+/// Build a Responses model on an Alibaba [`Provider`].
+pub fn responses_model(
+    provider: &Provider,
+    model_id: impl Into<crate::schema::ids::ModelId>,
+) -> Model {
+    provider.expect_model_for_kind(
+        crate::api::ApiKind::Language,
+        model_id,
+        ModelDefinition::api("responses"),
+        "alibaba serves responses",
+    )
+}

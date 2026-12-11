@@ -614,6 +614,17 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("rejects non-positive speaker counts before sending", () =>
+    Effect.gen(function* () {
+      for (const speakers of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const started = yield* Transcription.start({ model: assemblyai, audio, speakers }).pipe(Effect.flip)
+        const generated = yield* Transcription.generate({ model: assemblyai, audio, speakers }).pipe(Effect.flip)
+        expect(started.reason._tag).toBe("InvalidRequest")
+        expect(generated.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid transcription request reached the network")))),
+  )
+
   it.effect("fails cancel as unsupported without sending a request, since AssemblyAI has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.cancel(assemblyai, "tr_1").pipe(Effect.flip)

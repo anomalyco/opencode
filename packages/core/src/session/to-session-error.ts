@@ -143,11 +143,9 @@ export function legacyNames(reason: AIError["reason"]): { tag: string; kind: str
     // Raised while a model is made, before any request, so it reads like any other failure to start.
     case "ProviderConfiguration":
       return { tag: "ProviderConfiguration", kind: "provider-configuration", type: "unknown" }
-    // Only calls that need a complete answer (`ai.text`, `ai.object`, media) fail these ways; sessions use `generate`.
+    // Only calls that need a complete answer (`ai.text`, media) fail this way; sessions use `generate`.
     case "Incomplete":
       return { tag: "Incomplete", kind: "incomplete", type: incompleteType[reason.finish.reason] }
-    case "StructuredOutput":
-      return { tag: "StructuredOutput", kind: "structured-output", type: "provider.invalid-output" }
     // Only media job results fail this way, and sessions don't read them.
     case "JobIncomplete":
       return { tag: "JobIncomplete", kind: "job-incomplete", type: "provider.invalid-request" }

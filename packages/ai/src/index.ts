@@ -36,15 +36,12 @@ import {
   type HttpOptionTypes,
   type LLMRequest,
   type NativeOptions,
+  type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
+  type ToolEntryInput,
 } from "./schema/index.js"
 import type {
-  LoopObjectEvent,
-  ObjectEvent,
-  ObjectResponse,
-  OutputSchema,
-  OutputType,
   LLMLoopInput,
   LLMRequestInput,
   PromiseLoopTools,
@@ -59,10 +56,12 @@ import {
   type TranscriptionRequest,
   type TranscriptionRequestInput,
 } from "./transcription.js"
-import { ToolFailure, build } from "./tool.js"
+import { ToolFailure, build, isTool, registerExecute } from "./tool.js"
 import type {
   NoExecute,
+  PromiseTool,
   PromiseToolExecute,
+  ToolExecute,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
@@ -122,10 +121,7 @@ export type HttpOptions = MillisecondHttp["options"]
 /** HTTP settings for one request, with time limits in milliseconds. */
 export type RequestHttpOptions = MillisecondHttp["request"]
 
-/** A request, or request input, of the Effect API with its `http` time limits in milliseconds. */
-export type PromiseRequest<Request> = Request extends unknown
-  ? Omit<Request, "http"> & { readonly http?: RequestHttpOptions }
-  : never
+export type { PromiseRequest }
 
 // The Effect API's request types, as `@opencode/ai` exports them: with `http` time limits in milliseconds.
 type PromiseBaseRequest<Model, Options = NativeOptions> = PromiseRequest<BaseRequest<Model, Options>>
@@ -219,23 +215,33 @@ const abortable = <A, E, R>(effect: Effect.Effect<A, E, R>, signal: AbortSignal 
 const make = (options: ClientOptions = {}) => {
   // Made on first use, so importing the default client makes no runtime.
   let made: ManagedRuntime.ManagedRuntime<Services, never> | undefined
+  let disposed = false
+  let disposing: Promise<void> | undefined
+  const disposedError = () => new AIError({ reason: new AIError.InvalidRequest({ message: "client is disposed" }) })
   const runtime = () => (made ??= ManagedRuntime.make(clientLayer(options)))
 
-  const dispose = async () => {
-    await made?.dispose()
+  const dispose = () => {
+    disposed = true
+    if (disposing !== undefined) return disposing
+    const target = made
+    made = undefined
+    disposing = target === undefined ? Promise.resolve() : target.dispose()
+    return disposing
   }
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime().runPromise(
-      abortable(scoped(effect, options?.middleware), options?.signal).pipe(
-        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
-      ),
-    )
+    disposed
+      ? Promise.reject(disposedError())
+      : runtime().runPromise(
+          abortable(scoped(effect, options?.middleware), options?.signal).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
+          ),
+        )
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
       Stream.unwrap(
-        runtime().contextEffect.pipe(
+        Effect.suspend(() => (disposed ? Effect.fail(disposedError()) : runtime().contextEffect)).pipe(
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
             const events = scoped(stream, options?.middleware)
@@ -248,85 +254,34 @@ const make = (options: ClientOptions = {}) => {
       ),
     )
 
-  function generate<
-    const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseRequestTools = PromiseRequestTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-    options?: PromiseOptions<StreamOptions>,
-  ): Promise<ObjectResponse<OutputType<S>>>
-  function generate<
-    const Model extends LanguageModel,
-    Tools extends PromiseRequestTools = PromiseRequestTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(input: PromiseLLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): Promise<TextResponse>
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
-  function generate(
-    input: PromiseLLMRequestInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
-    return run(Text.generate(input, { ...options, http: undefined }), options)
-  }
-
-  function stream<
-    const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseRequestTools = PromiseRequestTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
-    options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<ObjectEvent<OutputType<S>>>
-  function stream<
+  const generate = <
     const Model extends LanguageModel,
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: PromiseLLMRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent>
-  function stream(
-    input: PromiseLLMRequestInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
-    return iterate(Text.stream(input, { ...options, http: undefined }), options)
-  }
+  ): Promise<TextResponse> => run(Text.generate(input, { ...options, http: undefined }), options)
 
-  function loop<
+  const stream = <
     const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseLoopTools = PromiseLoopTools,
+    Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice> & { readonly schema: S; readonly until?: undefined },
+    input: PromiseLLMRequestInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<ObjectEvent<OutputType<S>>>
-  function loop<
-    const Model extends LanguageModel,
-    S extends OutputSchema,
-    Tools extends PromiseLoopTools = PromiseLoopTools,
-    const Choice extends ToolChoice.Input = ToolChoice.Input,
-  >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice> & {
-      readonly schema: S
-      readonly until?: LLMLoopInput["until"]
-    },
-    options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
-  function loop<
+  ): AsyncIterable<StreamEvent> => iterate(Text.stream(input, { ...options, http: undefined }), options)
+
+  const loop = <
     const Model extends LanguageModel,
     Tools extends PromiseLoopTools = PromiseLoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: PromiseLLMLoopInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent>
-  function loop(
-    input: PromiseLLMLoopInput & { readonly schema?: OutputSchema },
-    options?: PromiseOptions<StreamOptions>,
-  ) {
+  ): AsyncIterable<StreamEvent> => {
+    bindPromiseTools(input)
     return iterate(Text.loop(input, { ...options, http: undefined }), options)
   }
 
@@ -334,7 +289,7 @@ const make = (options: ClientOptions = {}) => {
    * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
    * own: `events` already carries the middleware of the call that made it.
    */
-  const collect = <Event extends StreamEvent>(events: AsyncIterable<Event>, options?: Omit<RunOptions, "middleware">) =>
+  const collect = (events: AsyncIterable<StreamEvent>, options?: Omit<RunOptions, "middleware">) =>
     run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
 
   function compact(
@@ -367,6 +322,7 @@ const make = (options: ClientOptions = {}) => {
     materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
     /** Read a file into an asset: sniffed media type, then the extension's. */
     file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
+      if (disposed) throw disposedError()
       const { readFile } = await import("node:fs/promises")
       return run(
         Effect.tryPromise({
@@ -383,6 +339,7 @@ const make = (options: ClientOptions = {}) => {
     },
     /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
     write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
+      if (disposed) throw disposedError()
       const { open, rename, rm } = await import("node:fs/promises")
       options?.signal?.throwIfAborted()
       const temporary = `${path}.${crypto.randomUUID()}.tmp`
@@ -420,11 +377,7 @@ const make = (options: ClientOptions = {}) => {
       input: PromiseTextInput<Model>,
       options?: PromiseOptions<StreamOptions>,
     ) => run(Text.text(input, { ...options, http: undefined }), options),
-    /** Run one model call from plain input (no `tools`, never a built `LLMRequest`) that must answer with `schema`, and return the decoded value. */
-    object: <const Model extends LanguageModel, S extends OutputSchema>(
-      input: PromiseTextInput<Model> & { readonly schema: S },
-      options?: PromiseOptions<StreamOptions>,
-    ): Promise<OutputType<S>> => run(Text.object(input, { ...options, http: undefined }), options),
+
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,
@@ -600,13 +553,32 @@ export const tool = <
   const execute = config.execute
   return build<Input, Success, Result, Name, PromiseToolExecute<Input, Success>>(
     config,
-    execute &&
-      ((input, context) =>
-        Effect.tryPromise({
-          try: async (signal) => execute(input, { ...context, signal }),
-          catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error), error }),
-        })),
+    execute && promiseExecute(execute as PromiseExecuteFn),
   )
+}
+
+type PromiseExecuteFn = (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown
+
+const promiseExecute =
+  (execute: PromiseExecuteFn): ToolExecute<any, any> =>
+  (input, context) =>
+    Effect.tryPromise({
+      try: async (signal) => execute(input, { ...context, signal }),
+      catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error), error }),
+    })
+
+// Ensures spread copies with replaced `execute` or plain Promise tool objects receive `context.signal`.
+const bindPromiseTool = (entry: PromiseTool | ToolEntryInput) => {
+  if (!isTool(entry) || typeof entry.execute !== "function") return
+  registerExecute(entry.execute, promiseExecute(entry.execute as PromiseExecuteFn))
+}
+
+const bindPromiseTools = (input: PromiseLLMLoopInput) => {
+  input.tools?.forEach(bindPromiseTool)
+  if (!("messages" in input) || input.messages === undefined) return
+  input.messages.forEach((message) => {
+    if (message.role === "system" && message.tools?.add !== undefined) message.tools.add.forEach(bindPromiseTool)
+  })
 }
 
 /** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */

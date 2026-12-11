@@ -59,6 +59,51 @@ test("dispatches namespaced calls by qualified identity", async () => {
   expect(result.events).toEqual([expect.objectContaining({ type: "tool-result", namespace: "crm", name: "lookup" })])
 })
 
+test("runs replaced async, sync, and throwing execute functions without crashing", async () => {
+  const base = tool({ name: "greet", description: "Greet.", input: Schema.Struct({}), execute: () => Effect.succeed("a") })
+  const call = ToolCallPart.make({ id: "call_1", name: "greet", input: {} })
+
+  const asyncResult = await Effect.runPromise(
+    ToolRuntime.dispatch([{ ...base, execute: (async () => "from-promise") as unknown as typeof base.execute }], call),
+  )
+  expect(asyncResult.result).toEqual({ type: "text", value: "from-promise" })
+
+  const syncResult = await Effect.runPromise(
+    ToolRuntime.dispatch([{ ...base, execute: (() => "from-sync") as unknown as typeof base.execute }], call),
+  )
+  expect(syncResult.result).toEqual({ type: "text", value: "from-sync" })
+
+  const syncThrow = await Effect.runPromise(
+    ToolRuntime.dispatch(
+      [
+        {
+          ...base,
+          execute: (() => {
+            throw new Error("sync boom")
+          }) as unknown as typeof base.execute,
+        },
+      ],
+      call,
+    ),
+  )
+  expect(syncThrow.result).toEqual({ type: "error", value: "sync boom" })
+
+  const asyncReject = await Effect.runPromise(
+    ToolRuntime.dispatch(
+      [
+        {
+          ...base,
+          execute: (async () => {
+            throw new Error("async boom")
+          }) as unknown as typeof base.execute,
+        },
+      ],
+      call,
+    ),
+  )
+  expect(asyncReject.result).toEqual({ type: "error", value: "async boom" })
+})
+
 const get_weather = tool({
   name: "get_weather",
   description: "Get current weather for a city.",

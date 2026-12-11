@@ -41,7 +41,7 @@ const ImageRequestSchema = Schema.Struct({
   model: ImageModelSchema,
   prompt: Schema.String,
   images: Schema.optional(Schema.Array(Media.AssetSchema)),
-  n: Schema.optional(Schema.Int),
+  n: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   aspect: Schema.optional(ImageAspectRatio),
   resolution: Schema.optional(Schema.String),
   native: Schema.optional(NativeOptions),

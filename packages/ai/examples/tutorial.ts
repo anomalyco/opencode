@@ -124,43 +124,6 @@ const streamWithTools = Effect.gen(function* () {
   }
 })
 
-// 6. `schema` asks for structured output. It forces a hidden tool call, so the
-// same call site works across providers, and decodes its input into `object`.
-const WeatherReport = Schema.Struct({
-  city: Schema.String,
-  forecast: Schema.String,
-  highFahrenheit: Schema.Number,
-})
-
-const generateStructuredObject = Effect.gen(function* () {
-  const response = yield* ai.generate({
-    model,
-    system: "Return only structured weather data.",
-    prompt: "Give me today's weather for San Francisco.",
-    schema: WeatherReport,
-    maxTokens: 120,
-    temperature: 0,
-  })
-
-  console.log("\n== structured output ==")
-  console.log(Formatter.formatJson(response.object, { space: 2 }))
-})
-
-// If the shape is only known at runtime, pass raw JSON Schema instead. The
-// `.object` type is `unknown`; callers that need static types should validate it.
-const generateDynamicObject = ai.generate({
-  model,
-  prompt: "Extract the city and forecast from: San Francisco is sunny.",
-  schema: {
-    type: "object",
-    properties: {
-      city: { type: "string" },
-      forecast: { type: "string" },
-    },
-    required: ["city", "forecast"],
-  },
-})
-
 // -----------------------------------------------------------------------------
 // Part 2: provider composition with a fake provider
 // -----------------------------------------------------------------------------
@@ -208,7 +171,7 @@ const FakeApi = Api.http({
 // A provider serves the API; it is created from settings before model selection, and its models come from it.
 const FakeEcho = Provider.make({ id: "fake-echo", apis: { language: FakeApi } })
 
-// 7. Run the fake provider offline. `AI.layerMiddleware` sees every HTTP
+// 6. Run the fake provider offline. `AI.layerMiddleware` sees every HTTP
 // request before it is sent; here it answers with two SSE frames instead of
 // calling the network.
 const fakeClients = AI.layerMiddleware((request) =>
@@ -226,7 +189,7 @@ const generateFake = Effect.gen(function* () {
   console.log("generated text:", Message.text(response.message))
 })
 
-// 8. Image generation uses the same provider and the same request/generate shape.
+// 7. Image generation uses the same provider and the same request/generate shape.
 // `response.images[0]` is a `Media.Asset`: `ai.bytes` decodes it lazily and caches the bytes, and
 // `ai.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
@@ -253,10 +216,6 @@ const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
   generate: generateOnce,
   stream: streamText,
   tools: streamWithTools,
-  object: generateStructuredObject,
-  "dynamic-object": generateDynamicObject.pipe(
-    Effect.andThen((response) => Effect.sync(() => console.log(response.object))),
-  ),
   image: generateImage,
   fake: generateFake,
 }

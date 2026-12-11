@@ -20,21 +20,22 @@
   {"method":"POST","path":"/api/experimental/job/:id/cancel","status":204}
  ],
  "steps": [
-  {"checkpoint":"session","until":"2 scripts · 1 subagent","fixture":"E.13b/scripts/session"},
+  {"checkpoint":"session","until":"2 scripts · 1 subagent","deviation":[{"file":"X04-subagents-view","cells":29}],"fixture":"E.13b/scripts/session"},
   {"keys":["down"]},
-  {"checkpoint":"opened","until":"interrupt","fixture":"E.13b/scripts/opened"},
+  {"checkpoint":"opened","until":"interrupt","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/scripts/opened"},
   {"keys":["right","right"]},
-  {"checkpoint":"scripts","until":"Watch the logs","fixture":"E.13b/scripts/scripts"},
+  {"checkpoint":"scripts","until":"Watch the logs","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/scripts/scripts"},
   {"keys":["down"]},
-  {"checkpoint":"moved","fixture":"E.13b/scripts/moved"},
+  {"checkpoint":"moved","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/scripts/moved"},
   {"keys":["ctrl+d"]},
   {"event":{"id":"evt_cancelled","created":3,"type":"experimental.job.updated","location":{"directory":"/tmp/opencode/packages/tui"},"data":{"info":{"kind":"codemode","id":"cm_2","sessionID":"ses_p","status":"cancelled","title":"Watch the logs","time":{"started":4102444800000,"completed":4102444802000}}}}},
-  {"checkpoint":"cancelled","until":"Build both packages","fixture":"E.13b/scripts/cancelled"},
+  {"checkpoint":"cancelled","until":"Build both packages","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/scripts/cancelled"},
   {"keys":["left","left"]},
-  {"checkpoint":"subagents","until":"interrupt","fixture":"E.13b/scripts/subagents"},
+  {"checkpoint":"subagents","until":"interrupt","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/scripts/subagents"},
   {"keys":["ctrl+d"]},
-  {"checkpoint":"interrupted","fixture":"E.13b/scripts/interrupted"}
+  {"checkpoint":"interrupted","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/scripts/interrupted"}
  ],
+ "deviation": "X04-subagents-view",
  "requests": {
   "writes": [
    {"method":"POST","path":"/api/experimental/job/cm_2/cancel","query":{},"status":204},

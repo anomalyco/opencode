@@ -446,15 +446,13 @@ fn relay_sidebar(tui: &Tui, shown: Option<bool>) {
     }
 }
 
-/// Where the sidebar's handle applies: in a session, while no panel or terminal takes the right side and the session
-/// is not a subagent's; then whether the sidebar shows, and whether it is docked.
+/// Where the sidebar's handle applies: in a session (a subagent's too, which shows its own sidebar), while no panel or
+/// terminal takes the right side; then whether the sidebar shows, and whether it is docked.
 fn sidebar_state(tui: &Tui) -> Option<(bool, bool)> {
     let route = tui.route();
     let Route::Session { id } = &*route else { return None };
     let state = tui.frame.session().filter(|state| state.session == *id)?;
-    let free = state.host.borrow().is_none()
-        && state.terminal.borrow().is_none()
-        && !tui.data.read(|data| data.session(id).is_some_and(|info| info.parent_id.is_some()));
+    let free = state.host.borrow().is_none() && state.terminal.borrow().is_none();
     free.then(|| state.sidebar_place.get())
 }
 

@@ -1,6 +1,6 @@
 import { Effect, Schema, SchemaIssue } from "effect"
 import type { Content } from "@opencode/schema/tool"
-import type { StandardJSONSchemaV1, StandardSchemaV1 } from "./standard-schema.js"
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { ToolFailure } from "./schema/errors.js"
 import type { ToolCallPart } from "./schema/messages.js"
 import type { JsonSchema } from "./schema/options.js"
@@ -146,17 +146,16 @@ export type PromiseTool<
 /** @internal A tool from either entry point, as requests and `Message.tools` take it. */
 export type AnyTool = Tool | PromiseTool
 
-/** Tool changes for `Message.tools`: `add` takes what a request's `tools` takes, `remove` the same tools or their names. */
-export interface ToolChangesInput {
-  readonly add?: ReadonlyArray<AnyTool | ToolEntryInput>
-  readonly remove?: ReadonlyArray<AnyTool | ToolEntryInput | string>
+interface ToolChangesOf<T> {
+  readonly add?: ReadonlyArray<T | ToolEntryInput>
+  readonly remove?: ReadonlyArray<T | ToolEntryInput | string>
 }
 
+/** Tool changes for `Message.tools`: `add` takes what a request's `tools` takes, `remove` the same tools or their names. */
+export interface ToolChangesInput extends ToolChangesOf<AnyTool> {}
+
 /** Tool changes for `Message.tools` in the Promise API: Promise tools and wire entries only. */
-export interface PromiseToolChangesInput {
-  readonly add?: ReadonlyArray<PromiseTool | ToolEntryInput>
-  readonly remove?: ReadonlyArray<PromiseTool | ToolEntryInput | string>
-}
+export interface PromiseToolChangesInput extends ToolChangesOf<PromiseTool> {}
 
 /** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
 export type ExecutableTool<
@@ -275,6 +274,11 @@ export function build(
 
 // Keyed by the tool's own `execute`, so a spread copy of a Promise tool still runs.
 const executors = new WeakMap<(...args: never) => unknown, ToolExecute<any, any>>()
+
+/** @internal Binds an Effect wrapper for a Promise tool's `execute` when not already registered. */
+export const registerExecute = (raw: (...args: never) => unknown, wrapped: ToolExecute<any, any>): void => {
+  if (!executors.has(raw)) executors.set(raw, wrapped)
+}
 
 /** @internal The Effect `execute` the runtime calls for a tool: its own, or the one `build` made from it. */
 export const executeOf = (tool: AnyTool): ToolExecute<any, any> | undefined =>

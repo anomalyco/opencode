@@ -676,34 +676,90 @@ describe("AI promise client", () => {
     expect(streamed.steps).toHaveLength(1)
     expect(streamed.messages).toEqual([streamed.steps[0].message])
     expect(streamed.finish.reason).toBe("tool-calls")
+
+    // Spreading a Promise tool with a replaced execute still runs, receives AbortSignal, and converts errors.
+    let receivedSignal: AbortSignal | undefined
+    const replaced = {
+      ...read_file,
+      execute: async (input: { readonly path: string }, context: { readonly signal: AbortSignal }) => {
+        receivedSignal = context.signal
+        return `replaced:${input.path}`
+      },
+    }
+    const spreadLooped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [replaced] }))
+    expect(receivedSignal).toBeInstanceOf(AbortSignal)
+    expect(Message.text(spreadLooped.message)).toBe("Hello world")
+    expect(spreadLooped.messages[1]?.role === "tool" && spreadLooped.messages[1].content[0]?.result).toEqual({
+      type: "text",
+      value: "replaced:a.txt",
+    })
+
+    // Same for a spread Promise tool added via Message.tools(...).
+    let addedSignal: AbortSignal | undefined
+    const added = {
+      ...read_file,
+      execute: async (input: { readonly path: string }, context: { readonly signal: AbortSignal }) => {
+        addedSignal = context.signal
+        return `added:${input.path}`
+      },
+    }
+    const addedLooped = await ai.collect(
+      ai.loop({ model, messages: [Message.user("Read the file."), Message.tools({ add: [added] })], tools: [] }),
+    )
+    expect(addedSignal).toBeInstanceOf(AbortSignal)
+    expect(addedLooped.messages[1]?.role === "tool" && addedLooped.messages[1].content[0]?.result).toEqual({
+      type: "text",
+      value: "added:a.txt",
+    })
     await ai.dispose()
   })
 
-  test("generates a decoded object", async () => {
-    const ai = AI.make({
-      fetch: handlerFetch((input) =>
-        Effect.succeed(
-          input.respond(
-            sseEvents(
-              toolCallChunk("call-1", "generate_object", JSON.stringify({ city: "Paris" })),
-              finishChunk("tool_calls"),
-            ),
-            { headers: { "content-type": "text/event-stream" } },
-          ),
-        ),
-      ),
+  test("rejects calls on a disposed client with InvalidRequest and makes dispose idempotent", async () => {
+    let calls = 0
+    const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    const countingFetch = handlerFetch((input) => {
+      calls++
+      return Effect.succeed(input.respond(chatBody, { headers: { "content-type": "text/event-stream" } }))
     })
 
-    const response = await ai.generate({
-      model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
-      prompt: "Pick a city.",
-      schema: Schema.Struct({ city: Schema.String }),
-    })
+    // 1) Client disposed after use
+    const used = AI.make({ fetch: countingFetch })
+    expect(await used.text({ model, prompt: "Hi" })).toBe("Hello world")
+    expect(calls).toBe(1)
+    await used.dispose()
+    await used.dispose()
 
-    expect(response.object.city).toBe("Paris")
-    await ai.dispose()
+    const textError = await used.text({ model, prompt: "Hi" }).catch((error: unknown) => error)
+    expect(textError).toBeInstanceOf(AIError)
+    expect((textError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+
+    const streamError = await (async () => {
+      try {
+        for await (const _ of used.stream({ model, prompt: "Hi" })) {
+          // should not yield
+        }
+        return undefined
+      } catch (error) {
+        return error
+      }
+    })()
+    expect(streamError).toBeInstanceOf(AIError)
+    expect((streamError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+
+    const writeError = await used
+      .write(Media.bytes(Uint8Array.from([1, 2]), "image/png"), join(tmpdir(), "should-not-exist.png"))
+      .catch((error: unknown) => error)
+    expect(writeError).toBeInstanceOf(AIError)
+    expect((writeError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+
+    // 2) Client disposed before first use never builds a runtime or hits the network
+    const unused = AI.make({ fetch: countingFetch })
+    await unused.dispose()
+    const unusedError = await unused.text({ model, prompt: "Hi" }).catch((error: unknown) => error)
+    expect(unusedError).toBeInstanceOf(AIError)
+    expect((unusedError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+    expect(calls).toBe(1)
   })
-
   test("compacts through the endpoint and the trigger, and rejects unsupported routes with AIError", async () => {
     const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
     const paths: Array<string> = []
@@ -746,12 +802,11 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
-  test("text and object reject built requests and tools at runtime without sending", async () => {
+  test("text rejects built requests and tools at runtime without sending", async () => {
     const seen: Array<string> = []
     const client = AI.make({ fetch: executor(seen) })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
     const built = client.request({ model, prompt: "Hello" })
-    const City = Schema.Struct({ city: Schema.String })
 
     const calls = [
       // @ts-expect-error Built requests are rejected at compile time and runtime.
@@ -760,10 +815,6 @@ describe("AI promise client", () => {
       () => client.text({ model, prompt: "Hello", tools: [] }),
       // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
       () => client.text({ model, prompt: "Hello", toolChoice: "auto" }),
-      // @ts-expect-error Built requests with `schema` are rejected at compile time and runtime.
-      () => client.object({ ...built, schema: City }),
-      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
-      () => client.object({ model, prompt: "Pick a city.", tools: [], schema: City }),
       () =>
         client.text({
           model,
@@ -771,15 +822,6 @@ describe("AI promise client", () => {
             Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
             Message.user("Hello"),
           ],
-        }),
-      () =>
-        client.object({
-          model,
-          messages: [
-            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
-            Message.user("Pick a city."),
-          ],
-          schema: City,
         }),
     ]
     for (const call of calls) {

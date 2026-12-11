@@ -35,14 +35,15 @@ const catalog: Json = source.startsWith("https://") ? await (await fetch(source)
 for (const [provider, entrypoints] of Object.entries(PROVIDERS)) {
   const groups = new Map<string, string[]>()
   for (const model of Object.values<Json>(catalog[provider].models).sort((a, b) => a.id.localeCompare(b.id))) {
-    if (model.type !== "chat") continue
+    if (model.type !== "chat" && model.type !== "image") continue
     const served = Object.entries<Json>(model.api ?? {}).flatMap(([protocol, entry]) => {
       const api = entrypoints[entry.sdk?.opencodeai]
       return api && api[1] === entry.base_url ? [{ protocol, entry, name: api[0] }] : []
     })
     const api = served.find((item) => item.protocol === model.recommended_api) ?? served[0]
     if (!api) continue
-    const line = `${JSON.stringify(model.id)}:${JSON.stringify(definition(model, api.entry, api.name))}`
+    const entry = model.type === "chat" ? definition(model, api.entry, api.name) : {}
+    const line = `${JSON.stringify(model.id)}:${JSON.stringify(entry)}`
     groups.set(api.name, [...(groups.get(api.name) ?? []), line])
   }
   const body = [...groups].map(([api, lines]) => `${JSON.stringify(api)}:{\n${lines.join(",\n")}\n}`).join(",\n")

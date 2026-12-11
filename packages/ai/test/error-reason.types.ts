@@ -43,7 +43,6 @@ export type Checks = [
       | "Unsupported"
       | "ProviderConfiguration"
       | "Incomplete"
-      | "StructuredOutput"
       | "JobIncomplete"
     >
   }>,
@@ -88,8 +87,6 @@ export const narrowing = (reason: AIErrorReason) => {
       return [reason.provider]
     case "Incomplete":
       return [reason.finish.reason]
-    case "StructuredOutput":
-      return [reason.problem]
     case "JobIncomplete":
       return [reason.state, reason.jobId]
     default: {

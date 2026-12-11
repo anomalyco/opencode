@@ -1,8 +1,9 @@
-import type { Effect, Stream } from "effect"
+import type { Effect, Schema, Stream } from "effect"
 import type * as PromiseModule from "../src/index.js"
 import type { Client, GenerationStatus, Poll, PromiseRequest, RunOptions } from "../src/index.js"
 import type * as EffectModule from "../src/effect.js"
 import type { ai } from "../src/effect.js"
+import type { Json, JsonObject } from "../src/schema/options.js"
 
 // The Promise `ai` mirrors the Effect `ai`: same namespaces, methods, arguments and results. The only allowed differences
 // are `RunOptions` (`signal`, `middleware`) in place of the Effect-typed `http` middleware, polling and request `http` time
@@ -82,10 +83,45 @@ type Same<A, B> = [Exclude<A, B> | Exclude<B, A>] extends [never]
   ? true
   : { readonly drift: Exclude<A, B> | Exclude<B, A> }
 
+type StreamEventSchemaKeys =
+  | keyof Schema.Top
+  | "members"
+  | "cases"
+  | "guards"
+  | "match"
+  | "discriminants"
+  | "isAnyOf"
+  | "mapMembers"
+  | "matchOrElse"
+  | "tag"
+
 export type Checks = [
   Assert<{ exports: Same<keyof typeof PromiseModule, Exclude<keyof typeof EffectModule, EffectOnly>> }>,
   Assert<{ media: Same<keyof typeof PromiseModule.Media, Exclude<keyof typeof EffectModule.Media, MediaEffectOnly>> }>,
   Assert<{ api: Same<keyof typeof PromiseModule.Api, Exclude<keyof typeof EffectModule.Api, ApiEffectOnly>> }>,
+  Assert<{
+    streamEvent: Same<
+      keyof typeof PromiseModule.StreamEvent,
+      Exclude<keyof typeof EffectModule.StreamEvent, StreamEventSchemaKeys>
+    >
+  }>,
+  Assert<{ modelID: Equal<PromiseModule.ModelID, EffectModule.ModelID> }>,
+  Assert<{ providerID: Equal<PromiseModule.ProviderID, EffectModule.ProviderID> }>,
+  Assert<{ imageAsset: Equal<PromiseModule.Media.ImageAsset, EffectModule.Media.ImageAsset> }>,
+  Assert<{ message: Equal<PromiseModule.Message, EffectModule.Message> }>,
+  Assert<{ streamEventType: Equal<PromiseModule.StreamEvent, EffectModule.StreamEvent> }>,
+  Assert<{ textPart: Equal<PromiseModule.TextPart, EffectModule.TextPart> }>,
+  Assert<{ toolDefinition: Equal<PromiseModule.ToolDefinition, EffectModule.ToolDefinition> }>,
+  Assert<{ toolDefinitionInput: Equal<PromiseModule.ToolDefinition.Input, EffectModule.ToolDefinition.Input> }>,
+  Assert<{ userInput: Equal<PromiseModule.Message.UserInput, EffectModule.Message.UserInput> }>,
+  Assert<{ json: Equal<Json, Schema.Json> }>,
+  Assert<{ jsonObject: Equal<JsonObject, Schema.JsonObject> }>,
+  Assert<{
+    compaction: Equal<
+      Parameters<typeof PromiseModule.StreamEvent.compaction>,
+      Parameters<typeof EffectModule.StreamEvent.compaction>
+    >
+  }>,
   Assert<{ keys: Same<keyof PromiseAI, keyof EffectAI> }>,
   Assert<Drift<Omit<PromiseAI, Namespaces>, Omit<EffectAI, Namespaces>>>,
   Assert<Drift<PromiseAI["image"], EffectAI["image"]>>,

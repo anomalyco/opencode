@@ -79,6 +79,7 @@
     "./providers/google-vertex/gemini": "./src/providers/google-vertex/gemini.ts",
     "./providers/google-vertex/images": "./src/providers/google-vertex/images.ts",
     "./providers/google-vertex/interactions": "./src/providers/google-vertex/interactions.ts",
+    "./providers/google-vertex/interactions-images": "./src/providers/google-vertex/interactions-images.ts",
     "./providers/google-vertex/messages": "./src/providers/google-vertex/messages.ts",
     "./providers/google-vertex/mistral": "./src/providers/google-vertex/mistral.ts",
     "./providers/google-vertex/responses": "./src/providers/google-vertex/responses.ts",
@@ -88,6 +89,7 @@
     "./providers/google/embeddings": "./src/providers/google/embeddings.ts",
     "./providers/google/images": "./src/providers/google/images.ts",
     "./providers/google/interactions": "./src/providers/google/interactions.ts",
+    "./providers/google/interactions-images": "./src/providers/google/interactions-images.ts",
     "./providers/google/speech": "./src/providers/google/speech.ts",
     "./providers/google/transcriptions": "./src/providers/google/transcriptions.ts",
     "./providers/google/videos": "./src/providers/google/videos.ts",
@@ -171,6 +173,7 @@
   },
   "dependencies": {
     "@aws-sdk/credential-providers": "3.1057.0",
+    "@standard-schema/spec": "catalog:",
     "@smithy/eventstream-codec": "4.2.14",
     "@smithy/util-utf8": "4.2.2",
     "@opencode/schema": "workspace:*",
