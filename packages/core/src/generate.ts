@@ -314,9 +314,9 @@ export const layer = Layer.effect(
           credentials(
             video(model, (resolved) =>
               ai.video.status(resolved, id).pipe(
-                // An unreadable job state won't become readable on the next poll.
+                // A read the provider refuses fails the same way on the next poll; a timed-out one may not.
                 Effect.catchIf(
-                  (error) => error.reason._tag === "InvalidOutput" && !error.isRetryable,
+                  (error) => !error.isRetryable && error.reason._tag !== "Timeout",
                   (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
                 ),
               ),

@@ -187,6 +187,7 @@ const FAILURES = {
   InvalidRequest: AIError.InvalidRequest,
   Authentication: AIError.Authentication,
   RateLimit: AIError.RateLimit,
+  ContentFilter: AIError.ContentFilter,
 }
 
 export type Failure = keyof typeof FAILURES | "Provider"

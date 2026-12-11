@@ -73,6 +73,7 @@ const FAILURE = {
   invalid_argument: "InvalidRequest",
   failed_precondition: "InvalidRequest",
   permission_denied: "Authentication",
+  "imagine:content-moderated": "ContentFilter",
 } as const satisfies Record<string, MediaProtocol.Failure>
 
 // ---------------------------------------------------------------------------
@@ -170,7 +171,7 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
   if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   // `respect_moderation: false` marks a filtered result; a URL may still be present, so only a missing one fails.
   const moderated = decoded.video?.respect_moderation === false
-  const url = decoded.video?.url ?? undefined
+  const url = decoded.video?.url || undefined
   if (url === undefined && moderated)
     return yield* output.contentPolicy(`${route.name} withheld the video for moderation`)
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
