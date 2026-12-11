@@ -167,7 +167,24 @@ impl Inner {
                 return;
             }
             let Some(inner) = weak.upgrade() else { return };
+            // Clearing the slack follows the bottom it laid out, which a step up then leaves: following waits for the
+            // layout without the slack, and returns with the tail if the view is at the bottom then.
+            let from_slack = event.kind == MouseEventKind::ScrollUp && inner.slack_height.get() > 0.0;
             inner.clear_navigation();
+            if from_slack {
+                inner.transcript.scroll().sticky(false);
+                after_layout(
+                    cx.app(),
+                    bind!(weak, |inner| {
+                        if let Some(tui) = inner.tui.upgrade()
+                            && !inner.is_away()
+                        {
+                            inner.transcript.follow(&tui, true);
+                        }
+                        inner.update_away();
+                    }),
+                );
+            }
             cx.set_timeout(Duration::ZERO, bind!(weak, |inner, _| inner.update_away()));
         });
         self.transcript.scroll().content_view().on_resize(bind!(self.this, |inner, _, _| {
@@ -557,8 +574,8 @@ impl Inner {
                     if inner.transcript.mount_newer(&tui) {
                         return inner.restore_step(&tui, anchor);
                     }
-                    let slack = super::navigation::slack(target, viewport, inner.rows_height()).min(anchor.slack);
-                    if slack > inner.slack_height.get() {
+                    let slack = super::navigation::slack(target, viewport, inner.rows_height());
+                    if slack <= anchor.slack && slack > inner.slack_height.get() {
                         inner.set_slack(slack);
                         return inner.restore_step(&tui, anchor);
                     }
