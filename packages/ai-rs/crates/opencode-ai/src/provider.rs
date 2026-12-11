@@ -499,7 +499,27 @@ impl Provider {
                 AuthSource::None => AuthSource::None,
             },
             (Some(_), AuthSource::None) => AuthSource::None,
-            (Some(api_auth), AuthSource::Env { .. }) => api_auth.clone(),
+            (Some(api_auth), AuthSource::Env { env_vars, .. }) => match api_auth {
+                AuthSource::Env {
+                    env_vars: api_env,
+                    header,
+                    prefix,
+                } => AuthSource::Env {
+                    env_vars: if env_vars.is_empty() {
+                        api_env.clone()
+                    } else {
+                        env_vars.clone()
+                    },
+                    header: header.clone(),
+                    prefix: prefix.clone(),
+                },
+                AuthSource::Static { header, prefix, .. } => AuthSource::Env {
+                    env_vars: env_vars.clone(),
+                    header: header.clone(),
+                    prefix: prefix.clone(),
+                },
+                AuthSource::None => AuthSource::None,
+            },
             (None, _) => self.auth.clone(),
         };
 
