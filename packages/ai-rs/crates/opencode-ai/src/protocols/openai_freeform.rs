@@ -105,11 +105,11 @@ pub fn resolve(tool: &ToolDefinition, formats: &[FreeformFormat]) -> Option<Cust
 
 /// Resolve all custom tools in `request`, keyed by flattened tool name.
 pub fn tools(request: &Request) -> BTreeMap<String, CustomToolSpec> {
-    let formats = request
-        .model
-        .capabilities()
+    let caps = request.model.capabilities();
+    let formats = caps
         .freeform_tools
         .as_deref()
+        .or_else(|| caps.tools.as_ref().and_then(|t| t.freeform.as_deref()))
         .unwrap_or(&[]);
     if formats.is_empty() {
         return BTreeMap::new();

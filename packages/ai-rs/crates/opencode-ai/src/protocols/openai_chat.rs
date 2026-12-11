@@ -161,6 +161,14 @@ pub fn encode_request_with_hooks(
         .model
         .capabilities()
         .strict_tools
+        .or_else(|| {
+            request
+                .model
+                .capabilities()
+                .tools
+                .as_ref()
+                .and_then(|t| t.strict)
+        })
         .unwrap_or_else(|| detect_supports_strict_mode(provider, base_url));
     let zai_tool_stream = request
         .model

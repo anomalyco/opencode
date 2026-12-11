@@ -1,21 +1,27 @@
 //! High-level `Client`, `ClientBuilder`, `RunOptions`, and request compilation / execution.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
 
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
+use crate::async_tools::apply_async_tools;
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::loop_runner::{
+    Collected, LoopOptions, collect_stream, drive_loop, incomplete_answer_error, single_step_stream,
+};
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
+    tools_update,
 };
-use crate::protocols::shared::{flatten_tools, join_url, project_tool_schemas, with_native};
+use crate::protocols::shared::{join_url, project_tool_schemas, with_native};
 use crate::schema::events::{EventStream, TextResponse};
-use crate::schema::finish::FinishReason;
-use crate::schema::messages::Message;
+use crate::schema::media::MediaSource;
+use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{HttpOptions, deep_merge_json};
 use crate::schema::request::Request;
-use crate::schema::tools::ToolChoice;
+use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
 use crate::transport::{
     Continuation, HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector,
     WebSocketOptions,
@@ -105,13 +111,12 @@ impl Client {
         Ok(compiled)
     }
 
-    /// Stream provider-neutral [`StreamEvent`]s for a single model call.
-    pub async fn stream(&self, request: Request) -> Result<EventStream> {
-        self.stream_with(request, RunOptions::default()).await
-    }
-
-    /// Stream provider-neutral [`StreamEvent`]s with per-call [`RunOptions`].
-    pub async fn stream_with(&self, request: Request, options: RunOptions) -> Result<EventStream> {
+    /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `loop_stream`).
+    pub(crate) async fn raw_stream_with(
+        &self,
+        request: Request,
+        options: RunOptions,
+    ) -> Result<EventStream> {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(&request)?;
@@ -146,6 +151,17 @@ impl Client {
         }
     }
 
+    /// Stream provider-neutral [`StreamEvent`]s for a single model call.
+    pub async fn stream(&self, request: Request) -> Result<EventStream> {
+        self.stream_with(request, RunOptions::default()).await
+    }
+
+    /// Stream provider-neutral [`StreamEvent`]s with per-call [`RunOptions`].
+    pub async fn stream_with(&self, request: Request, options: RunOptions) -> Result<EventStream> {
+        let raw = self.raw_stream_with(request, options).await?;
+        Ok(single_step_stream(raw))
+    }
+
     /// Run one model call and fold its stream into a [`TextResponse`].
     pub async fn generate(&self, request: Request) -> Result<TextResponse> {
         self.generate_with(request, RunOptions::default()).await
@@ -157,7 +173,7 @@ impl Client {
         request: Request,
         options: RunOptions,
     ) -> Result<TextResponse> {
-        self.stream_with(request, options)
+        self.raw_stream_with(request, options)
             .await?
             .collect_response()
             .await
@@ -166,7 +182,7 @@ impl Client {
     /// Run one model call and return its answer text.
     ///
     /// Fails with [`AiErrorReason::Incomplete`] (with [`AiError::partial`] populated) if the model
-    /// finishes with any reason other than [`FinishReason::Stop`].
+    /// finishes with any reason other than [`crate::FinishReason::Stop`].
     pub async fn text(&self, request: Request) -> Result<String> {
         self.text_with(request, RunOptions::default()).await
     }
@@ -174,25 +190,23 @@ impl Client {
     /// Run [`Client::text`] with per-call [`RunOptions`].
     pub async fn text_with(&self, request: Request, options: RunOptions) -> Result<String> {
         let response = self.generate_with(request, options).await?;
-        let text = response.message.text();
-        if response.finish.reason != FinishReason::Stop {
-            return Err(AiError::new(AiErrorReason::Incomplete {
-                message: format!(
-                    "Model stopped early with reason `{:?}`",
-                    response.finish.reason
-                ),
-                body: None,
-                http: None,
-                finish: response.finish,
-            })
-            .with_partial(Some(crate::schema::finish::PartialResponse { text })));
+        if let Some(err) = incomplete_answer_error(&response) {
+            return Err(err);
         }
-        Ok(text)
+        Ok(response.message.text())
     }
 
-    /// Fold an existing [`EventStream`] into a [`TextResponse`].
-    pub async fn collect(&self, stream: EventStream) -> Result<TextResponse> {
-        stream.collect_response().await
+    /// Run an agent tool loop: stream model calls, execute client tool calls concurrently between
+    /// steps, and end when no client calls remain, `FinishReason::Length` is hit, or `until` returns `true`.
+    pub async fn loop_stream(&self, request: Request, options: LoopOptions) -> Result<EventStream> {
+        validate_request(&request)?;
+        Ok(drive_loop(self.clone(), request, options))
+    }
+
+    /// Fold an [`EventStream`] from `stream` or `loop_stream` into a [`Collected`] summary of
+    /// every step, message, tool result, and total usage.
+    pub async fn collect(&self, stream: EventStream) -> Result<Collected> {
+        collect_stream(stream).await
     }
 
     /// Embed one or more values with an embedding model, splitting automatically when needed.
@@ -482,38 +496,135 @@ pub(crate) async fn apply_request_auth(
 }
 
 fn validate_request(request: &Request) -> Result<()> {
-    let flat = flatten_tools(&request.tools);
-    let mut seen = std::collections::HashSet::new();
-    for tool in &flat {
-        if !seen.insert(tool.name.as_str()) {
+    for msg in &request.messages {
+        match msg {
+            Message::User(u) => {
+                for part in &u.content {
+                    if let UserContentPart::Media(m) = part {
+                        check_not_file_uri(&m.media.source)?;
+                    }
+                }
+            }
+            Message::Assistant(a) => {
+                for part in &a.content {
+                    match part {
+                        AssistantContentPart::Media(m) => check_not_file_uri(&m.media.source)?,
+                        AssistantContentPart::ToolResult(tr) => check_tool_result_uris(&tr.result)?,
+                        _ => {}
+                    }
+                }
+            }
+            Message::Tool(t) => {
+                for tr in &t.content {
+                    check_tool_result_uris(&tr.result)?;
+                }
+            }
+            Message::System(_) => {}
+        }
+    }
+
+    request.validate()?;
+    if let Some(ToolChoice::Tool { name, .. }) = &request.tool_choice {
+        let forceable = forceable_names(request);
+        if !forceable.contains(name.as_str()) {
             return Err(AiError::invalid_request(format!(
-                "Duplicate tool name `{}` in request",
-                tool.name
+                "Tool choice names \"{name}\", which is not one of the request's tools"
             )));
         }
     }
-    let mut forceable_owned: std::collections::HashSet<String> =
-        seen.into_iter().map(str::to_owned).collect();
-    for msg in &request.messages {
-        if let Message::System(sys) = msg
-            && let Some(changes) = &sys.tools
-        {
-            for r in &changes.remove {
-                forceable_owned.remove(r);
-            }
-            for t in flatten_tools(&changes.add) {
-                forceable_owned.insert(t.name);
+    Ok(())
+}
+
+fn check_not_file_uri(source: &MediaSource) -> Result<()> {
+    let uri = match source {
+        MediaSource::Url { url } => Some(url.as_str()),
+        MediaSource::Ref { id, .. } => Some(id.as_str()),
+        _ => None,
+    };
+    if let Some(u) = uri
+        && u.trim_start().to_ascii_lowercase().starts_with("file:")
+    {
+        return Err(AiError::invalid_request(
+            "Local file references must be read into bytes or base64 before sending",
+        ));
+    }
+    Ok(())
+}
+
+fn check_tool_result_uris(result: &ToolResultValue) -> Result<()> {
+    if let ToolResultValue::Content { value } = result {
+        for item in value {
+            if let ToolResultContentPart::File { uri: Some(u), .. } = item
+                && u.trim_start().to_ascii_lowercase().starts_with("file:")
+            {
+                return Err(AiError::invalid_request(
+                    "Local file references must be read into bytes or base64 before sending",
+                ));
             }
         }
     }
-    if let Some(ToolChoice::Tool { name, .. }) = &request.tool_choice
-        && !forceable_owned.contains(name.as_str())
-    {
-        return Err(AiError::invalid_request(format!(
-            "Tool choice names \"{name}\", which is not one of the request's tools"
-        )));
-    }
     Ok(())
+}
+fn forceable_names(request: &Request) -> HashSet<String> {
+    fn collect(entries: &[ToolEntry], path: &mut Vec<String>, out: &mut HashSet<String>) {
+        for entry in entries {
+            match entry {
+                ToolEntry::Tool(def) => {
+                    if path.is_empty() {
+                        out.insert(def.name.clone());
+                    } else {
+                        let mut parts = path.clone();
+                        parts.push(def.name.clone());
+                        out.insert(parts.join("."));
+                        out.insert(parts.join("_"));
+                    }
+                }
+                ToolEntry::Namespace(ns) => {
+                    path.push(ns.name.clone());
+                    collect(&ns.tools, path, out);
+                    path.pop();
+                }
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    let mut path = Vec::new();
+    collect(&request.tools, &mut path, &mut out);
+    for msg in &request.messages {
+        if let Some(changes) = tools_update(msg) {
+            for r in &changes.remove {
+                out.remove(r);
+            }
+            collect(&changes.add, &mut path, &mut out);
+        }
+    }
+    out
+}
+
+fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
+    let mut resolved = apply_async_tools(request, protocol.supports_async_tools());
+    if resolved.top_p.is_none() {
+        resolved.top_p = request.model.default_top_p();
+    }
+    if !request.model.native_defaults().is_empty() {
+        let mut effective_native = request.model.native_defaults().clone();
+        deep_merge_json(&mut effective_native, resolved.native);
+        resolved.native = effective_native;
+    }
+    if resolved.model.capabilities().temperature == Some(false) {
+        resolved.temperature = None;
+    }
+    if resolved.model.capabilities().top_p == Some(false) {
+        resolved.top_p = None;
+    }
+    if resolved.model.capabilities().top_k == Some(false) {
+        resolved.top_k = None;
+    }
+    resolved.messages = normalize_tool_history(resolved.messages);
+    resolved = plan_tool_updates(resolved, protocol);
+    project_tool_schemas(&mut resolved, protocol.sanitizer());
+    resolved = apply_effort_updates(resolved, protocol);
+    apply_cache_policy(resolved)
 }
 
 fn compile_language_request(
@@ -532,33 +643,9 @@ fn compile_language_request(
         })
     })?;
 
-    // Merge provider/model defaults and preparation passes BEFORE encoding so every protocol
-    // sees effective options, defaults, tool/effort updates, and cache hints (mirrors TS prepareRequest).
-    let mut resolved = request.clone();
-    if resolved.top_p.is_none() {
-        resolved.top_p = request.model.default_top_p();
-    }
-    if !request.model.native_defaults().is_empty() {
-        let mut effective_native = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective_native, request.native.clone());
-        resolved.native = effective_native;
-    }
-    // Drop sampling controls the model capabilities explicitly reject.
-    if resolved.model.capabilities().temperature == Some(false) {
-        resolved.temperature = None;
-    }
-    if resolved.model.capabilities().top_p == Some(false) {
-        resolved.top_p = None;
-    }
-    if resolved.model.capabilities().top_k == Some(false) {
-        resolved.top_k = None;
-    }
-    resolved.messages = normalize_tool_history(resolved.messages);
-    resolved = plan_tool_updates(resolved, protocol);
-    resolved = apply_effort_updates(resolved, protocol);
-    resolved = apply_cache_policy(resolved);
+    validate_request(request)?;
+    let resolved = prepare_request(request, protocol);
     validate_request(&resolved)?;
-    project_tool_schemas(&mut resolved, protocol.sanitizer());
 
     let mut query = resolved.model.query().clone();
     let merged_http = resolved.model.http().merge(&resolved.http);
@@ -577,7 +664,6 @@ fn compile_language_request(
         protocol.native_field(),
     );
 
-    // Final raw overlay from `http.body` always has highest precedence.
     if let Some(overlay) = merged_http.body {
         deep_merge_json(&mut body, overlay);
     }

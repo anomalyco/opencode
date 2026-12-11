@@ -373,7 +373,7 @@ pub(crate) fn gemini_json_schema_normalize(schema: &Map<String, Value>) -> Map<S
     }
 }
 
-fn moonshot_json_schema_normalize(schema: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn moonshot_json_schema_normalize(schema: &Map<String, Value>) -> Map<String, Value> {
     fn enum_type(values: &[Value]) -> Option<Value> {
         let mut types: Vec<&'static str> = Vec::new();
         for v in values {

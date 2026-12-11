@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::schema::events::{StreamEvent, TextResponse, Usage};
+use crate::schema::events::{StreamEvent, TextResponse, ToolInputErrorEvent, Usage};
 use crate::schema::finish::{FinishDetails, PartialResponse};
 use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
@@ -21,6 +21,7 @@ use crate::schema::options::NativeMetadata;
 pub struct ResponseFold {
     saw_non_step_start: bool,
     content: Vec<AssistantContentPart>,
+    invalid_inputs: Vec<ToolInputErrorEvent>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
     text_slots: HashMap<String, usize>,
@@ -32,6 +33,7 @@ impl ResponseFold {
         Self::default()
     }
 
+    /// Fold an owned [`StreamEvent`] into this accumulator.
     pub fn push(&mut self, event: StreamEvent) {
         if matches!(event, StreamEvent::Raw(_)) {
             return;
@@ -50,7 +52,7 @@ impl ResponseFold {
                 self.push_text_delta(&ev.id, &ev.text, ev.native);
             }
             StreamEvent::TextEnd(ev) => {
-                self.finish_text(&ev.id, ev.text, ev.native);
+                self.finish_text(&ev.id, ev.text.as_deref(), ev.native);
             }
             StreamEvent::ReasoningStart(ev) => {
                 self.ensure_reasoning(&ev.id, ev.native);
@@ -59,7 +61,7 @@ impl ResponseFold {
                 self.push_reasoning_delta(&ev.id, &ev.text, ev.native);
             }
             StreamEvent::ReasoningEnd(ev) => {
-                self.finish_reasoning(&ev.id, ev.text, ev.native);
+                self.finish_reasoning(&ev.id, ev.text.as_deref(), ev.native);
             }
             StreamEvent::ToolCall(ev) => {
                 self.content
@@ -80,6 +82,7 @@ impl ResponseFold {
                         name: ev.name,
                         namespace: ev.namespace,
                         result: ev.result,
+                        running: None,
                         provider_executed: ev.provider_executed,
                         cache: None,
                         native: ev.native,
@@ -105,11 +108,100 @@ impl ResponseFold {
                 }
                 self.finish = Some(ev.finish);
             }
+            StreamEvent::ToolInputError(ev) => {
+                self.invalid_inputs.push(ev);
+            }
             StreamEvent::StepStart(_)
             | StreamEvent::ToolInputStart(_)
             | StreamEvent::ToolInputDelta(_)
             | StreamEvent::ToolInputEnd(_)
-            | StreamEvent::ToolInputError(_)
+            | StreamEvent::Raw(_) => {}
+        }
+    }
+
+    /// Fold a borrowed [`StreamEvent`] without cloning text/reasoning deltas on the hot path.
+    pub fn push_ref(&mut self, event: &StreamEvent) {
+        if matches!(event, StreamEvent::Raw(_)) {
+            return;
+        }
+        if !matches!(event, StreamEvent::StepStart(_)) {
+            self.saw_non_step_start = true;
+        }
+        match event {
+            StreamEvent::Compaction(part) => {
+                self.content
+                    .push(AssistantContentPart::Compaction(part.clone()));
+            }
+            StreamEvent::TextStart(ev) => {
+                self.ensure_text(&ev.id, ev.native.clone());
+            }
+            StreamEvent::TextDelta(ev) => {
+                self.push_text_delta(&ev.id, &ev.text, ev.native.clone());
+            }
+            StreamEvent::TextEnd(ev) => {
+                self.finish_text(&ev.id, ev.text.as_deref(), ev.native.clone());
+            }
+            StreamEvent::ReasoningStart(ev) => {
+                self.ensure_reasoning(&ev.id, ev.native.clone());
+            }
+            StreamEvent::ReasoningDelta(ev) => {
+                self.push_reasoning_delta(&ev.id, &ev.text, ev.native.clone());
+            }
+            StreamEvent::ReasoningEnd(ev) => {
+                self.finish_reasoning(&ev.id, ev.text.as_deref(), ev.native.clone());
+            }
+            StreamEvent::ToolCall(ev) => {
+                self.content
+                    .push(AssistantContentPart::ToolCall(ToolCallPart {
+                        id: ev.id.clone(),
+                        name: ev.name.clone(),
+                        namespace: ev.namespace.clone(),
+                        input: ev.input.clone(),
+                        provider_executed: ev.provider_executed,
+                        cache: None,
+                        native: ev.native.clone(),
+                    }));
+            }
+            StreamEvent::ToolResult(ev) => {
+                self.content
+                    .push(AssistantContentPart::ToolResult(ToolResultPart {
+                        id: ev.id.clone(),
+                        name: ev.name.clone(),
+                        namespace: ev.namespace.clone(),
+                        result: ev.result.clone(),
+                        running: None,
+                        provider_executed: ev.provider_executed,
+                        cache: None,
+                        native: ev.native.clone(),
+                    }));
+            }
+            StreamEvent::Media(ev) => {
+                let MediaAsset { .. } = &ev.media;
+                self.content.push(AssistantContentPart::Media(MediaPart {
+                    media: ev.media.clone(),
+                    filename: None,
+                    cache: None,
+                    native: ev.native.clone(),
+                }));
+            }
+            StreamEvent::StepFinish(ev) => {
+                if ev.usage.is_some() {
+                    self.usage = ev.usage.clone();
+                }
+            }
+            StreamEvent::Finish(ev) => {
+                if ev.usage.is_some() {
+                    self.usage = ev.usage.clone();
+                }
+                self.finish = Some(ev.finish.clone());
+            }
+            StreamEvent::ToolInputError(ev) => {
+                self.invalid_inputs.push(ev.clone());
+            }
+            StreamEvent::StepStart(_)
+            | StreamEvent::ToolInputStart(_)
+            | StreamEvent::ToolInputDelta(_)
+            | StreamEvent::ToolInputEnd(_)
             | StreamEvent::Raw(_) => {}
         }
     }
@@ -122,6 +214,32 @@ impl ResponseFold {
             usage: self.usage,
             finish,
         })
+    }
+
+    /// Consume this fold and return both the completed [`TextResponse`] and any malformed tool-input events.
+    pub fn into_parts(self) -> (Option<TextResponse>, Vec<ToolInputErrorEvent>) {
+        let invalid = self.invalid_inputs;
+        let response = self.finish.map(|finish| TextResponse {
+            message: AssistantMessage::new(self.content),
+            usage: self.usage,
+            finish,
+        });
+        (response, invalid)
+    }
+
+    /// Borrow accumulated malformed tool-input events from this step.
+    pub fn invalid_inputs(&self) -> &[ToolInputErrorEvent] {
+        &self.invalid_inputs
+    }
+
+    /// Snapshot the assistant message accumulated so far.
+    pub fn assistant_message(&self) -> AssistantMessage {
+        AssistantMessage::new(self.content.clone())
+    }
+
+    /// Borrow the latest usage observed in this step.
+    pub fn usage(&self) -> Option<&Usage> {
+        self.usage.as_ref()
     }
 
     /// Output arrived before a failure, or `None` if nothing meaningful arrived yet.
@@ -140,6 +258,13 @@ impl ResponseFold {
         Some(PartialResponse { text })
     }
 
+    /// Build a [`PartialResponse`] directly from an [`AssistantMessage`].
+    pub fn partial_of(message: &AssistantMessage) -> PartialResponse {
+        PartialResponse {
+            text: message.text(),
+        }
+    }
+
     fn ensure_text(&mut self, id: &str, native: Option<NativeMetadata>) -> usize {
         if let Some(&idx) = self.text_slots.get(id) {
             return idx;
@@ -155,18 +280,7 @@ impl ResponseFold {
     }
 
     fn push_text_delta(&mut self, id: &str, delta: &str, native: Option<NativeMetadata>) {
-        let idx = if let Some(&idx) = self.text_slots.get(id) {
-            idx
-        } else {
-            let idx = self.content.len();
-            self.content.push(AssistantContentPart::Text(TextPart {
-                text: String::with_capacity(delta.len()),
-                cache: None,
-                native: None,
-            }));
-            self.text_slots.insert(id.to_owned(), idx);
-            idx
-        };
+        let idx = self.ensure_text(id, native.clone());
         if let Some(AssistantContentPart::Text(part)) = self.content.get_mut(idx) {
             part.text.push_str(delta);
             if native.is_some() {
@@ -175,20 +289,18 @@ impl ResponseFold {
         }
     }
 
-    fn finish_text(
-        &mut self,
-        id: &str,
-        final_text: Option<String>,
-        native: Option<NativeMetadata>,
-    ) {
-        let idx = match self.text_slots.get(id).copied() {
-            Some(idx) => idx,
-            None if final_text.is_some() => self.ensure_text(id, None),
-            None => return,
+    fn finish_text(&mut self, id: &str, final_text: Option<&str>, native: Option<NativeMetadata>) {
+        let idx = if final_text.is_some() {
+            Some(self.ensure_text(id, native.clone()))
+        } else {
+            self.text_slots.get(id).copied()
         };
-        if let Some(AssistantContentPart::Text(part)) = self.content.get_mut(idx) {
+        if let Some(idx) = idx
+            && let Some(AssistantContentPart::Text(part)) = self.content.get_mut(idx)
+        {
             if let Some(text) = final_text {
-                part.text = text;
+                part.text.clear();
+                part.text.push_str(text);
             }
             if native.is_some() {
                 part.native = native;
@@ -213,20 +325,7 @@ impl ResponseFold {
     }
 
     fn push_reasoning_delta(&mut self, id: &str, delta: &str, native: Option<NativeMetadata>) {
-        let idx = if let Some(&idx) = self.reasoning_slots.get(id) {
-            idx
-        } else {
-            let idx = self.content.len();
-            self.content
-                .push(AssistantContentPart::Reasoning(ReasoningPart {
-                    text: String::with_capacity(delta.len()),
-                    encrypted: None,
-                    cache: None,
-                    native: None,
-                }));
-            self.reasoning_slots.insert(id.to_owned(), idx);
-            idx
-        };
+        let idx = self.ensure_reasoning(id, native.clone());
         if let Some(AssistantContentPart::Reasoning(part)) = self.content.get_mut(idx) {
             part.text.push_str(delta);
             if native.is_some() {
@@ -238,17 +337,20 @@ impl ResponseFold {
     fn finish_reasoning(
         &mut self,
         id: &str,
-        final_text: Option<String>,
+        final_text: Option<&str>,
         native: Option<NativeMetadata>,
     ) {
-        let idx = match self.reasoning_slots.get(id).copied() {
-            Some(idx) => idx,
-            None if final_text.is_some() => self.ensure_reasoning(id, None),
-            None => return,
+        let idx = if final_text.is_some() {
+            Some(self.ensure_reasoning(id, native.clone()))
+        } else {
+            self.reasoning_slots.get(id).copied()
         };
-        if let Some(AssistantContentPart::Reasoning(part)) = self.content.get_mut(idx) {
+        if let Some(idx) = idx
+            && let Some(AssistantContentPart::Reasoning(part)) = self.content.get_mut(idx)
+        {
             if let Some(text) = final_text {
-                part.text = text;
+                part.text.clear();
+                part.text.push_str(text);
             }
             if native.is_some() {
                 part.native = native;

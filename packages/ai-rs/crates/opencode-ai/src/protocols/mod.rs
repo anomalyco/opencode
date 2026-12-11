@@ -84,6 +84,7 @@ pub(crate) mod speaker_turns;
 pub(crate) mod speech_common;
 #[cfg(feature = "decision")]
 pub mod system_one;
+pub(crate) mod tool_stream;
 pub mod venice_chat;
 pub mod xai_responses;
 #[cfg(feature = "zai")]

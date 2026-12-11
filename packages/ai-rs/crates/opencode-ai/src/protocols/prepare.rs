@@ -55,6 +55,7 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
                     name: call.name,
                     namespace: call.namespace,
                     result: ToolResultValue::error(MISSING_TOOL_RESULT),
+                    running: None,
                     provider_executed: None,
                     cache: None,
                     native: None,
@@ -210,11 +211,12 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
     }
 
     let protocol_kinds = protocol.tool_update_kinds();
-    let supported: Vec<ToolUpdateKind> = request
-        .model
-        .capabilities()
-        .tool_updates
-        .as_deref()
+    let caps = request.model.capabilities();
+    let supported: Vec<ToolUpdateKind> = caps
+        .tools
+        .as_ref()
+        .and_then(|t| t.updates.as_deref())
+        .or(caps.tool_updates.as_deref())
         .unwrap_or(&[])
         .iter()
         .copied()
@@ -320,6 +322,24 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
         }
     }
     request.messages = new_messages;
+    request
+}
+
+/// Rewrite the tools each mid-conversation `Message::tools` marker adds.
+pub fn map_tool_updates(
+    mut request: Request,
+    f: impl Fn(&[ToolEntry]) -> Vec<ToolEntry>,
+) -> Request {
+    if !request.messages.iter().any(|m| tools_update(m).is_some()) {
+        return request;
+    }
+    for msg in &mut request.messages {
+        if let Message::System(sys) = msg
+            && let Some(changes) = &mut sys.tools
+        {
+            changes.add = f(&changes.add);
+        }
+    }
     request
 }
 
@@ -745,79 +765,6 @@ pub fn canonical_json(value: &Value) -> String {
 /// Best-effort incremental parser for partial JSON tool-call argument chunks (returns `{}` when
 /// the accumulated prefix is not yet parseable).
 pub fn parse_partial_json(raw: &str) -> Value {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Value::Object(Map::new());
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        return v;
-    }
-    // Try closing open strings/brackets/braces for partial streaming previews.
-    let mut stack: Vec<char> = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for b in trimmed.bytes() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => stack.push('}'),
-            b'[' => stack.push(']'),
-            b'}' | b']' => {
-                stack.pop();
-            }
-            _ => {}
-        }
-    }
-
-    let mut buf = String::with_capacity(trimmed.len() + stack.len() + 2);
-    buf.push_str(trimmed);
-    if in_string {
-        if escaped {
-            buf.pop();
-        }
-        buf.push('"');
-    }
-    // Strip dangling trailing commas in-place before closing containers.
-    loop {
-        let trimmed_len = buf.trim_end().len();
-        buf.truncate(trimmed_len);
-        if buf.ends_with(',') {
-            buf.pop();
-        } else {
-            break;
-        }
-    }
-    let base_len = buf.len();
-    for &closer in stack.iter().rev() {
-        buf.push(closer);
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(&buf) {
-        return v;
-    }
-    // If truncated mid-key or right after `:`, strip back to last comma or opening brace.
-    buf.truncate(base_len);
-    if let Some(cut) = buf.rfind([',', '{', '[']) {
-        let keep_len = if buf.as_bytes()[cut] == b',' {
-            cut
-        } else {
-            cut + 1
-        };
-        buf.truncate(keep_len);
-        for &closer in stack.iter().rev() {
-            buf.push(closer);
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(&buf) {
-            return v;
-        }
-    }
-    Value::Object(Map::new())
+    crate::partial_json::parse_partial_json(raw, crate::partial_json::allow::ALL)
+        .unwrap_or_else(|_| Value::Object(Map::new()))
 }
