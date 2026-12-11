@@ -30,9 +30,9 @@ pub(super) use framing::{ChunkState, ChunkStep, SseLineBuffer, down};
 pub(super) const FRAME_LIMIT: usize = 32 << 20;
 
 /// Capacity above which an idle line/frame buffer shrinks back down to [`LINE_SHRINK_FLOOR`].
-const LINE_SHRINK_TRIGGER: usize = 64 * 1024;
+pub(super) const LINE_SHRINK_TRIGGER: usize = 64 * 1024;
 /// Retained floor after shrinking an oversized line/frame buffer (`8 KiB` hysteresis).
-const LINE_SHRINK_FLOOR: usize = 8 * 1024;
+pub(super) const LINE_SHRINK_FLOOR: usize = 8 * 1024;
 
 fn owned_location(loc: BorrowedLocation<'_>) -> EventLocation {
     EventLocation {
@@ -77,7 +77,6 @@ impl OwnedDelta {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn matches(&self, next: &BorrowedDelta<'_>) -> bool {
         self.kind == next.kind
             && self.ordinal == next.ordinal
@@ -88,7 +87,6 @@ impl OwnedDelta {
                 == next.location.as_ref().map(|l| (l.directory.as_ref(), l.workspace_id.as_deref()))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn push_delta(&mut self, more: &str) {
         self.delta.push_str(more);
     }
@@ -160,16 +158,6 @@ pub(super) enum FrameAccumulator {
     Collecting { data: String },
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(super) enum FrameOutcome {
-    /// Still collecting, or an ignored comment / empty block / `server.heartbeat`.
-    None,
-    /// A parsed non-heartbeat event ready for `stream_step`.
-    Event(Incoming),
-    /// Malformed JSON or oversized payload: abort this stream so reconnect/resync runs.
-    Error(WireError),
-}
-
 impl FrameAccumulator {
     pub(super) fn new() -> Self {
         Self::Idle { buf: String::new() }
@@ -182,15 +170,6 @@ impl FrameAccumulator {
         {
             buf.clear();
             buf.shrink_to(LINE_SHRINK_FLOOR);
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn step(&mut self, line: &str) -> FrameOutcome {
-        match self.step_borrowed(line, |frame| Ok(frame.into_incoming())) {
-            Ok(Some(event)) => FrameOutcome::Event(event),
-            Ok(None) => FrameOutcome::None,
-            Err(err) => FrameOutcome::Error(err),
         }
     }
 

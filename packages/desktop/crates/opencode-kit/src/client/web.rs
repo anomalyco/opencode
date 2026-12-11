@@ -4,26 +4,31 @@
 //! server only when the server's CORS rules allow its origin (a local page on `http://localhost:*`
 //! or `http://127.0.0.1:*` always).
 
+mod lifecycle;
+mod machine;
+
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use rune_core::Waker;
 use rune_core::time::Instant;
-use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use super::sse::{FRAME_LIMIT, FrameAccumulator, FrameOutcome};
+use std::sync::atomic::Ordering;
+
+pub(super) use self::lifecycle::{WebStreamHandle, wake_reconnects};
+use self::lifecycle::{
+    PageControl, PageListeners, StreamGuard, WaitOutcome, apply_page_event,
+    current_retry_generation, is_closed, is_parked, page_revision, wait_retry, wait_until_resumed,
+};
+use self::machine::{ClockSample, PageEvent};
+use super::sse::{FRAME_LIMIT, FrameAccumulator, LINE_SHRINK_FLOOR, LINE_SHRINK_TRIGGER, OwnedDelta, ParsedFrame};
 use super::worker::{CONNECT_TIMEOUT, FrameDelivery, StreamEffect, StreamEvent, StreamState, deliver_frame_effects, stream_step};
 use super::{Incoming, Server};
 use crate::wire_error::{WireError, WireKind};
-
-/// Official `resumeThreshold = 20_000` (`packages/client/src/solid/connection.ts:36-38,219-240`):
-/// returning to the foreground after at least 20 s without stream activity forces a resync.
-const RESUME_IDLE_MS: u64 = 20_000;
 
 impl Server {
     /// A browser can't open a socket to ask; the first request says.
@@ -54,341 +59,43 @@ impl Server {
     }
 }
 
-static RETRY: AtomicU64 = AtomicU64::new(0);
-
-pub(super) fn wake_reconnects() {
-    RETRY.fetch_add(1, Ordering::Relaxed);
-}
-
-/// Browser page lifecycle state for one event stream (`packages/client/src/solid/connection.ts:219-240`).
-enum PageState {
-    /// Tab is visible; `last_activity` is the last wire activity (or stream open/resume).
-    Foreground { last_activity: Instant },
-    /// Tab is hidden (`visibilitychange`); `last_activity` is the last wire activity.
-    Background { last_activity: Instant },
-    /// Page entered `pagehide` (bfcache or unload); stream is suspended until `pageshow`.
-    /// `wake`, when present, resolves the parked [`wait_until_resumed`] future.
-    Suspended { wake: Option<js_sys::Function> },
-}
-
-enum PageEvent {
-    Activity { now: Instant },
-    VisibilityChanged { visible: bool, now: Instant },
-    Online { now: Instant },
-    PageHide,
-    PageShow { now: Instant },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PageEffect {
-    None,
-    /// Wake any sleeping retry without disturbing an active stream.
-    Wake,
-    /// Abort any active stream (connecting or connected) and stay parked until `pageshow`.
-    Suspend,
-    /// Abort an already-connected stream (leaving an in-flight handshake alone, matching
-    /// official `resync()` in `packages/client/src/solid/connection.ts`) and wake retries.
-    Resync,
-}
-
-fn page_step(state: &mut PageState, event: PageEvent) -> (PageEffect, Option<js_sys::Function>) {
-    let threshold = Duration::from_millis(RESUME_IDLE_MS);
-    let prev = std::mem::replace(state, PageState::Suspended { wake: None });
-    match (prev, event) {
-        (PageState::Foreground { .. }, PageEvent::Activity { now }) => {
-            *state = PageState::Foreground { last_activity: now };
-            (PageEffect::None, None)
-        }
-        (PageState::Background { .. }, PageEvent::Activity { now }) => {
-            *state = PageState::Background { last_activity: now };
-            (PageEffect::None, None)
-        }
-        (PageState::Suspended { wake }, PageEvent::Activity { .. }) => {
-            *state = PageState::Suspended { wake };
-            (PageEffect::None, None)
-        }
-
-        (PageState::Suspended { wake }, PageEvent::PageHide) => {
-            *state = PageState::Suspended { wake };
-            (PageEffect::Suspend, None)
-        }
-        (_, PageEvent::PageHide) => {
-            *state = PageState::Suspended { wake: None };
-            (PageEffect::Suspend, None)
-        }
-        (PageState::Suspended { wake }, PageEvent::PageShow { now }) => {
-            *state = PageState::Foreground { last_activity: now };
-            (PageEffect::Resync, wake)
-        }
-        (PageState::Foreground { .. } | PageState::Background { .. }, PageEvent::PageShow { now }) => {
-            *state = PageState::Foreground { last_activity: now };
-            (PageEffect::Wake, None)
-        }
-        (PageState::Foreground { last_activity }, PageEvent::VisibilityChanged { visible: false, .. }) => {
-            *state = PageState::Background { last_activity };
-            (PageEffect::None, None)
-        }
-        (PageState::Background { last_activity }, PageEvent::VisibilityChanged { visible: true, now }) => {
-            let stale = now.duration_since(last_activity) >= threshold;
-            *state = PageState::Foreground { last_activity: now };
-            (if stale { PageEffect::Resync } else { PageEffect::Wake }, None)
-        }
-        (PageState::Suspended { wake }, PageEvent::VisibilityChanged { visible: true, now }) => {
-            *state = PageState::Foreground { last_activity: now };
-            (PageEffect::Resync, wake)
-        }
-        (prev, PageEvent::VisibilityChanged { .. }) => {
-            *state = prev;
-            (PageEffect::None, None)
-        }
-
-        (PageState::Suspended { wake }, PageEvent::Online { .. }) => {
-            *state = PageState::Suspended { wake };
-            (PageEffect::None, None)
-        }
-        (PageState::Background { .. }, PageEvent::Online { now }) => {
-            *state = PageState::Background { last_activity: now };
-            (PageEffect::Resync, None)
-        }
-        (PageState::Foreground { .. }, PageEvent::Online { now }) => {
-            *state = PageState::Foreground { last_activity: now };
-            (PageEffect::Resync, None)
-        }
-    }
-}
-
-/// Phase of the current `/api/event` attempt registered with [`PageControl`].
-enum ActiveStream {
-    /// Opening HTTP connection / awaiting `server.connected` handshake.
-    Connecting { token: u64, abort: web_sys::AbortController },
-    /// `server.connected` received; stream is live.
-    Connected { token: u64, abort: web_sys::AbortController },
-}
-
-impl ActiveStream {
-    fn token(&self) -> u64 {
-        match self {
-            Self::Connecting { token, .. } | Self::Connected { token, .. } => *token,
-        }
-    }
-
-    fn into_abort(self) -> web_sys::AbortController {
-        match self {
-            Self::Connecting { abort, .. } | Self::Connected { abort, .. } => abort,
-        }
-    }
-}
-
-struct PageControl {
-    state: PageState,
-    active: Option<ActiveStream>,
-    next_token: u64,
-    /// Bumped on `Wake`, `Suspend`, or `Resync` to interrupt retry sleeps immediately.
-    revision: u64,
-}
-
-fn apply_page_event(control: &Rc<RefCell<PageControl>>, event: PageEvent) {
-    let (effect, abort, wake) = {
-        let mut ctrl = control.borrow_mut();
-        let (effect, wake) = page_step(&mut ctrl.state, event);
-        match effect {
-            PageEffect::None => (effect, None, wake),
-            PageEffect::Wake => {
-                ctrl.revision = ctrl.revision.wrapping_add(1);
-                (effect, None, wake)
-            }
-            PageEffect::Suspend => {
-                ctrl.revision = ctrl.revision.wrapping_add(1);
-                let abort = ctrl.active.take().map(ActiveStream::into_abort);
-                (effect, abort, wake)
-            }
-            PageEffect::Resync => {
-                ctrl.revision = ctrl.revision.wrapping_add(1);
-                let abort = match ctrl.active.take() {
-                    Some(ActiveStream::Connected { abort, .. }) => Some(abort),
-                    other => {
-                        ctrl.active = other;
-                        None
-                    }
-                };
-                (effect, abort, wake)
-            }
-        }
-    };
-    if matches!(effect, PageEffect::Wake | PageEffect::Resync) {
-        wake_reconnects();
-    }
-    if let Some(abort) = abort {
-        abort.abort();
-    }
-    if let Some(wake) = wake {
-        wake.call0(&JsValue::NULL).ok();
-    }
-}
-
-fn is_suspended(control: &Rc<RefCell<PageControl>>) -> bool {
-    matches!(control.borrow().state, PageState::Suspended { .. })
-}
-
-fn page_revision(control: &Rc<RefCell<PageControl>>) -> u64 {
-    control.borrow().revision
-}
-
-/// Registers `pagehide`, `pageshow`, `online`, and `visibilitychange` listeners and removes them
-/// automatically when the event-stream task exits (`packages/client/src/solid/connection.ts:219-240`).
-struct PageListeners {
-    window: web_sys::Window,
-    document: Option<web_sys::Document>,
-    on_pagehide: Closure<dyn FnMut()>,
-    on_pageshow: Closure<dyn FnMut()>,
-    on_online: Closure<dyn FnMut()>,
-    on_visibility: Option<Closure<dyn FnMut()>>,
-}
-
-impl PageListeners {
-    fn attach(control: &Rc<RefCell<PageControl>>) -> Option<Self> {
-        let window = web_sys::window()?;
-        let document = window.document();
-
-        let on_pagehide = {
-            let c = Rc::clone(control);
-            Closure::<dyn FnMut()>::new(move || apply_page_event(&c, PageEvent::PageHide))
-        };
-        let on_pageshow = {
-            let c = Rc::clone(control);
-            Closure::<dyn FnMut()>::new(move || apply_page_event(&c, PageEvent::PageShow { now: Instant::now() }))
-        };
-        let on_online = {
-            let c = Rc::clone(control);
-            Closure::<dyn FnMut()>::new(move || apply_page_event(&c, PageEvent::Online { now: Instant::now() }))
-        };
-        window.add_event_listener_with_callback("pagehide", on_pagehide.as_ref().unchecked_ref()).ok();
-        window.add_event_listener_with_callback("pageshow", on_pageshow.as_ref().unchecked_ref()).ok();
-        window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref()).ok();
-
-        let on_visibility = document.as_ref().map(|doc| {
-            let c = Rc::clone(control);
-            let d = doc.clone();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                apply_page_event(&c, PageEvent::VisibilityChanged { visible: !d.hidden(), now: Instant::now() });
-            });
-            doc.add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref()).ok();
-            cb
-        });
-
-        Some(Self { window, document, on_pagehide, on_pageshow, on_online, on_visibility })
-    }
-}
-
-impl Drop for PageListeners {
-    fn drop(&mut self) {
-        self.window.remove_event_listener_with_callback("pagehide", self.on_pagehide.as_ref().unchecked_ref()).ok();
-        self.window.remove_event_listener_with_callback("pageshow", self.on_pageshow.as_ref().unchecked_ref()).ok();
-        self.window.remove_event_listener_with_callback("online", self.on_online.as_ref().unchecked_ref()).ok();
-        if let (Some(doc), Some(cb)) = (&self.document, &self.on_visibility) {
-            doc.remove_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref()).ok();
-        }
-    }
-}
-
-/// Ensures `reader.cancel()` (if acquired) and `abort.abort()` run on every exit path of `events`.
-struct StreamGuard {
-    abort: web_sys::AbortController,
-    reader: Option<web_sys::ReadableStreamDefaultReader>,
-    control: Rc<RefCell<PageControl>>,
-    token: u64,
-}
-
-impl StreamGuard {
-    fn new(abort: web_sys::AbortController, control: &Rc<RefCell<PageControl>>) -> Self {
-        let token = {
-            let mut ctrl = control.borrow_mut();
-            ctrl.next_token = ctrl.next_token.wrapping_add(1);
-            let token = ctrl.next_token;
-            ctrl.active = Some(ActiveStream::Connecting { token, abort: abort.clone() });
-            token
-        };
-        Self { abort, reader: None, control: Rc::clone(control), token }
-    }
-
-    fn set_reader(&mut self, reader: web_sys::ReadableStreamDefaultReader) {
-        self.reader = Some(reader);
-    }
-
-    fn mark_connected(&self) {
-        let mut ctrl = self.control.borrow_mut();
-        if matches!(ctrl.active.as_ref(), Some(ActiveStream::Connecting { token, .. }) if *token == self.token) {
-            ctrl.active = Some(ActiveStream::Connected { token: self.token, abort: self.abort.clone() });
-        }
-    }
-
-    fn abort(&self) -> &web_sys::AbortController {
-        &self.abort
-    }
-
-    fn reader(&self) -> Option<&web_sys::ReadableStreamDefaultReader> {
-        self.reader.as_ref()
-    }
-}
-
-impl Drop for StreamGuard {
-    fn drop(&mut self) {
-        {
-            let mut ctrl = self.control.borrow_mut();
-            if ctrl.active.as_ref().is_some_and(|a| a.token() == self.token) {
-                ctrl.active = None;
-            }
-        }
-        if let Some(reader) = self.reader.take() {
-            let cancel = reader.cancel();
-            wasm_bindgen_futures::spawn_local(async move {
-                JsFuture::from(cancel).await.ok();
-            });
-        }
-        self.abort.abort();
-    }
-}
-
-async fn wait_until_resumed(control: &Rc<RefCell<PageControl>>) {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        let mut ctrl = control.borrow_mut();
-        if let PageState::Suspended { wake } = &mut ctrl.state {
-            *wake = Some(resolve);
-        } else {
-            resolve.call0(&JsValue::NULL).ok();
-        }
-    });
-    JsFuture::from(promise).await.ok();
-}
-
 /// The event stream, reopened with backoff after each drop, until `inbox` closes: a task on the
 /// page's event loop that waits on the network, never on the main thread.
 pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Incoming>, wake: &Waker) {
+    drop(start_events(server, idle, inbox_tx, wake));
+}
+
+/// Starts a browser event stream and returns a [`WebStreamHandle`] whose [`WebStreamHandle::close`]
+/// wakes parked or retrying tasks immediately so DOM listeners release on hub teardown.
+pub(super) fn start_events(server: &Server, idle: Duration, inbox_tx: &Sender<Incoming>, wake: &Waker) -> WebStreamHandle {
+    let (handle, id, closed) = WebStreamHandle::new();
     let (server, inbox_tx, wake) = (server.clone(), inbox_tx.clone(), wake.clone());
     wasm_bindgen_futures::spawn_local(async move {
-        let initial_page = match web_sys::window().and_then(|w| w.document()) {
-            Some(doc) if doc.hidden() => PageState::Background { last_activity: Instant::now() },
-            _ => PageState::Foreground { last_activity: Instant::now() },
-        };
-        let control = Rc::new(RefCell::new(PageControl {
-            state: initial_page,
-            active: None,
-            next_token: 0,
-            revision: 0,
-        }));
+        if closed.load(Ordering::Acquire) {
+            return;
+        }
+        let loopback = super::http::loopback(&server.base);
+        let control = PageControl::new(id, closed, server.clone(), loopback);
         let _listeners = PageListeners::attach(&control);
         let mut state = StreamState::Initial;
-        while !matches!(state, StreamState::Closed) {
-            if is_suspended(&control) {
+        while !matches!(state, StreamState::Closed) && !is_closed(&control) {
+            if is_parked(&control) {
                 wait_until_resumed(&control).await;
+                if is_closed(&control) {
+                    stream_step(&mut state, StreamEvent::Closed);
+                    return;
+                }
                 continue;
             }
-            let generation = RETRY.load(Ordering::Relaxed);
+            let generation = current_retry_generation();
             let revision = page_revision(&control);
             match events(&server, idle, &inbox_tx, &wake, &mut state, &control).await {
                 Ok(()) => return,
                 Err(e) => {
-                    let loopback = super::http::loopback(&server.base);
+                    if is_closed(&control) {
+                        stream_step(&mut state, StreamEvent::Closed);
+                        return;
+                    }
                     for effect in stream_step(&mut state, StreamEvent::Failed { error: e, loopback, now: Instant::now() }) {
                         match effect {
                             StreamEffect::ReportDown { error, wake: news } => {
@@ -401,25 +108,16 @@ pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Inc
                                 }
                             }
                             StreamEffect::Wait { delay_ms } => {
-                                if is_suspended(&control) {
-                                    wait_until_resumed(&control).await;
-                                } else {
-                                    // Official `reconnectDelay = 1_000` (150..1000 ms on loopback),
-                                    // interruptible by `wake_reconnects` or page lifecycle resync.
-                                    let until = Instant::now() + Duration::from_millis(delay_ms);
-                                    while Instant::now() < until
-                                        && RETRY.load(Ordering::Relaxed) == generation
-                                        && page_revision(&control) == revision
-                                        && !is_suspended(&control)
-                                    {
-                                        let rem = until.saturating_duration_since(Instant::now());
-                                        sleep(rem.min(Duration::from_millis(100))).await;
-                                    }
-                                    if is_suspended(&control) {
-                                        wait_until_resumed(&control).await;
-                                    }
+                                let outcome = wait_retry(&control, delay_ms, generation, revision).await;
+                                if is_closed(&control) {
+                                    stream_step(&mut state, StreamEvent::Closed);
+                                    return;
                                 }
-                                stream_step(&mut state, StreamEvent::WaitElapsed);
+                                let ev = match outcome {
+                                    WaitOutcome::Elapsed => StreamEvent::WaitElapsed,
+                                    WaitOutcome::Interrupted => StreamEvent::Woken,
+                                };
+                                stream_step(&mut state, ev);
                             }
                             StreamEffect::DeliverHandshake(_) | StreamEffect::DeliverFrame | StreamEffect::RejectHandshake(_) => {}
                         }
@@ -428,6 +126,73 @@ pub(super) fn read_events(server: &Server, idle: Duration, inbox_tx: &Sender<Inc
             }
         }
     });
+    handle
+}
+
+/// Per-chunk SSE frame sink for the browser stream: coalesces consecutive same-key text/reasoning
+/// deltas in place before materializing `Incoming::Event` and waking the UI.
+struct WebChunkSink<'a> {
+    state: &'a mut StreamState,
+    inbox: &'a Sender<Incoming>,
+    guard: &'a StreamGuard,
+    woke: bool,
+    inbox_closed: bool,
+    pending_delta: Option<OwnedDelta>,
+}
+
+impl WebChunkSink<'_> {
+    fn deliver(&mut self, event: Incoming) -> Result<bool, WireError> {
+        match deliver_frame_effects(self.state, event, self.inbox, || self.guard.mark_connected())? {
+            FrameDelivery::InboxClosed => {
+                self.inbox_closed = true;
+                Ok(false)
+            }
+            FrameDelivery::Delivered(sent) => {
+                self.woke |= sent;
+                Ok(true)
+            }
+        }
+    }
+
+    fn flush_pending(&mut self) -> Result<bool, WireError> {
+        let Some(delta) = self.pending_delta.take() else {
+            return Ok(true);
+        };
+        self.deliver(delta.into_incoming())
+    }
+
+    fn push_frame(&mut self, frame: ParsedFrame<'_>) -> Result<bool, WireError> {
+        match frame {
+            ParsedFrame::Delta(delta)
+                if matches!(self.state, StreamState::Open { .. })
+                    && !delta.session_id.is_empty()
+                    && !delta.assistant_message_id.is_empty() =>
+            {
+                if let Some(pending) = &mut self.pending_delta
+                    && pending.matches(&delta)
+                {
+                    pending.push_delta(&delta.delta);
+                    return Ok(true);
+                }
+                if !self.flush_pending()? {
+                    return Ok(false);
+                }
+                self.pending_delta = Some(OwnedDelta::from_borrowed(delta));
+                Ok(true)
+            }
+            other => {
+                if !self.flush_pending()? {
+                    return Ok(false);
+                }
+                self.deliver(other.into_incoming())
+            }
+        }
+    }
+}
+
+fn handshake_remaining(started: ClockSample, connect_ms: u64) -> Option<Duration> {
+    let rem_ms = connect_ms.saturating_sub(ClockSample::now().elapsed_ms_since(started));
+    (rem_ms > 0).then(|| Duration::from_millis(rem_ms))
 }
 
 /// One open of `/api/event`: `Ok` when the inbox closed, else why the stream ended.
@@ -444,7 +209,8 @@ async fn events(
     let down = |kind: WireKind| WireError::new("GET", "/api/event", kind);
     let page = |what: &str| down(WireKind::Other(what.to_owned()));
     let window = web_sys::window().ok_or_else(|| page("no window"))?;
-    let handshake_deadline = Instant::now() + CONNECT_TIMEOUT;
+    let handshake_started = ClockSample::now();
+    let connect_ms = CONNECT_TIMEOUT.as_millis() as u64;
     let abort = web_sys::AbortController::new().map_err(|_| page("no AbortController"))?;
     let mut guard = StreamGuard::new(abort, control);
     let init = web_sys::RequestInit::new();
@@ -457,10 +223,9 @@ async fn events(
     }
     init.set_headers(&headers);
     let request = web_sys::Request::new_with_str_and_init(&format!("{}/api/event", server.base), &init).map_err(|_| page("bad request"))?;
-    let remaining = handshake_deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
+    let Some(remaining) = handshake_remaining(handshake_started, connect_ms) else {
         return Err(down(WireKind::TimedOut));
-    }
+    };
     let response = with_idle(window.fetch_with_request(&request), remaining, guard.abort())
         .await
         .map_err(|e| down(e.unwrap_or_else(WireKind::Unreachable)))?;
@@ -478,15 +243,15 @@ async fn events(
         response.body().ok_or_else(|| page("no body"))?.get_reader().dyn_into().map_err(|_| page("no reader"))?;
     guard.set_reader(reader);
     let mut pending: Vec<u8> = Vec::new();
+    let mut scan_from: usize = 0;
     let mut accumulator = FrameAccumulator::new();
     loop {
         let read_timeout = if matches!(state, StreamState::Open { .. }) {
             idle
         } else {
-            let remaining = handshake_deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            let Some(remaining) = handshake_remaining(handshake_started, connect_ms) else {
                 return Err(down(WireKind::TimedOut));
-            }
+            };
             remaining.min(idle)
         };
         let read_promise = guard.reader().ok_or_else(|| page("no reader"))?.read();
@@ -496,37 +261,99 @@ async fn events(
         if js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|d| d.as_bool()).unwrap_or(true) {
             return Err(down(WireKind::Dropped("the stream ended".into())));
         }
-        apply_page_event(control, PageEvent::Activity { now: Instant::now() });
+        apply_page_event(control, PageEvent::Activity { now: ClockSample::now() });
         let data: js_sys::Uint8Array = js_sys::Reflect::get(&chunk, &"value".into()).map_err(|_| page("no event bytes"))?.unchecked_into();
-        if pending.len() + data.length() as usize > FRAME_LIMIT {
-            return Err(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
-        }
-        let bytes = data.to_vec();
-        pending.extend_from_slice(&bytes);
-        let mut woke = false;
-        while let Some(end) = pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = pending.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            let message = match accumulator.step(line.trim_end_matches(['\n', '\r'])) {
-                FrameOutcome::None => continue,
-                FrameOutcome::Event(event) => event,
-                FrameOutcome::Error(err) => return Err(err),
-            };
-            match deliver_frame_effects(state, message, inbox, || guard.mark_connected())? {
-                FrameDelivery::InboxClosed => return Ok(()),
-                FrameDelivery::Delivered(sent) => woke |= sent,
+        let total_len = data.length() as usize;
+
+        let mut sink = WebChunkSink {
+            state,
+            inbox,
+            guard: &guard,
+            woke: false,
+            inbox_closed: false,
+            pending_delta: None,
+        };
+        let mut parse_err: Option<WireError> = None;
+        let mut off: usize = 0;
+        while off < total_len && !sink.inbox_closed && parse_err.is_none() {
+            let avail = FRAME_LIMIT.saturating_sub(pending.len());
+            if avail == 0 {
+                parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
+                break;
+            }
+            let take = (total_len - off).min(avail);
+            let start = pending.len();
+            pending.resize(start + take, 0);
+            if off == 0 && take == total_len {
+                data.copy_to(&mut pending[start..]);
+            } else {
+                data.subarray(off as u32, (off + take) as u32).copy_to(&mut pending[start..]);
+            }
+            off += take;
+
+            let mut cursor = 0usize;
+            while let Some(rel) = pending[scan_from..].iter().position(|&b| b == b'\n') {
+                let nl = scan_from + rel;
+                let line_bytes = &pending[cursor..nl];
+                // `+ 1` counts the terminating `\n`, matching `SseLineBuffer::feed`.
+                if line_bytes.len().saturating_add(1) > FRAME_LIMIT {
+                    parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
+                    break;
+                }
+                cursor = nl + 1;
+                scan_from = cursor;
+                let line_bytes = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
+                let line = String::from_utf8_lossy(line_bytes);
+                match accumulator.step_borrowed(&line, |frame| sink.push_frame(frame)) {
+                    Ok(Some(false)) => break,
+                    Ok(_) => {}
+                    Err(err) => {
+                        parse_err = Some(err);
+                        break;
+                    }
+                }
+            }
+            if cursor > 0 {
+                if cursor == pending.len() {
+                    pending.clear();
+                    scan_from = 0;
+                } else {
+                    pending.drain(..cursor);
+                    scan_from = pending.len();
+                }
+            } else {
+                scan_from = pending.len();
+            }
+            if parse_err.is_none() && !sink.inbox_closed && pending.len() >= FRAME_LIMIT {
+                parse_err = Some(down(WireKind::TooLarge { limit: FRAME_LIMIT as u64, length: None }));
+                break;
             }
         }
-        if woke {
+        if !sink.inbox_closed
+            && let Err(err) = sink.flush_pending()
+            && parse_err.is_none()
+        {
+            parse_err = Some(err);
+        }
+        if pending.len() <= LINE_SHRINK_FLOOR && pending.capacity() > LINE_SHRINK_TRIGGER {
+            pending.shrink_to(LINE_SHRINK_FLOOR);
+        }
+        if sink.woke {
             wake();
         }
-        if !matches!(state, StreamState::Open { .. }) && Instant::now() >= handshake_deadline {
+        if sink.inbox_closed {
+            return Ok(());
+        }
+        if let Some(err) = parse_err {
+            return Err(err);
+        }
+        if !matches!(state, StreamState::Open { .. }) && handshake_remaining(handshake_started, connect_ms).is_none() {
             return Err(down(WireKind::TimedOut));
         }
     }
 }
 
-struct ClearTimeout(Option<i32>);
+pub(super) struct ClearTimeout(pub(super) Option<i32>);
 
 impl Drop for ClearTimeout {
     fn drop(&mut self) {
@@ -538,7 +365,7 @@ impl Drop for ClearTimeout {
 
 /// `promise`, or a timeout (aborting the request) after `idle` without an answer: `Ok(TimedOut)`;
 /// `Err` is what the browser said when the promise failed, for the caller to type.
-async fn with_idle(promise: js_sys::Promise, idle: Duration, abort: &web_sys::AbortController) -> Result<JsValue, Result<WireKind, String>> {
+pub(super) async fn with_idle(promise: js_sys::Promise, idle: Duration, abort: &web_sys::AbortController) -> Result<JsValue, Result<WireKind, String>> {
     let mut handle = None;
     let ms = idle.as_millis().min(i32::MAX as u128) as i32;
     let timer = js_sys::Promise::new(&mut |resolve, _| {
@@ -555,17 +382,10 @@ async fn with_idle(promise: js_sys::Promise, idle: Duration, abort: &web_sys::Ab
         Ok(v) => Ok(v),
         Err(e) => {
             abort.abort();
-            Err(Err(e.as_string().or_else(|| js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string())).unwrap_or_else(|| "connection failed".into())))
+            Err(Err(e
+                .as_string()
+                .or_else(|| js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()))
+                .unwrap_or_else(|| "connection failed".into())))
         }
     }
-}
-
-async fn sleep(wait: Duration) {
-    let mut handle = None;
-    let ms = wait.as_millis().min(i32::MAX as u128) as i32;
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        handle = web_sys::window().and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok());
-    });
-    let _clear = ClearTimeout(handle);
-    JsFuture::from(promise).await.ok();
 }

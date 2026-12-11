@@ -36,7 +36,7 @@ js-sys = "0.3"
 ureq-web = { path = "../ureq-web" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Document", "Element", "Headers", "HtmlAnchorElement", "MessageEvent", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestInit", "Response", "Url", "WebSocket", "Window"] }
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Document", "Element", "EventTarget", "Headers", "HtmlAnchorElement", "MessageEvent", "Navigator", "PageTransitionEvent", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestInit", "Response", "Url", "WebSocket", "Window"] }
 
 [lints]
 workspace = true

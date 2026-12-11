@@ -18,7 +18,7 @@ use rune_core::time::Instant;
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
 use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
 #[cfg(target_arch = "wasm32")]
-use super::worker::read_events;
+use super::web::{WebStreamHandle, start_events as start_web_events};
 #[cfg(not(target_arch = "wasm32"))]
 use super::worker::start_events;
 use super::worker::spawn_workers;
@@ -42,6 +42,8 @@ pub struct EventHub {
     fan: Arc<Mutex<Fan>>,
     #[cfg(not(target_arch = "wasm32"))]
     stream: Option<Arc<super::streams::Stream>>,
+    #[cfg(target_arch = "wasm32")]
+    stream: Option<WebStreamHandle>,
 }
 
 /// Where a hub's stream goes.
@@ -413,17 +415,18 @@ impl EventHub {
         // The page has no threads: the stream is a task on its event loop, and Rune drains what
         // it heard to the subscribers.
         #[cfg(target_arch = "wasm32")]
-        let fan = {
+        let (fan, stream) = {
             let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new() }));
             let to = fan.clone();
             let wake: Waker = Arc::new(|| {});
             if let Err(e) = rune_core::task::serve("opencode-events-fan", inbox, move |m| fan_one(m, &to)) {
                 eprintln!("opencode-kit: couldn't start opencode-events-fan task: {e}");
                 close_fan(&fan);
+                (fan, None)
             } else {
-                read_events(&server, idle, &events, &wake);
+                let stream = start_web_events(&server, idle, &events, &wake);
+                (fan, Some(stream))
             }
-            fan
         };
         #[cfg(not(target_arch = "wasm32"))]
         let (fan, stream) = {
@@ -439,12 +442,7 @@ impl EventHub {
                 }
             }
         };
-        EventHub {
-            base,
-            fan,
-            #[cfg(not(target_arch = "wasm32"))]
-            stream,
-        }
+        EventHub { base, fan, stream }
     }
 
     /// The server whose stream this is.
@@ -513,9 +511,9 @@ impl EventHub {
 impl Drop for EventHub {
     fn drop(&mut self) {
         close_fan(&self.fan);
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(stream) = self.stream.take() {
             stream.close();
+            #[cfg(not(target_arch = "wasm32"))]
             super::sse_reactor::on_stream_closed();
         }
     }

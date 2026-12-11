@@ -77,7 +77,7 @@ pub(in crate::client) fn wake_reconnects() {
     };
     for mut entry in woken {
         if !entry.stream.live(entry.epoch) { continue; }
-        stream_step(&mut entry.state, StreamEvent::WaitElapsed);
+        stream_step(&mut entry.state, StreamEvent::Woken);
         if spawn_dial(Arc::clone(&entry.stream), entry.epoch, entry.state.clone()).is_err() {
             park_retry(entry.stream, entry.epoch, entry.state);
         }
@@ -206,7 +206,7 @@ fn schedule_wait(
     match slot {
         WaitSlot::Closed => {}
         WaitSlot::WakeNow(mut state) => {
-            stream_step(&mut state, StreamEvent::WaitElapsed);
+            stream_step(&mut state, StreamEvent::Woken);
             if spawn_dial(Arc::clone(&stream), epoch, state.clone()).is_err() {
                 park_retry(stream, epoch, state);
             }
