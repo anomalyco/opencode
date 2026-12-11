@@ -1773,3 +1773,181 @@ async fn duration_max_idle_settings_do_not_panic() {
     }
     assert!(!received.is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn audit_idle_close_forgets_the_session() {
+    let conn = DuplexMockConnector::auto_reply();
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(conn.clone())
+            .close_idle_after(Duration::from_secs(10)),
+    )
+    .unwrap();
+    for i in 0..100 {
+        run_pool(
+            &pool,
+            &format!("s{i}"),
+            make_exchange("x", None, None, None),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(11)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(pool.session_count(), 0, "idle sessions leak");
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_call_during_idle_close_keeps_session_so_close_reaches_its_socket() {
+    struct GatedCloseConnector {
+        inner: Arc<DuplexMockConnector>,
+        gate: Arc<tokio::sync::Notify>,
+        gated_once: Arc<AtomicBool>,
+    }
+
+    struct GatedCloseSink {
+        inner: Box<dyn WebSocketSink>,
+        gate: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl WebSocketSink for GatedCloseSink {
+        fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
+            self.inner.send(frame)
+        }
+
+        fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
+            let gate = self.gate.take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                self.inner.close().await
+            })
+        }
+    }
+
+    impl WebSocketConnector for GatedCloseConnector {
+        fn connect(
+            &self,
+            session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
+            let inner = self.inner.clone();
+            let gate = self.gate.clone();
+            let gated_once = self.gated_once.clone();
+            let session = session.to_owned();
+            Box::pin(async move {
+                let mut ch = inner.connect(&session, handshake).await?;
+                let mut split = ch.take_split().expect("duplex split");
+                let first = !gated_once.swap(true, Ordering::SeqCst);
+                split.sink = Box::new(GatedCloseSink {
+                    inner: split.sink,
+                    gate: first.then_some(gate),
+                });
+                Ok(Box::new(DuplexChannel {
+                    split: Some(split),
+                    http: None,
+                }) as Box<dyn WebSocketChannel>)
+            })
+        }
+    }
+
+    let inner = DuplexMockConnector::manual();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let events: Arc<Mutex<Vec<WebSocketEventType>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev_cb = events.clone();
+
+    let connector = Arc::new(GatedCloseConnector {
+        inner: inner.clone(),
+        gate: gate.clone(),
+        gated_once: Arc::new(AtomicBool::new(false)),
+    });
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(connector)
+            .close_idle_after(Duration::from_secs(60))
+            .on_event(move |ev| ev_cb.lock().unwrap().push(ev.event_type)),
+    )
+    .unwrap();
+
+    // First call completes, leaving socket 0 idle.
+    let mut first = pool
+        .execute(
+            &WebSocketOptions::session("a"),
+            make_exchange("first", None, None, None),
+        )
+        .await
+        .unwrap();
+    inner.opened.lock().unwrap()[0].push_text("completed:done");
+    let mut first_frames = Vec::new();
+    while let Some(f) = first.frames.next().await {
+        first_frames.push(f.unwrap());
+    }
+    assert_eq!(first_frames.len(), 1);
+    drop(first);
+
+    // Advance past idle close; idle close acquires the session lock, emits Close, and blocks in sink.close().
+    tokio::time::advance(Duration::from_secs(60)).await;
+    for _ in 0..20 {
+        if events.lock().unwrap().contains(&WebSocketEventType::Close) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(events.lock().unwrap().contains(&WebSocketEventType::Close));
+
+    // Start a second call while idle close holds the lock, so it waits on the same session entry.
+    let pool_second = pool.clone();
+    let second = tokio::spawn(async move {
+        let mut exec = pool_second
+            .execute(
+                &WebSocketOptions::session("a"),
+                make_exchange("second", None, None, None),
+            )
+            .await?;
+        let mut out = Vec::new();
+        while let Some(item) = exec.frames.next().await {
+            out.push(item?);
+        }
+        Ok::<_, AiError>(out)
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    // Let idle close finish retiring socket 0; second call should keep session "a" and open socket 1.
+    gate.notify_one();
+    for _ in 0..50 {
+        let sent_second = inner
+            .opened
+            .lock()
+            .unwrap()
+            .get(1)
+            .is_some_and(|s| s.sent.lock().unwrap().iter().any(|m| m.contains("second")));
+        if sent_second {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(inner.opened.lock().unwrap().len(), 2);
+
+    // pool.close("a") must still reach socket 1 and close it cleanly.
+    pool.close("a").await;
+    assert_eq!(
+        inner.opened.lock().unwrap()[0]
+            .closed
+            .load(Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        inner.opened.lock().unwrap()[1]
+            .closed
+            .load(Ordering::SeqCst),
+        1
+    );
+    let err = second.await.unwrap().unwrap_err();
+    assert_eq!(err.code(), Some("close"));
+}
