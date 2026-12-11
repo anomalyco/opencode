@@ -79,7 +79,14 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   const failed = await Effect.runPromise(
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
-  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
+  expect(failed.output.output).toEndWith(
+    'Failed call: echo({"text":""})\n\nTool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+  )
+
+  const thrown = await Effect.runPromise(codeMode.execute({ code: 'await tools.send("first"); null.x' }, context))
+  expect(thrown.output.output).toEndWith(
+    'Tool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+  )
 })
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
@@ -1248,5 +1255,6 @@ it.effect("execute marks interrupted sibling calls as interrupted, not error", (
       { tool: "slow", status: "interrupted", input: { name: "b" } },
     ])
     expect(batch.output.output).toContain('Failed call: fail({"path":"missing.ts"})')
+    expect(batch.output.output).toContain('- slow({"name":"a"}) (interrupted; it may have partly run)')
   }),
 )
