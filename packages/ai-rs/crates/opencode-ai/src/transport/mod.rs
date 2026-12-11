@@ -118,6 +118,7 @@ pub struct HttpRequest {
     pub headers: BTreeMap<String, String>,
     /// Raw response or request body payload, when available.
     pub body: Option<Bytes>,
+    /// Whether the transport follows redirects or returns them to the caller.
     pub redirect: RedirectMode,
 }
 
