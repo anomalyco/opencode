@@ -370,7 +370,7 @@ impl PollContext {
     /// Resolve download credentials for `url` if and only if `url` shares origin with this route's `base_url`.
     ///
     /// Credentials and scoped call middleware never leave the provider's origin.
-    pub fn credentials(&self, url: &str) -> Result<DownloadCredentials> {
+    pub async fn credentials(&self, url: &str) -> Result<DownloadCredentials> {
         let (Ok(base), Ok(target)) = (url::Url::parse(&self.base_url), url::Url::parse(url)) else {
             return Ok(DownloadCredentials::default());
         };
@@ -381,10 +381,11 @@ impl PollContext {
         for (k, v) in &self.exchange_headers {
             req.set_header(k.clone(), v.clone());
         }
-        if let Some((k, v)) = self
+        for (k, v) in self
             .model
             .auth()
-            .resolve(self.model.provider(), self.api_key.as_ref())?
+            .resolve_async(self.model.provider(), self.api_key.as_ref())
+            .await?
         {
             req.set_header(k, v);
         }
@@ -651,9 +652,10 @@ pub(crate) async fn submit_media_body(
             req.body = Some(bytes);
         }
     }
-    if let Some((k, v)) = model
+    for (k, v) in model
         .auth()
-        .resolve(model.provider(), exchange.api_key.as_ref())?
+        .resolve_async(model.provider(), exchange.api_key.as_ref())
+        .await?
     {
         req.set_header(k, v);
     }
@@ -680,9 +682,10 @@ pub(crate) async fn call_followup(
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
-    if let Some((k, v)) = model
+    for (k, v) in model
         .auth()
-        .resolve(model.provider(), exchange.api_key.as_ref())?
+        .resolve_async(model.provider(), exchange.api_key.as_ref())
+        .await?
     {
         req.set_header(k, v);
     }
