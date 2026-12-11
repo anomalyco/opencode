@@ -172,7 +172,7 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
         .map(([key, value]) => [key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), value]),
     ),
     prompt_cache_retention: options.promptCacheRetention ?? body.prompt_cache_retention,
-    parallel_tool_calls: options.parallelToolCalls,
+    parallel_tool_calls: options.parallelToolCalls ?? body.parallel_tool_calls,
     min_p: options.minP,
     top_k: request.topK,
     repetition_penalty: options.repetitionPenalty,
