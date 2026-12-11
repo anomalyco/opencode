@@ -63,6 +63,12 @@ pub fn provider() -> Provider {
                 o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
             }));
     }
+    #[cfg(feature = "transcription")]
+    {
+        builder = builder.api(crate::protocols::openai_transcription::api().with(|o| {
+            o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+        }));
+    }
     builder
         .build()
         .expect("opencode provider definition is valid")

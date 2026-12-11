@@ -6,6 +6,26 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AiError, Result};
+use crate::schema::options::NativeMetadata;
+
+/// Container-independent facts about a media payload; headerless PCM audio relies on these.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MediaInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(rename = "durationSeconds", skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<f64>,
+    #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+}
 
 /// Broad media category derived from a MIME type (mirrors `Media.kindOf` in TS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,13 +88,17 @@ pub enum MediaSource {
 }
 
 /// Shared asset representation across messages, tool results, and media modalities.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaAsset {
     #[serde(rename = "mediaType")]
     pub media_type: String,
     pub source: MediaSource,
     #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<Box<MediaInfo>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Box<NativeMetadata>>,
 }
 
 impl MediaAsset {
@@ -83,7 +107,19 @@ impl MediaAsset {
             media_type: media_type.into(),
             source: MediaSource::Bytes { data: data.into() },
             expires_at: None,
+            info: None,
+            native: None,
         }
+    }
+
+    #[cfg(feature = "speech")]
+    pub(crate) fn bytes_sniffed(data: impl Into<Bytes>, media_type: Option<&str>) -> Self {
+        let data = data.into();
+        let resolved = media_type
+            .map(str::to_owned)
+            .or_else(|| detect_media_type(&data).map(str::to_owned))
+            .unwrap_or_else(|| "application/octet-stream".to_owned());
+        Self::bytes(data, resolved)
     }
 
     pub fn base64(data: impl Into<String>, media_type: impl Into<String>) -> Self {
@@ -91,6 +127,8 @@ impl MediaAsset {
             media_type: media_type.into(),
             source: MediaSource::Base64 { data: data.into() },
             expires_at: None,
+            info: None,
+            native: None,
         }
     }
 
@@ -99,6 +137,8 @@ impl MediaAsset {
             media_type: media_type.into(),
             source: MediaSource::Url { url: url.into() },
             expires_at: None,
+            info: None,
+            native: None,
         }
     }
 
@@ -114,20 +154,71 @@ impl MediaAsset {
                 id: id.into(),
             },
             expires_at: None,
+            info: None,
+            native: None,
         }
+    }
+
+    pub fn with_info(mut self, info: MediaInfo) -> Self {
+        self.info = Some(Box::new(info));
+        self
+    }
+
+    pub fn with_native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(Box::new(native));
+        self
+    }
+
+    pub fn info(&self) -> Option<&MediaInfo> {
+        self.info.as_deref()
+    }
+
+    pub fn native(&self) -> Option<&NativeMetadata> {
+        self.native.as_deref()
     }
 
     /// Parse a `data:<media_type>;base64,<payload>` URL into a `MediaAsset`.
     pub fn from_data_url(data_url: &str) -> Option<Self> {
-        let rest = data_url.strip_prefix("data:")?;
-        let (meta, payload) = rest.split_once(',')?;
-        let media_type = meta.strip_suffix(";base64")?;
-        let media_type = if media_type.is_empty() {
-            "application/octet-stream"
-        } else {
-            media_type
-        };
+        if data_url.len() < 5 || !data_url[..5].eq_ignore_ascii_case("data:") {
+            return None;
+        }
+        let (meta, payload) = data_url[5..].split_once(',')?;
+        let lower_meta = meta.to_ascii_lowercase();
+        let before_b64 = lower_meta.strip_suffix(";base64")?;
+        let mime_len = before_b64.split(';').next()?.len();
+        let media_type = &meta[..mime_len];
+        if media_type.is_empty() {
+            return None;
+        }
         Some(Self::base64(payload, media_type))
+    }
+
+    pub(crate) fn inline_bytes(&self, route: &str) -> Result<Bytes> {
+        match &self.source {
+            MediaSource::Bytes { data } => Ok(data.clone()),
+            MediaSource::Base64 { data } => STANDARD.decode(data).map(Bytes::from).map_err(|err| {
+                AiError::invalid_request(format!(
+                    "{route} media contains invalid base64 data: {err}"
+                ))
+            }),
+            MediaSource::Url { .. } => Err(AiError::invalid_request(format!(
+                "{route} requires inline media (bytes or base64); url sources must be materialized first"
+            ))),
+            MediaSource::Ref { .. } => Err(AiError::invalid_request(format!(
+                "{route} requires inline media (bytes or base64); ref sources must be materialized first"
+            ))),
+        }
+    }
+
+    #[cfg(feature = "transcription")]
+    pub(crate) fn provider_ref_id(&self, provider: &str) -> Option<&str> {
+        match &self.source {
+            MediaSource::Ref {
+                provider: ref_provider,
+                id,
+            } if ref_provider == provider => Some(id.as_str()),
+            _ => None,
+        }
     }
 
     /// Return a `data:<mediaType>;base64,...` URL for inline sources, or the raw URL for `Url` sources.
@@ -325,6 +416,29 @@ pub(crate) fn file_media_type(bytes: &[u8], path: &str) -> &'static str {
         "md" => "text/markdown",
         "csv" => "text/csv",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(feature = "transcription")]
+pub(crate) fn media_type_extension(media_type: &str) -> Option<&'static str> {
+    let base = media_type
+        .split(';')
+        .next()
+        .unwrap_or(media_type)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("m4a"),
+        "audio/wav" | "audio/wave" | "audio/x-wav" => Some("wav"),
+        "audio/ogg" => Some("ogg"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/aac" => Some("aac"),
+        "audio/aiff" => Some("aiff"),
+        "audio/webm" | "video/webm" => Some("webm"),
+        "video/mp4" => Some("mp4"),
+        "video/quicktime" => Some("mov"),
+        _ => None,
     }
 }
 

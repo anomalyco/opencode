@@ -34,6 +34,14 @@ pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> P
             o.compatibility.media_input = Some(crate::schema::options::MediaInput::Root);
         }));
     }
+    #[cfg(feature = "speech")]
+    {
+        builder = builder.api(crate::protocols::openai_speech::api());
+    }
+    #[cfg(feature = "transcription")]
+    {
+        builder = builder.api(crate::protocols::openai_transcription::api());
+    }
     builder
         .build()
         .expect("openai-compatible provider definition is valid")

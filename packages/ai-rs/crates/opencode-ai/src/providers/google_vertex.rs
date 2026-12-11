@@ -365,14 +365,14 @@ impl VertexProviderBuilder {
 
         let gemini_api =
             Api::language("generate-content", Arc::new(VertexGeminiProtocol)).with(|o| {
-                o.base_url_fn = Some(publisher_url);
+                o.base_url_fn = Some(publisher_url.clone());
                 o.auth = Some(express_or_oauth_auth.clone());
             });
 
         let interactions_api = Api::language("interactions", Arc::new(VertexInteractionsProtocol))
             .with(|o| {
                 o.base_url_fn = Some(interactions_url);
-                o.auth = Some(express_or_oauth_auth);
+                o.auth = Some(express_or_oauth_auth.clone());
                 o.query.insert("alt".into(), "sse".into());
             });
 
@@ -409,6 +409,23 @@ impl VertexProviderBuilder {
             .api(mistral_api)
             .http(self.http)
             .native_defaults(self.native_defaults);
+
+        #[cfg(feature = "speech")]
+        {
+            let speech_api = crate::protocols::google_speech::api().with(|o| {
+                o.base_url_fn = Some(publisher_url.clone());
+                o.auth = Some(express_or_oauth_auth.clone());
+            });
+            builder = builder.api(speech_api);
+        }
+        #[cfg(feature = "transcription")]
+        {
+            let tx_api = crate::protocols::google_transcription::api().with(|o| {
+                o.base_url_fn = Some(publisher_url);
+                o.auth = Some(express_or_oauth_auth);
+            });
+            builder = builder.api(tx_api);
+        }
 
         for (k, v) in self.headers {
             builder = builder.header(k, v);

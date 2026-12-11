@@ -150,10 +150,19 @@ impl AuthSource {
         header: impl Into<String>,
         env_vars: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
+        Self::header_prefix_env(header, "Bearer ", env_vars)
+    }
+
+    /// Header-based API key with a custom scheme prefix (e.g. Deepgram `Authorization: Token <key>`).
+    pub fn header_prefix_env(
+        header: impl Into<String>,
+        prefix: impl Into<String>,
+        env_vars: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
         Self::Env {
             env_vars: env_vars.into_iter().map(Into::into).collect(),
             header: header.into().to_ascii_lowercase(),
-            prefix: Some("Bearer ".into()),
+            prefix: Some(prefix.into()),
         }
     }
 
@@ -568,6 +577,40 @@ impl Provider {
         definition: ModelDefinition,
     ) -> Result<Model> {
         self.model_for_kind(ApiKind::Language, model_id, definition)
+    }
+
+    /// Build a speech [`Model`] on this provider's default speech API.
+    #[cfg(feature = "speech")]
+    pub fn speech(&self, model_id: impl Into<String>) -> Model {
+        self.model_for_kind(ApiKind::Speech, model_id, ModelDefinition::default())
+            .expect("speech provider serves at least one speech API")
+    }
+
+    /// Build a speech [`Model`] selecting an explicit API name and/or overrides.
+    #[cfg(feature = "speech")]
+    pub fn speech_with(
+        &self,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Speech, model_id, definition)
+    }
+
+    /// Build a transcription [`Model`] on this provider's default transcription API.
+    #[cfg(feature = "transcription")]
+    pub fn transcription(&self, model_id: impl Into<String>) -> Model {
+        self.model_for_kind(ApiKind::Transcription, model_id, ModelDefinition::default())
+            .expect("transcription provider serves at least one transcription API")
+    }
+
+    /// Build a transcription [`Model`] selecting an explicit API name and/or overrides.
+    #[cfg(feature = "transcription")]
+    pub fn transcription_with(
+        &self,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Transcription, model_id, definition)
     }
 
     /// Build an embedding [`Model`] on this provider's default embedding API.

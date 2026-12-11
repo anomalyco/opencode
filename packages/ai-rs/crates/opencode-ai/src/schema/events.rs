@@ -49,6 +49,15 @@ pub struct UsageFlow<T> {
     pub output: Option<T>,
 }
 
+/// Experimental provider-reported usage units (character-metered TTS, plan credits).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalUsage {
+    #[serde(rename = "inputCharacters", skip_serializing_if = "Option::is_none")]
+    pub input_characters: Option<u64>,
+    #[serde(rename = "planCredits", skip_serializing_if = "Option::is_none")]
+    pub plan_credits: Option<f64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UsageCostSource {
@@ -102,6 +111,8 @@ pub struct Usage {
     pub audio: Option<UsageFlow<AudioMeter>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<UsageFlow<VideoMeter>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ExperimentalUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +223,7 @@ impl Usage {
             image: add_image_flow(a.image.as_ref(), b.image.as_ref()),
             audio: add_audio_flow(a.audio.as_ref(), b.audio.as_ref()),
             video: add_video_flow(a.video.as_ref(), b.video.as_ref()),
+            experimental: None,
             cost,
             native: None,
         })
