@@ -205,10 +205,10 @@ impl AuthSource {
         match self {
             Self::Custom(_) => Ok(None),
             Self::None => match override_key {
-                Some(key) => Ok(Some((
-                    "authorization".into(),
-                    format!("Bearer {}", key.expose()),
-                ))),
+                Some(key) => {
+                    let raw = validate_explicit_key(provider, key)?;
+                    Ok(Some(("authorization".into(), format!("Bearer {raw}"))))
+                }
                 None => Ok(None),
             },
             Self::Static {
@@ -216,10 +216,7 @@ impl AuthSource {
                 header,
                 prefix,
             } => {
-                let raw = override_key.unwrap_or(secret).expose();
-                if raw.trim().is_empty() {
-                    return Err(missing_auth_error(provider, "Explicit API key is empty"));
-                }
+                let raw = validate_explicit_key(provider, override_key.unwrap_or(secret))?;
                 let value = match prefix {
                     Some(p) => format!("{p}{raw}"),
                     None => raw.to_owned(),
@@ -232,11 +229,7 @@ impl AuthSource {
                 prefix,
             } => {
                 let raw = if let Some(key) = override_key {
-                    let v = key.expose();
-                    if v.trim().is_empty() {
-                        return Err(missing_auth_error(provider, "Explicit API key is empty"));
-                    }
-                    v.to_owned()
+                    validate_explicit_key(provider, key)?.to_owned()
                 } else {
                     env_vars
                         .iter()
@@ -278,6 +271,20 @@ impl AuthSource {
             }
         }
     }
+}
+
+pub(crate) fn validate_explicit_key<'a>(provider: &str, secret: &'a Secret) -> Result<&'a str> {
+    if secret.is_placeholder() {
+        return Err(missing_auth_error(
+            provider,
+            "The API key is the \"<redacted>\" placeholder a printed key leaves",
+        ));
+    }
+    let raw = secret.expose();
+    if raw.trim().is_empty() {
+        return Err(missing_auth_error(provider, "Explicit API key is empty"));
+    }
+    Ok(raw)
 }
 
 fn missing_auth_error(provider: &str, message: impl Into<String>) -> AiError {
@@ -608,6 +615,9 @@ impl Provider {
     /// Return a modified copy of this provider with an explicit API key (keeping auth header/prefix).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
+        if secret.expose().is_empty() {
+            return self;
+        }
         self.auth = replace_secret(self.auth, secret.clone());
         for apis in self.apis.values_mut() {
             for api in apis {

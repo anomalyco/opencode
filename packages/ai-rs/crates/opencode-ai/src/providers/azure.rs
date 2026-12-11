@@ -90,7 +90,10 @@ impl AzureBuilder {
 
     /// Set an explicit Azure API key (otherwise reads `AZURE_OPENAI_API_KEY` on each request).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
@@ -291,17 +294,9 @@ pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>
     AuthSource::custom(move |request, override_key| {
         request.headers.remove("authorization");
         let raw = if let Some(key) = override_key {
-            let v = key.expose();
-            if v.trim().is_empty() {
-                return Err(missing_azure_key("Explicit API key is empty"));
-            }
-            v.to_owned()
+            crate::provider::validate_explicit_key("azure", key)?.to_owned()
         } else if let Some(key) = &configured {
-            let v = key.expose();
-            if v.trim().is_empty() {
-                return Err(missing_azure_key("Explicit API key is empty"));
-            }
-            v.to_owned()
+            crate::provider::validate_explicit_key("azure", key)?.to_owned()
         } else {
             std::env::var("AZURE_OPENAI_API_KEY")
                 .ok()

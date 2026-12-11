@@ -287,4 +287,26 @@ mod tests {
         assert!(!secret.is_placeholder());
         assert!(Secret::new("<redacted>").is_placeholder());
     }
+
+    #[test]
+    fn placeholder_secret_is_rejected() {
+        let auth = crate::provider::AuthSource::bearer("<redacted>");
+        assert!(auth.resolve("openai", None).is_err());
+    }
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn empty_api_key_preserves_env_auth_source() {
+        let model = crate::providers::OpenAi::from_env()
+            .api_key("")
+            .model("gpt-5.4");
+        assert!(matches!(
+            model.auth(),
+            crate::provider::AuthSource::Env { .. }
+        ));
+        let whitespace = crate::providers::OpenAi::from_env()
+            .api_key("   ")
+            .model("gpt-5.4");
+        assert!(whitespace.auth().resolve("openai", None).is_err());
+    }
 }
