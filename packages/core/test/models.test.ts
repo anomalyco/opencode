@@ -530,8 +530,8 @@ describe("ModelsDev Service", () => {
               "unknown-only": sourceModel("unknown-only", { api: { "new-api": unknown("new-api") } }),
               "image-unknown": image("image-unknown", { images: unknown("images") }),
               "image-known": image("image-known", {
-                images: unknown("images"),
-                "openai-images": {
+                interactions: unknown("interactions-images"),
+                images: {
                   base_url: "https://api.acme.test/v1",
                   sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/images" },
                 },
@@ -821,10 +821,10 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("skips non-chat models whose only opencode package serves another type", () =>
+  it.effect("runs non-chat models only through an API of their type", () =>
     Effect.gen(function* () {
-      const api = (opencodeai: string) => ({
-        "chat-completions": { base_url: "https://api.acme.test/v1", sdk: { opencodeai } },
+      const api = (opencodeai: string, name = "chat-completions") => ({
+        [name]: { base_url: "https://api.acme.test/v1", sdk: { opencodeai } },
       })
       const chatPackage = "@opencode/ai/providers/openai-compatible"
       const [acme] = yield* ModelsDev.decodeSnapshot(
@@ -838,7 +838,7 @@ describe("ModelsDev Service", () => {
                 type: "image",
                 api: {
                   ...api(chatPackage),
-                  images: api("@opencode/ai/providers/openai-compatible/images")["chat-completions"],
+                  ...api("@opencode/ai/providers/openai-compatible/images", "images"),
                 },
               }),
               "decision-chat-only": sourceModel("decision-chat-only", { type: "decision", api: api(chatPackage) }),
@@ -846,9 +846,13 @@ describe("ModelsDev Service", () => {
                 type: "decision",
                 api: api("@opencode/ai/providers/openrouter/images"),
               }),
-              decision: sourceModel("decision", {
+              "decision-chat-api": sourceModel("decision-chat-api", {
                 type: "decision",
                 api: api("@opencode/ai/providers/openrouter/decisions"),
+              }),
+              decision: sourceModel("decision", {
+                type: "decision",
+                api: api("@opencode/ai/providers/openrouter/decisions", "systemone"),
               }),
             },
           },

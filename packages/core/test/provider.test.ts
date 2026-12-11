@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Effect } from "effect"
+import { Effect, Logger, References } from "effect"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
 import { ProviderPackages } from "@opencode/core/provider-packages"
@@ -44,34 +44,17 @@ describe("Provider", () => {
     }
   })
 
-  test("loads every @opencode/ai entrypoint the bundled models.dev snapshot names", async () => {
-    const manifest = await Bun.file(path.join(import.meta.dir, "../../ai/package.json")).json()
-    const snapshot: Record<
-      string,
-      { models?: Record<string, { api?: Record<string, { sdk?: { opencodeai?: string } }> }> }
-    > = await Bun.file(path.join(import.meta.dir, "../src/models-dev/snapshot.txt")).json()
-    const specifiers = new Set(
-      Object.values(snapshot)
-        .flatMap((provider) => Object.values(provider.models ?? {}))
-        // A transcription model's `transcriptions` API names the entrypoint its caller loads, not a Provider package.
-        .flatMap((model) =>
-          Object.entries(model.api ?? {}).flatMap(([name, api]) => (name === "transcriptions" ? [] : [api])),
-        )
-        .map((api) => api.sdk?.opencodeai)
-        .filter((specifier): specifier is string => specifier?.startsWith("@opencode/ai/") === true),
-    )
-    // `@opencode/ai` exports no protocol entrypoints, so Core skips the APIs that name them.
-    const protocolOnly = new Set(["@opencode/ai/protocols/openai-decisions"])
-
-    expect(
-      [...specifiers].filter(
-        (specifier) =>
-          !protocolOnly.has(specifier) && !(`.${specifier.slice("@opencode/ai".length)}` in manifest.exports),
+  test("loads the @opencode/ai entrypoint of every API the bundled models.dev snapshot routes a model through", async () => {
+    const snapshot = await Bun.file(path.join(import.meta.dir, "../src/models-dev/snapshot.txt")).text()
+    const logs: unknown[] = []
+    await Effect.runPromise(
+      ModelsDev.decodeSnapshot(snapshot).pipe(
+        Effect.provide(Logger.layer([Logger.make((entry) => logs.push(entry.message))])),
+        Effect.provideService(References.MinimumLogLevel, "Debug"),
       ),
-    ).toEqual([])
-    expect([...specifiers].filter((specifier) => !Provider.builtinPackages.has(specifier)).toSorted()).toEqual(
-      [...protocolOnly].filter((specifier) => specifiers.has(specifier)),
     )
+    // A model whose API names an entrypoint this build doesn't load is skipped with a log.
+    expect(logs).toEqual([])
   })
 
   test("keeps loading the hyphenated provider paths existing configs reference", async () => {

@@ -212,13 +212,18 @@ type Route = {
   readonly compatibility?: Model.Compatibility
 }
 
+// The models.dev APIs a model of each type other than chat runs through, by the API's name.
+const TYPE_APIS: Record<string, readonly string[]> = {
+  decision: ["decisions", "systemone", "gemini-decisions", "workers-ai-run"],
+  embedding: ["embeddings", "embed-content", "predict"],
+  image: ["images", "interactions", "workers-ai-run"],
+  speech: ["speech"],
+  transcription: ["transcriptions"],
+  video: ["videos"],
+}
+
 // These packages build their URL from provider settings (region, resource, account, project…), which
 // only happens when no baseURL is set. The catalog's URL for them is a template or SDK default.
-const INTERACTIONS_IMAGE_PACKAGES = new Set([
-  "@opencode/ai/providers/google/interactions-images",
-  "@opencode/ai/providers/google-vertex/interactions-images",
-])
-
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
   "@opencode/ai/providers/azure/chat",
@@ -403,38 +408,25 @@ function route(
   unknown: Set<string>,
   recommended: boolean,
 ): Route | undefined {
-  // A chat model uses its first API with a package. Other types (image, decision…) only run through the
-  // opencode entrypoint for their type (`providers/<P>/images`) that this build can load, and are skipped
-  // without one: a chat entrypoint loads a chat model, which can't generate images or decisions.
-  const apis = entries(model.api, decodeApi).map(
-    ([protocol, entry]) => [protocol, entry, loadable(entry.sdk?.opencodeai, unknown)] as const,
-  )
+  const apis = entries(model.api, decodeApi)
   // A voice session starts through the model's first API, by the API's name, with no package.
   if (model.type === "realtime") {
     const [protocol, api] = apis[0] ?? []
     if (!protocol || !api) return undefined
     return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
-  // A transcription model names the transcription protocol of its `transcriptions` API
-  // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
-  if (model.type === "transcription") {
-    const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
-    if (!api?.sdk?.opencodeai) return undefined
-    return {
-      protocol: "transcriptions",
-      package: api.sdk.opencodeai,
-      ...(api.base_url ? { baseURL: api.base_url } : {}),
-    }
-  }
-  // An entrypoint is named for its type's plural, but speech is its own plural (`providers/<P>/speech`).
-  const suffix = model.type === "speech" ? "/speech" : `/${model.type}s`
-  const eligible = ([, entry, opencodeai]: (typeof apis)[number]) =>
-    model.type === "chat"
-      ? opencodeai || entry.sdk?.aisdk
-      : opencodeai?.endsWith(suffix) ||
-        (model.type === "image" && opencodeai !== undefined && INTERACTIONS_IMAGE_PACKAGES.has(opencodeai))
-  const preferred = recommended ? apis.find((api) => api[0] === model.recommended_api && eligible(api)) : undefined
-  const [protocol, api, opencodeai] = preferred ?? apis.find(eligible) ?? []
+  // A chat model uses its first API with a package. Other types only run through an API of their type, with the
+  // package it names: a chat API's package loads a chat model, which can't generate images or decisions.
+  const typeApis = TYPE_APIS[model.type]
+  const eligible = apis.flatMap(([protocol, entry]) => {
+    if (typeApis && !typeApis.includes(protocol)) return []
+    // A transcription API can name its protocol (`protocols/openai-transcription`), which isn't a provider package:
+    // it's kept for the model's caller to load.
+    const opencodeai = model.type === "transcription" ? entry.sdk?.opencodeai : loadable(entry.sdk?.opencodeai, unknown)
+    return opencodeai || (!typeApis && entry.sdk?.aisdk) ? [[protocol, entry, opencodeai] as const] : []
+  })
+  const preferred = recommended ? eligible.find(([protocol]) => protocol === model.recommended_api) : undefined
+  const [protocol, api, opencodeai] = preferred ?? eligible[0] ?? []
   if (!protocol || !api) return undefined
   const aisdk = api.sdk?.aisdk
   const packageName =
