@@ -823,14 +823,11 @@ describe("CodeModeRepl", () => {
           .pipe(Effect.orDie)
         expect(bRow).toBeDefined()
 
-        // Isolated across sessions, and bare names reach its properties in later cells.
-        expect(yield* run(sidA, "a2", "[Object.keys(globalThis), typeof x]")).toMatchObject({
-          ok: true,
-          value: [[], "undefined"],
-        })
+        // Isolated across sessions and does not leak bare identifiers.
+        expect(yield* run(sidA, "a2", "Object.keys(globalThis)")).toMatchObject({ ok: true, value: [] })
         expect(
-          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x, fn(x)]"),
-        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "number", 84] })
+          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x]"),
+        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "undefined"] })
 
         // Warm eviction + SQLite restore preserves both data and guest closures.
         setup.repl.forget(sidB)
@@ -964,7 +961,7 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("restores a persisted snapshot saved outside the REPL with its globalThis", () =>
+  it.live("seeds globalThis when restoring a persisted snapshot created without it", () =>
     Effect.gen(function* () {
       const setup = yield* setupDb
       const sid = Session.ID.make("ses_gt_legacy")
@@ -999,7 +996,7 @@ describe("CodeModeRepl", () => {
               runtime: rt,
               extensions: [],
               modeKey: "full:plain",
-              code: "globalThis.added = prior + 1; [prior, added, Object.keys(globalThis)]",
+              code: "globalThis.added = prior + 1; [prior, globalThis.added, Object.keys(globalThis)]",
               bindings: undefined,
             })
             .run(),
