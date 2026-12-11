@@ -25,16 +25,19 @@ const ADAPTER: &str = "alibaba-chat";
 pub const NATIVE_KEYS: &[&str] = &[
     // Inherited OpenAI Chat keys
     "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
     "metadata",
     "safetyIdentifier",
+    "streamOptions",
+    "topLogprobs",
+    "reasoningEffort",
+    "reasoningSummary",
     "include",
-    "previousResponseId",
-    "promptCacheRetention",
+    "textVerbosity",
+    "serviceTier",
+    "truncation",
+    "allowedTools",
+    "maxToolCalls",
+    "parallelToolCalls",
     "contextManagement",
     "reasoningMode",
     "reasoningContext",
@@ -257,5 +260,23 @@ impl LanguageProtocol for AlibabaChatProtocol {
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocols::openai_chat;
+
+    #[test]
+    fn native_keys_match_openai_chat_without_stale_keys() {
+        for key in openai_chat::NATIVE_KEYS {
+            assert!(
+                NATIVE_KEYS.contains(key),
+                "alibaba_chat::NATIVE_KEYS missing openai_chat key `{key}`"
+            );
+        }
+        assert!(!NATIVE_KEYS.contains(&"previousResponseId"));
+        assert!(!NATIVE_KEYS.contains(&"promptCacheRetention"));
     }
 }
