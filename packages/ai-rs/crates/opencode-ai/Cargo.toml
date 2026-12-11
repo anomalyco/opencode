@@ -55,8 +55,10 @@ default = [
   "zai-coding-plan",
   "embedding",
   "decision",
+  "image",
   "speech",
   "transcription",
+  "video",
 ]
 
 # Transport & TLS
@@ -75,8 +77,10 @@ websocket = []
 decision = []
 embedding = []
 experimental = []
+image = []
 speech = []
 transcription = []
+video = []
 
 # Protocols & Providers (parallel PRs add one feature per provider/protocol)
 alibaba = []
@@ -86,6 +90,7 @@ anthropic-compatible = []
 assemblyai = ["transcription"]
 azure = ["anthropic", "openai-compatible"]
 baseten = ["openai-compatible", "decision"]
+byteplus = ["video"]
 cartesia = ["speech"]
 cerebras = []
 cloudflare-ai-gateway = []
@@ -112,6 +117,7 @@ togetherai = []
 typesafe-ai = ["decision"]
 venice = []
 vercel-ai-gateway = []
+volcengine = ["video"]
 xai = []
 zai = []
 zai-coding-plan = ["zai"]

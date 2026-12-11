@@ -213,8 +213,13 @@ pub struct ExecutedResponse {
 }
 
 impl ExecutedResponse {
-    #[cfg(any(feature = "speech", feature = "transcription"))]
-    pub(crate) fn http_context(&self) -> HttpContext {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn http_context(&self) -> HttpContext {
         HttpContext {
             url: self.url.clone(),
             status: self.status,
@@ -222,15 +227,8 @@ impl ExecutedResponse {
         }
     }
 
-    #[cfg(feature = "speech")]
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .get(&name.to_ascii_lowercase())
-            .map(String::as_str)
-    }
-
-    /// Consume the entire checked response body into bytes.
-    pub(crate) async fn bytes(mut self) -> Result<Bytes> {
+    /// Consume the response body into owned bytes, enforcing chunk/total timeouts.
+    pub async fn bytes(mut self) -> Result<Bytes> {
         let mut buf = Vec::new();
         while let Some(chunk) = self.body.next().await {
             buf.extend_from_slice(&chunk?);
@@ -238,9 +236,8 @@ impl ExecutedResponse {
         Ok(Bytes::from(buf))
     }
 
-    /// Consume the entire checked response body as UTF-8 text.
-    #[cfg(feature = "transcription")]
-    pub(crate) async fn text(self) -> Result<String> {
+    /// Consume the response body into a UTF-8 string, enforcing chunk/total timeouts.
+    pub async fn text(self) -> Result<String> {
         let bytes = self.bytes().await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -249,6 +246,7 @@ impl ExecutedResponse {
 impl std::fmt::Debug for ExecutedResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExecutedResponse")
+            .field("url", &self.url)
             .field("status", &self.status)
             .field("headers", &self.headers)
             .finish_non_exhaustive()

@@ -1518,14 +1518,9 @@ fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result
 
 fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Result<MediaAsset> {
     if let Some(u) = uri {
-        if let Some(parsed) = MediaAsset::from_data_url(u) {
-            return Ok(MediaAsset {
-                media_type: mime.to_owned(),
-                source: parsed.source,
-                expires_at: None,
-                info: None,
-                native: None,
-            });
+        if let Some(mut parsed) = MediaAsset::from_data_url(u) {
+            parsed.media_type = mime.to_owned();
+            return Ok(parsed);
         }
         return Ok(MediaAsset::url(u, mime));
     }
@@ -3454,9 +3449,12 @@ fn merge_usage(left: Option<Usage>, right: Option<Usage>, metadata_key: &str) ->
         reasoning_tokens,
         total_tokens,
         web_searches: r.web_searches.or(l.web_searches),
+        image: r.image.or(l.image),
+        audio: r.audio.or(l.audio),
+        video: r.video.or(l.video),
         cost: r.cost.or(l.cost),
+        experimental: r.experimental.or(l.experimental),
         native: Some(native),
-        ..Default::default()
     })
 }
 

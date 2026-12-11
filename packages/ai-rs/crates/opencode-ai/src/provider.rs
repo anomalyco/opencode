@@ -455,6 +455,7 @@ pub struct Provider {
     auth: AuthSource,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
+    catalog: BTreeMap<String, BTreeMap<String, ModelDefinition>>,
     headers: BTreeMap<String, String>,
     query: BTreeMap<String, String>,
     http: HttpOptions,
@@ -472,6 +473,7 @@ impl Provider {
             auth: AuthSource::None,
             metadata_key: None,
             apis: BTreeMap::new(),
+            catalog: BTreeMap::new(),
             headers: BTreeMap::new(),
             query: BTreeMap::new(),
             http: HttpOptions::default(),
@@ -643,6 +645,36 @@ impl Provider {
         self.model_for_kind(ApiKind::Decision, model_id, definition)
     }
 
+    /// Build an image [`Model`] on this provider's default image API.
+    pub fn image(&self, model_id: impl Into<String>) -> Model {
+        self.model_for_kind(ApiKind::Image, model_id, ModelDefinition::default())
+            .expect("provider serves a valid image API")
+    }
+
+    /// Build an image [`Model`] selecting an explicit API name and/or overrides.
+    pub fn image_with(
+        &self,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Image, model_id, definition)
+    }
+
+    /// Build a video [`Model`] on this provider's default video API.
+    pub fn video(&self, model_id: impl Into<String>) -> Model {
+        self.model_for_kind(ApiKind::Video, model_id, ModelDefinition::default())
+            .expect("provider serves a valid video API")
+    }
+
+    /// Build a video [`Model`] selecting an explicit API name and/or overrides.
+    pub fn video_with(
+        &self,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Video, model_id, definition)
+    }
+
     /// Build a [`Model`] for any [`ApiKind`] served by this provider.
     pub fn model_for_kind(
         &self,
@@ -662,18 +694,51 @@ impl Provider {
                 })
             })?;
 
-        let api = match definition.api.as_deref() {
-            Some(name) => list
-                .iter()
-                .find(|a| a.name() == name)
-                .cloned()
-                .ok_or_else(|| {
-                    AiError::new(AiErrorReason::ProviderConfiguration {
-                        message: format!("Provider `{}` does not serve a `{name}` API", self.id),
-                        provider: self.id.clone(),
-                    })
-                })?,
-            None => list[0].clone(),
+        let id: String = model_id;
+        let (definition, api) = match definition.api.as_deref() {
+            Some(name) => {
+                let found = list
+                    .iter()
+                    .find(|a| a.name() == name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        AiError::new(AiErrorReason::ProviderConfiguration {
+                            message: format!(
+                                "Provider `{}` does not serve a `{name}` API",
+                                self.id
+                            ),
+                            provider: self.id.clone(),
+                        })
+                    })?;
+                (definition, found)
+            }
+            None => {
+                if let Some((cat_api, cat_def)) = list.iter().find_map(|candidate| {
+                    self.catalog
+                        .get(candidate.name())
+                        .and_then(|models| models.get(&id))
+                        .map(|def| (candidate.clone(), def.clone()))
+                }) {
+                    let mut native_defaults = cat_def.native_defaults;
+                    deep_merge_json(&mut native_defaults, definition.native_defaults);
+                    let merged = ModelDefinition {
+                        api: Some(cat_api.name().to_owned()),
+                        capabilities: merge_capabilities(
+                            &cat_def.capabilities,
+                            &definition.capabilities,
+                        ),
+                        compatibility: merge_compatibility(
+                            &cat_def.compatibility,
+                            &definition.compatibility,
+                        ),
+                        http: cat_def.http.merge(&definition.http),
+                        native_defaults,
+                    };
+                    (merged, cat_api)
+                } else {
+                    (definition, list[0].clone())
+                }
+            }
         };
 
         let mut headers = self.headers.clone();
@@ -694,7 +759,6 @@ impl Provider {
 
         let http = self.http.merge(&api.overrides.http).merge(&definition.http);
 
-        let id = model_id;
         let api_capabilities = match &api.overrides.model_capabilities {
             Some(resolve) => merge_capabilities(&api.overrides.capabilities, &resolve(&id)),
             None => api.overrides.capabilities.clone(),
@@ -720,6 +784,12 @@ impl Provider {
         deep_merge_json(&mut native_defaults, self.native_defaults.clone());
         deep_merge_json(&mut native_defaults, definition.native_defaults);
 
+        if let Some(msg) = &api.overrides.config_error {
+            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
+                message: msg.clone(),
+                provider: self.id.clone(),
+            }));
+        }
         let base_url = match (&self.base_url_override, &api.overrides.base_url_fn) {
             (Some(explicit), _) => Some(explicit.clone()),
             (None, Some(resolver)) => Some(resolver(&id)?),
@@ -808,6 +878,7 @@ pub struct ProviderBuilder {
     auth: AuthSource,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
+    catalog: BTreeMap<String, BTreeMap<String, ModelDefinition>>,
     headers: BTreeMap<String, String>,
     query: BTreeMap<String, String>,
     http: HttpOptions,
@@ -835,6 +906,20 @@ impl ProviderBuilder {
     /// Register an [`Api`]. The first API registered for a given [`ApiKind`] is that kind's default.
     pub fn api(mut self, api: Api) -> Self {
         self.apis.entry(api.kind()).or_default().push(api);
+        self
+    }
+
+    /// Register a catalog default entry mapping `model_id` to `api_name` (and optional defaults).
+    pub fn catalog_model(
+        mut self,
+        api_name: impl Into<String>,
+        model_id: impl Into<String>,
+        definition: ModelDefinition,
+    ) -> Self {
+        self.catalog
+            .entry(api_name.into())
+            .or_default()
+            .insert(model_id.into(), definition);
         self
     }
 
@@ -893,6 +978,7 @@ impl ProviderBuilder {
             auth: self.auth,
             metadata_key: self.metadata_key,
             apis: self.apis,
+            catalog: self.catalog,
             headers: self.headers,
             query: self.query,
             http: self.http,

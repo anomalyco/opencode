@@ -7,12 +7,19 @@ pub mod decision;
 pub mod embedding;
 #[cfg(feature = "experimental")]
 pub mod extraction;
+#[cfg(feature = "image")]
+pub mod image;
+pub mod io;
 pub mod job;
-pub(crate) mod multipart;
+pub mod multipart;
+#[cfg(any(feature = "image", feature = "video"))]
+pub mod protocol;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(feature = "transcription")]
 pub mod transcription;
+#[cfg(feature = "video")]
+pub mod video;
 
 #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
 pub(crate) async fn read_executed_body(

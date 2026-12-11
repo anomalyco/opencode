@@ -15,6 +15,8 @@ pub mod assemblyai;
 pub mod azure;
 #[cfg(feature = "baseten")]
 pub mod baseten;
+#[cfg(feature = "byteplus")]
+pub mod byteplus;
 #[cfg(feature = "cartesia")]
 pub mod cartesia;
 #[cfg(feature = "cerebras")]
@@ -49,6 +51,8 @@ pub mod google;
 pub mod google_vertex;
 #[cfg(feature = "groq")]
 pub mod groq;
+#[cfg(feature = "image")]
+pub mod images;
 #[cfg(feature = "meta")]
 pub mod meta;
 #[cfg(feature = "minimax")]
@@ -73,6 +77,10 @@ pub mod typesafe_ai;
 pub mod venice;
 #[cfg(feature = "vercel-ai-gateway")]
 pub mod vercel_ai_gateway;
+#[cfg(feature = "video")]
+pub mod videos;
+#[cfg(feature = "volcengine")]
+pub mod volcengine;
 #[cfg(feature = "xai")]
 pub mod xai;
 #[cfg(feature = "zai")]

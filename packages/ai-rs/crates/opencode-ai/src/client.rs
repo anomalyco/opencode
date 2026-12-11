@@ -1,6 +1,7 @@
 //! High-level `Client`, `ClientBuilder`, `RunOptions`, and request compilation / execution.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -8,6 +9,7 @@ use bytes::Bytes;
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::generation::{Clock, SystemClock};
 use crate::loop_runner::{
     Collected, LoopOptions, collect_stream, drive_loop, incomplete_answer_error, single_step_stream,
 };
@@ -17,11 +19,12 @@ use crate::protocols::prepare::{
 };
 use crate::protocols::shared::{join_url, project_tool_schemas, with_native};
 use crate::schema::events::{EventStream, TextResponse};
-use crate::schema::media::MediaSource;
+use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{HttpOptions, deep_merge_json};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
+use crate::transport::TimedBodyStream;
 use crate::transport::{
     Continuation, HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector,
     WebSocketOptions,
@@ -56,11 +59,12 @@ impl RunOptions {
     }
 }
 
-/// Configured inference client holding an HTTP executor, middleware chain, and optional WS connector.
+/// Configured inference client holding an HTTP executor, middleware chain, injectable clock, and optional WS connector.
 #[derive(Clone)]
 pub struct Client {
     executor: RequestExecutor,
     websocket: Option<Arc<dyn WebSocketConnector>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Client {
@@ -83,6 +87,57 @@ impl Client {
         self.websocket.as_ref()
     }
 
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    /// Access image generation and editing verbs on this client.
+    #[cfg(feature = "image")]
+    pub fn image(&self) -> crate::media::image::ImageClient<'_> {
+        crate::media::image::ImageClient::new(self)
+    }
+
+    /// Access video generation verbs on this client.
+    #[cfg(feature = "video")]
+    pub fn video(&self) -> crate::media::video::VideoClient<'_> {
+        crate::media::video::VideoClient::new(self)
+    }
+
+    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
+    pub async fn bytes(&self, asset: &MediaAsset) -> Result<Bytes> {
+        crate::media::io::bytes(self, asset).await
+    }
+
+    /// Read an asset's base64 payload.
+    pub async fn base64(&self, asset: &MediaAsset) -> Result<String> {
+        crate::media::io::base64(self, asset).await
+    }
+
+    /// Read an asset as a `data:<mediaType>;base64,...` URL.
+    pub async fn data_url(&self, asset: &MediaAsset) -> Result<String> {
+        crate::media::io::data_url(self, asset).await
+    }
+
+    /// Stream an asset's bytes without buffering uncached `Url` downloads.
+    pub async fn chunks(&self, asset: &MediaAsset) -> Result<TimedBodyStream> {
+        crate::media::io::chunks(self, asset).await
+    }
+
+    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
+    pub async fn materialize(&self, asset: &MediaAsset) -> Result<MediaAsset> {
+        crate::media::io::materialize(self, asset).await
+    }
+
+    /// Read a local file into an owned `Bytes` [`MediaAsset`].
+    pub async fn file(&self, path: impl AsRef<Path>) -> Result<MediaAsset> {
+        crate::media::io::file(path).await
+    }
+
+    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
+    pub async fn write(&self, asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
+        crate::media::io::write(self, asset, path).await
+    }
+
     /// Compile a language [`Request`] into its exact wire [`HttpRequest`] and JSON body without sending it.
     pub fn compile_request(&self, request: &Request) -> Result<CompiledRequest> {
         let protocol = match &request.model.api().implementation {
@@ -97,8 +152,10 @@ impl Client {
                 feature = "embedding",
                 feature = "decision",
                 feature = "experimental",
+                feature = "image",
                 feature = "speech",
-                feature = "transcription"
+                feature = "transcription",
+                feature = "video"
             ))]
             _ => {
                 return Err(AiError::unsupported(
@@ -136,8 +193,10 @@ impl Client {
                 feature = "embedding",
                 feature = "decision",
                 feature = "experimental",
+                feature = "image",
                 feature = "speech",
-                feature = "transcription"
+                feature = "transcription",
+                feature = "video"
             ))]
             _ => Err(AiError::unsupported(
                 "stream",
@@ -259,167 +318,6 @@ impl Client {
         crate::media::transcription::TranscriptionClient::new(self)
     }
 
-    /// Read a local media file into a [`MediaAsset`](crate::schema::media::MediaAsset), sniffing its
-    /// media type from magic bytes then its path extension.
-    pub async fn file(
-        &self,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<crate::schema::media::MediaAsset> {
-        let path = path.as_ref().to_path_buf();
-        tokio::task::spawn_blocking(move || crate::schema::media::MediaAsset::from_file(path))
-            .await
-            .map_err(|err| AiError::invalid_request(format!("Failed to read media file: {err}")))?
-    }
-
-    /// Materialize a [`MediaAsset`](crate::schema::media::MediaAsset) into owned bytes, downloading
-    /// `url` sources through this client's HTTP executor.
-    pub async fn bytes(&self, asset: &crate::schema::media::MediaAsset) -> Result<Bytes> {
-        match &asset.source {
-            crate::schema::media::MediaSource::Bytes { data } => Ok(data.clone()),
-            crate::schema::media::MediaSource::Base64 { .. } => asset.inline_bytes("media"),
-            crate::schema::media::MediaSource::Url { url } => {
-                let req = HttpRequest::new("GET", url.clone());
-                let res = self
-                    .executor
-                    .execute(req, crate::schema::options::TimeoutConfig::default(), &[])
-                    .await?;
-                res.bytes().await
-            }
-            crate::schema::media::MediaSource::Ref { provider, id } => {
-                Err(AiError::invalid_request(format!(
-                    "Cannot materialize provider ref {provider}:{id}"
-                )))
-            }
-        }
-    }
-
-    /// Write a [`MediaAsset`](crate::schema::media::MediaAsset) atomically to `path` via a sibling
-    /// temporary file so a failed download leaves an existing file intact. `Url` assets stream
-    /// chunk-by-chunk to disk without buffering the whole download in memory.
-    pub async fn write(
-        &self,
-        asset: &crate::schema::media::MediaAsset,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<()> {
-        use futures_util::StreamExt;
-        use std::io::Write;
-
-        let path = path.as_ref().to_path_buf();
-        let pid = std::process::id();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let temp_name = format!(
-            "{}.{pid}.{nanos}.tmp",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("opencode-media")
-        );
-        let temp_path = path.with_file_name(temp_name);
-
-        match &asset.source {
-            crate::schema::media::MediaSource::Url { url } => {
-                let req = HttpRequest::new("GET", url.clone());
-                let mut res = self
-                    .executor
-                    .execute(req, crate::schema::options::TimeoutConfig::default(), &[])
-                    .await?;
-                let temp_for_create = temp_path.clone();
-                let path_display = path.display().to_string();
-                let mut file = tokio::task::spawn_blocking(move || {
-                    std::fs::File::create(&temp_for_create).map_err(|err| {
-                        AiError::invalid_request(format!(
-                            "Failed to write media file {path_display}: {err}"
-                        ))
-                    })
-                })
-                .await
-                .map_err(|err| {
-                    AiError::invalid_request(format!("Failed to write media file: {err}"))
-                })??;
-
-                while let Some(item) = res.body.next().await {
-                    let chunk = match item {
-                        Ok(c) => c,
-                        Err(err) => {
-                            drop(file);
-                            let _ = std::fs::remove_file(&temp_path);
-                            return Err(err);
-                        }
-                    };
-                    let path_display = path.display().to_string();
-                    let write_res = tokio::task::spawn_blocking(move || {
-                        let res = file.write_all(&chunk).map_err(|err| {
-                            AiError::invalid_request(format!(
-                                "Failed to write media file {path_display}: {err}"
-                            ))
-                        });
-                        (file, res)
-                    })
-                    .await;
-                    match write_res {
-                        Ok((returned_file, Ok(()))) => file = returned_file,
-                        Ok((returned_file, Err(err))) => {
-                            drop(returned_file);
-                            let _ = std::fs::remove_file(&temp_path);
-                            return Err(err);
-                        }
-                        Err(err) => {
-                            let _ = std::fs::remove_file(&temp_path);
-                            return Err(AiError::invalid_request(format!(
-                                "Failed to write media file: {err}"
-                            )));
-                        }
-                    }
-                }
-                drop(file);
-                tokio::task::spawn_blocking(move || {
-                    if let Err(err) = std::fs::rename(&temp_path, &path) {
-                        let _ = std::fs::remove_file(&temp_path);
-                        return Err(AiError::invalid_request(format!(
-                            "Failed to write media file {}: {err}",
-                            path.display()
-                        )));
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|err| {
-                    AiError::invalid_request(format!("Failed to write media file: {err}"))
-                })?
-            }
-            _ => {
-                let data = self.bytes(asset).await?;
-                tokio::task::spawn_blocking(move || {
-                    std::fs::write(&temp_path, &data).map_err(|err| {
-                        AiError::invalid_request(format!(
-                            "Failed to write media file {}: {err}",
-                            path.display()
-                        ))
-                    })?;
-                    if let Err(err) = std::fs::rename(&temp_path, &path) {
-                        let _ = std::fs::remove_file(&temp_path);
-                        return Err(AiError::invalid_request(format!(
-                            "Failed to write media file {}: {err}",
-                            path.display()
-                        )));
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(|err| {
-                    AiError::invalid_request(format!("Failed to write media file: {err}"))
-                })?
-            }
-        }
-    }
-
-    #[cfg(any(
-        feature = "experimental",
-        feature = "speech",
-        feature = "transcription"
-    ))]
     pub(crate) fn executor(&self) -> &RequestExecutor {
         &self.executor
     }
@@ -431,6 +329,7 @@ pub struct ClientBuilder {
     transport: Option<Arc<dyn Transport>>,
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
     websocket: Option<Arc<dyn WebSocketConnector>>,
+    clock: Option<Arc<dyn Clock>>,
 }
 
 impl ClientBuilder {
@@ -446,6 +345,12 @@ impl ClientBuilder {
 
     pub fn websocket_connector(mut self, connector: Arc<dyn WebSocketConnector>) -> Self {
         self.websocket = Some(connector);
+        self
+    }
+
+    /// Inject a custom [`Clock`] for deterministic polling, retry backoff, and URL expiry.
+    pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = Some(clock);
         self
     }
 
@@ -468,6 +373,7 @@ impl ClientBuilder {
         Ok(Client {
             executor: RequestExecutor::new(transport, self.middlewares),
             websocket: self.websocket,
+            clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
         })
     }
 }

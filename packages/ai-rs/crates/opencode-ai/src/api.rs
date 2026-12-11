@@ -260,10 +260,14 @@ pub(crate) enum ApiImpl {
     Decision(Arc<dyn DecisionProtocol>),
     #[cfg(feature = "experimental")]
     Extraction(Arc<dyn ExtractionProtocol>),
+    #[cfg(feature = "image")]
+    Image(Arc<dyn crate::media::protocol::ImageRouteProtocol>),
     #[cfg(feature = "speech")]
     Speech(Arc<dyn crate::media::speech::SpeechProtocol>),
     #[cfg(feature = "transcription")]
     Transcription(Arc<dyn crate::media::transcription::TranscriptionProtocol>),
+    #[cfg(feature = "video")]
+    Video(Arc<dyn crate::media::protocol::VideoRouteProtocol>),
 }
 
 /// Dynamic per-model native defaults resolver attached to an [`Api`] (e.g. GPT-5 defaults on Azure/Mantle).
@@ -288,6 +292,7 @@ pub struct ApiOverrides {
     pub auth: Option<AuthSource>,
     pub(crate) max_values: Option<MaxValuesFn>,
     pub metadata_key: Option<String>,
+    pub config_error: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
     pub http: HttpOptions,
@@ -418,6 +423,34 @@ impl Api {
             kind: ApiKind::Transcription,
             overrides: ApiOverrides::default(),
             implementation: ApiImpl::Transcription(protocol),
+        }
+    }
+
+    /// Construct an image API backed by an [`ImageRouteProtocol`].
+    #[cfg(feature = "image")]
+    pub fn image(
+        name: impl Into<String>,
+        protocol: Arc<dyn crate::media::protocol::ImageRouteProtocol>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            kind: ApiKind::Image,
+            overrides: ApiOverrides::default(),
+            implementation: ApiImpl::Image(protocol),
+        }
+    }
+
+    /// Construct a video API backed by a [`VideoRouteProtocol`].
+    #[cfg(feature = "video")]
+    pub fn video(
+        name: impl Into<String>,
+        protocol: Arc<dyn crate::media::protocol::VideoRouteProtocol>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            kind: ApiKind::Video,
+            overrides: ApiOverrides::default(),
+            implementation: ApiImpl::Video(protocol),
         }
     }
 

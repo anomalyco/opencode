@@ -1150,7 +1150,7 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
 
 #[test]
 fn empty_tool_choice_and_file_uri_validation() {
-    use opencode_ai::{MediaAsset, MediaPart, MediaSource, UserContentPart};
+    use opencode_ai::{MediaAsset, MediaPart, UserContentPart};
 
     let client = Client::default_http();
     let chat = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
@@ -1175,15 +1175,10 @@ fn empty_tool_choice_and_file_uri_validation() {
     let bad_file = client
         .compile_request(&Request::prompt_parts(
             chat,
-            [UserContentPart::Media(MediaPart::new(MediaAsset {
-                media_type: "image/png".into(),
-                source: MediaSource::Url {
-                    url: "file:///etc/passwd".into(),
-                },
-                expires_at: None,
-                info: None,
-                native: None,
-            }))],
+            [UserContentPart::Media(MediaPart::new(MediaAsset::url(
+                "file:///etc/passwd",
+                "image/png",
+            )))],
         ))
         .unwrap_err();
     assert!(matches!(
