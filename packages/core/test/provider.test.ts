@@ -17,7 +17,8 @@ describe("Provider", () => {
     expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/amazon-bedrock")).toBe(false)
     expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google-vertex/gemini")).toBe(false)
     expect(ProviderPackages.get("@opencode/ai/providers/openai-compatible-responses")?.api).toBe("responses")
-    expect(ProviderPackages.get("@opencode-ai/ai/providers/openai")?.provider).toBe("openai")
+    expect(ProviderPackages.load("@opencode-ai/ai/providers/openai")).toBeFunction()
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google/images")).toBe(false)
   })
 
   test("bundles every native provider entrypoint that exports model()", async () => {

@@ -535,12 +535,9 @@ const nativeCredentialSettings = (model: RuntimeInfo, specifier: string, credent
   return {}
 }
 
-const tokenSettings = (specifier: string, token: string) => {
-  const auth = ProviderPackages.get(specifier)?.auth
-  if (auth === "auth-token") return { authToken: token }
-  if (auth === "access-token") return { accessToken: token }
-  return { apiKey: token }
-}
+const tokenSettings = (specifier: string, token: string) => ({
+  [ProviderPackages.oauthTokenKey(specifier)]: token,
+})
 
 const unsupported = (model: RuntimeInfo) =>
   new UnsupportedPackageError({
