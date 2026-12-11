@@ -1,6 +1,6 @@
 //! Desktop's sound effects (`shell/notifications/sound.ts`, `@opencode/ui/assets/audio`): the
 //! sound Settings › Notifications › Sound effects picks for each event, played when the agent
-//! finishes or fails in a session with an open tab (or an Inbox session in Inbox layout), or asks
+//! finishes or fails in a session with an open tab (or a listed session in list-based navigation layouts), or asks
 //! a permission or a question, and as
 //! a preview when picked. The clips ship as 22 kHz mono WAV (`assets/sounds`, converted from
 //! Desktop's MP3s). Only a window with a person at it plays (`App::persists`). In a browser the
@@ -88,7 +88,7 @@ pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
 
 fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, running_child: bool) -> Option<(&'a str, Option<String>)> {
     let sounds = &app.settings.sounds;
-    // A tab (or Inbox session in Inbox layout) on the event's server: the window is checked out
+    // A tab (or listed session in list-based navigation layouts) on the event's server: the window is checked out
     // on it while it reacts.
     let server = crate::servers::runtime::active(app);
     if crate::servers::registry::is_hidden(app, server) {
@@ -107,7 +107,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
         // `handleSessionIdle` (`packages/app/src/shell/notifications/notification.tsx:275-289`):
         // skip while any direct child subagent was running at event time, for unknown or child
         // sessions (`if (!session || session.parentID) return`), when muted, or when untracked
-        // (no open tab in Top/Side layouts, or not in Inbox in Inbox layout).
+        // (no open tab in tabbed layouts, or not listed in list-based navigation layouts).
         "session.execution.succeeded" => {
             let known_root = app
                 .session(sid)

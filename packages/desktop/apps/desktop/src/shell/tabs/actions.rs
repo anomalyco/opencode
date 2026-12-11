@@ -293,8 +293,12 @@ impl App {
     }
 
     /// Whether the active layout lists sessions rather than open tabs, surfacing drafts in a
-    /// dedicated Drafts section (`Inbox`, `Organize::Recent`, and `Consolidated` + `List`).
+    /// dedicated Drafts section (`Inbox`, `Organize::Recent`, `Consolidated` + `List`, and New
+    /// navigation's `Sessions` mode).
     pub(crate) fn uses_drafts_section(&self) -> bool {
+        if self.settings.new_navigation_enabled() {
+            return self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions;
+        }
         match self.tab_layout() {
             crate::layout_state::TabLayout::Inbox => true,
             crate::layout_state::TabLayout::Vertical => match self.settings.sidebar_organize.effective() {
