@@ -166,7 +166,7 @@ fn default_well_known_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathB
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RawAdcFile {
     #[serde(rename = "type")]
     cred_type: Option<String>,
@@ -432,7 +432,7 @@ fn adc_error(detail: impl Into<String>) -> AiError {
     )
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct TokenResponse {
     access_token: Option<String>,
     expires_in: Option<u64>,

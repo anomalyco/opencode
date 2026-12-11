@@ -634,7 +634,7 @@ impl ClientTls {
 }
 
 /// HTTP transport overrides shared across providers, models, and requests.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct HttpOptions {
     /// HTTP headers associated with the request or response.
@@ -652,6 +652,19 @@ pub struct HttpOptions {
     pub encoding: Option<RequestEncoding>,
     /// TLS.
     pub tls: Option<ClientTls>,
+}
+
+impl std::fmt::Debug for HttpOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpOptions")
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
+            .field("timeout", &self.timeout)
+            .field("body", &self.body)
+            .field("encoding", &self.encoding)
+            .field("tls", &self.tls)
+            .finish()
+    }
 }
 
 impl HttpOptions {

@@ -133,7 +133,7 @@ impl Clone for AssetRuntime {
 }
 
 /// Serializable source of a [`MediaAsset`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum MediaSource {
@@ -160,6 +160,24 @@ pub enum MediaSource {
         /// Unique identifier.
         id: String,
     },
+}
+
+impl fmt::Debug for MediaSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bytes { data } => f.debug_struct("Bytes").field("data", data).finish(),
+            Self::Base64 { data } => f.debug_struct("Base64").field("data", data).finish(),
+            Self::Url { url } => f
+                .debug_struct("Url")
+                .field("url", &crate::secret::RedactedUrl(url))
+                .finish(),
+            Self::Ref { provider, id } => f
+                .debug_struct("Ref")
+                .field("provider", provider)
+                .field("id", id)
+                .finish(),
+        }
+    }
 }
 
 /// Shared asset representation across messages, tool results, and media modalities.

@@ -413,13 +413,16 @@ pub struct ApiOverrides {
 impl fmt::Debug for ApiOverrides {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApiOverrides")
-            .field("base_url", &self.base_url)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
             .field("has_base_url_fn", &self.base_url_fn.is_some())
             .field("path", &self.path)
             .field("auth", &self.auth)
             .field("metadata_key", &self.metadata_key)
-            .field("headers", &self.headers)
-            .field("query", &self.query)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
             .field("capabilities", &self.capabilities)
             .field("compatibility", &self.compatibility)
             .field("native_defaults", &self.native_defaults)

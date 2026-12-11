@@ -108,7 +108,7 @@ pub enum RedirectMode {
 }
 
 /// Prepared outbound HTTP request.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
     /// Method.
     pub method: String,
@@ -138,6 +138,18 @@ impl HttpRequest {
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
+    }
+}
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &crate::secret::RedactedUrl(&self.url))
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("body", &self.body)
+            .field("redirect", &self.redirect)
+            .finish()
     }
 }
 
@@ -179,7 +191,7 @@ impl std::fmt::Debug for HttpResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
             .finish_non_exhaustive()
     }
 }
@@ -299,9 +311,9 @@ impl ExecutedResponse {
 impl std::fmt::Debug for ExecutedResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExecutedResponse")
-            .field("url", &self.url)
+            .field("url", &crate::secret::RedactedUrl(&self.url))
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
             .finish_non_exhaustive()
     }
 }

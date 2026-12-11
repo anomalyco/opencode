@@ -357,7 +357,7 @@ impl ModelDefinition {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ModelInner {
     id: ModelId,
     provider: ProviderId,
@@ -375,6 +375,32 @@ struct ModelInner {
     limits: Option<ModelLimits>,
     cost: Option<ModelCost>,
     modalities: Option<ModelModalities>,
+}
+
+impl fmt::Debug for ModelInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelInner")
+            .field("id", &self.id)
+            .field("provider", &self.provider)
+            .field("api", &self.api)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("auth", &self.auth)
+            .field("metadata_key", &self.metadata_key)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
+            .field("http", &self.http)
+            .field("capabilities", &self.capabilities)
+            .field("compatibility", &self.compatibility)
+            .field("native_defaults", &self.native_defaults)
+            .field("default_top_p", &self.default_top_p)
+            .field("limits", &self.limits)
+            .field("cost", &self.cost)
+            .field("modalities", &self.modalities)
+            .finish()
+    }
 }
 
 /// Plain model value produced exclusively by a configured provider.
@@ -528,13 +554,19 @@ impl fmt::Debug for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Provider")
             .field("id", &self.id)
-            .field("default_base_url", &self.default_base_url)
-            .field("base_url_override", &self.base_url_override)
+            .field(
+                "default_base_url",
+                &crate::secret::RedactedOptUrl(self.default_base_url.as_deref()),
+            )
+            .field(
+                "base_url_override",
+                &crate::secret::RedactedOptUrl(self.base_url_override.as_deref()),
+            )
             .field("auth", &self.auth)
             .field("metadata_key", &self.metadata_key)
             .field("apis", &self.apis)
-            .field("headers", &self.headers)
-            .field("query", &self.query)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
             .finish_non_exhaustive()
     }
 }

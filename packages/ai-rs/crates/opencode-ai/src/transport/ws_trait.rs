@@ -14,7 +14,7 @@ use crate::schema::options::Timeout;
 pub type WsBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Where a WebSocket connects: URL, requested subprotocols, and handshake headers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WebSocketHandshake {
     /// Target URL of the request or resource.
     pub url: String,
@@ -38,6 +38,16 @@ impl WebSocketHandshake {
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
+    }
+}
+
+impl std::fmt::Debug for WebSocketHandshake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSocketHandshake")
+            .field("url", &crate::secret::RedactedUrl(&self.url))
+            .field("protocols", &self.protocols)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .finish()
     }
 }
 
