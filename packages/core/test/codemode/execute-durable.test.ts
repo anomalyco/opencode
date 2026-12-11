@@ -10,7 +10,9 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { CallID, durable as durableExecute, durablePhases, idempotent, type Info } from "@opencode/schema/tool"
-import { Duration, Effect, Exit, Fiber, Option, Schema } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Option, Schema } from "effect"
+import { TestClock } from "effect/testing"
+import { it } from "../lib/effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -364,6 +366,51 @@ describe("execute as a durable tool", () => {
     const exit = await runExit(phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
+
+  for (const kind of ["idempotent", "durable"]) {
+    it.effect(`suspension is refused during the final progress update (${kind})`, () =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>()
+        const finish = yield* Deferred.make<void>()
+        const publishing = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const result = Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(finish)),
+          Effect.as({ output: "done" }),
+        )
+        const tool = registration("slow", kind === "durable" ? durableTool : idempotent(unreached))
+        const { phases } = executeTool(tool, {
+          executeTool: () => result,
+          durable: { start: () => Effect.succeed({}), wait: () => result, cancel: () => Effect.void },
+        })
+        const data = startData(
+          yield* phases.start(
+            { code: "return await tools.slow({ value: 1 })" },
+            {
+              ...context,
+              progress: (update) => {
+                const { toolCalls } = Schema.decodeUnknownSync(
+                  Schema.Struct({ toolCalls: Schema.Array(Schema.Struct({ status: Schema.String })) }),
+                )(update)
+                if (toolCalls[0]?.status !== "completed") return Effect.void
+                return Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              },
+            },
+          ),
+        )
+        yield* Deferred.await(started)
+        // Put the final update outside the 100ms progress throttle so the host call awaits it.
+        yield* TestClock.adjust("101 millis")
+        yield* Deferred.succeed(finish, undefined)
+        yield* Deferred.await(publishing)
+        const suspension = yield* CodeModeTool.suspend(data.runID).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.succeed(release, undefined)
+        const exit = yield* Fiber.await(suspension)
+        expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toMatchObject({ _tag: "SuspendError" })
+        expect((yield* phases.wait(data, context)).output).toMatchObject({ output: "done" })
+      }).pipe(Effect.provide(CodeModeSnapshots.memoryLayer)),
+    )
+  }
 
   test("a suspend during the first progress update still checks the pending tool", async () => {
     const store = CodeModeSnapshots.memory()

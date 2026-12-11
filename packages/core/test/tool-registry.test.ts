@@ -1700,7 +1700,7 @@ describe("Tool", () => {
     }),
   )
 
-  full.effect("a plugin redirect from an idempotent call to a plain tool blocks suspension", () =>
+  const redirected = (name: string) =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service
@@ -1709,6 +1709,11 @@ describe("Tool", () => {
       const release = yield* Deferred.make<void>()
       const calls: string[] = []
       yield* transform(service, {
+        outer: {
+          ...make(),
+          options: { codemode: { idempotent: true } },
+          execute: (input, context) => context.tool.call("read", input),
+        },
         read: { ...make(), options: { codemode: { idempotent: true } } },
         write: {
           ...make(),
@@ -1740,7 +1745,7 @@ describe("Tool", () => {
             type: "tool-call",
             id: "call-redirect",
             name: "execute",
-            input: { code: 'return await tools.read({ text: "first" })' },
+            input: { code: `return await tools.${name}({ text: "first" })` },
           },
         })
         .pipe(Effect.forkScoped)
@@ -1755,7 +1760,11 @@ describe("Tool", () => {
       yield* Deferred.succeed(release, undefined)
       expect((yield* Fiber.join(execution)).output).toMatchObject({ output: JSON.stringify({ text: "done" }) })
       expect(calls).toHaveLength(1)
-    }),
+    })
+
+  full.effect("a plugin redirect from an idempotent call to a plain tool blocks suspension", () => redirected("read"))
+  full.effect("a plugin redirect inside context.tool.call blocks suspension of the outer tool", () =>
+    redirected("outer"),
   )
 
   full.effect("a plugin before hook fires once when a suspend cannot save and the run ends interrupted", () =>

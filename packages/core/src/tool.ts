@@ -150,6 +150,7 @@ type Call = Omit<Tool.Context, "tool"> & {
    * what the first run's hook produced.
    */
   readonly before?: CodeModeTool.Before
+  readonly redirect?: CodeModeTool.Redirect
 }
 
 export interface NormalizedResult extends Tool.Result {
@@ -377,7 +378,7 @@ const layer = Layer.effect(
       // A recorded tool may be missing after a handoff; that yields "Tool is not available" like any missing tool.
       if (!selected) return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
       // A redirected call runs under the original tool's suspend policy. Keep it live until it settles.
-      if (context.before && event.tool !== name) yield* context.before.redirect(event.tool)
+      if (context.redirect && event.tool !== name) yield* context.redirect(event.tool)
       if (recorded === undefined && event.tool === name) context.before?.record(event.tool, event.input)
       return yield* executeTool(selected, event.tool, event.input, context, reachable)
     })
@@ -396,7 +397,7 @@ const layer = Layer.effect(
           return yield* run(tools, found.registration, found.id, input, {
             ...parent,
             id,
-            // A nested call is its own call, with its own before hook.
+            // Nested calls have their own before hook but share the outer call's redirect guard.
             before: undefined,
             // Progress belongs to the outer call, and a stop is its to handle.
             progress: () => Effect.void,

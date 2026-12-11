@@ -120,9 +120,10 @@ export type Before = {
   readonly recorded?: { readonly tool: string; readonly input: unknown }
   /** Saves this run's before-hook outcome for a re-run on resume. */
   readonly record: (tool: string, input: unknown) => void
-  /** A redirect can't be replayed under the original tool's idempotency promise. */
-  readonly redirect: (tool: string) => Effect.Effect<void>
 }
+
+/** Redirects at any nesting depth run under the outer call's idempotency promise. */
+export type Redirect = (tool: string) => Effect.Effect<void>
 
 // Per-execution parts of a runtime shared by every execution against the same inventory.
 class Run extends Context.Service<
@@ -290,7 +291,7 @@ type LiveRun = {
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
-  readonly redirects: ReadonlyMap<string, string>
+  readonly blockers: ReadonlyMap<string, string>
   /** Set while a suspend saves the run; done once the save ended, whether or not it wrote a snapshot. */
   saving?: Deferred.Deferred<void>
 }
@@ -558,12 +559,12 @@ export const suspend: (
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
-      const redirects = group.flatMap(([, entry]) => Array.from(entry.redirects, ([key, path]) => ({ key, path })))
-      if (redirects.length > 0)
+      const running = group.flatMap(([, entry]) => Array.from(entry.blockers, ([key, path]) => ({ key, path })))
+      if (running.length > 0)
         return yield* Effect.fail(
           new CodeMode.SuspendError({
-            message: "The script can't be suspended while a redirected tool is running.",
-            running: redirects,
+            message: "The script can't be suspended while a tool is redirected or settling.",
+            running,
           }),
         )
       // Set on every live sibling sharing this REPL entry before the run stops so join() never discards one early.
@@ -691,7 +692,7 @@ export const create = (options: {
     name: string,
     tool: Info,
     input: unknown,
-    context: ToolContext & { readonly before?: Before },
+    context: ToolContext & { readonly before?: Before; readonly redirect?: Redirect },
   ) => Effect.Effect<Result, Error>
   readonly permission: Permission.Interface
   /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
@@ -736,7 +737,7 @@ export const create = (options: {
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
       const shown = { chars: 0 }
-      const redirects = new Map<string, string>()
+      const blockers = new Map<string, string>()
       const idempotent = new Map(Object.entries(restored?.idempotent ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
@@ -811,16 +812,16 @@ export const create = (options: {
                     progress: () => Effect.void,
                     // A stop is the execute call's to handle: a nested call never fails it with its own error.
                     cancel: undefined,
+                    redirect: (target) =>
+                      Effect.gen(function* () {
+                        if (!callContext.idempotent) return
+                        // If a suspend already started, don't enter the replacement until that attempt fails.
+                        const entry = runs.get(runID)
+                        if (entry?.status === "live" && entry.saving) yield* Deferred.await(entry.saving)
+                        blockers.set(key, target)
+                      }),
                     before: {
                       ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
-                      redirect: (target) =>
-                        Effect.gen(function* () {
-                          if (!callContext.idempotent) return
-                          // If a suspend already started, don't enter the replacement until that attempt fails.
-                          const entry = runs.get(runID)
-                          if (entry?.status === "live" && entry.saving) yield* Deferred.await(entry.saving)
-                          redirects.set(key, target)
-                        }),
                       record: (tool, input) => {
                         // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
                         if (callContext.idempotent !== true) return
@@ -885,15 +886,20 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, shown, redirects, (call, result) =>
+            hooks: progressHooks(record, keys, shown, (call, result) =>
               Effect.gen(function* () {
-                const settled = settledCalls.get(call.key)
-                settledCalls.delete(call.key)
-                // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
-                if (result.status !== "interrupted") {
+                // The VM receives the result on host fiber exit, after the final progress update. Until then
+                // suspension could replay a call whose result we already collected.
+                const fiber = yield* Effect.fiber
+                blockers.set(call.key, call.name)
+                fiber.addObserver(() => {
+                  blockers.delete(call.key)
+                  if (result.status === "interrupted") return
                   idempotent.delete(call.key)
                   durableCalls.delete(call.key)
-                }
+                })
+                const settled = settledCalls.get(call.key)
+                settledCalls.delete(call.key)
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
                 yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
@@ -978,7 +984,7 @@ export const create = (options: {
           ...savedTools,
         }),
         program: run,
-        redirects,
+        blockers,
         repl: options.repl,
         fiber: yield* Effect.forkDetach(settled),
         state,
@@ -1188,9 +1194,8 @@ function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
   shown: { chars: number },
-  redirects: Map<string, string>,
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
-  settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
+  settled: (call: { readonly key: string; readonly name: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
@@ -1216,10 +1221,7 @@ function progressHooks(
       const input = displayInput(call.input)
       return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
     },
-    "tool.after": (call, result) =>
-      Effect.andThen(settled(call, result), settle(call, result)).pipe(
-        Effect.ensuring(Effect.sync(() => redirects.delete(call.key))),
-      ),
+    "tool.after": (call, result) => Effect.andThen(settled(call, result), settle(call, result)),
     // Only listed extension functions get a row; anything else stays out of the TUI.
     "extension.before": (call) => {
       switch (call.name) {
