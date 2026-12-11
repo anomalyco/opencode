@@ -346,7 +346,9 @@ impl RequestExecutor {
         chain.extend(self.middlewares.iter().cloned());
         chain.extend(call_middlewares.iter().cloned());
 
-        let total_deadline = timeouts.effective_total().map(|d| Instant::now() + d);
+        let total_deadline = timeouts
+            .effective_total()
+            .and_then(|d| Instant::now().checked_add(d));
         let headers_timeout = timeouts.effective_headers();
 
         let send_fut = Next {
@@ -407,7 +409,7 @@ async fn await_with_phase_timeout<T>(
         (None, None) => (None, phase_scope),
     };
 
-    let result = match limit {
+    let result = match limit.filter(|dur| Instant::now().checked_add(*dur).is_some()) {
         Some(dur) => match tokio::time::timeout(dur, fut).await {
             Ok(inner) => inner,
             Err(_) => {
@@ -503,7 +505,9 @@ impl TimedBody {
         let total = self
             .total_deadline
             .map(|d| (d, d.saturating_duration_since(now)));
-        let chunk = self.chunk_timeout.map(|c| (now + c, c));
+        let chunk = self
+            .chunk_timeout
+            .and_then(|c| now.checked_add(c).map(|deadline| (deadline, c)));
         match (chunk, total) {
             (Some((_, cd)), Some((td, tr))) if tr <= cd => Some((
                 td,
@@ -727,5 +731,72 @@ mod tests {
             }
         ));
         assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn audit_duration_max_total_timeout_does_not_panic() {
+        let exec = RequestExecutor::new(
+            Arc::new(SlowTransport {
+                delay: Duration::from_millis(1),
+            }),
+            vec![],
+        );
+        let timeouts = TimeoutConfig {
+            total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            ..TimeoutConfig::default()
+        };
+        let resp = exec
+            .execute(
+                HttpRequest::new("GET", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await;
+        assert!(resp.is_ok());
+    }
+
+    #[tokio::test]
+    async fn duration_max_chunk_and_headers_timeout_do_not_panic() {
+        struct PendingOnceTransport;
+        impl Transport for PendingOnceTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    let body = futures_util::stream::unfold(0u8, |state| async move {
+                        match state {
+                            0 => {
+                                tokio::task::yield_now().await;
+                                Some((Ok(Bytes::from_static(b"ok")), 1))
+                            }
+                            _ => None,
+                        }
+                    });
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(body),
+                    })
+                })
+            }
+        }
+
+        let exec = RequestExecutor::new(Arc::new(PendingOnceTransport), vec![]);
+        let timeouts = TimeoutConfig {
+            headers: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            chunk: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+        };
+        let resp = exec
+            .execute(
+                HttpRequest::new("GET", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await
+            .unwrap();
+        let body = resp.text().await.unwrap();
+        assert_eq!(body, "ok");
     }
 }
