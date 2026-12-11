@@ -216,7 +216,11 @@ export const object = <const Model extends LanguageModel, S extends OutputSchema
 
 const validatePlainInput = (
   operation: "text" | "object",
-  input: { readonly tools?: unknown; readonly toolChoice?: unknown },
+  input: {
+    readonly tools?: unknown
+    readonly toolChoice?: unknown
+    readonly messages?: ReadonlyArray<Message | Message.Input>
+  },
 ): Effect.Effect<void, AIError> => {
   if (input?.tools !== undefined)
     return Effect.fail(
@@ -231,6 +235,17 @@ const validatePlainInput = (
       new AIError({
         reason: new AIError.InvalidRequest({
           message: `ai.${operation} takes plain input without \`toolChoice\`; use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
+        }),
+      }),
+    )
+  if (
+    Array.isArray(input?.messages) &&
+    input.messages.some((message) => message?.role === "system" && (message.tools?.add?.length ?? 0) > 0)
+  )
+    return Effect.fail(
+      new AIError({
+        reason: new AIError.InvalidRequest({
+          message: `ai.${operation} cannot declare tools in \`messages\` (\`Message.tools\`); use \`ai.generate\`, \`ai.stream\`, or \`ai.loop\` instead`,
         }),
       }),
     )

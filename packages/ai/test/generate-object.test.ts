@@ -415,6 +415,9 @@ describe("schema on ai.stream and ai.loop", () => {
         ai.object({ model, prompt: "Pick a city.", tools: [echo], schema: City }),
         // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
         ai.object({ model, prompt: "Pick a city.", toolChoice: "auto", schema: City }),
+        ai.text({ model, messages: [Message.tools({ add: [echo] }), Message.user("Say hello.")] }),
+        ai.text({ model, messages: [Message.make(Message.tools({ add: [echo] })), Message.user("Say hello.")] }),
+        ai.object({ model, messages: [Message.tools({ add: [echo] }), Message.user("Pick a city.")], schema: City }),
       ]
       for (const call of cases) {
         const error = yield* call.pipe(Effect.flip)

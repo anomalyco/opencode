@@ -760,6 +760,23 @@ describe("AI promise client", () => {
       () => client.object({ ...built, schema: City }),
       // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
       () => client.object({ model, prompt: "Pick a city.", tools: [], schema: City }),
+      () =>
+        client.text({
+          model,
+          messages: [
+            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
+            Message.user("Hello"),
+          ],
+        }),
+      () =>
+        client.object({
+          model,
+          messages: [
+            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
+            Message.user("Pick a city."),
+          ],
+          schema: City,
+        }),
     ]
     for (const call of calls) {
       const error = await call().catch((err: unknown) => err)
