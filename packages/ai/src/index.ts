@@ -385,18 +385,16 @@ const make = (options: ClientOptions = {}) => {
         input: PromiseRequest<ImageRequestInput<Model>>,
       ): PromiseRequest<ImageRequest<Model>> => ({ ...Image.request(input), http: input.http }),
       generate: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>> | PromiseRequest<ImageRequest>,
+        input: PromiseRequest<ImageRequestInput<Model>>,
         options?: GenerationAwaitOptions & RunOptions,
       ) => run(Image.generate(input, options), options),
       stream: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>> | PromiseRequest<ImageRequest>,
+        input: PromiseRequest<ImageRequestInput<Model>>,
         options?: GenerationAwaitOptions & RunOptions,
       ) => iterate(Image.stream(input, options), options),
       /** Submit a generation on a queued route and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>> | PromiseRequest<ImageRequest>,
-        options?: RunOptions,
-      ) => run(Image.start(input), options),
+      start: <const Model extends ImageModel>(input: PromiseRequest<ImageRequestInput<Model>>, options?: RunOptions) =>
+        run(Image.start(input), options),
       /** One status read for a job ID. */
       status: (model: ImageModel, id: string, options?: RunOptions & JobOptions): Promise<ImageStatus> =>
         run(Image.status(model, id, options), options) as Promise<ImageStatus>,
@@ -430,19 +428,17 @@ const make = (options: ClientOptions = {}) => {
       ): PromiseRequest<VideoRequest<Model>> => ({ ...Video.request(input), http: input.http }),
       /** Submit a generation, poll it until it finishes, and return the videos. */
       generate: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>> | PromiseRequest<VideoRequest>,
+        input: PromiseRequest<VideoRequestInput<Model>>,
         options?: GenerationAwaitOptions & RunOptions,
       ) => run(Video.generate(input, { poll: options?.poll }), options),
       /** Submit a generation and stream its progress, then each video and `finish`. */
       stream: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>> | PromiseRequest<VideoRequest>,
+        input: PromiseRequest<VideoRequestInput<Model>>,
         options?: GenerationAwaitOptions & RunOptions,
       ) => iterate(Video.stream(input, { poll: options?.poll }), options),
       /** Submit a generation and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>> | PromiseRequest<VideoRequest>,
-        options?: RunOptions,
-      ) => run(Video.start(input), options),
+      start: <const Model extends VideoModel>(input: PromiseRequest<VideoRequestInput<Model>>, options?: RunOptions) =>
+        run(Video.start(input), options),
       /** One status read for a job ID. */
       status: (model: VideoModel, id: string, options?: RunOptions & JobOptions): Promise<VideoStatus> =>
         run(Video.status(model, id, options), options) as Promise<VideoStatus>,
@@ -457,11 +453,11 @@ const make = (options: ClientOptions = {}) => {
         input: PromiseRequest<SpeechRequestInput<Model>>,
       ): PromiseRequest<SpeechRequest<Model>> => ({ ...Speech.request(input), http: input.http }),
       generate: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>> | PromiseRequest<SpeechRequest>,
+        input: PromiseRequest<SpeechRequestInput<Model>>,
         options?: RunOptions,
       ) => run(Speech.generate(input), options),
       stream: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>> | PromiseRequest<SpeechRequest>,
+        input: PromiseRequest<SpeechRequestInput<Model>>,
         options?: RunOptions,
       ) => iterate(Speech.stream(input), options),
     },
@@ -470,16 +466,16 @@ const make = (options: ClientOptions = {}) => {
         input: PromiseRequest<TranscriptionRequestInput<Model>>,
       ): PromiseRequest<TranscriptionRequest<Model>> => ({ ...Transcription.request(input), http: input.http }),
       generate: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>> | PromiseRequest<TranscriptionRequest>,
+        input: PromiseRequest<TranscriptionRequestInput<Model>>,
         options?: GenerationAwaitOptions & RunOptions,
       ) => run(Transcription.generate(input, { poll: options?.poll }), options),
       stream: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>> | PromiseRequest<TranscriptionRequest>,
+        input: PromiseRequest<TranscriptionRequestInput<Model>>,
         options?: GenerationAwaitOptions & RunOptions,
       ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
       /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
       start: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>> | PromiseRequest<TranscriptionRequest>,
+        input: PromiseRequest<TranscriptionRequestInput<Model>>,
         options?: RunOptions,
       ) => run(Transcription.start(input), options),
       /** One status read for a job ID. */
