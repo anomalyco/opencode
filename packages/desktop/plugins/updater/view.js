@@ -96,124 +96,160 @@ view.section = function (i18n, v, input) {
     return ui.settingsList({ key: "settings-updates", title: i18n.T("section.title") }, rows);
 };
 
-// The release highlights after an update: one at a time, Next until the
-// last, then Get started; Don't show these in the future turns release notes off.
+// The release highlights after an update: all entries in one vertical scrollable changelog,
+// rendering media only on entries that carry one, with a real opt-out checkbox and Close button.
 view.highlights = function (i18n, v, input) {
-    const total = input.highlights.length;
-    const index = total > 0 ? Math.min(total - 1, Math.max(0, input.index)) : 0;
-    const feature = input.highlights[index];
-    const last = index >= total - 1;
-    const dots = [];
-    // `bg-icon-strong-base` and `bg-icon-weak-base`, Desktop's v1 icon tokens, which no semantic
-    // token names: as its default theme resolves them in each scheme.
-    const strong = input.dark ? ui.hex("#ede8e4") : ui.hex("#1d1917");
-    const weak = input.dark ? ui.hex("#343434") : ui.hex("#c7c7c7");
-    if (total > 1) {
-        for (let i = 0; i < total; i++) {
-            const current = i === index;
-            dots.push(
-                ui.row(
+    const highlights = Array.isArray(input.highlights) ? input.highlights : [];
+    const failedMedia = input.failedMedia || null;
+    const rows = [];
+
+    for (let i = 0; i < highlights.length; i++) {
+        const feature = highlights[i];
+        if (!feature) {
+            continue;
+        }
+        if (rows.length > 0) {
+            rows.push(ui.divider({ key: `release-divider-${i}`, shrink: false }));
+        }
+        const itemChildren = [
+            ui.text(feature.title || "", {
+                key: `release-title-${i + 1}`,
+                size: 14,
+                weight: "semibold",
+                lineHeight: 20,
+                tracking: -0.04,
+                color: "text-strong",
+                wrap: true,
+                w: "full",
+            }),
+        ];
+        if (feature.description) {
+            itemChildren.push(
+                ui.text(feature.description, {
+                    key: `release-desc-${i + 1}`,
+                    size: 13,
+                    weight: "regular",
+                    lineHeight: 20,
+                    tracking: -0.04,
+                    color: "text-base",
+                    wrap: true,
+                    w: "full",
+                })
+            );
+        }
+        const m = feature.media;
+        if (m && (m.type === "image" || m.type === "video") && !(failedMedia && failedMedia[i])) {
+            const label = m.alt || feature.title || i18n.T("releaseNotes.media.alt");
+            itemChildren.push(
+                ui.box(
                     {
-                        key: `dot-${i + 1}`,
-                        role: "button",
-                        label: `${i + 1}`,
-                        w: current ? 32 : 12,
-                        h: 24,
-                        align: "center",
-                        onPress: () => {
-                            input.go(i);
-                        },
+                        key: `release-media-${i + 1}`,
+                        w: "full",
+                        h: 252,
+                        mt: 8,
+                        shrink: false,
+                        radius: 6,
+                        fill: "surface-1",
+                        border: "border-weak",
+                        borderWidth: 0.5,
+                        clip: true,
                     },
-                    [ui.box({ w: "full", h: 2, radius: 1, fill: current ? strong : weak })]
+                    [
+                        m.type === "image"
+                            ? ui.image({
+                                  key: `release-media-image-${i + 1}`,
+                                  src: m.src,
+                                  w: "full",
+                                  h: "full",
+                                  fit: "cover",
+                                  label,
+                              })
+                            : ui.video({
+                                  key: `release-media-video-${i + 1}`,
+                                  src: m.src,
+                                  w: "full",
+                                  h: "full",
+                                  fit: "cover",
+                                  label,
+                              }),
+                    ]
                 )
             );
         }
-    }
-    // The feature's picture or video, edge to edge on the right (`whats-new.tsx` media): on the
-    // faint surface tint, covering its box, its outer corners rounded 12.
-    const media = [];
-    if (feature && feature.media) {
-        const m = feature.media;
-        const label = m.alt || feature.title || i18n.T("releaseNotes.media.alt");
-        // `bg-surface-base`: Desktop's `--surface-base`, 3.1 % black, or white in dark
-        // (`theme.css:99`, `:370`), which no semantic token names.
-        const tint = input.dark ? ui.hex("#ffffff08") : ui.hex("#00000008");
-        media.push(
-            ui.box(
+        rows.push(
+            ui.col(
                 {
-                    key: `release-media-${index + 1}`,
-                    grow: 1,
+                    key: `release-item-${i + 1}`,
+                    w: "full",
                     minW: 0,
-                    h: "full",
-                    fill: tint,
-                    clip: true,
-                    corners: [0, 12, 12, 0],
+                    shrink: false,
+                    py: 12,
+                    gap: 4,
                 },
-                [
-                    m.type === "image"
-                        ? ui.image({ key: "release-media-image", src: m.src, w: "full", h: "full", fit: "cover", label })
-                        : ui.video({ key: "release-media-video", src: m.src, w: "full", h: "full", fit: "cover", label }),
-                ]
+                itemChildren
             )
         );
     }
-    // One button that becomes Get started on the last page, so the focus it takes as
-    // the dialog opens stays on it (`whats-new.tsx:239-247`, opencode#66340).
-    const primaryProps = {
-        key: "release-primary",
-        text: i18n.T(last ? "releaseNotes.action.getStarted" : "releaseNotes.action.next"),
-        size: "large",
-        autofocus: true,
-        onPress: () => {
-            if (last) {
-                input.close();
-            } else {
-                input.go(index + 1);
-            }
-        },
-    };
-    if (last) {
-        primaryProps.variant = "contrast";
-    }
-    const footerChildren = [
-        ui.col({ gap: 12, align: "start" }, [
-            ui.button(primaryProps),
-            ui.button({
-                key: "release-hide",
-                text: i18n.T("releaseNotes.action.hideFuture"),
-                variant: "ghost",
-                size: "small",
-                onPress: input.disable,
-            }),
-        ]),
-    ];
-    if (dots.length > 0) {
-        footerChildren.push(ui.row({ gap: 6, my: -10, align: "center" }, dots));
-    }
-    // `text-16-medium` and `text-14-regular`: 180 % line height.
-    const text = ui.col({ key: "release-text", grow: 1, minW: 0, h: "full", pad: 32 }, [
-        ui.col({ gap: 8, pt: 88 }, [
-            ui.text(feature ? feature.title : "", {
-                size: 16,
-                weight: 530,
-                lineHeight: 28.8,
-                color: "text-strong",
-                wrap: true,
-            }),
-            ui.text(feature ? feature.description : "", {
-                size: 14,
-                weight: 440,
-                lineHeight: 25.2,
-                color: "text-base",
-                wrap: true,
-            }),
-        ]),
-        ui.spacer(),
-        ui.col({ gap: 48 }, footerChildren),
+
+    return ui.col({ key: "release-notes", w: "full", shrink: true, minH: 0 }, [
+        ui.dialogHeader({
+            key: "release-header",
+            title: i18n.T("releaseNotes.title"),
+            closeLabel: i18n.T("common.close"),
+            wrapTitle: false,
+            shrink: false,
+        }),
+        ui.divider({ key: "release-header-divider", shrink: false }),
+        ui.col(
+            {
+                key: "release-list",
+                w: "full",
+                shrink: true,
+                minH: 0,
+                scrollY: true,
+                px: 16,
+                py: 4,
+            },
+            rows
+        ),
+        ui.divider({ key: "release-footer-divider", shrink: false }),
+        ui.row(
+            {
+                key: "release-footer",
+                w: "full",
+                px: 16,
+                py: 12,
+                gap: 12,
+                justify: "between",
+                align: "center",
+                shrink: false,
+            },
+            [
+                ui.checkbox({
+                    key: "release-hide",
+                    text: i18n.T("releaseNotes.action.hideFuture"),
+                    checked: input.hidden === true,
+                    shrink: true,
+                    minW: 0,
+                    onChange: (event) => {
+                        if (typeof input.setHidden === "function") {
+                            input.setHidden(event.checked === true);
+                        } else if (event.checked === true && typeof input.disable === "function") {
+                            input.disable();
+                        }
+                    },
+                }),
+                ui.button({
+                    key: "release-primary",
+                    text: i18n.T("common.close"),
+                    variant: "contrast",
+                    autofocus: true,
+                    shrink: false,
+                    onPress: input.close,
+                }),
+            ]
+        ),
     ]);
-    // Desktop's dialog is `size="large"` (`whats-new.tsx`): the text and the picture share its
-    // width (`flex-1 p-8` beside `flex-1`) and fill its height.
-    return ui.row({ key: "release-notes", w: "full", h: "full", clip: true }, [text, ...media]);
 };
 
 module.exports = view;
