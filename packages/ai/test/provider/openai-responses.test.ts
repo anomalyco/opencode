@@ -23,6 +23,7 @@ import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as XAI from "../../src/providers/xai.js"
 import { Meta } from "../../src/providers/meta.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 import * as OpenAIResponses from "../../src/protocols/openai-responses.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenResponsesContinuation } from "../../src/protocols/open-responses-continuation.js"
@@ -1947,14 +1948,14 @@ describe("OpenAI Responses route", () => {
               id: "call_1",
               name: "fetch",
               resultType: "content",
-              result: [{ type: "file", uri: "data:audio/mpeg;base64,AAECAw==", mime: "audio/mpeg" }],
+              result: [{ type: "file", uri: "data:application/zip;base64,AAECAw==", mime: "application/zip" }],
             }),
           ],
         }),
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_file", filename: "file", file_data: "data:audio/mpeg;base64,AAECAw==" },
+        { type: "input_file", filename: "file", file_data: "data:application/zip;base64,AAECAw==" },
       ])
     }),
   )
@@ -1982,6 +1983,50 @@ describe("OpenAI Responses route", () => {
       expect(expectToolOutput(prepared.body).output).toEqual([
         { type: "input_image", image_url: "https://example.com/image.png" },
         { type: "input_file", file_url: "https://example.com/report.pdf" },
+      ])
+    }),
+  )
+
+  it.effect("lowers inline audio as input_audio", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user([
+              { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+              { type: "media", media: Media.base64("AAECAw==", "audio/pcm", { info: { sampleRate: 16000 } }) },
+            ]),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "record", input: {} })]),
+            Message.tool({
+              id: "call_1",
+              name: "record",
+              resultType: "content",
+              result: [{ type: "file", uri: "data:audio/mpeg;base64,AAECAw==", mime: "audio/mpeg" }],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.input).toMatchObject([
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+            {
+              type: "input_audio",
+              audio_url: "data:audio/pcm;base64,AAECAw==",
+              format: { type: "audio/pcm", sample_rate: 16000 },
+            },
+          ],
+        },
+        { type: "function_call", call_id: "call_1", name: "record", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [{ type: "input_audio", audio_url: "data:audio/mpeg;base64,AAECAw==" }],
+        },
       ])
     }),
   )
@@ -2077,6 +2122,107 @@ describe("OpenAI Responses route", () => {
         },
         { type: "function_call_output", call_id: "call_text", output: "plain result" },
       ])
+    }),
+  )
+
+  it.effect("moves tool-result audio, not images, to a user message for Meta's Muse models", () =>
+    Effect.gen(function* () {
+      const messages = [
+        Message.assistant([
+          ToolCallPart.make({ id: "call_mixed", name: "read", input: {} }),
+          ToolCallPart.make({ id: "call_audio", name: "read", input: {} }),
+        ]),
+        Message.tool({
+          id: "call_mixed",
+          name: "read",
+          resultType: "content",
+          result: [
+            { type: "text", text: "clip.wav" },
+            { type: "file", uri: "data:audio/wav;base64,UklGRg==", mime: "audio/wav" },
+            { type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" },
+          ],
+        }),
+        Message.tool({
+          id: "call_audio",
+          name: "read",
+          resultType: "content",
+          result: [{ type: "file", uri: "data:audio/mpeg;base64,SUQz", mime: "audio/mpeg" }],
+        }),
+      ]
+      const calls = [
+        { type: "function_call", call_id: "call_mixed", name: "read", arguments: "{}" },
+        { type: "function_call", call_id: "call_audio", name: "read", arguments: "{}" },
+      ]
+      const zen = languageModel({
+        id: "muse-wonder-1.0",
+        provider: "opencode",
+        api: OpenAIResponses.api.with({
+          baseURL: "https://opencode.ai/inference/openai/v1",
+          auth: Auth.bearer("test"),
+        }),
+      })
+      expect(
+        (yield* compileRequest(ai.request({ model: zen, messages }))).body.input,
+        "a gateway's Muse model gets the Meta workaround",
+      ).toMatchObject([
+        ...calls,
+        {
+          type: "function_call_output",
+          call_id: "call_mixed",
+          output: [
+            { type: "input_text", text: "clip.wav" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+          ],
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_audio",
+          output: "Audio attached in the following user message.",
+        },
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+            { type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" },
+          ],
+        },
+      ])
+
+      const meta = Meta.meta({ apiKey: "test" }).model("muse-spark-1.3")
+      expect(
+        (yield* compileRequest(ai.request({ model: meta, messages }))).body.input.at(-1),
+        "Meta's own API moves the generic path's audio file parts",
+      ).toMatchObject({
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_file", file_data: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_file", file_data: "data:audio/mpeg;base64,SUQz" },
+        ],
+      })
+
+      const openrouter = OpenRouter.openrouter({ apiKey: "test" }).model("meta/muse-spark-1.3", { api: "responses" })
+      expect(
+        (yield* compileRequest(ai.request({ model: openrouter, messages }))).body.input.at(-1),
+        "a gateway on the generic Responses route moves it too",
+      ).toMatchObject({
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_file", file_data: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_file", file_data: "data:audio/mpeg;base64,SUQz" },
+        ],
+      })
+
+      expect(
+        (yield* compileRequest(ai.request({ model, messages }))).body.input.at(-1),
+        "other models keep audio in the tool output",
+      ).toMatchObject({
+        type: "function_call_output",
+        call_id: "call_audio",
+        output: [{ type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" }],
+      })
     }),
   )
 
@@ -5062,6 +5208,33 @@ describe("OpenAI Responses route", () => {
 
       expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("invalid image base64")
+    }),
+  )
+
+  it.effect("fails with AIError instead of dying on a malformed image_generation_call result", () =>
+    Effect.gen(function* () {
+      const error = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "image_generation_call",
+                  id: "ig_bad",
+                  status: "completed",
+                  result: { b64_json: "aGk=" },
+                },
+              },
+              { type: "response.completed", response: {} },
+            ),
+          ),
+        ),
+        Effect.flip,
+      )
+
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.message).toContain("malformed image_generation_call")
     }),
   )
 

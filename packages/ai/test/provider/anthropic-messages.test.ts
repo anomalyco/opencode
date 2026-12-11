@@ -486,7 +486,7 @@ describe("Anthropic Messages route", () => {
       ).toEqual([
         user("Use the tool."),
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "Done." }] },
         user("Also check tests."),
         system("Update."),
       ])
@@ -532,7 +532,7 @@ describe("Anthropic Messages route", () => {
             {
               type: "tool_result",
               tool_use_id: "call_1",
-              content: '"Done."',
+              content: "Done.",
               is_error: undefined,
               cache_control: undefined,
             },
@@ -584,7 +584,7 @@ describe("Anthropic Messages route", () => {
             {
               type: "tool_result",
               tool_use_id: "call_1",
-              content: '"Done."',
+              content: "Done.",
               is_error: undefined,
               cache_control: undefined,
             },
@@ -635,7 +635,7 @@ describe("Anthropic Messages route", () => {
 
       expect(prepared.body.messages.slice(1)).toEqual([
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "Done." }] },
         { role: "system", content: [{ type: "text", text: "Too early.", cache_control: undefined }] },
       ])
     }),
@@ -2695,6 +2695,38 @@ describe("Anthropic Messages route", () => {
       expect(body.tools.every((t) => t.cache_control !== undefined)).toBe(true)
       expect(body.system[0]?.cache_control).toBeUndefined()
       expect(body.messages[0]?.content[0]?.cache_control).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps a cache marker placed on an assistant tool call", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({
+            id: "claude-sonnet-4-5",
+            provider: "anthropic",
+            api: AnthropicMessages.api.with({
+              baseURL: "https://api.anthropic.test/v1/",
+              auth: Auth.header("x-api-key", "test"),
+            }),
+            capabilities: { cache: { explicit: true } },
+          }),
+          cache: { tools: false, system: false, messages: "latest-assistant" },
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+          messages: [
+            Message.user("Question"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+        }),
+      )
+      expect(prepared.body).toMatchObject({
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ type: "tool_use", cache_control: { type: "ephemeral" } }] },
+          { role: "user" },
+        ],
+      })
     }),
   )
 })

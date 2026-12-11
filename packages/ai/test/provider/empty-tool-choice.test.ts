@@ -1,9 +1,11 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { MetaResponses } from "../../src/protocols/meta-responses.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
-import { OpenAICompatibleChat } from "../../src/protocols/openai-compatible-chat.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
+import { OpenResponses } from "../../src/protocols/open-responses.js"
+import { XAIResponses } from "../../src/protocols/xai-responses.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -75,7 +77,7 @@ it.effect("OpenAI-compatible Chat sends auto tool choice only when tools are act
     const model = languageModel({
       id: "test-model",
       provider: "custom",
-      api: OpenAICompatibleChat.api.with({ baseURL: "https://gateway.test/v1", auth: Auth.bearer("test") }),
+      api: OpenAIChat.compatibleApi.with({ baseURL: "https://gateway.test/v1", auth: Auth.bearer("test") }),
     })
     const history = [
       Message.user("Look up the value."),
@@ -94,28 +96,54 @@ it.effect("OpenAI-compatible Chat sends auto tool choice only when tools are act
   }),
 )
 
-it.effect("OpenAI Responses omits allowed tool choice without tool definitions", () =>
-  Effect.gen(function* () {
-    const model = languageModel({
-      id: "gpt-4.1-mini",
-      provider: "openai",
-      api: OpenAIResponses.api.with({ baseURL: "https://api.openai.test/v1", auth: Auth.bearer("test") }),
-    })
-    for (const tools of [[], [tool]]) {
+for (const api of [OpenAIResponses.api, OpenResponses.api, XAIResponses.api, MetaResponses.api]) {
+  it.effect(`${api.protocol.id} omits required tool choice without tools`, () =>
+    Effect.gen(function* () {
+      const model = languageModel({
+        id: "gpt-4.1-mini",
+        provider: "fixture",
+        api: api.with({ baseURL: "https://responses.test/v1", auth: Auth.bearer("test") }),
+      })
       const prepared = yield* compileRequest(
         ai.request({
           model,
-          prompt: "Look up the value.",
-          tools,
-          toolChoice: "required",
-          native: { allowedTools: { mode: "required", toolNames: ["lookup"] } },
+          messages: [
+            Message.user("Look up the value."),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "OK", resultType: "text" }),
+          ],
+          tools: [],
+          toolChoice: { type: "required" },
+          cache: "none",
         }),
       )
-      expect(prepared.body.tool_choice).toEqual(
-        tools.length === 0
-          ? undefined
-          : { type: "allowed_tools", mode: "required", tools: [{ type: "function", name: "lookup" }] },
-      )
-    }
-  }),
-)
+      expect(prepared.body.tool_choice).toBeUndefined()
+    }),
+  )
+
+  it.effect(`${api.protocol.id} omits allowed tool choice without tool definitions`, () =>
+    Effect.gen(function* () {
+      const model = languageModel({
+        id: "gpt-4.1-mini",
+        provider: "fixture",
+        api: api.with({ baseURL: "https://responses.test/v1", auth: Auth.bearer("test") }),
+      })
+      for (const tools of [[], [tool]]) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model,
+            prompt: "Look up the value.",
+            tools,
+            toolChoice: "required",
+            native: { allowedTools: { mode: "required", toolNames: ["lookup"] } },
+          }),
+        )
+        expect(prepared.body.tool_choice).toEqual(
+          tools.length === 0
+            ? undefined
+            : { type: "allowed_tools", mode: "required", tools: [{ type: "function", name: "lookup" }] },
+        )
+      }
+    }),
+  )
+}

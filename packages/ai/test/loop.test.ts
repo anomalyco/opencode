@@ -249,28 +249,6 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("keeps the answer tool forced on every step with schema", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.toolCall("call-1", "read_file", { path: "a.txt" }),
-        TestLLM.toolCall("call-2", "generate_object", { text: "hello" }),
-      )
-
-      yield* ai
-        .loop({
-          model,
-          prompt: "Read the file.",
-          tools: [read_file],
-          toolChoice: { type: "tool", name: "read_file" },
-          schema: Schema.Struct({ text: Schema.String }),
-        })
-        .pipe(Stream.runDrain)
-
-      expect((yield* client.requests()).map((request) => request.toolChoice?.type)).toEqual(["required", "required"])
-    }),
-  )
-
   it.effect("ends each step without reading its tool-input deltas' partial input", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
@@ -343,8 +321,65 @@ describe("ai.loop", () => {
         .pipe(Stream.runDrain, Effect.flip)
       const generate = yield* ai.generate({ model, prompt: "Hi.", tools: [read_file, copy] }).pipe(Effect.flip)
 
+      const requestError = (() => {
+        try {
+          ai.request({ model, prompt: "Hi.", tools: [read_file, copy] })
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      const nestedError = (() => {
+        try {
+          ai.request({
+            model,
+            prompt: "Hi.",
+            tools: [
+              {
+                type: "namespace",
+                name: "crm",
+                description: "CRM tools",
+                tools: [
+                  { name: "lookup", description: "first", inputSchema: {} },
+                  { name: "lookup", description: "second", inputSchema: {} },
+                ],
+              },
+            ],
+          })
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      // A top-level tool and a namespace may still share a name.
+      expect(
+        ai.request({
+          model,
+          prompt: "Hi.",
+          tools: [
+            { name: "crm", description: "Top-level CRM tool", inputSchema: {} },
+            {
+              type: "namespace",
+              name: "crm",
+              description: "CRM tools",
+              tools: [{ name: "lookup", description: "lookup", inputSchema: {} }],
+            },
+          ],
+        }).tools,
+      ).toHaveLength(2)
+
       expect(loop.reason).toMatchObject({ _tag: "InvalidRequest", message: "Duplicate tool name: read_file" })
       expect(generate.reason).toMatchObject({ _tag: "InvalidRequest", message: "Duplicate tool name: read_file" })
+      expect(requestError).toBeInstanceOf(AIError)
+      expect((requestError as AIError).reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "Duplicate tool name: read_file",
+      })
+      expect(nestedError).toBeInstanceOf(AIError)
+      expect((nestedError as AIError).reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "Duplicate tool name: crm.lookup",
+      })
       expect(yield* client.requests()).toHaveLength(0)
     }),
   )
@@ -441,24 +476,81 @@ describe("ai.collect", () => {
     }),
   )
 
-  it.effect("carries the decoded object when the stream has a schema", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { path: "a.txt" }))
-
-      const result = yield* ai.collect(
-        ai.stream({ model, prompt: "Pick a file.", schema: Schema.Struct({ path: Schema.String }) }),
-      )
-
-      const path: string = result.object.path
-      expect(path).toBe("a.txt")
-    }),
-  )
-
   it.effect("fails when the stream ends without a finish event", () =>
     Effect.gen(function* () {
       const error = yield* ai.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
       expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
+    }),
+  )
+})
+
+describe("ai.text", () => {
+  it.effect("returns the answer alone", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.text("Hello.", "text-1"))
+
+      expect(yield* ai.text({ model, prompt: "Say hello." })).toBe("Hello.")
+    }),
+  )
+
+  it.effect("rejects built requests and tools at runtime without sending", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const built = ai.request({ model, prompt: "Say hello." })
+      const withTools = ai.request({ model, prompt: "Say hello.", tools: [read_file] })
+
+      const cases = [
+        // @ts-expect-error Built requests are rejected at compile time and runtime.
+        ai.text(built),
+        // @ts-expect-error Built requests with tools are rejected at compile time and runtime.
+        ai.text(withTools),
+        // @ts-expect-error Spread built requests keep `tools` and are rejected at compile time and runtime.
+        ai.text({ ...built, messages: built.messages }),
+        // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", tools: [] }),
+        // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", toolChoice: "auto" }),
+        ai.text({ model, messages: [Message.tools({ add: [read_file] }), Message.user("Say hello.")] }),
+        ai.text({ model, messages: [Message.make(Message.tools({ add: [read_file] })), Message.user("Say hello.")] }),
+      ]
+      for (const call of cases) {
+        const error = yield* call.pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+        expect(error.message).toContain("ai.generate")
+      }
+      expect(yield* client.requests()).toHaveLength(0)
+    }),
+  )
+
+  it.effect("returns only a complete answer, even an empty one, and fails on any other stop", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const text = (value: string) => [
+        StreamEvent.textStart({ id: "text-1" }),
+        StreamEvent.textDelta({ id: "text-1", text: value }),
+        StreamEvent.textEnd({ id: "text-1" }),
+      ]
+      for (const answer of ["Hello", ""]) {
+        yield* client.push(TestLLM.complete({ reason: "stop" }, ...(answer === "" ? [] : text(answer))))
+        expect(yield* ai.text({ model, prompt: "Say hello." })).toBe(answer)
+      }
+      const finishes = [
+        { reason: "length", raw: "max_tokens" },
+        { reason: "content-filter", raw: "content_filter" },
+        { reason: "content-filter", raw: "refusal" },
+        { reason: "tool-calls", raw: "tool_calls" },
+        { reason: "error", raw: "ERROR" },
+        { reason: "unknown", raw: "PAUSED" },
+      ] as const
+      for (const finish of finishes) {
+        yield* client.push(TestLLM.complete(finish, ...text("Hel")))
+        const error = yield* ai.text({ model, prompt: "Say hello." }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject({ _tag: "Incomplete", finish })
+        expect(error.partial?.text).toBe("Hel")
+        expect(error.isRetryable).toBe(false)
+        if (finish.raw === "refusal") expect(error.message).toBe("The model refused")
+      }
     }),
   )
 })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID } from "../src/schema/index.js"
+import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -333,16 +333,35 @@ describe("provider error classification", () => {
     ).toEqual(["ContentFilter", "ContentFilter"])
   })
 
-  test("classifies Alibaba Model Studio data inspection failures", () => {
+  test("classifies Alibaba Model Studio data inspection failures and xAI Imagine and MiniMax video moderation", () => {
     const alibaba = {
       request_id: "1537ecc9-6873-93f7-9865-6fe4eb1d7851",
       code: "DataInspectionFailed",
       message: "Green net check failed for text (input): Input data may contain inappropriate content.",
     }
+    // What xAI answers a poll of a video job its moderation rejected.
+    const xai = {
+      code: "imagine:content-moderated",
+      error: "Generated video rejected by content moderation.",
+      usage: { cost_in_usd_ticks: 400000000 },
+    }
+    // What MiniMax's V2 video API answers a refused prompt with: an HTTP 422 naming the code only in the message.
+    const minimax = {
+      type: "error",
+      error: {
+        type: "unprocessable_entity_error",
+        message: "video description contains sensitive content (1026)",
+        http_code: "422",
+      },
+    }
 
     expect(
-      classifyProviderFailure({ message: alibaba.message, status: 400, rawBody: JSON.stringify(alibaba) })._tag,
-    ).toBe("ContentFilter")
+      [
+        classifyProviderFailure({ message: alibaba.message, status: 400, rawBody: JSON.stringify(alibaba) }),
+        classifyProviderFailure({ message: xai.error, status: 400, rawBody: JSON.stringify(xai) }),
+        classifyProviderFailure({ message: minimax.error.message, status: 422, rawBody: JSON.stringify(minimax) }),
+      ].map((failure) => failure._tag),
+    ).toEqual(["ContentFilter", "ContentFilter", "ContentFilter"])
   })
 
   test("classifies NewAPI word-filter rejections reported as HTTP 500", () => {
@@ -999,5 +1018,31 @@ describe("AIError reason", () => {
       undefined,
       undefined,
     ])
+  })
+
+  test("withContext extracts provider codes when code was omitted and ignores non-provider reasons", () => {
+    const body = JSON.stringify({ error: { code: "model_not_found", message: "bad" } })
+    const fromBody = withContext(new AIError.InvalidRequest({ message: "bad" }), { body })
+    expect(fromBody._tag === "InvalidRequest" && fromBody.code).toBe("model_not_found")
+
+    const http = new HttpContext({
+      url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse-stream",
+      status: 429,
+      headers: { "x-amzn-errortype": "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/" },
+    })
+    const fromHeader = withContext(new AIError.RateLimit({ message: "throttled" }), { http })
+    expect(fromHeader._tag === "RateLimit" && fromHeader.code).toBe("ThrottlingException")
+
+    const preserved = withContext(new AIError.InvalidRequest({ message: "bad", code: "already_set" }), { body })
+    expect(preserved._tag === "InvalidRequest" && preserved.code).toBe("already_set")
+
+    const network = withContext(
+      new AIError.Network({ message: "reset", transport: "http", operation: "read" }),
+      { body, http },
+    )
+    expect(network._tag === "Network" && network.code).toBeUndefined()
+
+    const timeout = withContext(new AIError.Timeout({ message: "timed out" }), { body, http })
+    expect("code" in timeout).toBe(false)
   })
 })

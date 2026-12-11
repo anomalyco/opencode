@@ -11,14 +11,14 @@ export interface JobOptions {
  * One status read of a submitted generation. `failed` carries the provider's failure, the same error `result` fails
  * with; `cancelled` and `expired` jobs will never have a result.
  */
-export type Status =
+export type Status<Error = AIError> =
   | {
       readonly status: "running"
       /** Normalized 0..1 when the provider reports progress. */
       readonly progress?: number
     }
   | { readonly status: "completed" }
-  | { readonly status: "failed"; readonly error: AIError }
+  | { readonly status: "failed"; readonly error: Error }
   | { readonly status: "cancelled" }
   | { readonly status: "expired" }
 

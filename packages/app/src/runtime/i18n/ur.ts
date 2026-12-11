@@ -835,7 +835,7 @@ export const dict = {
   "workspace.delete.location": "مقام",
 
   "command.session.location.cycle": "سیشن کا مقام باری باری تبدیل کریں",
-  "dialog.provider.anthropic.note": "API کلید کے ذریعے Claude ماڈلز تک براہ راست رسائی",
+  "dialog.provider.anthropic.note": "Claude ماڈلز تک براہ راست رسائی",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069%",
   "prompt.toast.uploading.cancelFile": "\u2068{{filename}}\u2069 کا اپ لوڈ منسوخ کریں",
   "prompt.toast.uploadFailed.title": "اپ لوڈ ناکام ہو گیا",
@@ -916,7 +916,6 @@ export const dict = {
   "dialog.provider.connected": "منسلک",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ کنکشن",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ کنکشنز",
-  "dialog.provider.claudeAgent.note": "اپنا Claude پلان یا کوئی دوسرا Claude Code لاگ ان استعمال کریں",
   "dialog.model.unavailable": "⁨{{model}}⁩ (دستیاب نہیں)",
   "dialog.model.chatgptPlan": "ChatGPT پلان استعمال ہو رہا ہے",
   "dialog.model.chatgptManageUsage": "استعمال کا نظم کریں",

@@ -19,7 +19,6 @@ export const ai = {
   request: Text.request,
   generate: Text.generate,
   text: Text.text,
-  object: Text.object,
   stream: Text.stream,
   loop: Text.loop,
   collect: Text.collect,

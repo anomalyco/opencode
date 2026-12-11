@@ -651,4 +651,34 @@ describe("Google Vertex providers", () => {
       )
     }),
   )
+
+  it.effect("sends per-request apiKey in x-goog-api-key on Express-capable Vertex APIs", () =>
+    Effect.gen(function* () {
+      const seen: Array<Record<string, string>> = []
+      const capture = dynamicResponse((input) =>
+        Effect.sync(() => {
+          seen.push({ ...input.request.headers })
+          return input.respond("{}", { status: 400 })
+        }),
+      )
+      const express = GoogleVertex.googleVertex({ apiKey: "k1" }).model("gemini-2.5-flash")
+      const oauth = GoogleVertex.googleVertex({ accessToken: "t1", project: "p", location: "us-central1" }).model(
+        "gemini-2.5-flash",
+      )
+      yield* ai.generate(ai.request({ model: express, prompt: "Hi", apiKey: "k2" })).pipe(
+        Effect.provide(capture),
+        Effect.ignore,
+      )
+      yield* ai.generate(ai.request({ model: oauth, prompt: "Hi", apiKey: "k2" })).pipe(
+        Effect.provide(capture),
+        Effect.ignore,
+      )
+
+      expect(seen).toHaveLength(2)
+      seen.forEach((headers) => {
+        expect(headers["x-goog-api-key"]).toBe("k2")
+        expect(headers.authorization).toBeUndefined()
+      })
+    }),
+  )
 })

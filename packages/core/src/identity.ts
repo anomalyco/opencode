@@ -12,7 +12,6 @@ import { Config } from "./config.js"
 import { ConfigIntegration } from "./config/integration.js"
 import { Credential } from "./credential.js"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
-import { Flag } from "./flag.js"
 import { Integration } from "./integration.js"
 
 /** The method ID an `oidc` identity's credentials carry; see owns. */
@@ -63,7 +62,7 @@ export class TokenError extends Schema.TaggedError<TokenError>()("Identity.Token
 export type Error = NotFoundError | SignInRequiredError | TokenError
 
 export interface Interface {
-  /** The identity configured under `id`, or undefined when there is none or the identities flag is off. */
+  /** The identity configured under `id`, or undefined when there is none. */
   readonly get: (id: string) => Effect.Effect<ConfigIdentity.Info | undefined>
   /** A current token for one identity, renewed when it is about to expire. */
   readonly token: (id: string) => Effect.Effect<string, Error>
@@ -196,7 +195,6 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const config = yield* Config.Service
-    const flags = yield* Flag.Service
     const credentials = yield* Credential.Service
     const processes = yield* AppProcess.Service
     const fetch = yield* FetchHttpClient.Fetch
@@ -205,7 +203,6 @@ const layer = Layer.effect(
     const cache = new Map<string, { readonly command: string; readonly token: string; readonly expires: number }>()
 
     const get = Effect.fn("Identity.get")(function* (id: string) {
-      if (!(yield* flags.enabled("identities"))) return undefined
       return configured(yield* config.entries())[id]
     })
 
@@ -301,7 +298,7 @@ const layer = Layer.effect(
         Record<string, string> | undefined,
         Error
       > {
-        if (!headers || !(yield* flags.enabled("identities"))) return headers && { ...headers }
+        if (!headers) return headers
         const ids = referenced(headers)
         if (ids.size === 0) return { ...headers }
         const tokens = new Map(
@@ -338,5 +335,5 @@ function parseOutput(stdout: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Config.node, Flag.node, Credential.node, AppProcess.node, httpFetch],
+  deps: [Config.node, Credential.node, AppProcess.node, httpFetch],
 })

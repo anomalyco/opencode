@@ -9,13 +9,13 @@ description: "控制组织中的成员可以在 OpenCode 中使用哪些模型�
 
 将策略放在系统配置文件中：
 
-| 平台 | 文件                                                  |
-| -------- | ----------------------------------------------------- |
-| macOS    | `/Library/Application Support/opencode/opencode.json` |
-| Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| 平台    | 文件                                                  |
+| ------- | ----------------------------------------------------- |
+| macOS   | `/Library/Application Support/opencode/opencode.json` |
+| Linux   | `/etc/opencode/opencode.json`                         |
+| Windows | `C:\ProgramData\opencode\opencode.json`               |
 
-在 macOS 上，你也可以通过 MDM 将它们作为 `ai.opencode.managed` 域的托管偏好设置部署。请参阅[配置位置](/config#locations)。
+在 macOS 上，你也可以通过 MDM 将它们作为 `ai.opencode.managed` 域的托管偏好设置部署。在 Windows 上，应改为使用 Intune 或 Group Policy，将它们部署为 `HKLM\SOFTWARE\Policies\opencode` 的 `Config` 字符串值：只有管理员可以更改该值，而除非你限制 `C:\ProgramData\opencode` 的权限，否则任何用户都可以写入该目录。请参阅[配置位置](/config#locations)。
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -85,6 +85,372 @@ description: "控制组织中的成员可以在 OpenCode 中使用哪些模型�
 
 即使有人拥有某个提供商的凭据，被拒绝的提供商也会被移除。请参阅[提供商](/policies#providers)。
 
+## 从你的域名提供配置
+
+让每位开发者的 OpenCode 都通过公司的内部 AI 网关，而无需使用 OpenCode 控制台。在 `https://<company>/.well-known/opencode` 托管清单，每位开发者只需登录一次。
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+OpenCode 会获取清单、运行其中的登录命令，并将该命令的输出保存为开发者的凭据。在开发者保持登录期间，清单提供的配置会应用到其机器上。
+
+### 清单
+
+以 JSON 格式提供清单，并返回状态码 200。
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| 字段                    | 用途                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------- |
+| `auth.command`          | 必填。输出开发者凭据的程序及其参数。                                                         |
+| `auth.env`              | 必填。`{env:NAME}` 引用凭据时使用的名称。                                                    |
+| `config`                | OpenCode 配置，格式与 `opencode.json` 相同。                                                 |
+| `remote_config.url`     | 返回 OpenCode 配置的 URL，可以直接返回配置，也可以返回 `{ "config": { ... } }`。             |
+| `remote_config.headers` | 随该请求发送的标头。                                                                         |
+
+同时设置 `config` 和 `remote_config` 时，远程配置会覆盖其中相同的设置。没有 `auth` 的清单会被拒绝，`opencode auth login` 会失败并提示 `No authentication method found`。
+
+清单是公开的，因此任何人都可以读取 `config`。大多数设置只需要 `config`，因为网关 URL 和策略并非秘密，而 `{env:NAME}` 会填入每位开发者的凭据。如果配置本身是私密的，或因开发者或团队而异，请使用 `remote_config`，因为它的 URL 和标头可以携带开发者的凭据。
+
+清单和远程配置会更改每台已登录机器上的 OpenCode 配置，而 `remote_config` 可以将凭据发送到它的 URL。请通过你控制的服务器使用 HTTPS 提供二者。
+
+### 凭据
+
+OpenCode 会直接运行 `auth.command`，不使用 shell 或终端，因此该命令不能提示用户输入。
+
+- 去除首尾空白后的标准输出会成为凭据。
+- 命令运行期间，其标准错误会显示给开发者。
+- 非零退出码、空输出或运行超过 10 分钟都会导致登录失败。
+
+在 `remote_config` 和两种配置中，名称与 `auth.env` 匹配的每个 `{env:NAME}` 都会解析为该凭据。用它设置提供商的密钥。
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+OpenCode 只保存一次凭据，不会再次运行该命令。密钥过期后，开发者需再次运行 `opencode auth login`。
+
+### 行为
+
+- 配置只会在开发者保持登录期间应用。`opencode auth logout https://ai.company.example` 会移除该配置；再次登录后，首次成功获取配置时它便会恢复。
+- OpenCode 会在每次登录后获取远程配置，并大约每 10 分钟重新获取清单和远程配置。
+- 如果刷新失败，OpenCode 上次解析出的配置会继续生效。
+- 如果无法访问清单，OpenCode 会使用上次获取的清单，即使重启后也是如此。
+
+你的设置优先级低于开发者自己的设置，而你的策略优先级高于他们的策略。
+
+- 用户和项目配置会覆盖你的设置，但无法解除你的策略。
+- 托管配置会覆盖你的设置，其策略的优先级也高于你的策略。
+
+要让你的网关成为唯一选项，请将该端点与托管策略结合使用。集成 ID 是开发者用于登录的 URL。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### 托管配置还是端点
+
+|          | 托管配置                         | Well-known 端点                    |
+| -------- | -------------------------------- | ---------------------------------- |
+| 交付方式 | 每台机器上的文件或 MDM profile   | 从你的域名通过 HTTPS 提供          |
+| 更新方式 | 重新部署到每台机器               | 大约 10 分钟内获取                 |
+| 凭据     | 开发者自行提供                   | 通过登录命令获取每位开发者的凭据   |
+| 强制执行 | 用户无法更改或移除               | 在开发者保持登录期间应用           |
+
+使用托管配置设置每台机器都必须遵守的规则，并使用该端点从一个位置分发网关设置和每位开发者的密钥。
+
+### 示例
+
+此清单会让 OpenCode 通过位于 `ai.company.example` 的公司内部 OpenAI 兼容网关。`company-ai token` 代表你自己的工具，它负责让开发者登录并输出其密钥。
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- `company-ai token` 只将密钥输出到标准输出，并将任何进度信息输出到标准错误。
+- 每个 `models` 键都是网关提供的模型 ID。有关其他提供商字段，请参阅[网关](/providers#gateways)。
+- `policies` 会隐藏所有其他提供商，且用户和项目配置无法解除这些策略。
+- 如果网关从其他标头读取密钥，请在提供商的 `headers` 中使用 `{env:COMPANY_AI_KEY}` 设置该标头。
+
+## 公司登录
+
+让成员使用公司的身份提供商登录一次，而无需粘贴 API 密钥。指定该身份的提供商和远程 MCP 服务器会随每个请求发送其令牌，并由你的网关进行检查。任何 OpenID Connect 提供商都可使用；下面的 [Okta](#okta) 是经过测试的设置。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.company.example/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+像其他配置一样交付它：放在系统配置文件中或通过 MDM 部署（参阅[部署](#deploy)），也可以放在清单的 `config` 中（参阅[从你的域名提供配置](#serve-config-from-your-domain)）。
+
+### 登录
+
+- 在 `/connect` 中，每个使用该身份的提供商只会提供 **Sign in with Acme SSO**。使用该身份的远程 MCP 服务器会在 `/mcps` 中提供相同的登录方式。
+- 一次登录会涵盖使用该身份的所有提供商和 MCP 服务器。每个连接都会显示为 `alice@acme.com · Acme SSO`。
+- OpenCode 会在令牌过期前续期。使用 `offline_access` 后，只有身份提供商要求时，成员才需再次登录。
+- 从其中任何一项移除登录都会将所有项目退出登录。在成员重新登录之前，请求会失败并提示 `Sign in to Acme SSO in /connect.`
+- 当 OpenCode 通过 SSH、在容器中或远程服务器上运行时，登录后的页面无法加载。复制其 URL 并粘贴到登录提示中。请参阅[在另一台机器上使用浏览器](/mcp-servers#browser-on-another-machine)。
+
+### 身份
+
+`identities` 下的每个条目都是一种具名的令牌获取方式。`oidc` 身份使用 OpenID Connect 登录，并采用带 PKCE 的授权码流程。
+
+| 字段            | 用途                                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------------------- |
+| `name`          | 必填。显示在登录选项（例如 **Sign in with Acme SSO**）和消息中。                                      |
+| `issuer`        | 必填。issuer URL。OpenCode 从 `/.well-known/openid-configuration` 读取其端点。                         |
+| `client_id`     | 必填。在身份提供商处注册的客户端。请注册公共客户端。                                                  |
+| `client_secret` | 仅用于要求该值的身份提供商。                                                                          |
+| `scope`         | 默认为 `openid`。添加 `offline_access`，以便 OpenCode 可以续期令牌。                                   |
+| `token`         | `access`（默认）发送访问令牌；`id` 发送 ID 令牌，供检查 ID 令牌的网关使用。                            |
+| `callback_port` | `http://127.0.0.1:<port>/callback` 重定向使用的端口，适用于提供商要求固定端口的情况。                   |
+| `redirect_uri`  | 注册的重定向 URI，适用于其并非 `http://127.0.0.1:<port>/callback` 的情况。                             |
+
+`command` 身份会运行一个输出令牌的程序，适用于你已部署的工具负责成员登录的情况。它无需在 `/connect` 中登录。
+
+```jsonc
+{
+  "identities": {
+    "acme": { "type": "command", "name": "Acme SSO", "command": ["acme-auth", "token", "--audience", "ai-gateway"] },
+  },
+}
+```
+
+该程序可以输出裸令牌，也可以输出包含 `token` 和可选 `expires_at`（ISO 8601 或 Unix 秒数）的 JSON。它不通过 shell，直接在运行 OpenCode 的机器上执行。OpenCode 会将令牌保留到 `expires_at`，若没有该值则保留 5 分钟。
+
+### 使用身份
+
+- `providers.<id>.identity`：提供商会将该身份的令牌作为 `Authorization: Bearer <token>` 发送，而不是使用为其保存或配置的任何密钥。
+- `mcp.servers.<name>.identity`：远程 MCP 服务器会以相同方式获取令牌，而不是使用自己的 OAuth。
+- 提供商或模型 `headers` 中的 `{identity:<id>}`：适用于从其他标头读取令牌的网关。还需在 `identity` 中指定该身份，以便 `/connect` 提供其登录选项。之后令牌将仅通过该标头发送。
+
+```jsonc
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+### Okta
+
+此设置已使用下文的 LiteLLM 和 Kong 进行测试。在 Okta 管理控制台中：
+
+1. 创建类型为 **Native Application** 的 OIDC app integration，启用 **Authorization Code** 和 **Refresh Token** 授权，并要求使用 PKCE。将 `http://127.0.0.1:51121/callback` 添加为登录重定向 URI，并使用与 `callback_port` 相同的端口。
+2. 使用你的网关 audience（例如 `api://ai-gateway`）创建自定义 authorization server。将其 issuer `https://<okta-domain>/oauth2/<auth-server-id>` 用作 `issuer`。
+3. 为该应用添加 access policy，其中包含允许 Authorization Code 和 Refresh Token 授权的规则。
+4. 将 `email` 和 `groups` claim 添加到访问令牌，让网关知道登录者及其所属团队。
+5. 将该应用分配给可登录的组。Okta 会拒绝其他所有人，并显示“User is not assigned to the client application”。
+
+将应用的 client ID 用作 `client_id`，并将 `openid profile email offline_access` 用作 `scope`。
+
+## AI 网关
+
+让 OpenCode 通过公司的 AI 网关，并让每位开发者使用自己的登录信息进行访问。OpenCode 直接支持 [LiteLLM](/providers#litellm) 和 [Kong AI Gateway](/providers#kong-ai-gateway)，包括其模型的限制和能力；LiteLLM 还会列出每个人可使用的模型。其他 OpenAI 兼容网关可作为指定身份的[自定义提供商](/providers#gateways)使用。
+
+### LiteLLM
+
+使用[公司登录](#company-sign-in)后，LiteLLM 会检查每个人的令牌，并根据其所属组决定可使用哪些模型。请将以下配置交付到每台机器：
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+在代理上启用 JWT 认证。此功能需要 LiteLLM Enterprise 许可证；该设置已使用 LiteLLM 1.113.1 进行测试。
+
+```yaml title="config.yaml"
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    public_key_url: https://<okta-domain>/oauth2/<auth-server-id>/v1/keys
+    audience: api://ai-gateway
+    user_id_jwt_field: email
+    user_email_jwt_field: email
+    team_ids_jwt_field: groups
+    user_id_upsert: true
+    enforce_team_based_model_access: true
+```
+
+在代理上将 `JWT_ISSUER` 设置为同一 issuer。然后为每个组创建一个 LiteLLM 团队，以组名作为团队 ID，并设置该组可使用的模型：
+
+```bash
+curl https://ai.company.example/team/new \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+```
+
+- 登录后，OpenCode 只会列出该成员所属团队的模型。请求其他模型会失败并返回 LiteLLM 的 `team_model_access_denied`。
+- LiteLLM 会在首次使用时创建用户，并统计该用户和团队的支出。
+- 为每个可登录的组分配一个团队。如果成员所属的组均不匹配任何团队，LiteLLM 会列出所有模型，但拒绝对所有模型的请求。
+
+### Kong AI Gateway
+
+此设置已使用 Kong Konnect 的 AI Gateway 2.x 和自托管 data plane 进行测试。使用[公司登录](#company-sign-in)后，Kong 会检查每个人的令牌，并可根据其所属组决定他们能使用哪些模型。请将以下配置交付到每台机器，并填入网关提供的模型：
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+在 Konnect 中：
+
+1. 创建一个设置了 `deployment_type: hybrid` 的 AI gateway，并在你自己的基础设施上运行 data plane（`kong/kong-ai-gateway`），同时在网关上注册 data plane certificate。该 API 要求 certificate 包含 `title`。
+2. 添加一个类型为 `openai`（或你的上游类型）的 AI Model Provider，用于保存上游凭据。客户端绝不会发送该凭据。
+3. 添加一个类型为 `openid-connect` 的 AI Auth Strategy，用于检查身份提供商的令牌：
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. 为每个人创建一个类型为 `oauth` 的 AI Consumer，并将其电子邮件用作 `custom_id`。无法映射到任何 consumer 的有效令牌会被拒绝。
+5. 为每个模型添加一个 AI Model，全部使用路由 `/v1`，并根据请求中的 `model` 选择。附加认证策略，并可选择只允许部分组：
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- 没有有效令牌的请求会返回 `401`。请求成员所属组无权使用的模型会失败并提示 `Kong AI Gateway denied access to this model: You cannot consume this service.`
+- Kong 会将提供商的凭据而非成员的令牌发送到上游，并记录每个请求的 AI Consumer、模型、token 和成本。
+- AI Gateway 2.x 没有列出模型的端点，因此请如上所示在 `models` 下列出模型。或者添加一个类型为 `http` 的 AI Agent，在同一认证策略后通过 `GET /v1/models` 提供 OpenAI 模型列表；之后 OpenCode 会在登录后列出这些模型。该列表不会按访问权限过滤，因此成员可能会看到自己无法使用的模型，并且认证策略默认会将成员的令牌转发到 agent 的上游。
+- 对于脚本和 CI，路由可以改用类型为 `key-auth` 的 AI Auth Strategy。在 `/connect` 中，成员输入密钥，OpenCode 会通过 key-auth 读取的 `apikey` 标头发送该密钥；Kong 不会将其作为 bearer token 接受。
+
 ## 限制 MCP 服务器和工具
 
 只允许已批准的 MCP 服务器，并阻止你不希望 agent 运行的工具。
@@ -102,17 +468,101 @@ description: "控制组织中的成员可以在 OpenCode 中使用哪些模型�
 
 请参阅 [MCP 服务器、技能和插件](/policies#mcp-servers-skills-and-plugins)和[工具](/policies#tools)。
 
+## 加固模板
+
+将此模板放入系统配置文件中（参阅[部署](#deploy)）。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "tool.use", "resource": "browser:*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "github", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+- 针对 `browser:*` 的 `tool.use` 会阻止 agent 使用桌面应用内置的浏览器。成员自己仍可使用该浏览器。
+- `mcp.use` 只允许你指定的 MCP 服务器。请将 `github` 替换为你批准的服务器名称。
+- `plugin.use` 会阻止来自 npm 软件包和本地路径的插件。请在其后为每个获批插件添加一条 `allow`。
+
+不要在托管配置文件中使用 `{env:…}` 或 `{file:~/…}` [变量](/config#variables)。用户可以设置自己的环境和主目录，因此能够控制这些变量解析出的内容。
+
+如果还要要求成员批准每条 shell 命令，请添加以下语句。
+
+```jsonc
+{
+  "policies": [
+    { "action": "experimental.permission.save", "resource": "*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny" },
+  ],
+}
+```
+
+- `experimental.permission.save` 会关闭 **Allow always** 并忽略已保存的批准。
+- `experimental.tool.auto` 会让每条 shell 命令都请求批准，即使 agent 的规则允许执行也是如此。
+
+在 Windows 上，默认情况下任何用户都可以向 `C:\ProgramData` 下的文件夹添加文件。用户在你的文件旁添加的 `opencode.jsonc` 或 `plugins` 文件夹会作为托管配置加载。复制配置之前，请在提升权限的 Command Prompt 中运行以下命令。它们会删除该文件夹及用户放入其中的所有内容（链接本身会被删除，但不会跟随链接），重新创建文件夹，然后授予 SYSTEM 和 Administrators 完全控制权限，并授予其他用户读取权限。这些 well-known SID 适用于任何 Windows 语言。
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+这些权限仅设置在命令刚创建的文件夹上。如果 `mkdir` 提示文件夹已存在，则说明无法删除某个用户的文件，且没有进行任何更改。请取得该文件夹的所有权，将其删除，然后重新运行这些命令。
+
+即使你只通过控制台工作区管理策略，也要运行这些命令，以免用户自行创建该文件夹。
+
+### 远程访问
+
+后台服务监听 `127.0.0.1`，并要求使用首次启动时生成的密码。在有人运行 `opencode pair --remote` 或 `opencode service set remote true` 之前，远程访问处于关闭状态。任一命令都会通过 `opentunnel.xyz` 下的 OpenTunnel 地址将 OpenCode 提供到互联网上。
+
+要关闭远程访问，请将以下语句添加到系统配置文件或 MDM 托管偏好设置中（参阅[部署](#deploy)）：
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+此后 OpenCode 会拒绝配对链接、已配对的设备以及来自其他机器的连接，并且不会启动隧道。同一台机器上的 CLI、桌面应用和编辑器仍可正常工作。
+
+托管配置从服务启动时起便会生效，早于连接控制台，并能阻止隧道启动。控制台工作区策略会在启动后异步加载：加载后，它会阻止配对、已配对会话和非回环连接，但无法阻止隧道在重启时启动——请使用托管配置实现这一点。部署或更改托管语句后，请以每位用户的身份运行 `opencode service restart`，以停止正在运行的隧道并关闭已打开的连接。
+
+较旧的客户端会忽略该语句，而服务设置位于每位用户的配置目录中，用户可以更改它们。因此还需以每位用户的身份执行以下操作：
+
+1. 运行 `opencode service get remote`。如果输出 `true`，请运行 `opencode service set remote false`。
+2. 运行 `opencode service get hostname`。如果输出的地址不是 `127.0.0.1`，请运行 `opencode service unset hostname`。在该策略下，绑定到网络地址的服务甚至会拒绝其自身的本地客户端。
+3. 在网络或端点控制中阻止 `opentunnel.xyz` 和 `*.opentunnel.xyz`。即使用户重新开启远程访问，此措施仍然有效。
+
+以相同方式阻止 ngrok 和 Cloudflare Tunnel 等其他隧道服务。它们可以将任何本地端口对外提供，包括 OpenCode 的端口。
+
+### 控制台工作区
+
+[控制台工作区](/console#policies)也可以阻止浏览器。在工作区的 Policies 页面上，为 `browser` 添加一条 Tools 规则。
+
+保留系统文件作为基线。断开工作区连接会清除其策略（参阅[控制台](/policies#console)），而系统文件会继续保留。要只允许你的工作区，还需部署[要求使用你的控制台工作区](#require-your-console-workspace)。
+
+控制台中限制成员只能使用已批准 MCP 服务器的规则，仅涵盖工作区提供的服务器。对于机器上配置的服务器，请在系统文件中保留 `mcp.use`。
+
 ## 验证是否生效
 
 - 以用户身份运行 `/connect` 和 `/models`，确认只显示你允许的内容。
 - 检查服务器日志中是否有警告。未通过校验的语句会被丢弃，其余语句仍然生效。
-- 被阻止的工具调用会失败并提示 `Blocked by configuration policy`。
+- 被阻止的工具调用会失败并提示 `Blocked by configuration policy`；当规则来自控制台工作区时，则会提示 `Blocked by <workspace>'s policy`。要检查浏览器是否已被阻止，请让桌面应用中的 agent 打开一个网页。
+- 运行 `opencode debug config`，输出 OpenCode 加载的每个配置来源及其 `policies`。
 
 ## 版本
 
-| 操作                                                                    | 要求 |
-| ------------------------------------------------------------------------- | -------- |
-| `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use` | 2.2.3    |
-| `websearch.use`                                                           | 2.2.6    |
+| 操作                                                                           | 要求         |
+| ------------------------------------------------------------------------------ | ------------ |
+| `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use` | 2.2.3        |
+| `websearch.use`                                                                | 2.2.6        |
+| 用于内置浏览器的 `tool.use`                                                    | 2.4.0        |
+| `experimental.tool.auto`、`experimental.permission.save`                       | 2.4.4        |
+| `experimental.server.pair`                                                     | 下一版本     |
 
 较旧的客户端会忽略这些语句。

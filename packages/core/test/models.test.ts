@@ -862,6 +862,93 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("keeps google/images as default while routing explicit or sole interactions-images entries", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          google: {
+            id: "google",
+            name: "Google",
+            doc: "https://ai.google.dev",
+            env: ["GEMINI_API_KEY"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-3": sourceModel("gemini-nano-banana-3", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-explicit": sourceModel("gemini-nano-banana-explicit", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                recommended_api: "interactions",
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+          "google-vertex": {
+            id: "google-vertex",
+            name: "Vertex",
+            doc: "https://cloud.google.com/vertex-ai",
+            env: ["GOOGLE_VERTEX_PROJECT"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url:
+                      "https://${GOOGLE_VERTEX_ENDPOINT}/v1beta1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}",
+                    sdk: { opencodeai: "@opencode/ai/providers/google-vertex/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+        }),
+      )
+      const google = snapshots.find((s) => s.info.id === Provider.ID.make("google"))
+      const vertex = snapshots.find((s) => s.info.id === Provider.ID.googleVertex)
+      expect(google?.models.map((item) => [item.id, item.type, item.package ?? google.info.package])).toEqual([
+        [Model.ID.make("paper-volcano-eap"), "image", "@opencode/ai/providers/google/interactions-images"],
+        [Model.ID.make("gemini-nano-banana-3"), "image", "@opencode/ai/providers/google/images"],
+        [Model.ID.make("gemini-nano-banana-explicit"), "image", "@opencode/ai/providers/google/interactions-images"],
+      ])
+      expect(vertex?.models[0]?.package ?? vertex?.info.package).toBe(
+        "@opencode/ai/providers/google-vertex/interactions-images",
+      )
+      expect(vertex?.info.settings?.baseURL).toBeUndefined()
+      expect(vertex?.models[0]?.settings?.baseURL).toBeUndefined()
+    }),
+  )
+
   it.effect("lists realtime models by type, those that answer in speech and call tools also as voice models", () =>
     Effect.gen(function* () {
       const realtime = (id: string, input: Record<string, unknown> = {}) =>
@@ -1114,7 +1201,7 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
         "https://mirror.example/api.json",
       ])
       expect(beta?.models.map((model) => model.id)).toEqual([Model.ID.make("beta-1")])
@@ -1197,7 +1284,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
       )
     }),
   )

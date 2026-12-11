@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, CompactionPart, type LanguageModel, Message, ProviderID, ToolCallPart } from "../src/effect.js"
+import { ai, CacheHint, CompactionPart, type LanguageModel, Message, ProviderID, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { Alibaba } from "../src/providers/alibaba.js"
@@ -449,20 +449,21 @@ describe("applyCachePolicy", () => {
         inputSchema: { type: "object" },
         cache: manual,
       })
-      const prepared = yield* compileRequest(
-        ai.request({
-          model: anthropicModel,
-          prompt: "Hello",
-          tools: [
-            duplicate("first"),
-            duplicate("second"),
-            duplicate("third"),
-            duplicate("fourth"),
-            { name: "lookup", description: "final", inputSchema: { type: "object" } },
-          ],
-          cache: { tools: true },
-        }),
-      )
+      const request = ai.request({
+        model: anthropicModel,
+        prompt: "Hello",
+        cache: { tools: true },
+      })
+      const prepared = yield* compileRequest({
+        ...request,
+        tools: [
+          ToolDefinition.make(duplicate("first")),
+          ToolDefinition.make(duplicate("second")),
+          ToolDefinition.make(duplicate("third")),
+          ToolDefinition.make(duplicate("fourth")),
+          ToolDefinition.make({ name: "lookup", description: "final", inputSchema: { type: "object" } }),
+        ],
+      })
 
       expect(prepared.body.tools).toEqual([
         expect.objectContaining({ name: "lookup", description: "final", cache_control: { type: "ephemeral" } }),

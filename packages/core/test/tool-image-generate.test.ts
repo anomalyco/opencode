@@ -71,6 +71,7 @@ const it = testEffect(
       Generate.Service,
       Generate.Service.of({
         text: () => Effect.succeed(""),
+        speech: () => Effect.die("unused"),
         image: (input) =>
           Effect.sync(() => fixture.requests.push(input)).pipe(
             Effect.andThen(Effect.suspend(() => fixture.gate)),
@@ -79,6 +80,7 @@ const it = testEffect(
             ),
           ),
         decisions: () => Effect.die("unused"),
+        transcription: () => Effect.die("unused"),
         video: {
           start: () => Effect.die("unused"),
           status: () => Effect.die("unused"),

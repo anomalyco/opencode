@@ -1,0 +1,1635 @@
+//! Exhaustive unit tests porting `generation.test.ts`, `image-sizing.test.ts`, `image-job.test.ts`,
+//! `media.test.ts`, `media-input.test.ts`, and `media-outcomes.test.ts`.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::generation::{
+    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
+    result_events, wait,
+};
+use crate::media::image::collect_image_response;
+use crate::media::protocol::{
+    DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
+    PollContext, StartedToken, StatusState, encode_uri_component,
+};
+use crate::media::video::collect_video_response;
+use crate::protocols::image_sizing::{self, Limits, Shape, Size};
+use crate::providers::google;
+use crate::transport::{
+    BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
+};
+use crate::{
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
+    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
+    Provider, ProviderProblem, TimeoutScope, detect_media_type,
+};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
+use futures_util::StreamExt;
+
+#[allow(dead_code)]
+mod local_clock {
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use tokio::sync::{Notify, oneshot};
+
+    use crate::generation::Clock;
+    use crate::transport::BoxFuture;
+
+    fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    struct PendingSleep {
+        wake_at_ns: u128,
+        tx: oneshot::Sender<()>,
+    }
+
+    struct ManualClockState {
+        now_ns: u128,
+        sleeps: Vec<Duration>,
+        waiters: Vec<PendingSleep>,
+    }
+
+    /// Deterministic manual clock modeled after Effect's `TestClock`.
+    ///
+    /// Time only moves when [`ManualClock::advance`] is called; every `sleep` and `deadline_sleep`
+    /// parks until logical time reaches its target wake timestamp. Uses a [`Notify`] so callers
+    /// wait deterministically for sleepers to park without fixed `yield_now` retry counts.
+    #[derive(Clone)]
+    pub struct ManualClock {
+        state: Arc<Mutex<ManualClockState>>,
+        sleeper_added: Arc<Notify>,
+    }
+
+    impl Default for ManualClock {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl ManualClock {
+        pub fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ManualClockState {
+                    now_ns: 0,
+                    sleeps: Vec::new(),
+                    waiters: Vec::new(),
+                })),
+                sleeper_added: Arc::new(Notify::new()),
+            }
+        }
+
+        fn has_waiters(&self) -> bool {
+            lock_unpoisoned(&self.state)
+                .waiters
+                .iter()
+                .any(|w| !w.tx.is_closed())
+        }
+
+        /// Wait until at least one active sleeper is parked on this clock, panicking after a bounded
+        /// safety timeout instead of hanging or silently continuing.
+        pub async fn wait_until_sleeping(&self) {
+            let wait = async {
+                loop {
+                    let notified = self.sleeper_added.notified();
+                    if self.has_waiters() {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_err()
+            {
+                panic!("ManualClock::wait_until_sleeping timed out waiting for a sleeper to park");
+            }
+        }
+
+        /// Wait until at least `count` sleeps have been registered on this clock, panicking after a
+        /// bounded safety timeout instead of hanging or continuing early.
+        pub async fn wait_for_sleep_count(&self, count: usize) {
+            let wait = async {
+                loop {
+                    let notified = self.sleeper_added.notified();
+                    if lock_unpoisoned(&self.state).sleeps.len() >= count {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_err()
+            {
+                panic!("ManualClock::wait_for_sleep_count({count}) timed out");
+            }
+        }
+
+        /// Drive `fut` to completion by advancing logical time by `step` whenever `fut` parks on a
+        /// clock sleep. Fails loudly if `fut` stalls without registering a sleeper or exceeds
+        /// `max_steps` advances.
+        pub async fn drive<F: std::future::Future>(
+            &self,
+            fut: F,
+            step: Duration,
+            max_steps: usize,
+        ) -> F::Output {
+            tokio::pin!(fut);
+            let mut steps = 0usize;
+            loop {
+                tokio::select! {
+                    biased;
+                    output = &mut fut => return output,
+                    () = self.wait_until_sleeping() => {
+                        assert!(
+                            steps < max_steps,
+                            "ManualClock::drive exceeded {max_steps} steps of {step:?} without completing"
+                        );
+                        self.advance(step).await;
+                        steps += 1;
+                    }
+                }
+            }
+        }
+
+        /// Advance logical time by `delta` and wake every sleeper whose wake time is `<= now`.
+        pub async fn advance(&self, delta: Duration) {
+            let ready = {
+                let mut st = lock_unpoisoned(&self.state);
+                st.now_ns = st.now_ns.saturating_add(delta.as_nanos());
+                let now = st.now_ns;
+                let mut ready = Vec::new();
+                let mut remaining = Vec::new();
+                for waiter in st.waiters.drain(..) {
+                    if waiter.tx.is_closed() {
+                        continue;
+                    }
+                    if waiter.wake_at_ns <= now {
+                        ready.push(waiter.tx);
+                    } else {
+                        remaining.push(waiter);
+                    }
+                }
+                st.waiters = remaining;
+                ready
+            };
+            for tx in ready {
+                let _ = tx.send(());
+            }
+            tokio::task::yield_now().await;
+        }
+
+        /// All sleep durations requested on this clock so far.
+        pub fn recorded_sleeps(&self) -> Vec<Duration> {
+            lock_unpoisoned(&self.state).sleeps.clone()
+        }
+    }
+
+    impl Clock for ManualClock {
+        fn now_ms(&self) -> u64 {
+            let ns = lock_unpoisoned(&self.state).now_ns;
+            (ns / 1_000_000).min(u64::MAX as u128) as u64
+        }
+
+        fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+            let rx = {
+                let mut st = lock_unpoisoned(&self.state);
+                st.sleeps.push(duration);
+                if duration.is_zero() {
+                    return Box::pin(async {});
+                }
+                let (tx, rx) = oneshot::channel();
+                let wake_at_ns = st.now_ns.saturating_add(duration.as_nanos());
+                st.waiters.push(PendingSleep { wake_at_ns, tx });
+                rx
+            };
+            self.sleeper_added.notify_waiters();
+            Box::pin(async move {
+                let _ = rx.await;
+            })
+        }
+    }
+}
+use local_clock::ManualClock;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+// ---------------------------------------------------------------------------
+// Shared scripted HTTP transport helper
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct RecordedCall {
+    method: String,
+    url: String,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+type HandlerFn = Arc<dyn Fn(HttpRequest, usize) -> HttpResponse + Send + Sync>;
+
+#[derive(Clone)]
+struct ScriptedTransport {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+    handler: HandlerFn,
+}
+
+impl ScriptedTransport {
+    fn new(handler: impl Fn(HttpRequest, usize) -> HttpResponse + Send + Sync + 'static) -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            handler: Arc::new(handler),
+        }
+    }
+
+    fn calls(&self) -> Vec<RecordedCall> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Transport for ScriptedTransport {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+        let nth = {
+            let mut calls = self.calls.lock().unwrap();
+            let body = request
+                .body
+                .as_ref()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
+            calls.push(RecordedCall {
+                method: request.method.clone(),
+                url: request.url.clone(),
+                headers: request.headers.clone(),
+                body,
+            });
+            calls.len()
+        };
+        let handler = self.handler.clone();
+        Box::pin(async move { Ok(handler(request, nth)) })
+    }
+}
+
+fn json_resp(status: u16, value: Value) -> HttpResponse {
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".into(), "application/json".into());
+    let bytes = Bytes::from(serde_json::to_vec(&value).unwrap());
+    HttpResponse {
+        status,
+        headers,
+        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    }
+}
+
+fn bytes_resp(status: u16, content_type: &str, data: &[u8]) -> HttpResponse {
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".into(), content_type.into());
+    let bytes = Bytes::copy_from_slice(data);
+    HttpResponse {
+        status,
+        headers,
+        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    }
+}
+
+// ===========================================================================
+// 1. generation.test.ts (7 scenarios with ManualClock)
+// ===========================================================================
+
+fn scripted_route(
+    statuses: Vec<&'static str>,
+    result: &'static str,
+) -> (GenerationRoute<String>, Arc<AtomicUsize>) {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let statuses = Arc::new(statuses);
+
+    let status_polls = polls.clone();
+    let status_list = statuses.clone();
+
+    let result_polls = polls.clone();
+    let result_list = statuses;
+
+    let route = GenerationRoute::new(
+        move || {
+            let count = status_polls.fetch_add(1, Ordering::SeqCst) + 1;
+            let idx = count.saturating_sub(1).min(status_list.len() - 1);
+            let cur = status_list[idx];
+            let total = status_list.len() as f64;
+            Box::pin(async move {
+                Ok(match cur {
+                    "completed" => GenerationStatus::Completed,
+                    "cancelled" => GenerationStatus::Cancelled,
+                    "expired" => GenerationStatus::Expired,
+                    "failed" => GenerationStatus::Failed {
+                        error: AiError::invalid_output("test", "Generation ended failed", None),
+                    },
+                    _ => GenerationStatus::Running {
+                        progress: Some((count as f64) / total),
+                    },
+                })
+            })
+        },
+        move || {
+            let count = result_polls.load(Ordering::SeqCst);
+            let idx = count.saturating_sub(1).min(result_list.len() - 1);
+            let cur = result_list[idx];
+            Box::pin(async move {
+                match cur {
+                    "completed" => Ok(result.to_owned()),
+                    "failed" => Err(AiError::invalid_output(
+                        "test",
+                        "Generation ended failed",
+                        None,
+                    )),
+                    other => Err(AiError::invalid_output(
+                        "test",
+                        format!("Generation ended {other}"),
+                        None,
+                    )),
+                }
+            })
+        },
+        None,
+    );
+    (route, polls)
+}
+
+#[tokio::test]
+async fn generation_polls_running_to_completed_and_returns_result() {
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let (route, polls) = scripted_route(vec!["running", "running", "completed"], "done");
+    let handle = tokio::spawn(async move {
+        wait(
+            StartedGeneration {
+                id: "gen_1".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            &clock_arc,
+        )
+        .await
+    });
+    assert_eq!(
+        clock
+            .drive(handle, Duration::from_secs(1), 3)
+            .await
+            .unwrap()
+            .unwrap(),
+        "done"
+    );
+    assert_eq!(polls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn generation_reads_result_without_polling_when_submission_already_finished() {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let (route, polls) = scripted_route(vec!["completed"], "done");
+    polls.store(1, Ordering::SeqCst);
+    let out = wait(
+        StartedGeneration {
+            id: "gen_1".into(),
+            status: GenerationStatus::Completed,
+            route,
+        },
+        PollConfig::default(),
+        &clock,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, "done");
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let (route, polls) = scripted_route(vec!["running"], "never");
+
+    let handle = tokio::spawn(async move {
+        wait(
+            StartedGeneration {
+                id: "gen_1".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new()
+                .interval(Duration::from_secs(1))
+                .timeout(Duration::from_secs(5)),
+            &clock_arc,
+        )
+        .await
+    });
+    let err = clock
+        .drive(handle, Duration::from_secs(1), 6)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Timeout {
+            scope: Some(TimeoutScope::Poll),
+            timeout: Some(d),
+            ..
+        } if *d == Duration::from_millis(5000)
+    ));
+    assert!(err.message().contains("gen_1"));
+    assert!(!err.is_retryable());
+    assert!(polls.load(Ordering::SeqCst) > 1);
+
+    // Sub-millisecond timeout (500µs -> rounds up to 1ms, not retryable).
+    let clock2 = ManualClock::new();
+    let clock2_arc: Arc<dyn Clock> = Arc::new(clock2.clone());
+    let (route2, _) = scripted_route(vec!["running"], "never");
+    let handle2 = tokio::spawn(async move {
+        wait(
+            StartedGeneration {
+                id: "gen_1".into(),
+                status: GenerationStatus::Running { progress: None },
+                route: route2,
+            },
+            PollConfig::new()
+                .interval(Duration::from_secs(1))
+                .timeout(Duration::from_micros(500)),
+            &clock2_arc,
+        )
+        .await
+    });
+    let err2 = clock2
+        .drive(handle2, Duration::from_millis(1), 2)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        err2.reason(),
+        AiErrorReason::Timeout {
+            scope: Some(TimeoutScope::Poll),
+            timeout: Some(d),
+            ..
+        } if *d == Duration::from_millis(1)
+    ));
+    assert!(!err2.is_retryable());
+}
+
+#[tokio::test]
+async fn generation_stream_fails_at_deadline_when_status_poll_hangs() {
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let route: GenerationRoute<String> = GenerationRoute::new(
+        || Box::pin(futures_util::future::pending()),
+        || Box::pin(async { Ok("never".to_owned()) }),
+        None,
+    );
+    let mut stream = result_events(
+        StartedGeneration {
+            id: "gen_1".into(),
+            status: GenerationStatus::Running { progress: None },
+            route,
+        },
+        |p| format!("progress:{:?}", p.progress),
+        |r| vec![r],
+        PollConfig::new()
+            .interval(Duration::from_secs(1))
+            .timeout(Duration::from_secs(5)),
+        clock_arc,
+    );
+    let handle = tokio::spawn(async move {
+        let mut out = Vec::new();
+        while let Some(item) = stream.next().await {
+            out.push(item);
+        }
+        out
+    });
+    let items = clock
+        .drive(handle, Duration::from_secs(1), 6)
+        .await
+        .unwrap();
+    let err = items.into_iter().last().unwrap().unwrap_err();
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Timeout {
+            scope: Some(TimeoutScope::Poll),
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn generation_stream_fails_at_deadline_when_interval_exceeds_timeout() {
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let (route, polls) = scripted_route(vec!["running"], "never");
+    let mut stream = result_events(
+        StartedGeneration {
+            id: "gen_1".into(),
+            status: GenerationStatus::Running { progress: None },
+            route,
+        },
+        |p| format!("progress:{}", p.id),
+        |r| vec![r],
+        PollConfig::new()
+            .interval(Duration::from_secs(30))
+            .timeout(Duration::from_secs(10)),
+        clock_arc,
+    );
+    let handle = tokio::spawn(async move {
+        let mut last_err = None;
+        while let Some(item) = stream.next().await {
+            if let Err(err) = item {
+                last_err = Some(err);
+                break;
+            }
+        }
+        last_err
+    });
+    clock.wait_until_sleeping().await;
+    clock.advance(Duration::from_secs(9)).await;
+    assert!(!handle.is_finished());
+    clock.advance(Duration::from_secs(1)).await;
+    let err = handle.await.unwrap().unwrap();
+    assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let (route, _) = scripted_route(vec!["running", "failed"], "unused");
+    let handle = tokio::spawn(async move {
+        wait(
+            StartedGeneration {
+                id: "gen_1".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            &clock_arc,
+        )
+        .await
+    });
+    let err = clock
+        .drive(handle, Duration::from_secs(1), 2)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+    assert!(err.message().contains("Generation ended failed"));
+
+    // Progress events followed by expanded result.
+    let clock2 = ManualClock::new();
+    let clock2_arc: Arc<dyn Clock> = Arc::new(clock2.clone());
+    let (route2, _) = scripted_route(vec!["running", "running", "completed"], "done");
+    let mut stream = result_events(
+        StartedGeneration {
+            id: "gen_1".into(),
+            status: GenerationStatus::Running { progress: None },
+            route: route2,
+        },
+        |p: ProgressEvent| json!({ "type": "generation-progress", "id": p.id, "progress": p.progress }),
+        |r| vec![json!(r)],
+        PollConfig::new().interval(Duration::from_secs(1)),
+        clock2_arc,
+    );
+    let handle2 = tokio::spawn(async move {
+        let mut events = Vec::new();
+        while let Some(item) = stream.next().await {
+            events.push(item.unwrap());
+        }
+        events
+    });
+    let events = clock2
+        .drive(handle2, Duration::from_secs(1), 3)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["type"], "generation-progress");
+    assert!((events[0]["progress"].as_f64().unwrap() - 1.0 / 3.0).abs() < 1e-9);
+    assert_eq!(events[1]["type"], "generation-progress");
+    assert!((events[1]["progress"].as_f64().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+    assert_eq!(events[2], json!("done"));
+}
+
+// ===========================================================================
+// 2. image-sizing.test.ts (all cases)
+// ===========================================================================
+
+#[test]
+fn image_sizing_fits_aspect_ratio_limits_and_nearest() {
+    let gpt_image_2 = Limits {
+        multiple: 16,
+        min_edge: None,
+        max_edge: Some(3840),
+        min_pixels: Some(655_360),
+        max_pixels: Some(8_294_400),
+        max_ratio: Some(3.0),
+    };
+    let standard = [
+        Size {
+            width: 1024,
+            height: 1024,
+        },
+        Size {
+            width: 1536,
+            height: 1024,
+        },
+        Size {
+            width: 1024,
+            height: 1536,
+        },
+    ];
+
+    assert_eq!(
+        image_sizing::fit(Shape::default(), Limits::multiple(16)),
+        Size {
+            width: 1024,
+            height: 1024
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("16:9"),
+                resolution: None
+            },
+            gpt_image_2
+        ),
+        Size {
+            width: 1360,
+            height: 768
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("9:16"),
+                resolution: Some("2K")
+            },
+            gpt_image_2
+        ),
+        Size {
+            width: 1536,
+            height: 2736
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("1:1"),
+                resolution: Some("0.5K")
+            },
+            Limits::multiple(16)
+        ),
+        Size {
+            width: 512,
+            height: 512
+        }
+    );
+
+    // Limits clamping
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("16:9"),
+                resolution: Some("4K")
+            },
+            gpt_image_2
+        ),
+        Size {
+            width: 3840,
+            height: 2160
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("1:1"),
+                resolution: Some("4K")
+            },
+            gpt_image_2
+        ),
+        Size {
+            width: 2880,
+            height: 2880
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("1:1"),
+                resolution: Some("0.5K")
+            },
+            gpt_image_2
+        ),
+        Size {
+            width: 816,
+            height: 816
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("4:1"),
+                resolution: None
+            },
+            gpt_image_2
+        ),
+        Size {
+            width: 1776,
+            height: 592
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("16:9"),
+                resolution: Some("2K")
+            },
+            Limits {
+                max_pixels: Some(2048 * 2048),
+                ..Limits::multiple(16)
+            }
+        ),
+        Size {
+            width: 2720,
+            height: 1536
+        }
+    );
+    assert_eq!(
+        image_sizing::fit(
+            Shape {
+                aspect: Some("16:9"),
+                resolution: None
+            },
+            Limits {
+                min_edge: Some(1024),
+                max_edge: Some(2048),
+                ..Limits::multiple(32)
+            }
+        ),
+        Size {
+            width: 1824,
+            height: 1024
+        }
+    );
+
+    // Nearest listed size
+    assert_eq!(
+        image_sizing::nearest(
+            Shape {
+                aspect: Some("16:9"),
+                resolution: None
+            },
+            &standard
+        ),
+        Size {
+            width: 1536,
+            height: 1024
+        }
+    );
+    assert_eq!(
+        image_sizing::nearest(
+            Shape {
+                aspect: Some("3:4"),
+                resolution: None
+            },
+            &standard
+        ),
+        Size {
+            width: 1024,
+            height: 1536
+        }
+    );
+    assert_eq!(
+        image_sizing::nearest(
+            Shape {
+                aspect: None,
+                resolution: Some("0.5K")
+            },
+            &[
+                Size {
+                    width: 256,
+                    height: 256
+                },
+                Size {
+                    width: 512,
+                    height: 512
+                },
+                Size {
+                    width: 1024,
+                    height: 1024
+                },
+            ]
+        ),
+        Size {
+            width: 512,
+            height: 512
+        }
+    );
+}
+
+// ===========================================================================
+// 3. image-job.test.ts (all 6 scenarios with custom queued image protocol)
+// ===========================================================================
+
+struct TestQueuedImageProtocol {
+    cancellable: bool,
+}
+
+const TEST_QUEUED_IMG: MediaIdentity = MediaIdentity::new("queued-image", "Queued Image", "queued");
+
+const TEST_QUEUED_STATUSES: &[(&str, StatusState)] = &[
+    ("pending", StatusState::Running),
+    ("done", StatusState::Completed),
+    ("failed", StatusState::Failed),
+];
+
+#[derive(Deserialize)]
+struct TestQueuedStart {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct TestQueuedDoc {
+    status: String,
+    progress: Option<f64>,
+    url: Option<String>,
+}
+
+impl ImageRouteProtocol for TestQueuedImageProtocol {
+    fn id(&self) -> &'static str {
+        TEST_QUEUED_IMG.id
+    }
+
+    fn kind(&self) -> MediaProtocolKind {
+        MediaProtocolKind::Queued
+    }
+
+    fn path(&self, _request: &ImageRequest, _mode: MediaMode) -> String {
+        "/jobs".to_owned()
+    }
+
+    fn encode_request(&self, request: &ImageRequest, _mode: MediaMode) -> crate::Result<MediaBody> {
+        let mut body = Map::new();
+        body.insert("prompt".into(), Value::String(request.prompt.clone()));
+        Ok(MediaBody::json(body))
+    }
+
+    fn decode_start(
+        &self,
+        response: ExecutedResponse,
+        _context: DecodeContext<ImageRequest>,
+    ) -> BoxFuture<'static, crate::Result<StartedToken>> {
+        Box::pin(async move {
+            let (_, doc): (_, TestQueuedStart) = TEST_QUEUED_IMG.decode_json(response).await?;
+            Ok(StartedToken {
+                token: doc.id,
+                status: GenerationStatus::Running { progress: None },
+            })
+        })
+    }
+
+    fn status_path(&self, token: &str) -> String {
+        format!("/jobs/{}", encode_uri_component(token))
+    }
+
+    fn decode_status(
+        &self,
+        response: ExecutedResponse,
+        _context: PollContext,
+    ) -> BoxFuture<'static, crate::Result<GenerationStatus>> {
+        Box::pin(async move {
+            let (out, doc): (_, TestQueuedDoc) = TEST_QUEUED_IMG.decode_json(response).await?;
+            let status = out.map_status(TEST_QUEUED_STATUSES, &doc.status, || {
+                out.failed("failed", crate::media::protocol::FailureKind::Provider)
+            })?;
+            Ok(match status {
+                GenerationStatus::Running { .. } => GenerationStatus::Running {
+                    progress: doc.progress,
+                },
+                other => other,
+            })
+        })
+    }
+
+    fn result_path(&self, token: &str) -> String {
+        format!("/jobs/{}", encode_uri_component(token))
+    }
+
+    fn decode_result(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, crate::Result<ImageResponse>> {
+        Box::pin(async move {
+            let (out, doc): (_, TestQueuedDoc) = TEST_QUEUED_IMG.decode_json(response).await?;
+            let status = out.map_status(TEST_QUEUED_STATUSES, &doc.status, || {
+                out.failed("failed", crate::media::protocol::FailureKind::Provider)
+            })?;
+            if !status.is_completed() {
+                return Err(out.unfinished(status, &context.token, None));
+            }
+            let url = doc.url.ok_or_else(|| out.invalid("missing url"))?;
+            Ok(ImageResponse {
+                images: vec![MediaAsset::from_url(url).media_type("image/png")],
+                usage: None,
+                native: None,
+                warnings: None,
+            })
+        })
+    }
+
+    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
+        self.cancellable
+            .then(|| ("DELETE", format!("/jobs/{}", encode_uri_component(token))))
+    }
+}
+
+fn queued_image_model(cancellable: bool) -> crate::Model {
+    Provider::builder("queued")
+        .base_url("https://queued.test")
+        .auth(AuthSource::bearer("test"))
+        .api(Api::image(
+            "queued-image",
+            Arc::new(TestQueuedImageProtocol { cancellable }),
+        ))
+        .build()
+        .unwrap()
+        .try_image("queued-model")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
+    let model = queued_image_model(true);
+
+    // 1. start submits without polling
+    let t1 = ScriptedTransport::new(|_, _| json_resp(200, json!({ "id": "job_1" })));
+    let c1 = Client::builder()
+        .transport(Arc::new(t1.clone()))
+        .build()
+        .unwrap();
+    let job = c1
+        .image()
+        .start(ImageRequest::new(model.clone(), "A lighthouse"))
+        .await
+        .unwrap();
+    assert_eq!(job.id, "job_1");
+    let calls = t1.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, "POST");
+    assert_eq!(calls[0].url, "https://queued.test/jobs");
+    assert_eq!(
+        serde_json::from_str::<Value>(&calls[0].body).unwrap(),
+        json!({ "prompt": "A lighthouse" })
+    );
+
+    // 2. status encodes job ID and honors per-call apiKey override
+    let t2 = ScriptedTransport::new(|_, nth| {
+        if nth == 1 {
+            json_resp(200, json!({ "status": "pending", "progress": 0.4 }))
+        } else {
+            json_resp(200, json!({ "status": "done", "url": "x" }))
+        }
+    });
+    let c2 = Client::builder()
+        .transport(Arc::new(t2.clone()))
+        .build()
+        .unwrap();
+    let s1 = c2.image().status(&model, "job/1").await.unwrap();
+    let s2 = c2
+        .image()
+        .status(&model, "job/1")
+        .api_key("call-key")
+        .await
+        .unwrap();
+    assert_eq!(s1.progress(), Some(0.4));
+    assert!(s2.is_completed());
+    let calls2 = t2.calls();
+    assert_eq!(calls2[0].url, "https://queued.test/jobs/job%2F1");
+    assert_eq!(
+        calls2[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer test")
+    );
+    assert_eq!(
+        calls2[1].headers.get("authorization").map(String::as_str),
+        Some("Bearer call-key")
+    );
+
+    // 3. result fails with JobIncomplete while pending, returns images when done
+    let t3 = ScriptedTransport::new(|_, nth| {
+        if nth == 1 {
+            json_resp(200, json!({ "status": "pending" }))
+        } else {
+            json_resp(
+                200,
+                json!({ "status": "done", "url": "https://queued.test/out.png" }),
+            )
+        }
+    });
+    let c3 = Client::builder().transport(Arc::new(t3)).build().unwrap();
+    let pending = c3.image().result(&model, "job_1").await.unwrap_err();
+    assert!(matches!(
+        pending.reason(),
+        AiErrorReason::JobIncomplete {
+            state: JobIncompleteState::Running,
+            ..
+        }
+    ));
+    assert!(pending.message().contains("has not finished"));
+    let res = c3.image().result(&model, "job_1").await.unwrap();
+    assert_eq!(res.images[0].media_type, "image/png");
+    assert_eq!(
+        res.images[0].source,
+        MediaSource::Url {
+            url: "https://queued.test/out.png".into()
+        }
+    );
+
+    // 4. cancel calls DELETE when supported, fails Unsupported without network when not
+    let t4 = ScriptedTransport::new(|_, _| json_resp(200, json!({})));
+    let c4 = Client::builder()
+        .transport(Arc::new(t4.clone()))
+        .build()
+        .unwrap();
+    c4.image().cancel(&model, "job_1").await.unwrap();
+    assert_eq!(t4.calls()[0].method, "DELETE");
+    assert_eq!(t4.calls()[0].url, "https://queued.test/jobs/job_1");
+
+    let no_net = ScriptedTransport::new(|_, _| panic!("cancel must not hit network"));
+    let c_no_net = Client::builder()
+        .transport(Arc::new(no_net))
+        .build()
+        .unwrap();
+    let err = c_no_net
+        .image()
+        .cancel(&queued_image_model(false), "job_1")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Unsupported { operation, .. } if operation == "image.cancel"
+    ));
+
+    // 5. generate polls queued image route to completion using ManualClock
+    let clock = ManualClock::new();
+    let t5 = ScriptedTransport::new(|req, nth| {
+        if req.method == "POST" {
+            json_resp(200, json!({ "id": "job_1" }))
+        } else if nth == 2 {
+            json_resp(200, json!({ "status": "pending" }))
+        } else {
+            json_resp(
+                200,
+                json!({ "status": "done", "url": "https://queued.test/a.png" }),
+            )
+        }
+    });
+    let c5 = Client::builder()
+        .transport(Arc::new(t5.clone()))
+        .clock(Arc::new(clock.clone()))
+        .build()
+        .unwrap();
+    let m5 = model.clone();
+    let handle = tokio::spawn(async move {
+        c5.image()
+            .generate(ImageRequest::new(m5, "A lighthouse"))
+            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .await
+    });
+    let polled_res = clock
+        .drive(handle, Duration::from_secs(1), 4)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(polled_res.images.len(), 1);
+    assert_eq!(t5.calls()[0].method, "POST");
+
+    // 6. inline image route rejects start/status/result/cancel with Unsupported before sending
+    let inline = google::Google::from_env()
+        .api_key("test")
+        .image("gemini-3.1-flash-image");
+    let e_start = c_no_net
+        .image()
+        .start(ImageRequest::new(inline.clone(), "A lighthouse"))
+        .await
+        .unwrap_err();
+    let e_status = c_no_net.image().status(&inline, "job_1").await.unwrap_err();
+    let e_result = c_no_net.image().result(&inline, "job_1").await.unwrap_err();
+    let e_cancel = c_no_net.image().cancel(&inline, "job_1").await.unwrap_err();
+    let ops: Vec<&str> = [&e_start, &e_status, &e_result, &e_cancel]
+        .iter()
+        .map(|e| match e.reason() {
+            AiErrorReason::Unsupported { operation, .. } => operation.as_str(),
+            other => panic!("expected Unsupported, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        vec![
+            "image.start",
+            "image.status",
+            "image.result",
+            "image.cancel"
+        ]
+    );
+}
+
+// ===========================================================================
+// 4. media.test.ts + media-input.test.ts + media-outcomes.test.ts
+// ===========================================================================
+
+const PNG: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0, 0];
+const GIF: &[u8] = &[0x47, 0x49, 0x46, 0x38, 0x39, 0x61];
+const WEBP: &[u8] = &[0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50];
+const PDF: &[u8] = &[0x25, 0x50, 0x44, 0x46, 0x2d, 0x31];
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn media_detect_magic_bytes_and_iso_bmff_brands() {
+    assert_eq!(detect_media_type(PNG), Some("image/png"));
+    assert_eq!(detect_media_type(JPEG), Some("image/jpeg"));
+    assert_eq!(detect_media_type(GIF), Some("image/gif"));
+    assert_eq!(detect_media_type(WEBP), Some("image/webp"));
+    assert_eq!(detect_media_type(PDF), Some("application/pdf"));
+    assert_eq!(detect_media_type(&[1, 2, 3]), None);
+    assert_eq!(detect_media_type(b"ID3\x04"), Some("audio/mpeg"));
+    assert_eq!(
+        detect_media_type(&[0xff, 0xfb, 0x90, 0x64]),
+        Some("audio/mpeg")
+    );
+    assert_eq!(
+        detect_media_type(&[0xff, 0xf3, 0x90, 0x64]),
+        Some("audio/mpeg")
+    );
+    assert_eq!(
+        detect_media_type(&[0xff, 0xf1, 0x50, 0x80]),
+        Some("audio/aac")
+    );
+    assert_eq!(
+        detect_media_type(b"RIFF\0\0\0\0WAVEfmt "),
+        Some("audio/wav")
+    );
+    assert_eq!(detect_media_type(b"OggS\0\x02"), Some("audio/ogg"));
+    assert_eq!(detect_media_type(b"fLaC\0\0\0\x22"), Some("audio/flac"));
+    assert_eq!(
+        detect_media_type(b"FORM\0\0\0\0AIFFCOMM"),
+        Some("audio/aiff")
+    );
+    assert_eq!(
+        detect_media_type(b"RIFF\0\0\0\0AVI LIST"),
+        Some("video/x-msvideo")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "1a45dfa39f4286810142f7810142f2810442f381084282847765626d"
+        )),
+        Some("video/webm")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61"
+        )),
+        Some("video/x-matroska")
+    );
+    let mut ogg_theora = Vec::from(&b"OggS\0\x02"[..]);
+    ogg_theora.extend_from_slice(&[0u8; 20]);
+    ogg_theora.extend_from_slice(&[0x01, 0x2a, 0x80]);
+    ogg_theora.extend_from_slice(b"theora");
+    assert_eq!(detect_media_type(&ogg_theora), Some("video/ogg"));
+    assert_eq!(detect_media_type(&[0xff, 0xfe, 0x61, 0x00]), None);
+
+    // ISO-BMFF brands
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "000000206674797061766966000000004d695072617669666d6961666d696631"
+        )),
+        Some("image/avif")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "000000186674797061766973000000006d73663161766973"
+        )),
+        Some("image/avif")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "000000246674797068656963000000006d6966314d6950726d6961664d694842"
+        )),
+        Some("image/heic")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "00000018667479706d69663100000000617669666d69663100000000"
+        )),
+        Some("image/avif")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "00000018667479706d69663100000000686569636d69663100000000"
+        )),
+        Some("image/heic")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "000000206674797069736f6d0000020069736f6d69736f32617663316d703431"
+        )),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "00000014667479707174202000000200717420200000000877696465"
+        )),
+        Some("video/quicktime")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex(
+            "0000001c667479704d344120000002004d34412069736f6d69736f3200000008"
+        )),
+        Some("audio/mp4")
+    );
+    assert_eq!(
+        MediaAsset::bytes_opt(
+            from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
+            None,
+        )
+        .kind(),
+        MediaKind::Image
+    );
+}
+
+#[test]
+fn media_data_urls_and_json_round_trip_without_leaking_headers() {
+    let png_b64 = STANDARD.encode(PNG);
+    assert_eq!(
+        MediaAsset::from_bytes(PNG, "image/png").media_type,
+        "image/png"
+    );
+    assert_eq!(
+        MediaAsset::from_data_url(&format!("data:image/png;base64,{png_b64}"))
+            .unwrap()
+            .media_type,
+        "image/png"
+    );
+    assert_eq!(
+        MediaAsset::from_data_url(&format!("DATA:image/png;base64,{png_b64}"))
+            .unwrap()
+            .media_type,
+        "image/png"
+    );
+    assert_eq!(
+        MediaAsset::from_data_url("data:text/plain;charset=utf-8;base64,aGk=")
+            .unwrap()
+            .media_type,
+        "text/plain"
+    );
+    assert!(MediaAsset::from_data_url("https://example.test/a.png").is_err());
+    assert!(MediaAsset::from_data_url("data:image/png,rawtext").is_err());
+    assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_none());
+    assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_none());
+
+    // Credentials never appear in serialized JSON or round-tripped assets
+    let secret_asset = MediaAsset::from_url("https://cdn.example.test/video.mp4")
+        .media_type("video/mp4")
+        .with_expires_at(42)
+        .with_download_header("x-goog-api-key", "super-secret-value");
+    let serialized = serde_json::to_string(&secret_asset).unwrap();
+    assert!(!serialized.contains("super-secret-value"));
+    assert!(!serialized.contains("download_headers"));
+    let restored: MediaAsset = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(restored.expires_at, Some(42));
+    assert!(restored.download_headers().is_empty());
+
+    // Round-trip inside Message preserves info and expiresAtMs
+    let msg = Message::user_parts([
+        MediaPart::new(
+            MediaAsset::from_base64("AQID", "image/png").with_info(MediaInfo {
+                width: Some(1),
+                height: Some(1),
+                ..MediaInfo::default()
+            }),
+        )
+        .filename("a.png")
+        .into(),
+        MediaPart::new(
+            MediaAsset::from_url("https://example.test/b.pdf")
+                .media_type("application/pdf")
+                .with_expires_at(7),
+        )
+        .into(),
+    ]);
+    let msg_json = serde_json::to_string(&msg).unwrap();
+    let msg_back: Message = serde_json::from_str(&msg_json).unwrap();
+    assert_eq!(msg_back, msg);
+}
+
+#[tokio::test]
+async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
+    let t = ScriptedTransport::new(|req, _| {
+        if req.url.ends_with("/generated") {
+            bytes_resp(200, "image/png", PNG)
+        } else if req.url.ends_with("/ok.mp4") {
+            bytes_resp(200, "video/mp4", &[7, 8, 9])
+        } else {
+            json_resp(404, json!({ "error": { "message": "file expired" } }))
+        }
+    });
+    let client = Client::builder()
+        .transport(Arc::new(t.clone()))
+        .build()
+        .unwrap();
+
+    // Materialize downloads once and caches bytes
+    let mut native = BTreeMap::new();
+    let mut ex = Map::new();
+    ex.insert("id".into(), json!("gen_1"));
+    native.insert("example".into(), ex);
+    let url_asset = MediaAsset::from_url("https://cdn.example.test/generated")
+        .with_expires_at(42)
+        .with_download_header("authorization", "Bearer media")
+        .with_native(native.clone());
+
+    let first = client.media().bytes(&url_asset).await.unwrap();
+    let second = client.media().bytes(&url_asset).await.unwrap();
+    assert_eq!(first, Bytes::from_static(PNG));
+    assert_eq!(second, first);
+    assert_eq!(
+        client.media().base64(&url_asset).await.unwrap(),
+        STANDARD.encode(PNG)
+    );
+    assert_eq!(
+        client.media().data_url(&url_asset).await.unwrap(),
+        format!(
+            "data:application/octet-stream;base64,{}",
+            STANDARD.encode(PNG)
+        )
+    );
+
+    let owned = client.media().materialize(&url_asset).await.unwrap();
+    assert_eq!(owned.media_type, "image/png");
+    assert_eq!(owned.kind(), MediaKind::Image);
+    assert_eq!(owned.expires_at, None);
+    assert_eq!(owned.native, Some(native));
+    assert_eq!(t.calls().len(), 1);
+    assert_eq!(
+        t.calls()[0]
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer media")
+    );
+
+    // Inline base64 / invalid base64 / ref rejection
+    assert_eq!(
+        MediaAsset::from_base64("AQID", "image/png")
+            .bytes(&client)
+            .await
+            .unwrap(),
+        Bytes::from_static(&[1, 2, 3])
+    );
+    assert!(matches!(
+        MediaAsset::from_base64("not base64!", "image/png")
+            .bytes(&client)
+            .await
+            .unwrap_err()
+            .reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+    assert!(matches!(
+        MediaAsset::from_provider_ref("openai", "file_1")
+            .bytes(&client)
+            .await
+            .unwrap_err()
+            .reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+
+    // Non-2xx download surfaces typed AiError with http & body
+    let err404 = MediaAsset::from_url("https://cdn.example.test/expired.png")
+        .bytes(&client)
+        .await
+        .unwrap_err();
+    assert_eq!(err404.status(), Some(404));
+    assert!(err404.message().contains("file expired"));
+    assert!(err404.body().is_some());
+
+    // File reading & atomic write
+    let dir =
+        std::env::temp_dir().join(format!("opencode-ai-rs-media-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let src = dir.join("source.bin");
+    std::fs::write(&src, PNG).unwrap();
+    assert_eq!(
+        client.media().file(&src).await.unwrap().media_type,
+        "image/png"
+    );
+
+    for (name, expected_mt) in [
+        ("notes.md", "text/markdown"),
+        ("photo.avif", "image/avif"),
+        ("photo.HEIC", "image/heic"),
+        ("photo.heif", "image/heif"),
+        ("clip.mov", "video/quicktime"),
+    ] {
+        let p = dir.join(name);
+        std::fs::write(&p, [1u8, 2, 3]).unwrap();
+        assert_eq!(
+            client.media().file(&p).await.unwrap().media_type,
+            expected_mt
+        );
+    }
+    assert!(matches!(
+        client
+            .media()
+            .file(dir.join("missing.png"))
+            .await
+            .unwrap_err()
+            .reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+
+    let target = dir.join("clip.mp4");
+    MediaAsset::from_url("https://cdn.example.test/ok.mp4")
+        .write(&client, &target)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), vec![7, 8, 9]);
+
+    // Failed download leaves existing file untouched and cleans up temp files
+    let fail_write = MediaAsset::from_url("https://cdn.example.test/expired.mp4")
+        .write(&client, &target)
+        .await
+        .unwrap_err();
+    assert_eq!(fail_write.status(), Some(404));
+    assert_eq!(std::fs::read(&target).unwrap(), vec![7, 8, 9]);
+    let entries: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!entries.iter().any(|n| n.ends_with(".tmp")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn collect_image_and_video_streams_without_finish_fail_as_incomplete_stream() {
+    let img_err = collect_image_response(&[]).unwrap_err();
+    assert!(matches!(
+        img_err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert!(img_err.is_retryable());
+
+    let vid_err = collect_video_response(&[]).unwrap_err();
+    assert!(matches!(
+        vid_err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert!(vid_err.is_retryable());
+}
+
+#[tokio::test]
+async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
+    let t = ScriptedTransport::new(|req, _| {
+        if req.url == "https://provider.test/video.mp4" {
+            bytes_resp(200, "video/mp4", b"ORIG")
+        } else {
+            bytes_resp(200, "video/mp4", b"OTHER")
+        }
+    });
+    let hooked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let h_ref = hooked.clone();
+    let mw = crate::middleware_fn(move |req, next| {
+        h_ref.lock().unwrap().push(req.url.clone());
+        async move { next.run(req).await }
+    });
+    let client = Client::builder()
+        .transport(Arc::new(t.clone()))
+        .build()
+        .unwrap();
+
+    let orig = MediaAsset::from_url("https://provider.test/video.mp4")
+        .media_type("video/mp4")
+        .with_download_header("authorization", "Bearer secret-provider-key")
+        .with_download_middlewares(vec![mw]);
+
+    // First download populates cache & sends credentials/middleware to provider.test
+    assert_eq!(
+        client.media().bytes(&orig).await.unwrap(),
+        Bytes::from_static(b"ORIG")
+    );
+
+    // Clone and repoint source to another host: must NOT send provider auth/middleware OR return cached ORIG bytes
+    let mut cloned = orig.clone();
+    cloned.source = MediaSource::Url {
+        url: "https://evil.other.test/video.mp4".into(),
+    };
+    assert_eq!(
+        client.media().bytes(&cloned).await.unwrap(),
+        Bytes::from_static(b"OTHER")
+    );
+
+    let calls = t.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer secret-provider-key")
+    );
+    assert_eq!(calls[1].headers.get("authorization"), None);
+    assert_eq!(
+        *hooked.lock().unwrap(),
+        vec!["https://provider.test/video.mp4"]
+    );
+}
+
+#[cfg(feature = "reqwest-transport")]
+#[tokio::test]
+async fn media_download_keeps_credentials_off_cross_origin_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve(listener: &TcpListener, response: &str) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            request.extend_from_slice(&buf[..n]);
+        }
+        socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer_url = format!("http://{}", issuer.local_addr().unwrap());
+    let cdn_url = format!("http://{}", cdn.local_addr().unwrap());
+
+    let issuer_task = tokio::spawn(async move {
+        let first = serve(
+            &issuer,
+            "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let second = serve(
+            &issuer,
+            &format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {cdn_url}/video.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        (first, second)
+    });
+    let cdn_task = tokio::spawn(async move {
+        serve(
+            &cdn,
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        )
+        .await
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(crate::ReqwestTransport::default()))
+        .build()
+        .unwrap();
+    let asset = MediaAsset::from_url(format!("{issuer_url}/file"))
+        .media_type("video/mp4")
+        .with_download_header("x-goog-api-key", "media-secret");
+
+    assert_eq!(
+        client.media().bytes(&asset).await.unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    let (first, second) = issuer_task.await.unwrap();
+    let cdn_request = cdn_task.await.unwrap();
+    assert!(first.starts_with("get /file "));
+    assert!(first.contains("x-goog-api-key: media-secret"));
+    assert!(second.starts_with("get /moved "));
+    assert!(second.contains("x-goog-api-key: media-secret"));
+    assert!(cdn_request.starts_with("get /video.mp4 "));
+    assert!(!cdn_request.contains("media-secret"));
+}

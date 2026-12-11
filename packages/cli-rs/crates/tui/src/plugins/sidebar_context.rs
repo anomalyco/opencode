@@ -100,7 +100,27 @@ impl Last {
             let running = |member: &&abi::Member| {
                 member.id != self.session && (member.status == abi::SessionStatus::Running || member.jobs > 0)
             };
-            self.running = family.members.iter().filter(running).count();
+            // The direct children that are active, themselves or below, so a chain counts once.
+            let parents: std::collections::HashMap<&str, &str> = family
+                .members
+                .iter()
+                .filter_map(|member| Some((member.id.as_str(), member.parent.as_deref()?)))
+                .collect();
+            let mut direct: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            for member in family.members.iter().filter(running) {
+                let mut current = member.id.as_str();
+                for _ in 0..64 {
+                    match parents.get(current) {
+                        Some(parent) if *parent == self.session => {
+                            direct.insert(current);
+                            break;
+                        }
+                        Some(parent) => current = parent,
+                        None => break,
+                    }
+                }
+            }
+            self.running = direct.len();
             self.shells = family.shells;
             self.scripts = family.scripts;
             self.family = family.members.into_iter().map(|member| member.id).collect();

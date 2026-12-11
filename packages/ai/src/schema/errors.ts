@@ -251,26 +251,13 @@ export class ProviderConfiguration extends Schema.TaggedError<ProviderConfigurat
 
 /**
  * A call that returns only a value got no complete answer: the model finished with anything but `stop`. `ai.text`,
- * `ai.object` and media calls that must return a complete result fail with it; `finish` says how the model stopped
+ * media calls that must return a complete result fail with it; `finish` says how the model stopped
  * and `AIError.partial` holds what arrived.
  */
 export class Incomplete extends Schema.TaggedError<Incomplete>("AI.Error.Incomplete")("Incomplete", {
   ...ReasonFields,
   finish: FinishDetails,
 }) {
-  get isRetryable(): boolean {
-    return retryHint(this.http) ?? false
-  }
-}
-
-/** A `schema` answer that couldn't be read: the model didn't call the answer tool (`missing`), or its input doesn't decode (`decode`). */
-export class StructuredOutput extends Schema.TaggedError<StructuredOutput>("AI.Error.StructuredOutput")(
-  "StructuredOutput",
-  {
-    ...ReasonFields,
-    problem: Schema.Literals(["missing", "decode"]),
-  },
-) {
   get isRetryable(): boolean {
     return retryHint(this.http) ?? false
   }
@@ -304,7 +291,6 @@ export const AIErrorReason = Schema.Union([
   Unsupported,
   ProviderConfiguration,
   Incomplete,
-  StructuredOutput,
   JobIncomplete,
 ]).pipe(Schema.toTaggedUnion("_tag"))
 export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
@@ -334,7 +320,6 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   static readonly Unsupported = Unsupported
   static readonly ProviderConfiguration = ProviderConfiguration
   static readonly Incomplete = Incomplete
-  static readonly StructuredOutput = StructuredOutput
   static readonly JobIncomplete = JobIncomplete
 
   override readonly cause = this.reason
@@ -383,7 +368,6 @@ export declare namespace AIError {
   export type Unsupported = InstanceType<typeof Unsupported>
   export type ProviderConfiguration = InstanceType<typeof ProviderConfiguration>
   export type Incomplete = InstanceType<typeof Incomplete>
-  export type StructuredOutput = InstanceType<typeof StructuredOutput>
   export type JobIncomplete = InstanceType<typeof JobIncomplete>
 }
 
@@ -403,12 +387,14 @@ export const withContext = (
   context: { readonly body?: string | undefined; readonly http?: HttpContext | undefined },
 ): AIErrorReason => {
   const next = { ...reason, message: reason.message, cause: reason.cause, ...context }
+  const code =
+    "code" in AIErrorReason.cases[reason._tag].fields &&
+    reason._tag !== "Network" &&
+    (!("code" in reason) || reason.code === undefined)
+      ? reportedCode(next.body, next.http)
+      : undefined
   // Spreading a reason drops its getters, which `make` rebuilds.
-  return AIErrorReason.make(
-    ("code" in reason && reason._tag !== "Network" && reason.code === undefined
-      ? { ...next, code: reportedCode(next.body, next.http) }
-      : next) as AIErrorReason,
-  )
+  return AIErrorReason.make((code === undefined ? next : { ...next, code }) as AIErrorReason)
 }
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */

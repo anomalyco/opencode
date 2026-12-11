@@ -910,7 +910,7 @@ export const dict = {
   "settings.workspaces.deleteWithoutSessions.confirm.many":
     "Это навсегда удалит {{count}} рабочих деревьев без связанных сессий.",
   "command.session.location.cycle": "Сменить расположение сеанса",
-  "dialog.provider.anthropic.note": "Прямой доступ к моделям Claude по API-ключу",
+  "dialog.provider.anthropic.note": "Прямой доступ к моделям Claude",
   "prompt.toast.uploading.cancelFile": "Отменить загрузку файла {{filename}}",
   "prompt.toast.uploadFailed.title": "Не удалось загрузить файл",
   "prompt.toast.uploading.percent": "{{percent}}%",
@@ -991,7 +991,6 @@ export const dict = {
   "dialog.provider.connections.count.few": "{{count}} подключения",
   "dialog.provider.connections.count.many": "{{count}} подключений",
   "dialog.provider.connections.count.other": "{{count}} подключения",
-  "dialog.provider.claudeAgent.note": "Используйте свой план Claude или другой вход в Claude Code",
   "dialog.model.unavailable": "{{model}} (недоступна)",
   "dialog.model.chatgptPlan": "Используется план ChatGPT",
   "dialog.model.chatgptManageUsage": "Управлять использованием",

@@ -183,7 +183,7 @@ describe("Stream diagnostics", () => {
         provider: "openai",
         api: {
           ...internal(model.api),
-          transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
+          transport: HttpTransport.httpJson({ framing: { frame: () => Stream.fail(failure) } }),
         },
       })
       const error = yield* ai

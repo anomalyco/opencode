@@ -2,7 +2,9 @@ export * as WebSocketSource from "./promise-websocket-source.js"
 
 import { Effect, Scope, Stream } from "effect"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
-import { AIError } from "./schema/index.js"
+import { AIError, type LLMRequest, type PromiseRequest } from "./schema/index.js"
+
+type PromiseLLMRequest = PromiseRequest<LLMRequest>
 
 /** One open socket. `receive` ends or throws when the socket closes. */
 export interface Channel {
@@ -19,9 +21,9 @@ type Hook = "onEvent" | "onHandshake" | "onSend" | "onReceive"
 type Promised<F> = F extends (input: infer I) => Effect.Effect<infer A> ? (input: I) => A | Promise<A> : never
 
 /** `WebSocketPool.Settings` with times in milliseconds and hooks that return values or Promises. */
-export type Settings = Omit<WebSocketPool.Settings<number>, Hook | "connector"> & {
+export type Settings = Omit<WebSocketPool.Settings<number, PromiseLLMRequest>, Hook | "connector"> & {
   readonly connector?: Connector
-} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings<number>[K]>> }
+} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings<number, PromiseLLMRequest>[K]>> }
 
 /** `WebSocketPool.Options` with `idleTimeout` in milliseconds. */
 export type Options = WebSocketPool.Options<number>
@@ -41,9 +43,9 @@ export const makePool = (settings: Settings = {}): Pool => {
       ...settings,
       connector: settings.connector && connector(settings.connector),
       onEvent: lift(settings.onEvent),
-      onHandshake: lift(settings.onHandshake),
-      onSend: lift(settings.onSend),
-      onReceive: lift(settings.onReceive),
+      onHandshake: lift(settings.onHandshake) as WebSocketPool.Settings<number>["onHandshake"],
+      onSend: lift(settings.onSend) as WebSocketPool.Settings<number>["onSend"],
+      onReceive: lift(settings.onReceive) as WebSocketPool.Settings<number>["onReceive"],
     }).pipe(Scope.provide(Scope.makeUnsafe())),
   )
   return {

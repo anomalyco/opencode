@@ -34,7 +34,7 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { advance } from "./lib/clock"
+import { advance, drain } from "./lib/clock"
 
 const wakes: Session.ID[] = []
 const Wake = Context.Reference<Effect.Effect<void>>("test/automation/wake", { defaultValue: () => Effect.void })
@@ -362,6 +362,11 @@ for (const outcome of ["continue", "done", "reject"]) {
       if (outcome === "reject") {
         expect(row).toMatchObject({ status: "paused", lastOutcome: "failed", lastOutput: "Wake failed", runCount: 0 })
         expect(position?.cursor ?? null).toBeNull()
+        yield* Effect.sync(() => wakes.length).pipe(
+          Effect.repeat({ until: (count) => count >= 2, schedule: Schedule.spaced("2 millis") }),
+          Effect.timeout("5 seconds"),
+          TestClock.withLive,
+        )
       } else {
         expect(row).toMatchObject({
           status: "done",
@@ -372,7 +377,7 @@ for (const outcome of ["continue", "done", "reject"]) {
         expect(position).toMatchObject({ cursor: "first" })
       }
       expect(yield* f.cancelled).toBe(stream.id)
-      expect(wakes).toEqual([sessionID])
+      expect(wakes).toEqual(outcome === "reject" ? [sessionID, sessionID] : [sessionID])
     }),
   )
 }
@@ -608,7 +613,15 @@ it.effect("does not checkpoint a rejected handoff or commit its terminal state",
       state: { first: "p1" },
       runCount: 1,
     })
-    expect(wakes).toEqual([])
+    expect(wakes).toEqual([sessionID])
+    expect(yield* f.sessions.inbox(sessionID)).toMatchObject([
+      {
+        type: "synthetic",
+        payload: {
+          text: `Automation "Watch build" (${a.id}) paused: Cannot start subagent helper: Permission denied: subagent`,
+        },
+      },
+    ])
     yield* f.automations.resume(a.id)
     expect((yield* f.opened).params.cursor).toBe("p1")
   }),
@@ -800,8 +813,38 @@ it.effect("skips an oversized rendered event prompt without creating a child", (
   }),
 )
 
+it.effect("moves an open watch's expiry when it is updated, without reopening its stream", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const a = yield* f.create({ expires: "in 10 seconds" })
+    yield* f.start
+    const first = yield* f.opened
+    // Another process removing the expiry keeps the watch open past the deadline it opened with.
+    const { db } = yield* Database.Service
+    yield* db.update(AutomationTable).set({ expires_at: null }).where(eq(AutomationTable.id, a.id)).run()
+    yield* TestClock.adjust("10 seconds")
+    yield* drain
+    expect(yield* f.automations.get(a.id)).toMatchObject({ status: "active", expires: undefined })
+
+    // So does removing an expiry this process set.
+    yield* f.automations.update({ id: a.id, expires: "in 10 seconds" }, invocation)
+    yield* f.automations.update({ id: a.id, expires: false }, invocation)
+    yield* TestClock.adjust("10 seconds")
+    yield* drain
+    expect(yield* f.automations.get(a.id)).toMatchObject({ status: "active", expires: undefined })
+
+    // A new expiry ends it then, with no event needed.
+    yield* f.automations.update({ id: a.id, expires: "in 5 seconds" }, invocation)
+    yield* TestClock.adjust("5 seconds")
+    const row = yield* f.settled(a.id, (row) => row.status !== "active")
+    expect(row).toMatchObject({ status: "done", lastOutcome: "expired", runCount: 0 })
+    expect(yield* f.cancelled).toBe(first.id)
+    expect(f.state.streams).toHaveLength(1)
+  }),
+)
+
 for (const stop of ["terminated", "permission revoked", "expired"]) {
-  it.effect(`stops the stream without a wake: ${stop}`, () =>
+  it.effect(`stops the stream and notifies only on auto-pause: ${stop}`, () =>
     Effect.gen(function* () {
       const f = yield* setup()
       const a = yield* f.create({ expires: "in 10 seconds" })
@@ -839,7 +882,25 @@ for (const stop of ["terminated", "permission revoked", "expired"]) {
       })
       expect(yield* f.cancelled).toBe(first.id)
       expect(f.state.streams).toHaveLength(1)
-      expect(wakes).toEqual([])
+      if (stop === "expired") {
+        expect(wakes).toEqual([])
+        expect(yield* f.sessions.inbox(sessionID)).toEqual([])
+      } else {
+        yield* Effect.sync(() => wakes.length).pipe(
+          Effect.repeat({ until: (count) => count >= 1, schedule: Schedule.spaced("2 millis") }),
+          Effect.timeout("5 seconds"),
+          TestClock.withLive,
+        )
+        expect(wakes).toEqual([sessionID])
+        expect(yield* f.sessions.inbox(sessionID)).toMatchObject([
+          {
+            type: "synthetic",
+            payload: {
+              text: `Automation "Watch build" (${a.id}) paused: ${row.lastOutput}`,
+            },
+          },
+        ])
+      }
     }),
   )
 }

@@ -183,7 +183,7 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("omits empty system blocks while preserving order and cache hints", () =>
+  it.effect("omits empty and blank system blocks while preserving order and cache hints", () =>
     Effect.gen(function* () {
       const cache = new CacheHint({ type: "ephemeral" })
       const prepared = yield* compileRequest(
@@ -203,7 +203,6 @@ describe("Bedrock Converse route", () => {
 
       expect(prepared.body.system).toEqual([
         { text: "First." },
-        { text: " " },
         { text: "Second." },
         { cachePoint: { type: "default" } },
       ])
@@ -425,6 +424,41 @@ describe("Bedrock Converse route", () => {
                 toolResult: {
                   toolUseId: "tool_1",
                   content: [{ json: { forecast: "sunny" } }],
+                  status: "success",
+                },
+              },
+            ],
+          },
+        ],
+      })
+    }),
+  )
+
+  it.effect("lowers undefined json tool results without emitting an empty content block", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Run noop."),
+            Message.assistant([ToolCallPart.make({ id: "tool_1", name: "noop", input: {} })]),
+            Message.tool({ id: "tool_1", name: "noop", result: undefined }),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(JSON.parse(JSON.stringify(prepared.body))).toMatchObject({
+        messages: [
+          { role: "user", content: [{ text: "Run noop." }] },
+          { role: "assistant", content: [{ toolUse: { toolUseId: "tool_1", name: "noop", input: {} } }] },
+          {
+            role: "user",
+            content: [
+              {
+                toolResult: {
+                  toolUseId: "tool_1",
+                  content: [{ text: "(no tool output)" }],
                   status: "success",
                 },
               },
@@ -1989,6 +2023,7 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
+          cache: "none",
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
           ],
@@ -2432,6 +2467,32 @@ describe("Bedrock Converse route", () => {
 
       const system = (prepared.body as { system: Array<{ cachePoint?: unknown }> }).system
       expect(system.filter((part) => "cachePoint" in part)).toHaveLength(4)
+    }),
+  )
+
+  it.effect("drops whitespace-only text blocks across system, user, and assistant messages", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
+          system: [{ type: "text", text: "   " }, { type: "text", text: "Follow instructions." }],
+          messages: [
+            Message.user([
+              { type: "text", text: "  " },
+              { type: "media", media: Media.base64("AAECAw==", "image/png") },
+            ]),
+            Message.assistant([
+              { type: "text", text: "\n\n" },
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: {} }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+        }),
+      )
+      const blankTexts = JSON.stringify(prepared.body).match(/"text":"(?:\s|\\n)*"/g) ?? []
+      expect(blankTexts).toEqual([])
+      expect(prepared.body.system).toEqual([{ text: "Follow instructions." }, { cachePoint: { type: "default" } }])
     }),
   )
 })

@@ -8,13 +8,14 @@
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",
     "test": "bun test --timeout 30000 --only-failures",
-    "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json",
-    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json",
+    "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json && bun run script/promise-surface.ts",
+    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && bun run script/promise-surface.ts",
     "build": "tsc -p tsconfig.build.json",
     "pack": "bun run script/pack.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "exports": {
     ".": "./src/index.ts",
@@ -22,7 +23,6 @@
     "./apis": "./src/apis.ts",
     "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
-    "./internal": "./src/internal.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",
     "./providers/alibaba/chat": "./src/providers/alibaba/chat.ts",
@@ -80,6 +80,7 @@
     "./providers/google-vertex/gemini": "./src/providers/google-vertex/gemini.ts",
     "./providers/google-vertex/images": "./src/providers/google-vertex/images.ts",
     "./providers/google-vertex/interactions": "./src/providers/google-vertex/interactions.ts",
+    "./providers/google-vertex/interactions-images": "./src/providers/google-vertex/interactions-images.ts",
     "./providers/google-vertex/messages": "./src/providers/google-vertex/messages.ts",
     "./providers/google-vertex/mistral": "./src/providers/google-vertex/mistral.ts",
     "./providers/google-vertex/responses": "./src/providers/google-vertex/responses.ts",
@@ -89,6 +90,7 @@
     "./providers/google/embeddings": "./src/providers/google/embeddings.ts",
     "./providers/google/images": "./src/providers/google/images.ts",
     "./providers/google/interactions": "./src/providers/google/interactions.ts",
+    "./providers/google/interactions-images": "./src/providers/google/interactions-images.ts",
     "./providers/google/speech": "./src/providers/google/speech.ts",
     "./providers/google/transcriptions": "./src/providers/google/transcriptions.ts",
     "./providers/google/videos": "./src/providers/google/videos.ts",
@@ -111,7 +113,6 @@
     "./providers/moonshot/responses": "./src/providers/moonshot/responses.ts",
     "./providers/openai": "./src/providers/openai.ts",
     "./providers/openai-compatible": "./src/providers/openai-compatible.ts",
-    "./providers/openai-compatible-responses": "./src/providers/openai-compatible-responses.ts",
     "./providers/openai-compatible/decisions": "./src/providers/openai-compatible/decisions.ts",
     "./providers/openai-compatible/embeddings": "./src/providers/openai-compatible/embeddings.ts",
     "./providers/openai-compatible/images": "./src/providers/openai-compatible/images.ts",
@@ -127,6 +128,7 @@
     "./providers/openai/transcriptions": "./src/providers/openai/transcriptions.ts",
     "./providers/opencode": "./src/providers/opencode.ts",
     "./providers/opencode/decisions": "./src/providers/opencode/decisions.ts",
+    "./providers/opencode/speech": "./src/providers/opencode/speech.ts",
     "./providers/opencode/transcriptions": "./src/providers/opencode/transcriptions.ts",
     "./providers/openrouter": "./src/providers/openrouter.ts",
     "./providers/openrouter/decisions": "./src/providers/openrouter/decisions.ts",
@@ -150,6 +152,7 @@
     "./providers/volcengine/videos": "./src/providers/volcengine/videos.ts",
     "./providers/xai": "./src/providers/xai.ts",
     "./providers/xai/images": "./src/providers/xai/images.ts",
+    "./providers/xai/speech": "./src/providers/xai/speech.ts",
     "./providers/xai/videos": "./src/providers/xai/videos.ts",
     "./providers/zai": "./src/providers/zai.ts",
     "./providers/zai-coding-plan": "./src/providers/zai-coding-plan.ts",
@@ -173,6 +176,7 @@
   },
   "dependencies": {
     "@aws-sdk/credential-providers": "3.1057.0",
+    "@standard-schema/spec": "catalog:",
     "@smithy/eventstream-codec": "4.2.14",
     "@smithy/util-utf8": "4.2.2",
     "@opencode/schema": "workspace:*",

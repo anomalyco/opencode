@@ -10,14 +10,16 @@ gerenciada para que usuários e projetos não possam alterá-las.
 
 Coloque as políticas no arquivo de configuração do sistema:
 
-| Plataforma | Arquivo                                                  |
-| -------- | ----------------------------------------------------- |
-| macOS    | `/Library/Application Support/opencode/opencode.json` |
-| Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| Plataforma | Arquivo                                               |
+| ---------- | ----------------------------------------------------- |
+| macOS      | `/Library/Application Support/opencode/opencode.json` |
+| Linux      | `/etc/opencode/opencode.json`                         |
+| Windows    | `C:\ProgramData\opencode\opencode.json`               |
 
-No macOS, você também pode implantá-las com MDM como preferências gerenciadas para o domínio `ai.opencode.managed`. Consulte
-[locais de configuração](/config#locations).
+No macOS, você também pode implantá-las com MDM como preferências gerenciadas para o domínio `ai.opencode.managed`. No Windows,
+implante-as com Intune ou Group Policy como o valor de string `Config` de `HKLM\SOFTWARE\Policies\opencode`: apenas
+administradores podem alterá-lo, enquanto qualquer usuário pode gravar em `C:\ProgramData\opencode`, a menos que você restrinja suas permissões.
+Consulte [locais de configuração](/config#locations).
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -93,6 +95,423 @@ Bloqueie todos os provedores e libere apenas os aprovados. Este exemplo permite 
 
 Um provedor bloqueado é removido mesmo que alguém tenha credenciais para ele. Consulte [provedores](/policies#providers).
 
+## Servir a configuração pelo seu domínio
+
+Direcione o OpenCode de cada desenvolvedor pelo gateway de IA interno da sua empresa, sem o OpenCode Console. Hospede um
+manifesto em `https://<company>/.well-known/opencode`, e cada desenvolvedor fará login uma vez.
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+O OpenCode busca o manifesto, executa o comando de login e salva a saída do comando como credencial do desenvolvedor.
+Enquanto ele estiver conectado, a configuração entregue pelo manifesto será aplicada à máquina.
+
+### Manifesto
+
+Sirva o manifesto como JSON com status 200.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| Campo                   | Finalidade                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `auth.command`          | Obrigatório. O programa e os argumentos que imprimem a credencial do desenvolvedor.                |
+| `auth.env`              | Obrigatório. O nome que as referências `{env:NAME}` usam para a credencial.                        |
+| `config`                | Configuração do OpenCode, no mesmo formato de `opencode.json`.                                     |
+| `remote_config.url`     | Uma URL que retorna a configuração do OpenCode, diretamente ou como `{ "config": { ... } }`.       |
+| `remote_config.headers` | Cabeçalhos enviados com essa requisição.                                                           |
+
+Quando `config` e `remote_config` estão definidos, a configuração remota substitui as configurações correspondentes. Um manifesto sem
+`auth` é rejeitado, e `opencode auth login` falha com `No authentication method found`.
+
+O manifesto é público, então qualquer pessoa pode ler `config`. A maioria das configurações precisa apenas de `config`, pois a URL e as políticas do gateway
+não são secretas, e `{env:NAME}` insere a credencial de cada desenvolvedor. Use `remote_config` quando a própria configuração for
+privada ou variar por desenvolvedor ou equipe, pois sua URL e seus cabeçalhos podem transportar a credencial do desenvolvedor.
+
+O manifesto e a configuração remota alteram a configuração do OpenCode em todas as máquinas que fizerem login, e `remote_config` pode
+enviar a credencial para sua URL. Sirva ambos por HTTPS em servidores sob seu controle.
+
+### Credenciais
+
+O OpenCode executa `auth.command` diretamente, sem shell nem terminal, por isso o comando não pode solicitar entrada.
+
+- A saída padrão, sem espaços em branco nas extremidades, torna-se a credencial.
+- O erro padrão é exibido ao desenvolvedor durante a execução.
+- Um código de saída diferente de zero, uma saída vazia ou uma execução que ultrapasse 10 minutos faz o login falhar.
+
+Cada `{env:NAME}` cujo nome corresponda a `auth.env` é resolvido como a credencial, em `remote_config` e nas duas
+configurações. Use-o como chave do provedor.
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+O OpenCode salva a credencial uma vez e não executa o comando novamente. Quando a chave expirar, o desenvolvedor executará
+`opencode auth login` novamente.
+
+### Comportamento
+
+- A configuração só se aplica enquanto o desenvolvedor estiver conectado. `opencode auth logout https://ai.company.example` a remove,
+  e ela retorna na primeira busca bem-sucedida depois que ele entrar novamente.
+- O OpenCode busca a configuração remota após cada login e busca novamente o manifesto e a configuração remota aproximadamente a cada
+  10 minutos.
+- Se uma atualização falhar, a última configuração resolvida pelo OpenCode continuará em vigor.
+- Se o manifesto estiver inacessível, o OpenCode usará o último manifesto buscado, mesmo após uma reinicialização.
+
+Suas configurações têm prioridade menor que as do desenvolvedor, e suas políticas têm prioridade maior.
+
+- As configurações do usuário e do projeto substituem suas configurações, mas não podem suspender suas políticas.
+- A configuração gerenciada substitui suas configurações, e as políticas dela têm prioridade sobre as suas.
+
+Para tornar seu gateway a única opção, combine o endpoint com políticas gerenciadas. O ID da integração é a URL usada pelo
+desenvolvedor para fazer login.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### Configuração gerenciada ou endpoint
+
+|             | Configuração gerenciada                     | Endpoint well-known                              |
+| ----------- | ------------------------------------------- | ------------------------------------------------ |
+| Entrega     | Um arquivo ou perfil MDM em cada máquina    | HTTPS pelo seu domínio                           |
+| Atualizações | Reimplante em todas as máquinas            | Aplicadas em aproximadamente 10 minutos          |
+| Credenciais | Os desenvolvedores fornecem as próprias     | As de cada desenvolvedor, pelo comando de login  |
+| Aplicação   | Os usuários não podem alterar nem remover   | Aplicada enquanto o desenvolvedor estiver conectado |
+
+Use a configuração gerenciada para regras que todas as máquinas devem seguir e o endpoint para distribuir configurações do gateway e
+chaves por desenvolvedor em um só lugar.
+
+### Exemplo
+
+Este manifesto direciona o OpenCode pelo gateway interno compatível com OpenAI de uma empresa em `ai.company.example`.
+`company-ai token` representa sua própria ferramenta, que autentica o desenvolvedor e imprime a chave dele.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- `company-ai token` imprime somente a chave na saída padrão e qualquer progresso no erro padrão.
+- Cada chave de `models` é um ID de modelo servido pelo seu gateway. Consulte [gateways](/providers#gateways) para ver outros campos do provedor.
+- As `policies` ocultam todos os outros provedores, e as configurações do usuário e do projeto não podem suspendê-las.
+- Se o gateway ler a chave de outro cabeçalho, defina-a em `headers` do provedor com `{env:COMPANY_AI_KEY}`.
+
+## Login da empresa
+
+Permita que as pessoas entrem uma vez com o provedor de identidade da empresa, em vez de colar chaves de API. Os provedores e servidores MCP
+remotos que indicam a identidade enviam o token dela em cada requisição, e seu gateway o verifica. Qualquer provedor OpenID Connect
+funciona; a configuração do [Okta](#okta) abaixo foi testada.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.company.example/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+Entregue-a como qualquer outra configuração: no arquivo de configuração do sistema ou com MDM (consulte [Implantar](#deploy)), ou em
+`config` do seu manifesto (consulte [Servir a configuração pelo seu domínio](#serve-config-from-your-domain)).
+
+### Entrar
+
+- Em `/connect`, cada provedor que usa a identidade oferece apenas **Sign in with Acme SSO**. Um servidor MCP remoto que
+  a utiliza oferece o mesmo login em `/mcps`.
+- Um único login abrange todos os provedores e servidores MCP que usam a identidade. Cada um aparece como conectado na forma
+  `alice@acme.com · Acme SSO`.
+- O OpenCode renova o token antes que expire. Com `offline_access`, as pessoas só precisam entrar novamente quando o provedor de
+  identidade solicitar.
+- Remover o login de qualquer um deles desconecta todos. Até que alguém entre novamente, as requisições falharão com
+  `Sign in to Acme SSO in /connect.`
+- Quando o OpenCode é executado por SSH, em um contêiner ou em um servidor remoto, a página após o login não carrega. Copie a
+  URL e cole-a no prompt de login. Consulte [navegador em outra máquina](/mcp-servers#browser-on-another-machine).
+
+### Identidades
+
+Cada entrada em `identities` é uma forma nomeada de obter um token. Uma identidade `oidc` entra com OpenID Connect,
+usando o fluxo de código de autorização com PKCE.
+
+| Campo           | Finalidade                                                                                                  |
+| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| `name`          | Obrigatório. Exibido no login, como **Sign in with Acme SSO**, e nas mensagens.                             |
+| `issuer`        | Obrigatório. A URL do emissor. O OpenCode lê seus endpoints em `/.well-known/openid-configuration`.         |
+| `client_id`     | Obrigatório. O cliente registrado no provedor de identidade. Registre um cliente público.                   |
+| `client_secret` | Somente para provedores de identidade que exigem um.                                                        |
+| `scope`         | O padrão é `openid`. Adicione `offline_access` para o OpenCode renovar tokens.                              |
+| `token`         | `access` (padrão) envia o access token; `id`, o ID token, para gateways que verificam ID tokens.            |
+| `callback_port` | A porta do redirecionamento `http://127.0.0.1:<port>/callback`, quando o provedor exige uma porta fixa.     |
+| `redirect_uri`  | O URI de redirecionamento registrado, quando não for `http://127.0.0.1:<port>/callback`.                    |
+
+Uma identidade `command` executa um programa que imprime um token, para os casos em que uma ferramenta já implantada autentica as pessoas. Ela não precisa
+de login em `/connect`.
+
+```jsonc
+{
+  "identities": {
+    "acme": { "type": "command", "name": "Acme SSO", "command": ["acme-auth", "token", "--audience", "ai-gateway"] },
+  },
+}
+```
+
+O programa imprime o token puro ou um JSON com `token` e um `expires_at` opcional (ISO 8601 ou segundos Unix). Ele
+é executado na máquina que executa o OpenCode, sem shell. O OpenCode mantém o token até `expires_at` ou por 5 minutos
+quando esse valor não existe.
+
+### Usar uma identidade
+
+- `providers.<id>.identity`: o provedor envia o token da identidade como `Authorization: Bearer <token>`, em vez de
+  qualquer chave salva ou configurada para ele.
+- `mcp.servers.<name>.identity`: um servidor MCP remoto recebe o token da mesma forma, em vez de usar o próprio OAuth.
+- `{identity:<id>}` nos `headers` de um provedor ou modelo: para gateways que leem o token de outro cabeçalho. Indique
+  também a identidade em `identity`, para que `/connect` ofereça o login dela. O token será enviado somente nesse cabeçalho.
+
+```jsonc
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+### Okta
+
+Esta configuração foi testada com LiteLLM e Kong abaixo. No console administrativo do Okta:
+
+1. Crie uma integração de app OIDC do tipo **Native Application**, com as concessões **Authorization Code** e
+   **Refresh Token** e PKCE obrigatório. Adicione `http://127.0.0.1:51121/callback` como URI de redirecionamento de login e
+   use a mesma porta em `callback_port`.
+2. Crie um servidor de autorização personalizado com a audiência do seu gateway, como `api://ai-gateway`. Use o emissor dele,
+   `https://<okta-domain>/oauth2/<auth-server-id>`, como `issuer`.
+3. Adicione uma política de acesso para o app, com uma regra que permita as concessões Authorization Code e Refresh Token.
+4. Adicione as claims `email` e `groups` ao access token, para que o gateway saiba quem entrou e a quais equipes a pessoa pertence.
+5. Atribua o app aos grupos que podem entrar. O Okta recusa os demais com "User is not assigned to the client
+   application".
+
+Use o ID do cliente do app como `client_id` e `openid profile email offline_access` como `scope`.
+
+## Gateways de IA
+
+Direcione o OpenCode pelo gateway de IA da sua empresa e permita que cada desenvolvedor o acesse com o próprio login. O OpenCode
+oferece suporte direto a [LiteLLM](/providers#litellm) e [Kong AI Gateway](/providers#kong-ai-gateway), com limites e
+recursos para seus modelos; o LiteLLM também lista os modelos que cada pessoa pode usar. Outros gateways compatíveis com OpenAI
+funcionam como [provedores personalizados](/providers#gateways) que indicam uma identidade.
+
+### LiteLLM
+
+Com o [login da empresa](#company-sign-in), o LiteLLM verifica o token de cada pessoa, e os grupos dela determinam quais modelos ela
+pode usar. Entregue esta configuração a todas as máquinas:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Ative a autenticação JWT no proxy. Ela exige uma licença LiteLLM Enterprise; esta configuração foi testada com o LiteLLM 1.113.1.
+
+```yaml title="config.yaml"
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    public_key_url: https://<okta-domain>/oauth2/<auth-server-id>/v1/keys
+    audience: api://ai-gateway
+    user_id_jwt_field: email
+    user_email_jwt_field: email
+    team_ids_jwt_field: groups
+    user_id_upsert: true
+    enforce_team_based_model_access: true
+```
+
+Defina `JWT_ISSUER` no proxy como o mesmo emissor. Depois, crie uma equipe do LiteLLM para cada grupo, usando o nome do grupo como
+ID da equipe e os modelos que esse grupo pode usar:
+
+```bash
+curl https://ai.company.example/team/new \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+```
+
+- Depois do login, o OpenCode lista apenas os modelos das equipes da pessoa. Uma requisição para outro modelo falha com
+  `team_model_access_denied` do LiteLLM.
+- O LiteLLM cria o usuário no primeiro uso e contabiliza os gastos para o usuário e a equipe.
+- Dê uma equipe a cada grupo que fizer login. Quando nenhum dos grupos de uma pessoa corresponder a uma equipe, o LiteLLM listará todos os modelos, mas
+  recusará requisições para todos eles.
+
+### Kong AI Gateway
+
+Esta configuração foi testada com o AI Gateway 2.x do Kong Konnect e um data plane auto-hospedado. Com o
+[login da empresa](#company-sign-in), o Kong verifica o token de cada pessoa, e os grupos dela podem determinar quais modelos ela pode
+usar. Entregue esta configuração a todas as máquinas, com os modelos servidos pelo seu gateway:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+No Konnect:
+
+1. Crie um gateway de IA com `deployment_type: hybrid` e execute um data plane (`kong/kong-ai-gateway`) na sua própria
+   infraestrutura, com um certificado de data plane registrado no gateway. A API precisa de um `title` para o
+   certificado.
+2. Adicione um AI Model Provider do tipo `openai` (ou do tipo do seu upstream) que armazene a credencial do upstream.
+   Os clientes nunca a enviam.
+3. Adicione uma AI Auth Strategy do tipo `openid-connect` que verifique os tokens do seu provedor de identidade:
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. Crie um AI Consumer para cada pessoa, do tipo `oauth`, usando o e-mail dela como `custom_id`. Um token válido que não corresponda
+   a nenhum consumer será recusado.
+5. Adicione um AI Model por modelo, todos na rota `/v1` e selecionados pelo `model` da requisição. Anexe a estratégia de autenticação
+   e, opcionalmente, permita apenas alguns grupos:
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- Uma requisição sem um token válido falha com `401`. Um modelo que os grupos da pessoa não podem usar falha com
+  `Kong AI Gateway denied access to this model: You cannot consume this service.`
+- O Kong envia a credencial do provedor ao upstream, não o token da pessoa, e registra cada requisição com o AI Consumer,
+  o modelo, os tokens e o custo.
+- O AI Gateway 2.x não tem um endpoint que liste modelos, então liste-os em `models`, como acima. Ou adicione um AI Agent do tipo
+  `http` que sirva `GET /v1/models` com uma lista de modelos OpenAI, protegido pela mesma estratégia de autenticação; o OpenCode então listará
+  esses modelos após o login. Essa lista não é filtrada por acesso, então as pessoas podem ver modelos que não podem usar, e a
+  estratégia de autenticação encaminha por padrão o token da pessoa ao upstream do agente.
+- Para scripts e CI, uma rota pode usar uma AI Auth Strategy do tipo `key-auth`. Em `/connect`, as pessoas inserem
+  a chave, e o OpenCode a envia no cabeçalho `apikey` lido por key-auth; o Kong não a aceita como token Bearer.
+
 ## Restringir servidores MCP e ferramentas
 
 Permita apenas servidores MCP aprovados e bloqueie ferramentas que você não quer que os agentes executem.
@@ -110,17 +529,127 @@ Permita apenas servidores MCP aprovados e bloqueie ferramentas que você não qu
 
 Consulte [Servidores MCP, skills e plugins](/policies#mcp-servers-skills-and-plugins) e [ferramentas](/policies#tools).
 
+## Template de reforço de segurança
+
+Coloque este template no arquivo de configuração do sistema (consulte [Implantar](#deploy)).
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "tool.use", "resource": "browser:*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "github", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+- `tool.use` em `browser:*` impede que os agentes usem o navegador integrado do app Desktop. As pessoas ainda podem usar o navegador
+  por conta própria.
+- `mcp.use` permite apenas os servidores MCP que você indicar. Substitua `github` pelos nomes dos servidores aprovados.
+- `plugin.use` bloqueia plugins de pacotes npm e caminhos locais. Adicione um `allow` depois dele para cada plugin aprovado.
+
+Não use [variáveis](/config#variables) `{env:…}` nem `{file:~/…}` em arquivos de configuração gerenciada. Os usuários definem o próprio
+ambiente e diretório pessoal, então controlam os valores resolvidos.
+
+Para também exigir a aprovação da pessoa para cada comando de shell, adicione estas regras.
+
+```jsonc
+{
+  "policies": [
+    { "action": "experimental.permission.save", "resource": "*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny" },
+  ],
+}
+```
+
+- `experimental.permission.save` desativa **Allow always** e ignora aprovações salvas.
+- `experimental.tool.auto` faz com que cada comando de shell solicite aprovação, mesmo quando as regras de um agente o permitem.
+
+No Windows, por padrão, qualquer usuário pode adicionar arquivos a pastas em `C:\ProgramData`. Um arquivo `opencode.jsonc` ou uma pasta `plugins`
+adicionada por um usuário ao lado do seu arquivo seria carregada como configuração gerenciada. Antes de copiar sua configuração, execute estes
+comandos em um Command Prompt elevado. Eles excluem a pasta e tudo que um usuário colocou nela (um link é removido, não
+seguido), criam-na novamente e concedem controle total a SYSTEM e Administrators e acesso de leitura aos demais usuários. Os
+SIDs conhecidos funcionam em qualquer idioma do Windows.
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+As permissões são definidas apenas em uma pasta que esses comandos acabaram de criar. Se `mkdir` informar que a pasta já existe, os
+arquivos do usuário não puderam ser excluídos e nada foi alterado. Assuma a propriedade da pasta, exclua-a e execute os comandos
+novamente.
+
+Execute-os mesmo se você gerenciar políticas apenas por um espaço de trabalho do Console, para que os usuários não possam criar a pasta por conta própria.
+
+### Acesso remoto
+
+O serviço em segundo plano escuta em `127.0.0.1` e exige uma senha gerada na primeira inicialização. O acesso remoto fica
+desativado até que alguém execute `opencode pair --remote` ou `opencode service set remote true`. Qualquer um dos comandos disponibiliza o OpenCode na
+internet por um endereço do OpenTunnel em `opentunnel.xyz`.
+
+Para desativar o acesso remoto, adicione esta regra ao arquivo de configuração do sistema ou às preferências gerenciadas por MDM
+(consulte [Implantar](#deploy)):
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+O OpenCode passa a recusar links de pareamento, dispositivos já pareados e conexões de outras máquinas, além de não iniciar
+o túnel. A CLI, o app Desktop e os editores na mesma máquina continuam funcionando.
+
+A configuração gerenciada vigora desde o momento em que o serviço é iniciado, antes de ele se conectar ao Console, e impede o túnel
+de iniciar. Uma política de espaço de trabalho do Console é carregada de forma assíncrona após a inicialização: depois de carregada, bloqueia pareamentos, sessões
+pareadas e conexões que não sejam loopback, mas não impede que o túnel seja iniciado após uma reinicialização — use a configuração
+gerenciada para isso. Depois de implantar ou alterar uma regra gerenciada, execute `opencode service restart` como cada usuário
+para interromper um túnel em execução e fechar conexões abertas.
+
+Clientes mais antigos ignoram a regra, e as configurações do serviço ficam no diretório de configuração de cada usuário, onde eles podem
+alterá-las. Execute também estas etapas como cada usuário:
+
+1. Execute `opencode service get remote`. Se a saída for `true`, execute `opencode service set remote false`.
+2. Execute `opencode service get hostname`. Se a saída for um endereço diferente de `127.0.0.1`, execute
+   `opencode service unset hostname`. Sob essa política, um serviço vinculado a um endereço de rede recusa até os próprios
+   clientes locais.
+3. Bloqueie `opentunnel.xyz` e `*.opentunnel.xyz` nos controles de rede ou endpoint. Isso continua valendo mesmo que um usuário reative
+   o acesso remoto.
+
+Bloqueie da mesma forma outros serviços de túnel, como ngrok e Cloudflare Tunnel. Eles podem expor qualquer porta local,
+inclusive a do OpenCode.
+
+### Espaço de trabalho do Console
+
+Um [espaço de trabalho do Console](/console#policies) também pode bloquear o navegador. Na página Policies do espaço de trabalho, adicione uma regra Tools
+para `browser`.
+
+Mantenha o arquivo do sistema como base. Desconectar um espaço de trabalho remove suas políticas (consulte [Console](/policies#console)),
+enquanto o arquivo do sistema permanece. Para permitir apenas seu espaço de trabalho, implante também
+[Exigir seu espaço de trabalho do Console](#require-your-console-workspace).
+
+A regra do Console que limita os membros aos servidores MCP aprovados abrange apenas os servidores fornecidos pelo espaço de trabalho. Mantenha
+`mcp.use` no arquivo do sistema para servidores configurados na máquina.
+
 ## Verificar se funciona
 
 - Execute `/connect` e `/models` como usuário e confirme que só aparece o que você permitiu.
 - Confira os avisos no log do servidor. Se uma regra não passar na validação, ela é descartada e as demais continuam valendo.
-- Uma chamada de ferramenta bloqueada falha com `Blocked by configuration policy`.
+- Uma chamada de ferramenta bloqueada falha com `Blocked by configuration policy` ou com `Blocked by <workspace>'s policy` quando a regra
+  vem de um espaço de trabalho do Console. Para verificar o bloqueio do navegador, peça a um agente no app Desktop para abrir uma página web.
+- Execute `opencode debug config` para imprimir todas as fontes de configuração carregadas pelo OpenCode, com suas `policies`.
 
 ## Versões
 
-| Ação                                                                    | Exige |
-| ------------------------------------------------------------------------- | -------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3    |
-| `websearch.use`                                                           | 2.2.6    |
+| Ação                                                                           | Exige          |
+| ------------------------------------------------------------------------------ | -------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
+| `websearch.use`                                                                | 2.2.6          |
+| `tool.use` para o navegador integrado                                          | 2.4.0          |
+| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
+| `experimental.server.pair`                                                     | Próxima versão |
 
 Clientes mais antigos ignoram essas regras.

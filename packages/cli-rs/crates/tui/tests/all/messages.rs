@@ -170,7 +170,7 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
         }),
     ];
     let h = open(50, session(json!({})), messages, Vec::new(), Info::default());
-    let screen = h.wait_for("Explore finished");
+    let screen = h.wait_for("Explore: Review");
     // A long completion summary is cut to the row.
     let finished = screen.lines().find(|line| line.contains("Shell finished")).unwrap_or_default();
     assert!(finished.trim_end().ends_with('…') && !screen.contains("slowly"), "{screen}");
@@ -184,14 +184,14 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
     assert!(screen.contains("   Switched model to openai/gpt-5"), "{screen}");
     assert!(screen.contains("   ↳ Moved to /elsewhere"), "{screen}");
     assert!(screen.contains("   ◈ Instructions updated"), "{screen}");
-    assert!(screen.contains("   ↳ Explore finished · Review   the"), "{screen}");
+    assert!(screen.contains("   ✓ Explore: Review   the"), "{screen}");
 
     h.app.click(10, h.row("$ seq 15"));
     let open = h.wait_for("out 1\n");
     assert!(open.contains("out 6"), "{open}");
     assert!(!open.contains("earlier lines"), "{open}");
 
-    h.app.click(8, h.row("Explore finished"));
+    h.app.click(8, h.row("Explore: Review"));
     assert!(h.app.wait_until(WAIT, || matches!(
         &*h.tui.route(),
         Route::Session { id } if id.0 == "ses_child"

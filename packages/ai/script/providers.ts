@@ -65,11 +65,9 @@ export async function generate() {
     ["package.json", JSON.stringify(manifest, null, 2) + "\n"],
     [
       "src/providers.ts",
-      [
-        `export { Provider } from "./provider.js"`,
-        ...[...providers].map(([key, provider]) => `export { ${provider.name} } from "./providers/${key}.js"`),
-        "",
-      ].join("\n"),
+      [...[...providers].map(([key, provider]) => `export { ${provider.name} } from "./providers/${key}.js"`), ""].join(
+        "\n",
+      ),
     ],
   ])
   const problems: string[] = []

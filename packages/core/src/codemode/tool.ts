@@ -1187,6 +1187,7 @@ const isPinned = (registration: Info) =>
 
 export const catalog = (inventory: Inventory) => {
   const pinned = new Set(Array.from(inventory.tools.values()).filter(isPinned).map(qualifiedName))
+  const registered = new Map(Array.from(inventory.tools.values(), (tool, index) => [qualifiedName(tool), index]))
   const root: CatalogNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
   for (const tool of runtime(inventory).catalog)
@@ -1199,6 +1200,7 @@ export const catalog = (inventory: Inventory) => {
         return tool.signature
       },
       pinned: pinned.has(tool.path),
+      order: registered.get(tool.path) ?? registered.size,
     }
   return {
     tools: renderCatalog(root),

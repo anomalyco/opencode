@@ -3,8 +3,24 @@ import path from "node:path"
 import { Effect } from "effect"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
+import { ProviderPackages } from "@opencode/core/provider-packages"
+import { check } from "../script/provider-packages.js"
 
 describe("Provider", () => {
+  test("generated provider package registry matches @opencode/ai", async () => {
+    expect(await check()).toEqual([])
+  })
+
+  test("derives auth, provider/api metadata, and legacy aliases from ProviderPackages", () => {
+    expect(ProviderPackages.get("@opencode/ai/providers/google-vertex/transcriptions")?.auth).toBe("access-token")
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/anthropic")).toBe(true)
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/amazon-bedrock")).toBe(false)
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google-vertex/gemini")).toBe(false)
+    expect(ProviderPackages.get("@opencode/ai/providers/openai-compatible-responses")?.api).toBe("responses")
+    expect(ProviderPackages.load("@opencode-ai/ai/providers/openai")).toBeFunction()
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google/images")).toBe(false)
+  })
+
   test("bundles every native provider entrypoint that exports model()", async () => {
     const manifest = await Bun.file(path.join(import.meta.dir, "../../ai/package.json")).json()
     const entrypoints = await Promise.all(
@@ -17,10 +33,12 @@ describe("Provider", () => {
         }),
     )
     const packages = entrypoints.filter((specifier) => specifier !== undefined).toSorted()
+    // Core keeps loading removed hyphenated paths mapped onto their replacement entrypoints.
+    const legacy = ["@opencode/ai/providers/openai-compatible-responses"]
 
     expect(packages.filter((specifier) => !Provider.builtinPackages.has(specifier))).toEqual([])
-    expect(Array.from(Provider.builtinPackages).toSorted()).toEqual(packages)
-    for (const specifier of packages) {
+    expect(Array.from(Provider.builtinPackages).toSorted()).toEqual([...packages, ...legacy].toSorted())
+    for (const specifier of [...packages, ...legacy]) {
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
     }

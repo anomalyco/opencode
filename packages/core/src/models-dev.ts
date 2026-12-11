@@ -141,7 +141,16 @@ const SourceProvider = Schema.Struct({
 
 // The model types opencode keeps. Only chat models are offered for sessions; the others are listed by type, realtime
 // ones that answer in speech also as voice models.
-const TYPES: readonly string[] = ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]
+const TYPES: readonly string[] = [
+  "chat",
+  "decision",
+  "image",
+  "video",
+  "realtime",
+  "embedding",
+  "transcription",
+  "speech",
+]
 
 const ContextCondition = Schema.Struct({ gt: Schema.optional(Schema.Finite), gte: Schema.optional(Schema.Finite) })
 const decodeModel = Schema.decodeUnknownResult(SourceModel)
@@ -205,6 +214,11 @@ type Route = {
 
 // These packages build their URL from provider settings (region, resource, account, project…), which
 // only happens when no baseURL is set. The catalog's URL for them is a template or SDK default.
+const INTERACTIONS_IMAGE_PACKAGES = new Set([
+  "@opencode/ai/providers/google/interactions-images",
+  "@opencode/ai/providers/google-vertex/interactions-images",
+])
+
 const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/amazon-bedrock",
   "@opencode/ai/providers/azure/chat",
@@ -218,6 +232,7 @@ const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/cloudflare-workers-ai/images",
   "@opencode/ai/providers/google-vertex/gemini",
   "@opencode/ai/providers/google-vertex/images",
+  "@opencode/ai/providers/google-vertex/interactions-images",
   "@opencode/ai/providers/google-vertex/messages",
   ...AISDKNative.SAP_AI_CORE_PACKAGES.map(Provider.aisdk),
   "aisdk:watsonx-ai-provider",
@@ -411,8 +426,13 @@ function route(
       ...(api.base_url ? { baseURL: api.base_url } : {}),
     }
   }
+  // An entrypoint is named for its type's plural, but speech is its own plural (`providers/<P>/speech`).
+  const suffix = model.type === "speech" ? "/speech" : `/${model.type}s`
   const eligible = ([, entry, opencodeai]: (typeof apis)[number]) =>
-    model.type === "chat" ? opencodeai || entry.sdk?.aisdk : opencodeai?.endsWith(`/${model.type}s`)
+    model.type === "chat"
+      ? opencodeai || entry.sdk?.aisdk
+      : opencodeai?.endsWith(suffix) ||
+        (model.type === "image" && opencodeai !== undefined && INTERACTIONS_IMAGE_PACKAGES.has(opencodeai))
   const preferred = recommended ? apis.find((api) => api[0] === model.recommended_api && eligible(api)) : undefined
   const [protocol, api, opencodeai] = preferred ?? apis.find(eligible) ?? []
   if (!protocol || !api) return undefined

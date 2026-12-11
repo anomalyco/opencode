@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { AIError, ProviderID, ToolFailure, HttpContext } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { Permission } from "@opencode/core/permission"
 import { ID } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Provider } from "@opencode/core/provider"
 import { Tool } from "@opencode/schema/tool"
 import { toSessionError } from "@opencode/core/session/to-session-error"
+import { Effect } from "effect"
+import { httpFailure } from "./fixture/provider-failure"
 
 const llm = (reason: AIError["reason"]) => new AIError({ reason })
 
@@ -55,21 +56,51 @@ describe("toSessionError", () => {
     )
   })
 
-  test("separates the free and Go usage limits from paid rate limits, credit limits, and other providers' 429s", () => {
-    const fail = (url: string, body: unknown, headers?: Record<string, string>) =>
-      RequestExecutor.httpFailure({
-        message: "Rate limit exceeded. Please try again later.",
-        url,
-        status: 429,
-        responseHeaders: headers,
-        responseBody: JSON.stringify(body),
-      })
+  test("points a certificate failure at the background service trust store", () => {
+    const selfSigned = llm(
+      new AIError.Network({
+        message: "DEPTH_ZERO_SELF_SIGNED_CERT: self signed certificate",
+        transport: "http",
+        operation: "request",
+        code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+      }),
+    )
+    expect(toSessionError(selfSigned).message).toContain("NODE_EXTRA_CA_CERTS")
+    expect(toSessionError(selfSigned).message).toContain("opencode service restart")
+    expect(
+      toSessionError(
+        llm(
+          new AIError.Network({
+            message: "self signed certificate in certificate chain",
+            transport: "http",
+            operation: "request",
+          }),
+        ),
+      ).message,
+    ).toContain("opencode service restart")
+    expect(
+      toSessionError(
+        llm(
+          new AIError.Network({
+            message: "ECONNRESET",
+            transport: "http",
+            operation: "request",
+            code: "ECONNRESET",
+          }),
+        ),
+      ).message,
+    ).not.toContain("opencode service restart")
+  })
+
+  test("separates the free and Go usage limits from paid rate limits, credit limits, and other providers' 429s", async () => {
+    const fail = (baseURL: string, body: unknown, headers?: Record<string, string>) =>
+      Effect.runPromise(httpFailure({ baseURL, status: 429, headers, body: JSON.stringify(body) }))
 
     const freeBody = {
       type: "error",
       error: { type: "FreeUsageLimitError", message: "Rate limit exceeded. Please try again later." },
     }
-    const free = fail("https://opencode.ai/inference/openai/v1/chat/completions", freeBody, { "retry-after": "3600" })
+    const free = await fail("https://opencode.ai/inference/openai/v1", freeBody, { "retry-after": "3600" })
     expect(free.isRetryable).toBe(false)
     expect(toSessionError(free)).toEqual({
       type: "provider.free-limit",
@@ -90,7 +121,7 @@ describe("toSessionError", () => {
       metadata: { workspace: "wrk_go_active", reason: "go_active" },
     }
     // A sampled retry hint never makes a Go-active refusal retryable: switching models is the fix.
-    const goActive = fail("https://opencode.ai/inference/openai/v1/chat/completions", goActiveBody, {
+    const goActive = await fail("https://opencode.ai/inference/openai/v1", goActiveBody, {
       "retry-after": "3600",
       "x-should-retry": "true",
     })
@@ -103,8 +134,8 @@ describe("toSessionError", () => {
       retryAfterMs: 3_600_000,
     })
 
-    const paid = fail(
-      "https://opencode.ai/inference/openai/v1/chat/completions",
+    const paid = await fail(
+      "https://opencode.ai/inference/openai/v1",
       { error: { type: "server_error", message: "Upstream request failed: Rate limit exceeded." } },
       { "retry-after": "45" },
     )
@@ -116,7 +147,7 @@ describe("toSessionError", () => {
       error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
       metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
     }
-    const go = fail("https://opencode.ai/inference/go/openai/v1/chat/completions", goBody, { "retry-after": "120" })
+    const go = await fail("https://opencode.ai/inference/go/openai/v1", goBody, { "retry-after": "120" })
     expect(go.isRetryable).toBe(false)
     expect(toSessionError(go)).toEqual({
       type: "provider.go-limit",
@@ -127,19 +158,20 @@ describe("toSessionError", () => {
       retryAfterMs: 120_000,
     })
 
-    const credit = RequestExecutor.httpFailure({
-      message: "Credit limit exceeded.",
-      url: "https://opencode.ai/inference/openai/v1/chat/completions",
-      status: 402,
-      responseBody: JSON.stringify({
-        type: "error",
-        error: { type: "CreditLimitExceeded", message: "Credit limit exceeded." },
+    const credit = await Effect.runPromise(
+      httpFailure({
+        baseURL: "https://opencode.ai/inference/openai/v1",
+        status: 402,
+        body: JSON.stringify({
+          type: "error",
+          error: { type: "CreditLimitExceeded", message: "Credit limit exceeded." },
+        }),
       }),
-    })
+    )
     expect(toSessionError(credit)).toMatchObject({ type: "provider.quota" })
 
-    const other = fail(
-      "https://api.openai.com/v1/chat/completions",
+    const other = await fail(
+      "https://api.openai.com/v1",
       { error: { type: "rate_limit_error", message: "Too many requests" } },
       { "retry-after": "10" },
     )
@@ -147,15 +179,12 @@ describe("toSessionError", () => {
     expect(toSessionError(other)).toMatchObject({ type: "provider.rate-limit", retryAfterMs: 10_000 })
   })
 
-  test("types OpenCode Go's refusals for its subscription's standing apart from bad credentials", () => {
-    const refuse = (body: unknown) =>
+  test("types OpenCode Go's refusals for its subscription's standing apart from bad credentials", async () => {
+    const refuse = async (body: unknown) =>
       toSessionError(
-        RequestExecutor.httpFailure({
-          message: "An active OpenCode Go subscription is required to use OpenCode Go models.",
-          url: "https://opencode.ai/zen/go/v1/chat/completions",
-          status: 403,
-          responseBody: JSON.stringify(body),
-        }),
+        await Effect.runPromise(
+          httpFailure({ baseURL: "https://opencode.ai/zen/go/v1", status: 403, body: JSON.stringify(body) }),
+        ),
       )
     const metadata = {
       workspace: "wrk_go",
@@ -164,41 +193,40 @@ describe("toSessionError", () => {
     }
     const message = "An active OpenCode Go subscription is required to use OpenCode Go models."
     const openai = { error: { type: "permission_error", message }, metadata }
-    expect(refuse(openai)).toEqual({
+    expect(await refuse(openai)).toEqual({
       type: "provider.go-access",
       message,
       status: 403,
       response: { body: JSON.stringify(openai) },
     })
-    expect(refuse({ type: "error", error: { type: "permission_error", message }, metadata }).type).toBe(
+    expect((await refuse({ type: "error", error: { type: "permission_error", message }, metadata })).type).toBe(
       "provider.go-access",
     )
-    expect(refuse({ error: { code: 403, status: "UNKNOWN", message }, metadata }).type).toBe("provider.go-access")
-    // A Go Teams caller mismatch carries no standing, and any other 403 stays a credential problem.
-    expect(refuse({ error: { type: "permission_error", message } }).type).toBe("provider.auth")
-    expect(refuse({ error: { type: "permission_error", message }, metadata: { workspace: "wrk_go" } }).type).toBe(
-      "provider.auth",
+    expect((await refuse({ error: { code: 403, status: "UNKNOWN", message }, metadata })).type).toBe(
+      "provider.go-access",
     )
+    // A Go Teams caller mismatch carries no standing, and any other 403 stays a credential problem.
+    expect((await refuse({ error: { type: "permission_error", message } })).type).toBe("provider.auth")
+    expect(
+      (await refuse({ error: { type: "permission_error", message }, metadata: { workspace: "wrk_go" } })).type,
+    ).toBe("provider.auth")
     // A generic third-party 403 with metadata.reason but no Console workspace ID stays an auth error.
-    expect(refuse({ error: { type: "permission_error", message }, metadata: { reason: "ended" } }).type).toBe(
+    expect((await refuse({ error: { type: "permission_error", message }, metadata: { reason: "ended" } })).type).toBe(
       "provider.auth",
     )
   })
 
-  test("tells a budget on the requested model from one pausing all model use", () => {
+  test("tells a budget on the requested model from one pausing all model use", async () => {
     const refuse = (body: unknown) =>
-      RequestExecutor.httpFailure({
-        message: "A budget policy for this model has been reached.",
-        url: "https://opencode.ai/inference/openai/v1/chat/completions",
-        status: 429,
-        responseBody: JSON.stringify(body),
-      })
+      Effect.runPromise(
+        httpFailure({ baseURL: "https://opencode.ai/inference/openai/v1", status: 429, body: JSON.stringify(body) }),
+      )
     const modelBody = {
       type: "error",
       error: { type: "BudgetLimitError", message: "A budget policy for this model has been reached." },
       metadata: { coverage: "models", resetsAt: "2026-11-01T00:00:00.000Z" },
     }
-    const model = refuse(modelBody)
+    const model = await refuse(modelBody)
     expect(model.isRetryable).toBe(false)
     expect(toSessionError(model)).toEqual({
       type: "provider.model-budget-limit",
@@ -208,7 +236,7 @@ describe("toSessionError", () => {
     })
 
     // Google clients get Google's envelope, with the same metadata in its ErrorInfo.
-    const all = refuse({
+    const all = await refuse({
       error: {
         code: 429,
         status: "RESOURCE_EXHAUSTED",
