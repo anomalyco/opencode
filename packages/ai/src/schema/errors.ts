@@ -389,11 +389,26 @@ export const withContext = (
   const next = { ...reason, message: reason.message, cause: reason.cause, ...context }
   // Spreading a reason drops its getters, which `make` rebuilds.
   return AIErrorReason.make(
-    ("code" in reason && reason._tag !== "Network" && reason.code === undefined
+    (isProviderReport(reason) && reason.code === undefined
       ? { ...next, code: reportedCode(next.body, next.http) }
       : next) as AIErrorReason,
   )
 }
+
+// The reasons with `ProviderReportFields`. An instance has no `code` key when it was made without one.
+const isProviderReport = AIErrorReason.isAnyOf([
+  "RateLimit",
+  "QuotaExceeded",
+  "ContextOverflow",
+  "PayloadTooLarge",
+  "MediaLimit",
+  "InvalidReasoning",
+  "InvalidRequest",
+  "Authentication",
+  "ContentFilter",
+  "Provider",
+  "InvalidOutput",
+])
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */
 export const withPartial = (error: AIError, partial: PartialResponse | undefined) =>

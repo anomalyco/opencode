@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID } from "../src/schema/index.js"
+import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -966,6 +966,21 @@ describe("AIError reason", () => {
         reason: new AIError.Network({ message: "reset", transport: "http", operation: "read", code: "ECONNRESET" }),
       }).code,
     ).toBe("ECONNRESET")
+  })
+
+  test("withContext fills a provider report's code from the body or x-amzn-errortype", () => {
+    const reason = new AIError.InvalidOutput({ route: "r", message: "m" })
+    const http = new HttpContext({
+      url: "https://bedrock.test/model/example/converse-stream",
+      status: 400,
+      headers: { "x-amzn-errortype": "ValidationException:http://internal.amazon.com/coral/" },
+    })
+
+    expect([
+      withContext(reason, { body: '{"error":{"code":"bad_frame"}}' }).code,
+      withContext(reason, { http }).code,
+      withContext(new AIError.Network({ message: "m", transport: "http", operation: "read" }), { http }).code,
+    ]).toEqual(["bad_frame", "ValidationException", undefined])
   })
 
   test("isRetryable", () => {
