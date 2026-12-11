@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, LanguageProtocol};
+use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::shared::{
     fit_thinking_budget, flatten_tools, json_number_f64, subtract_tokens, sum_tokens,
@@ -729,6 +730,22 @@ impl CohereStreamState {
                     .get("finish_reason")
                     .and_then(Value::as_str)
                     .ok_or_else(|| malformed(raw_str, "message-end missing finish_reason"))?;
+                let finish = map_finish_reason(raw_reason);
+                if finish.reason == FinishReason::Error {
+                    return Err(AiError::new(
+                        AiErrorReason::Provider {
+                            problem: if raw_reason == "TIMEOUT" {
+                                ProviderProblem::Internal
+                            } else {
+                                ProviderProblem::Unknown
+                            },
+                            retry_after: None,
+                        },
+                        format!("Cohere Chat stopped with {raw_reason}"),
+                    )
+                    .with_body(Some(raw_str.to_owned()))
+                    .with_code(reported_code(Some(raw_str), None)));
+                }
                 // Close any open reasoning / text blocks
                 for id in std::mem::take(&mut self.open_reasoning) {
                     events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
@@ -760,7 +777,6 @@ impl CohereStreamState {
                         None,
                     ));
                 }
-                let finish = map_finish_reason(raw_reason);
                 let usage = delta.get("usage").and_then(map_usage);
                 events.push(StreamEvent::Finish(FinishEvent {
                     finish,
@@ -853,4 +869,29 @@ fn map_usage(value: &Value) -> Option<Usage> {
         native: Some(native),
         ..Usage::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_and_timeout_finish_reasons_return_provider_error() {
+        for (raw_reason, expected_problem) in [
+            ("ERROR", ProviderProblem::Unknown),
+            ("TIMEOUT", ProviderProblem::Internal),
+        ] {
+            let mut state = CohereStreamState::default();
+            let raw =
+                format!(r#"{{"type":"message-end","delta":{{"finish_reason":"{raw_reason}"}}}}"#);
+            let parsed: Value = serde_json::from_str(&raw).expect("json");
+            let err = state
+                .step(&parsed, &raw)
+                .expect_err("expected provider error");
+            assert!(matches!(
+                err.reason(),
+                AiErrorReason::Provider { problem, .. } if *problem == expected_problem
+            ));
+        }
+    }
 }
