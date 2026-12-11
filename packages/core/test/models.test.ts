@@ -1,5 +1,7 @@
 import { gzipSync } from "node:zlib"
 import { describe, expect, setSystemTime, test } from "bun:test"
+import { gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
@@ -677,6 +679,122 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("ignores promotion dates that aren't days without failing the catalog", () =>
+    Effect.gen(function* () {
+      const priced = (id: string, lte: string) =>
+        sourceModel(id, {
+          cost: {
+            text: { input: { price: 2 }, output: { price: 10 } },
+            multipliers: [{ when: { date: { lte } }, factor: 0.5 }],
+          },
+        })
+      const other = { ...fixture.acme, id: "other", name: "Other" }
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            invalid: priced("invalid", "not-a-date"),
+            // The last day a Date can hold has no next day.
+            overflow: priced("overflow", "+275760-09-13"),
+            free: priced("free", "2998-12-31"),
+          },
+        },
+        other,
+      })
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify({ other }))
+      const snapshots = yield* ModelsDev.decodeSnapshot(catalog)
+      const compiled = yield* ModelsDev.decodeSnapshotForCompile(catalog)
+      const acme = snapshots.find((snapshot) => snapshot.info.id === "acme")
+
+      expect(acme?.models.map((model) => [String(model.id), model.experimental?.promotion])).toEqual([
+        ["invalid", undefined],
+        ["overflow", undefined],
+        ["free", { factor: 0.5, until: "2999-01-01" }],
+      ])
+      expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+      expect(compiled.snapshots.map((snapshot) => snapshot.info.id)).toEqual(
+        snapshots.map((snapshot) => snapshot.info.id),
+      )
+    }),
+  )
+
+  it.effect("keeps the v2 providers of a catalog that also lists a v1 provider", () =>
+    Effect.gen(function* () {
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify(fixture))
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          ...fixture,
+          legacy: {
+            id: "legacy",
+            name: "Legacy",
+            env: ["LEGACY_API_KEY"],
+            npm: "@ai-sdk/openai-compatible",
+            api: "https://api.legacy.test/v1",
+            models: { "legacy-1": { id: "legacy-1", name: "Legacy One", release_date: "2026-01-01", tool_call: true } },
+          },
+        }),
+      )
+
+      expect(snapshots.find((snapshot) => snapshot.info.id === "acme")).toEqual(baseline)
+      expect(
+        snapshots.find((snapshot) => snapshot.info.id === "legacy")?.models.map((model) => String(model.id)),
+      ).toEqual(["legacy-1"])
+    }),
+  )
+
+  propTest(
+    "decodes any priced dates and factors without affecting other providers",
+    { seed: 20261211, maxRuns: 100 },
+    () =>
+      property(
+        gen.array(
+          gen.record({
+            key: gen.constantFrom("lt", "lte", "gt", "gte"),
+            day: gen.oneOf(
+              gen.constantFrom("not-a-date", "+275760-09-13", "-271821-04-20", "2026-02-30", "9999-12-31", ""),
+              gen.string({ maxLength: 16 }),
+            ),
+            factor: gen.int({ min: -2, max: 4 }),
+            tier: gen.constantFrom(undefined, "flex", "priority"),
+          }),
+          { minLength: 1, maxLength: 4 },
+        ),
+        (rules) => {
+          const other = { ...fixture.acme, id: "other", name: "Other" }
+          const catalog = JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: {
+                    tools: { supported: true },
+                    reasoning: { supported: false },
+                    service_tier: ["flex", "priority"],
+                  },
+                  cost: {
+                    text: { input: { price: 2 }, output: { price: 10 } },
+                    multipliers: rules.map((rule) => ({
+                      when: {
+                        date: { [rule.key]: rule.day },
+                        ...(rule.tier ? { service_tier: { equals: rule.tier } } : {}),
+                      },
+                      factor: rule.factor,
+                    })),
+                  },
+                  experimental: { modes: { flex: {}, priority: {} } },
+                }),
+              },
+            },
+            other,
+          })
+          const [baseline] = Effect.runSync(ModelsDev.decodeSnapshot(JSON.stringify({ other })))
+          const snapshots = Effect.runSync(ModelsDev.decodeSnapshot(catalog))
+          Effect.runSync(ModelsDev.decodeSnapshotForCompile(catalog))
+          expect(snapshots.find((snapshot) => snapshot.info.id === "acme")?.models.length).toBeGreaterThan(0)
+          expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+        },
+      ),
+  )
   it.effect("keeps the ID of a mode the catalog lists for a service tier", () =>
     Effect.gen(function* () {
       const catalog = JSON.stringify({

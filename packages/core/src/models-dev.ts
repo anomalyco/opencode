@@ -648,7 +648,11 @@ function withPromotions(cases: readonly DateCase[]): DateCase[] {
   })
 }
 
-const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+// models.dev dates are unvalidated strings: one that isn't a day, or whose next day is past the last Date, has none.
+const nextDay = (day: string) => {
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000)
+  return Number.isNaN(next.getTime()) ? undefined : next.toISOString().slice(0, 10)
+}
 
 // A model's own price for a while ("half price until December"). Its price here stays the base price, as it always
 // has; the promotion says what models.dev charges against it, and until when.
