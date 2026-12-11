@@ -2054,7 +2054,7 @@ const chat = deepseek({ apiKey }).model("deepseek-chat")
 const tuned = fireworks({ apiKey }).model("accounts/fireworks/models/my-model")
 ```
 
-`@opencode/ai/providers` exports one function per provider (`openai`, `anthropic`, `google`, `deepseek`, …). Import `Provider` from `@opencode/ai` (Promise) or `@opencode/ai/effect` (Effect). Each provider's package path (`@opencode/ai/providers/openai`) also exports its `model(modelID, settings)`, `Settings`, option types and hosted tools. `openaiCompatible` configures generic endpoints with an explicit `baseURL`.
+`@opencode/ai/providers` exports one function per provider (`openai`, `anthropic`, `google`, `deepseek`, …). Import `Provider` from `@opencode/ai` (Promise) or `@opencode/ai/effect` (Effect). Each provider's package path (`@opencode/ai/providers/openai`) also exports its `model(modelID, settings)` (for language providers), `Settings`, option types and hosted tools. `openaiCompatible` configures generic endpoints with an explicit `baseURL`.
 
 ### Provider entrypoints
 
@@ -2129,7 +2129,7 @@ autocomplete, any string is accepted, and `provider.models` lists the bundled ID
 A second argument defines the model instead, and the bundled entry for the ID is not read: what the definition leaves
 out stays unknown, and nothing is merged in. `{ api }` alone is such a definition, so it builds the model as before.
 Connection settings (`apiKey`, `baseURL`, ...) are provider settings, not a definition, so they keep the bundled entry.
-Package paths (`@opencode/ai/providers/<P>`'s `model`) never read it: hosts that load them bring their own catalog.
+Package paths (`@opencode/ai/providers/<P>`'s `model`) never read it—hosts that load them bring their own catalog—except `@opencode/ai/providers/opencode`, whose `model(id, settings)` delegates to `opencode(settings).model(id)` so bundled OpenCode models still select their API and endpoint.
 
 ```ts
 import { opencode } from "@opencode/ai/providers"

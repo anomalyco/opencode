@@ -15,6 +15,7 @@ import { SeedanceVideo } from "../protocols/seedance-video.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { XAIVideo } from "../protocols/xai-video.js"
+import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { mergeRequestOptions } from "../schema/index.js"
 import catalog from "./catalog/opencode.json" with { type: "json" }
@@ -76,5 +77,17 @@ export const opencode = Provider.make({
 })
 
 export type Settings = Provider.SettingsOf<typeof opencode>
+
+/**
+ * Resolves `modelID` through `opencode(settings).model(modelID)` so bundled OpenCode models select their API,
+ * endpoint, and auth header from the bundled catalog; any other ID defaults to Chat Completions.
+ */
+type Built = ReturnType<typeof opencode>
+
+export const model = <const ID extends Built["models"][number] | (string & {})>(
+  modelID: ID,
+  settings?: Settings & ProviderPackage.Settings,
+): Built extends { readonly model: (id: ID) => infer M } ? M : never =>
+  opencode(settings as Settings).model(modelID) as never
 
 export * as OpenCode from "./opencode.js"

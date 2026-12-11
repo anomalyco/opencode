@@ -27,8 +27,12 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const claude = OpenCode.opencode().model("claude-opus-5-5")
 const unknown = OpenCode.opencode().model("new-model")
 const claudeDefined = OpenCode.opencode().model("claude-opus-5-5", { limits: { context: 200_000 } })
+const claudePath = OpenCode.model("claude-opus-5-5", { apiKey: "key", custom: true })
+const unknownPath = OpenCode.model("new-model", { apiKey: "key" })
 true satisfies Same<NativeOptionsOf<typeof claude>, Anthropic.AnthropicNativeOptionsInput>
 true satisfies Same<NativeOptionsOf<typeof unknown>, OpenAINativeOptionsInput>
+true satisfies Same<NativeOptionsOf<typeof claudePath>, Anthropic.AnthropicNativeOptionsInput>
+true satisfies Same<NativeOptionsOf<typeof unknownPath>, OpenAINativeOptionsInput>
 // @ts-expect-error a definition picks its own API, here the default one.
 true satisfies Same<NativeOptionsOf<typeof claudeDefined>, Anthropic.AnthropicNativeOptionsInput>
 
