@@ -344,6 +344,27 @@ describe("generate_image", () => {
         ["cat-1.jpg"],
       ])
       expect(fixture.checked).toEqual([])
+
+      // A later image that can't be written stops saving, keeps the earlier ones and says which failed.
+      yield* Effect.promise(() => fs.mkdir(path.join(directory, "dog-1.jpg")))
+      fixture.result = {
+        images: [
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+        ],
+        warnings: ["Image 4 of 4 was withheld by xAI moderation"],
+      }
+      const partial = yield* notice(yield* run({ prompt: "a dog", path: "dog.png" }))
+      expect(partial).toContain(
+        `state="completed">\nSaved 1 of 3 images: ${path.join(directory, "dog.jpg")} (test/painter); stopped at ${path.join(directory, "dog-1.jpg")}: `,
+      )
+      expect(partial).not.toContain("dog-1.jpg: .")
+      expect(partial).toContain(
+        ".\nNote: Image 4 of 4 was withheld by xAI moderation.\nUse the read tool on the saved path to view the image.",
+      )
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "dog.jpg")).exists())).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "dog-2.jpg")).exists())).toBe(false)
     }),
   )
 

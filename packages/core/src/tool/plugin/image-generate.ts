@@ -6,7 +6,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
-import { Duration, Effect, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
 import { Config } from "../../config.js"
@@ -325,60 +325,75 @@ export const Plugin = {
                     }),
                   )
                 if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
-                // All or nothing: a failed check or write removes the images already saved.
-                const written: string[] = []
-                yield* Effect.forEach(result.images, (image, index) =>
-                  Effect.gen(function* () {
-                    const bytes = Buffer.from(image.data, "base64")
-                    const mime = Mime.detectMedia(bytes)
-                    const file = VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index)
-                    // The edit prompt covered the requested path. Re-check deny rules before writing once the background
-                    // call finishes, and ask before replacing a different existing file.
-                    const saved = target
-                      ? yield* Effect.gen(function* () {
-                          const changed = file !== target.absolute
-                          const actual =
-                            changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                          if (actual.externalDirectory) {
-                            yield* permission.assertNotDenied({
-                              action: "external_directory",
-                              resources: [actual.externalDirectory.resource],
-                              ...Permission.invocation(context),
-                            })
-                          }
-                          const replaces =
-                            changed &&
-                            (yield* files.stat(actual.absolute).pipe(
-                              Effect.as(true),
-                              Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                            ))
-                          const request = {
-                            action: "edit",
-                            resources: [actual.resource],
+                const outputs = result.images.map((image, index) => {
+                  const bytes = Buffer.from(image.data, "base64")
+                  const mime = Mime.detectMedia(bytes)
+                  return {
+                    bytes,
+                    file: VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index),
+                  }
+                })
+                const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
+                  // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+                  // call finishes, and ask before replacing a different existing file.
+                  const saved = target
+                    ? yield* Effect.gen(function* () {
+                        const changed = file !== target.absolute
+                        const actual =
+                          changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                        if (actual.externalDirectory) {
+                          yield* permission.assertNotDenied({
+                            action: "external_directory",
+                            resources: [actual.externalDirectory.resource],
                             ...Permission.invocation(context),
-                          }
-                          yield* replaces
-                            ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                            : permission.assertNotDenied(request)
-                          return actual.absolute
-                        })
-                      : file
-                    yield* files.write(saved, bytes)
-                    written.push(saved)
-                  }),
-                ).pipe(
-                  Effect.onError(() =>
-                    Effect.forEach(written, (file) => files.remove(file).pipe(Effect.ignore), { discard: true }),
-                  ),
-                )
+                          })
+                        }
+                        const replaces =
+                          changed &&
+                          (yield* files.stat(actual.absolute).pipe(
+                            Effect.as(true),
+                            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                          ))
+                        const request = {
+                          action: "edit",
+                          resources: [actual.resource],
+                          ...Permission.invocation(context),
+                        }
+                        yield* replaces
+                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                          : permission.assertNotDenied(request)
+                        return actual.absolute
+                      })
+                    : file
+                  yield* files.write(saved, bytes)
+                  return saved
+                })
+                // The first image failing fails the request; a later one stops saving and keeps what was saved.
+                const written = [yield* save(outputs[0]!.file, outputs[0]!.bytes)]
+                let failed: { file: string; reason: string } | undefined
+                for (const output of outputs.slice(1)) {
+                  const saved = yield* Effect.result(save(output.file, output.bytes))
+                  if (Result.isFailure(saved)) {
+                    const error = saved.failure
+                    // A file error keeps its reason in its cause.
+                    const cause = error instanceof Environment.Failed ? error.cause : error
+                    failed = { file: output.file, reason: cause instanceof Error ? cause.message : String(cause) }
+                    break
+                  }
+                  written.push(saved.success)
+                }
                 return [
-                  written.length === 1
-                    ? `Image request finished. Saved image: ${written[0]} (${ref}).`
-                    : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
+                  failed
+                    ? `Saved ${written.length} of ${outputs.length} images: ${written.join(", ")} (${ref}); stopped at ${failed.file}: ${failed.reason}.`
+                    : written.length === 1
+                      ? `Image request finished. Saved image: ${written[0]} (${ref}).`
+                      : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
                   ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
-                  written.length === 1
-                    ? "Use the read tool on this path to view the image."
-                    : "Use the read tool on these paths to view the images.",
+                  failed
+                    ? `Use the read tool on the saved ${written.length === 1 ? "path to view the image" : "paths to view the images"}.`
+                    : written.length === 1
+                      ? "Use the read tool on this path to view the image."
+                      : "Use the read tool on these paths to view the images.",
                 ].join("\n")
               }).pipe(
                 // The job keeps this text, so a restart can still deliver the outcome.
