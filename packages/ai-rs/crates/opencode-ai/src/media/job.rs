@@ -21,12 +21,12 @@ pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Default overall polling deadline (10 minutes).
 pub const DEFAULT_POLL_TIMEOUT: Duration = Duration::from_secs(600);
 
-#[cfg(feature = "transcription")]
-const READ_RETRY_MAX_ATTEMPTS: usize = 8;
-#[cfg(feature = "transcription")]
-const READ_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
-#[cfg(feature = "transcription")]
-const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Cap on read-retry backoff for queued `status` and `result` GET calls (30 seconds).
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+pub(crate) const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Maximum retries for transient `status`/`result` GET failures.
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+pub(crate) const READ_RETRY_MAX_ATTEMPTS: usize = 8;
 
 /// Injectable time source for polling, read-retry backoff, and expiring-URL timestamps.
 ///
@@ -285,25 +285,35 @@ impl PollPhase {
 }
 
 /// Retry transient failures on idempotent GET reads (`status` and `result`), mirroring TS `READ_RETRY`.
-#[cfg(feature = "transcription")]
-pub(crate) async fn retry_read<T, F, Fut>(mut op: F) -> Result<T>
+///
+/// Up to 8 retries starting at 1s and doubling up to 30s, honoring `retry_after` on
+/// `RateLimit`/`Provider` errors (still capped at 30s), sleeping through the injected `clock`.
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+pub(crate) async fn retry_read<T, F, Fut>(clock: &Arc<dyn Clock>, mut op: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T>>,
 {
     let mut attempt = 0usize;
-    let mut backoff = READ_RETRY_BASE_DELAY;
     loop {
         match op().await {
             Ok(val) => return Ok(val),
             Err(err) if err.is_retryable() && attempt < READ_RETRY_MAX_ATTEMPTS => {
-                let delay = err
-                    .retry_after()
-                    .map_or(backoff, |d| backoff.max(d))
-                    .min(READ_RETRY_MAX_DELAY);
-                tokio::time::sleep(delay).await;
+                let exp_secs = 1u64.checked_shl(attempt as u32).unwrap_or(30).min(30);
+                let base_delay = Duration::from_secs(exp_secs).min(READ_RETRY_MAX_DELAY);
+                let delay = match err.reason() {
+                    AiErrorReason::RateLimit {
+                        retry_after: Some(d),
+                        ..
+                    }
+                    | AiErrorReason::Provider {
+                        retry_after: Some(d),
+                        ..
+                    } => base_delay.max(*d).min(READ_RETRY_MAX_DELAY),
+                    _ => base_delay,
+                };
                 attempt += 1;
-                backoff = (backoff * 2).min(READ_RETRY_MAX_DELAY);
+                clock.sleep(delay).await;
             }
             Err(err) => return Err(err),
         }
@@ -312,6 +322,7 @@ where
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// using the real system clock.
+#[cfg(test)]
 pub(crate) async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -386,6 +397,7 @@ where
 
 /// Stream progress observations while polling a started generation, then emit expanded result events,
 /// using the real system clock.
+#[cfg(test)]
 pub(crate) fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
