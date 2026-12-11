@@ -175,18 +175,22 @@ pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
 /// it ends at once (`rune::fast_exit`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn launch() {
-    // `rune::RunOptions` in the pinned Rune revision does not expose a process-level `cpu_first`
-    // option yet; each window returned by the factory configures `.cpu_first(launch_cpu_first())`
-    // through `crate::rune_app`.
-    rune::run_windows(move |displays: &[Display]| {
-        *DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()) = displays.to_vec();
-        let (ids, fresh) = store::launch_ids();
-        OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
-        // Nothing saved (a new profile): where Desktop's first window opens.
-        let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
-        *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
-        vec![window(Window::new(ids[0].clone(), fresh), frame(&ids[0])).boxed()]
-    });
+    // Pass the launch `CpuFirst` mode up front so Rune skips its internal macOS Metal prewarm
+    // when saved `Renderer::Cpu` (`CpuFirst::Only`) is active; each window also configures
+    // `.cpu_first(launch_cpu_first())` through `crate::rune_app`.
+    rune::run_windows_with_cpu_first(
+        rune::RunOptions::default(),
+        crate::appearance::launch_cpu_first(),
+        move |displays: &[Display]| {
+            *DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()) = displays.to_vec();
+            let (ids, fresh) = store::launch_ids();
+            OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
+            // Nothing saved (a new profile): where Desktop's first window opens.
+            let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
+            *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
+            vec![window(Window::new(ids[0].clone(), fresh), frame(&ids[0])).boxed()]
+        },
+    );
 }
 
 /// New Window: another window of this app, on the same server, showing Home (Desktop's
