@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ContextKind, ContextMenuCommand, PermissionKind, PointerBtn, PreviewSpec, RemoteProxyConfig,
-    SitePermissionEntry, WireCookie,
+    ContextKind, ContextMenuCommand, CpuPixelFormat, PermissionKind, PointerBtn, PreviewSpec,
+    RemoteProxyConfig, SitePermissionEntry, WireCookie,
 };
 
 fn default_frame_accepted() -> bool {
@@ -33,6 +33,9 @@ pub enum HostMsg {
         /// This app settled on software rendering and requires CPU BGRA frames.
         #[serde(default)]
         software_frames: bool,
+        /// Highest damage-aware shared-memory CPU OSR protocol version supported by this host.
+        #[serde(default)]
+        cpu_shm_version: u32,
     },
     OpenTab {
         tab_id: u64,
@@ -157,6 +160,42 @@ pub enum HostMsg {
     },
     /// Linux: this app can't import the engine's dmabufs; it paints BGRA from now on.
     DmabufFailed { reason: String },
+    /// Host grants bounded shared-memory ring slots for a tab's software OSR frames.
+    CpuShmGrant {
+        tab_id: u64,
+        request_id: u64,
+        generation: u64,
+        width: u32,
+        height: u32,
+        stride: u32,
+        slots: u32,
+        #[serde(default)]
+        format: CpuPixelFormat,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        handles: Vec<u64>,
+    },
+    /// Host declined shared-memory slot allocation; engine falls back to base64 `CpuFrame`.
+    CpuShmDeny {
+        tab_id: u64,
+        request_id: u64,
+        reason: String,
+    },
+    /// Host finished reading dirty regions out of `slot` for `seq` and releases it for reuse.
+    CpuShmAck {
+        tab_id: u64,
+        generation: u64,
+        slot: u32,
+        seq: u64,
+        #[serde(default = "default_frame_accepted")]
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        need_keyframe: bool,
+    },
+    /// Host evicted or no longer holds `generation` for `tab_id`; engine drops to `Idle` and re-negotiates.
+    CpuShmReset {
+        tab_id: u64,
+        generation: u64,
+    },
     AnswerDialog { tab_id: u64, id: u64, accept: bool, text: String },
     AnswerPermission {
         tab_id: u64,

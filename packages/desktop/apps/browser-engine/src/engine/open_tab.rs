@@ -198,7 +198,7 @@ impl EngineManager {
         }));
         #[cfg(target_os = "macos")]
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);
-        let (frames, shared_texture, cpu_popup) = self.new_tab_frame_state(tab_id);
+        let (frames, shared_texture, cpu_popup, cpu_shm) = self.new_tab_frame_state(tab_id);
         let awake = Arc::new(AtomicBool::new(true));
         let render = TabRenderHandler::new(
             tab_id,
@@ -400,6 +400,7 @@ impl EngineManager {
                 render_mode: lifecycle::TabRenderMode::AwakeBackground, awake,
                 shown: focused,
                 frames,
+                cpu_shm,
                 accel_watchdog: Default::default(),
                 screen_info_sync: crate::frame_crop::ScreenInfoSync::Idle,
             },

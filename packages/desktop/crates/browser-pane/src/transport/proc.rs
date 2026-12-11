@@ -294,7 +294,7 @@ pub(crate) fn spawn_and_attach(
     let pid = child.id();
     let sidecar = group.id();
     match UnixStream::connect(&spawn_sock) {
-        Ok(stream) => match wire_stream(stream, mach_service, &link, ConnectOrigin::Spawned, Some(sidecar)) {
+        Ok(stream) => match wire_stream(stream, mach_service, &link, ConnectOrigin::Spawned, Some(sidecar), Some(pid)) {
             WireResult::Attached => {}
             // Do not kill `child`: on `Stale` a newer generation may already be using it on the
             // same socket, and on `Failed` a newer generation may attach once `lost` released

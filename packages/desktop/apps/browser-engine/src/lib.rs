@@ -36,6 +36,7 @@ mod clear_storage;
 mod clipboard_gate;
 mod cookie_batch;
 mod cookies;
+mod cpu_transport;
 mod diagnostics;
 mod favicon;
 mod frame_authority;
@@ -106,7 +107,7 @@ pub enum Event {
     /// Connection `id`, and the half the engine writes to; its messages follow as `Host`.
     Connected { id: u64, writer: UnixStream },
     Disconnected { id: u64 },
-    Host(Box<HostMsg>),
+    Host { id: u64, msg: Box<HostMsg> },
     /// CEF wants `cef::do_message_loop_work` in this many milliseconds (now when 0 or less).
     Pump(i64),
     /// Background parallel SHA-256 tree verification finished for startup `--extension` specs.
@@ -124,6 +125,8 @@ pub enum Event {
     /// Linux: a tab's frames can't come the way they do.
     #[cfg(target_os = "linux")]
     FramesFailed(dmabuf_frames::Failure),
+    /// Host granted bounded shared-memory ring slots for a tab's software OSR frames.
+    CpuShmGrant { id: u64, grant: cpu_transport::ShmGrantPayload },
 }
 
 /// Explicit state machine governing the sidecar's safety fallback pump cadence.
@@ -494,6 +497,7 @@ pub fn run_browser(
     );
     step("manager");
     let mut first_message = true;
+    let mut active_conn_id: u64 = 0;
     let start = Instant::now();
     let (mut client, mut tabs) = (Presence::AbsentSince(start), Presence::AbsentSince(start));
     let mut pump_at = Some(start);
@@ -505,6 +509,10 @@ pub fn run_browser(
         ($event:expr) => {
             match $event {
                 Event::Connected { id, writer } => {
+                    if active_conn_id != 0 {
+                        manager.on_host_disconnected();
+                    }
+                    active_conn_id = id;
                     if let Some((_, old)) = client_writer.lock().unwrap().replace((id, Arc::new(writer))) {
                         let _ = old.shutdown(std::net::Shutdown::Both);
                     }
@@ -520,31 +528,49 @@ pub fn run_browser(
                             false
                         }
                     };
+                    if active_conn_id == id {
+                        active_conn_id = 0;
+                    }
                     if disconnected_current {
                         manager.on_host_disconnected();
                     }
                     true
                 }
-                Event::Host(msg) => {
-                    let now = Instant::now();
-                    step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
-                    if matches!(
-                        msg.as_ref(),
-                        HostMsg::Wheel { .. }
-                            | HostMsg::MouseMove { .. }
-                            | HostMsg::MouseButton { .. }
-                            | HostMsg::Key { .. }
-                    ) {
-                        pump_at = Some(now);
+                Event::Host { id, msg } => {
+                    if id != active_conn_id {
+                        true
+                    } else {
+                        let now = Instant::now();
+                        step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
+                        if matches!(
+                            msg.as_ref(),
+                            HostMsg::Wheel { .. }
+                                | HostMsg::MouseMove { .. }
+                                | HostMsg::MouseButton { .. }
+                                | HostMsg::Key { .. }
+                        ) {
+                            pump_at = Some(now);
+                        }
+                        if std::mem::take(&mut first_message) {
+                            step("first_message");
+                        }
+                        manager.handle(*msg)
                     }
-                    if std::mem::take(&mut first_message) {
-                        step("first_message");
-                    }
-                    manager.handle(*msg)
                 }
                 #[cfg(target_os = "linux")]
                 Event::FramesFailed(failure) => {
                     manager.frames_failed(failure);
+                    true
+                }
+                Event::CpuShmGrant { id, mut grant } => {
+                    if id == active_conn_id {
+                        let now = Instant::now();
+                        step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
+                        pump_at = Some(now);
+                        manager.handle_cpu_shm_grant(grant);
+                    } else {
+                        grant.close_validated_handles();
+                    }
                     true
                 }
                 Event::Pump(delay_ms) => {

@@ -19,6 +19,16 @@ pub const MOD_SHIFT: u8 = 1 << 0;
 pub const MOD_CTRL: u8 = 1 << 1;
 pub const MOD_ALT: u8 = 1 << 2;
 pub const MOD_CMD: u8 = 1 << 3;
+/// Version of the damage-aware shared-memory CPU OSR transport negotiated in `Hello`/`Ready`.
+pub const CPU_SHM_PROTOCOL_VERSION: u32 = 1;
+
+/// Pixel format stored inside host-allocated CPU shared-memory slots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuPixelFormat {
+    #[default]
+    Bgra8Premul,
+}
 
 pub(super) fn default_true() -> bool {
     true

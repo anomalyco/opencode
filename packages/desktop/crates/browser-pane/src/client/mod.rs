@@ -201,6 +201,8 @@ pub struct BrowserHost {
     pub(crate) surfaces: Arc<Mutex<HashMap<u64, TabSurface>>>,
     #[cfg(all(feature = "engine", target_os = "linux"))]
     pub(crate) dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
+    #[cfg(feature = "engine")]
+    pub(crate) cpu_slots: Arc<Mutex<Option<Arc<crate::transport::SharedCpuSlots>>>>,
     /// Shared sidecar connection state (`generation`, `status`, `outbox`, child PID, and early opens).
     pub(crate) shared: Arc<Mutex<SharedEngine>>,
     /// Lock-free atomic mirror of `SharedEngine`'s hot poll flags and `status_seq`.
@@ -323,6 +325,8 @@ impl BrowserHost {
             surfaces: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(all(feature = "engine", target_os = "linux"))]
             dmabuf_pools: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "engine")]
+            cpu_slots: Arc::new(Mutex::new(None)),
             last_polled_status: initial_status,
             last_polled_seq: std::cell::Cell::new(0),
             shared: Arc::new(Mutex::new(shared_engine)),

@@ -9,6 +9,7 @@ use super::EngineManager;
 use crate::wire::{ContextMenuCommand, EngineMsg, RemoteProxyConfig, TabSnapshot};
 
 impl EngineManager {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_hello(
         &mut self,
         mach_service: Option<String>,
@@ -17,6 +18,7 @@ impl EngineManager {
         download_save: bool,
         tab_lifecycle: bool,
         software_frames: bool,
+        cpu_shm_version: u32,
     ) {
         self.prompt_shared.enabled.store(prompts, Ordering::Relaxed);
         self.app_handles_ext_tabs = extensions;
@@ -28,6 +30,16 @@ impl EngineManager {
         if software_frames {
             self.request_software_mode("host negotiated software frames");
         }
+        // Gate CPU SHM negotiation strictly on settled software OSR mode so accelerated GPU tabs
+        // never advertise or allocate software shared-memory rings.
+        let negotiated_shm = if self.software_mode.is_software()
+            && cpu_shm_version >= crate::wire::CPU_SHM_PROTOCOL_VERSION
+        {
+            crate::wire::CPU_SHM_PROTOCOL_VERSION
+        } else {
+            0
+        };
+        self.cpu_shm_enabled = negotiated_shm == crate::wire::CPU_SHM_PROTOCOL_VERSION;
         #[cfg(not(target_os = "macos"))]
         let _ = mach_service;
         #[cfg(target_os = "macos")]
@@ -70,6 +82,7 @@ impl EngineManager {
             #[cfg(not(target_os = "linux"))]
             os_sandbox: true,
             software_frames: self.software_mode.is_software(),
+            cpu_shm_version: negotiated_shm,
         });
         for (&tab_id, t) in &self.tabs {
             t.menu.cancel_all();
@@ -88,7 +101,9 @@ impl EngineManager {
         if !self.tabs.is_empty() {
             let list: Vec<TabSnapshot> = self.tabs.values().map(|t| t.snap.lock().unwrap().clone()).collect();
             let _ = self.out_tx.send(EngineMsg::TabList { tabs: list });
+            let cpu_shm_enabled = self.cpu_shm_enabled;
             for t in self.tabs.values_mut() {
+                t.cpu_shm.lock().unwrap().reset_for_hello(cpu_shm_enabled);
                 t.screen_info_sync.step(crate::frame_crop::ScreenInfoEvent::Cleared);
                 #[cfg(windows)]
                 if let Some(ring) = &t.frames {

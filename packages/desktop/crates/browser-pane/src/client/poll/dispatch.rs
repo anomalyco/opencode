@@ -394,7 +394,13 @@ impl BrowserHost {
                 changed |= self.set_surface_ime_rect(tab_id, x, y, width, height);
             }
             // The socket reader delivers frames directly to the tab's retained Rune surface.
-            EngineMsg::SharedFrame { .. } | EngineMsg::CpuFrame { .. } | EngineMsg::DmabufPool { .. } | EngineMsg::DmabufFrame { .. } => {
+            EngineMsg::SharedFrame { .. }
+            | EngineMsg::CpuFrame { .. }
+            | EngineMsg::CpuShmRequest { .. }
+            | EngineMsg::CpuShmFrame { .. }
+            | EngineMsg::CpuShmRelease { .. }
+            | EngineMsg::DmabufPool { .. }
+            | EngineMsg::DmabufFrame { .. } => {
                 mutated = false;
             }
             other => {

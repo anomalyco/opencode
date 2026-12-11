@@ -14,10 +14,13 @@ impl EngineManager {
     pub(super) fn new_tab_frame_state(
         &self,
         tab_id: u64,
-    ) -> (crate::handlers::FrameRing, bool, crate::popup_paint::CpuPopupState) {
+    ) -> (
+        crate::handlers::FrameRing,
+        bool,
+        crate::popup_paint::CpuPopupState,
+        std::sync::Arc<std::sync::Mutex<crate::cpu_transport::TabCpuShm>>,
+    ) {
         use std::sync::{Arc, Mutex};
-        #[cfg(not(windows))]
-        let _ = tab_id;
         #[cfg(windows)]
         let frames: crate::handlers::FrameRing = self
             .gpu
@@ -33,15 +36,73 @@ impl EngineManager {
         let shared_texture = self.transport.uses_shared_texture() && !self.software_mode.is_software();
         #[cfg(target_os = "macos")]
         let shared_texture = !self.software_mode.is_software();
+        let cpu_shm = Arc::new(Mutex::new(crate::cpu_transport::TabCpuShm::new(
+            tab_id,
+            self.cpu_shm_enabled,
+        )));
         #[cfg(target_os = "linux")]
         let cpu_popup = if shared_texture {
-            Default::default()
+            crate::popup_paint::CpuPopupState::default().with_cpu_shm(cpu_shm.clone())
         } else {
             crate::popup_paint::CpuPopupState::with_dmabuf(&frames, self.events.clone())
+                .with_cpu_shm(cpu_shm.clone())
         };
         #[cfg(not(target_os = "linux"))]
-        let cpu_popup = crate::popup_paint::CpuPopupState::default();
-        (frames, shared_texture, cpu_popup)
+        let cpu_popup = crate::popup_paint::CpuPopupState::default().with_cpu_shm(cpu_shm.clone());
+        (frames, shared_texture, cpu_popup, cpu_shm)
+    }
+
+    pub fn handle_cpu_shm_grant(&mut self, mut grant: crate::cpu_transport::ShmGrantPayload) {
+        let tab_id = grant.tab_id;
+        let generation = grant.generation;
+        if let Some(t) = self.tabs.get(&tab_id) {
+            if t.cpu_shm.lock().unwrap().on_grant(grant, &self.out_tx) && t.render_mode.is_awake() {
+                t.host.invalidate(PaintElementType::VIEW);
+            }
+        } else {
+            if self.cpu_shm_enabled {
+                grant.close_validated_handles();
+            }
+            drop(grant);
+            if generation != 0 {
+                let _ = self.out_tx.send(crate::wire::EngineMsg::CpuShmRelease { tab_id, generation });
+            }
+        }
+    }
+
+    pub(super) fn handle_cpu_shm_deny(&mut self, tab_id: u64, request_id: u64) {
+        if let Some(t) = self.tabs.get(&tab_id)
+            && t.cpu_shm.lock().unwrap().on_deny(request_id)
+            && t.render_mode.is_awake()
+        {
+            t.host.invalidate(PaintElementType::VIEW);
+        }
+    }
+
+    pub(super) fn handle_cpu_shm_ack(
+        &mut self,
+        tab_id: u64,
+        generation: u64,
+        slot: u32,
+        seq: u64,
+        accepted: bool,
+        need_keyframe: bool,
+    ) {
+        if let Some(t) = self.tabs.get(&tab_id)
+            && t.cpu_shm.lock().unwrap().on_ack(generation, slot, seq, accepted, need_keyframe)
+            && t.render_mode.is_awake()
+        {
+            t.host.invalidate(PaintElementType::VIEW);
+        }
+    }
+
+    pub(super) fn handle_cpu_shm_reset(&mut self, tab_id: u64, generation: u64) {
+        if let Some(t) = self.tabs.get(&tab_id)
+            && t.cpu_shm.lock().unwrap().on_reset(generation)
+            && t.render_mode.is_awake()
+        {
+            t.host.invalidate(PaintElementType::VIEW);
+        }
     }
 
     /// Applies a viewport resize to `tab_id`, avoiding duplicate `notify_screen_info_changed()`
@@ -126,7 +187,8 @@ impl EngineManager {
                 let frame_wake = t.frames.lock().unwrap().wake_at(now, slot_retry);
                 let screen_wake = t.screen_info_sync.wake_at();
                 let watchdog_wake = (!software).then(|| t.accel_watchdog.wake_at()).flatten();
-                [frame_wake, screen_wake, watchdog_wake].into_iter().flatten().min()
+                let shm_wake = t.cpu_shm.lock().unwrap().wake_at();
+                [frame_wake, screen_wake, watchdog_wake, shm_wake].into_iter().flatten().min()
             })
             .min()
     }
@@ -139,6 +201,9 @@ impl EngineManager {
         for t in self.tabs.values_mut() {
             if t.screen_info_sync.step(ScreenInfoEvent::Poll { now }) {
                 t.host.notify_screen_info_changed();
+            }
+            if t.cpu_shm.lock().unwrap().poll_timeout(now) && t.render_mode.is_awake() {
+                t.host.invalidate(PaintElementType::VIEW);
             }
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(ring) = &t.frames

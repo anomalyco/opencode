@@ -20,8 +20,8 @@ fn mouse_event(x: f32, y: f32, mods: u8, held_buttons: u32) -> MouseEvent {
 impl EngineManager {
     pub(super) fn handle_msg(&mut self, msg: HostMsg) -> bool {
         match msg {
-            HostMsg::Hello { mach_service, prompts, extensions, download_save, tab_lifecycle, software_frames, .. } => {
-                self.handle_hello(mach_service, prompts, extensions, download_save, tab_lifecycle, software_frames);
+            HostMsg::Hello { mach_service, prompts, extensions, download_save, tab_lifecycle, software_frames, cpu_shm_version, .. } => {
+                self.handle_hello(mach_service, prompts, extensions, download_save, tab_lifecycle, software_frames, cpu_shm_version);
             }
             HostMsg::OpenTab {
                 tab_id, url, width_pt, height_pt, scale, focused, file_roots: _,
@@ -228,6 +228,16 @@ impl EngineManager {
             HostMsg::DmabufFailed { .. } => {}
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             HostMsg::FrameRead { .. } | HostMsg::DmabufFailed { .. } => {}
+            HostMsg::CpuShmGrant { .. } => {}
+            HostMsg::CpuShmDeny { tab_id, request_id, .. } => {
+                self.handle_cpu_shm_deny(tab_id, request_id);
+            }
+            HostMsg::CpuShmAck { tab_id, generation, slot, seq, accepted, need_keyframe } => {
+                self.handle_cpu_shm_ack(tab_id, generation, slot, seq, accepted, need_keyframe);
+            }
+            HostMsg::CpuShmReset { tab_id, generation } => {
+                self.handle_cpu_shm_reset(tab_id, generation);
+            }
             HostMsg::AnswerDialog { tab_id, id, accept, text } => {
                 if let Some(t) = self.tabs.get(&tab_id) { t.prompts.answer_dialog(id, accept, &text); }
             }

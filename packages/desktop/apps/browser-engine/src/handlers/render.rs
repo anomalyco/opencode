@@ -444,14 +444,17 @@ wrap_render_handler! {
             let _ = &self.mach_port;
         }
 
-        fn on_paint(&self, browser: Option<&mut Browser>, type_: PaintElementType, _dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
+        fn on_paint(&self, browser: Option<&mut Browser>, type_: PaintElementType, dirty: Option<&[Rect]>, buffer: *const u8, width: i32, height: i32) {
             if !self.awake.load(Ordering::Acquire) || buffer.is_null() || width <= 0 || height <= 0 {
                 return;
             }
             let (w, h) = (width as u32, height as u32);
-            let slice = unsafe { std::slice::from_raw_parts(buffer, (w as usize) * (h as usize) * 4) };
+            let Some(len) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) else {
+                return;
+            };
+            let slice = unsafe { std::slice::from_raw_parts(buffer, len) };
             let scale = self.view_state.lock().unwrap().scale;
-            crate::popup_paint::on_cpu_paint(self.tab_id, browser, type_, slice, w, h, scale, &self.cpu_popup, &self.frame_seq, &self.out_tx);
+            crate::popup_paint::on_cpu_paint(self.tab_id, browser, type_, dirty, slice, w, h, scale, &self.cpu_popup, &self.frame_seq, &self.out_tx);
         }
 
         fn on_ime_composition_range_changed(&self, _browser: Option<&mut Browser>, _selected_range: Option<&Range>, character_bounds: Option<&[Rect]>) {

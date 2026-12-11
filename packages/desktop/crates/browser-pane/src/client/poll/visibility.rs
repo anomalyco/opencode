@@ -1,6 +1,6 @@
 //! Host-authoritative browser tab visibility, pre-resize, and hidden-surface LRU eviction.
 
-#[cfg(all(feature = "engine", target_os = "linux"))]
+#[cfg(feature = "engine")]
 use std::sync::PoisonError;
 
 use crate::protocol::HostMsg;
@@ -16,8 +16,24 @@ impl BrowserHost {
         &self.visible_tabs
     }
 
-    /// Drops Linux dmabuf buffers held by the rx thread while a tab hides (preserving tombstone).
+    /// Releases host-owned CPU shared-memory slots and staging buffer for `tab_id`.
+    fn release_cpu_slots(&self, tab_id: u64) {
+        #[cfg(feature = "engine")]
+        {
+            let outer = self.cpu_slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let shared = outer.clone();
+            drop(outer);
+            if let Some(shared) = shared {
+                shared.release_tab(tab_id);
+            }
+        }
+        #[cfg(not(feature = "engine"))]
+        let _ = tab_id;
+    }
+
+    /// Drops Linux dmabuf buffers and CPU SHM slots while a tab hides/evicts.
     pub(crate) fn forget_dmabuf_pool(&self, tab_id: u64) {
+        self.release_cpu_slots(tab_id);
         #[cfg(all(feature = "engine", target_os = "linux"))]
         {
             let outer = self.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
@@ -27,12 +43,11 @@ impl BrowserHost {
                 shared.request(tab_id, crate::dmabuf::PoolOp::Forget);
             }
         }
-        #[cfg(not(all(feature = "engine", target_os = "linux")))]
-        let _ = tab_id;
     }
 
-    /// Drops Linux dmabuf buffers and tombstone when a tab closes permanently.
+    /// Drops Linux dmabuf buffers, tombstone, and CPU SHM slots when a tab closes permanently.
     pub(crate) fn close_dmabuf_pool(&self, tab_id: u64) {
+        self.release_cpu_slots(tab_id);
         #[cfg(all(feature = "engine", target_os = "linux"))]
         {
             let outer = self.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
@@ -42,8 +57,6 @@ impl BrowserHost {
                 shared.request(tab_id, crate::dmabuf::PoolOp::Close);
             }
         }
-        #[cfg(not(all(feature = "engine", target_os = "linux")))]
-        let _ = tab_id;
     }
 
     /// Replays `SetTabUnthrottled` and `SetVisibleTabs` after a `CloseTab`+`OpenTab` context switch

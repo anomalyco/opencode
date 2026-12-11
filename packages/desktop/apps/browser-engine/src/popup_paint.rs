@@ -6,11 +6,12 @@
 //! frames onto the tab's view surface, the popup opens logically (`expanded=true`, keyboard
 //! selection works) while remaining invisible to the user.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cef::{Browser, ImplBrowser, ImplBrowserHost, PaintElementType, Rect};
 
+use crate::cpu_transport::{DirtySet, PaintAction, TabCpuShm, clip_cef_dirty_rects};
 use crate::handlers::FrameRing;
 use crate::output::{Output, Paint};
 
@@ -231,11 +232,17 @@ struct BgraFrame {
 
 #[cfg(target_os = "linux")]
 type DmabufSink = Option<(
-    std::sync::Arc<std::sync::Mutex<crate::dmabuf_frames::TabFrames>>,
+    Arc<Mutex<crate::dmabuf_frames::TabFrames>>,
     crate::handlers::Failures,
 )>;
 #[cfg(not(target_os = "linux"))]
 struct DmabufSink;
+
+type CpuShmSink = Option<Arc<Mutex<TabCpuShm>>>;
+
+fn blit_to_rect(b: BlitRect) -> [u32; 4] {
+    [b.dst_x, b.dst_y, b.width, b.height]
+}
 
 /// Lazily retained software `OnPaint` backing buffers for compositing `PET_POPUP` over `PET_VIEW`.
 /// Holds zero heap buffers while no popup is open.
@@ -246,6 +253,8 @@ pub(crate) struct CpuPopupState {
     view: Option<BgraFrame>,
     popup: Option<BgraFrame>,
     composited: bool,
+    last_blit: Option<BlitRect>,
+    cpu_shm: CpuShmSink,
     #[cfg(target_os = "linux")]
     dmabuf: DmabufSink,
 }
@@ -260,62 +269,123 @@ impl CpuPopupState {
         }
     }
 
+    /// Attaches the tab's shared-memory software OSR ring (Wave C5.2).
+    pub(crate) fn with_cpu_shm(mut self, cpu_shm: Arc<Mutex<TabCpuShm>>) -> Self {
+        self.cpu_shm = Some(cpu_shm);
+        self
+    }
+
     fn dmabuf_sink(&self) -> DmabufSink {
         #[cfg(target_os = "linux")]
         { self.dmabuf.clone() }
         #[cfg(not(target_os = "linux"))]
         { DmabufSink }
     }
-    fn set_shown(&mut self, show: bool) -> Option<BgraFrame> {
+
+    fn cpu_shm_sink(&self) -> CpuShmSink {
+        self.cpu_shm.clone()
+    }
+
+    fn clear_composited_popup(&mut self) -> Option<(BgraFrame, DirtySet)> {
+        let old_blit = self.last_blit.take();
+        let was_composited = std::mem::replace(&mut self.composited, false);
+        if !was_composited && old_blit.is_none() {
+            return None;
+        }
+        let view = self.view.as_ref()?;
+        let dirty = old_blit.map_or_else(DirtySet::full, |b| {
+            DirtySet::single(blit_to_rect(b), view.width, view.height)
+        });
+        Some((BgraFrame { width: view.width, height: view.height, bgra: view.bgra.clone() }, dirty))
+    }
+
+    fn set_shown(&mut self, show: bool) -> Option<(BgraFrame, DirtySet)> {
         if show {
             self.shown = true;
             self.popup = None;
+            self.last_blit = None;
+            self.composited = false;
             return None;
         }
         self.shown = false;
         self.rect = None;
         self.popup = None;
+        let old_blit = self.last_blit.take();
         let was_composited = std::mem::replace(&mut self.composited, false);
-        let clean = self.view.take();
-        was_composited.then_some(clean).flatten()
+        let clean = self.view.take()?;
+        if !was_composited && old_blit.is_none() {
+            return None;
+        }
+        let dirty = old_blit.map_or_else(DirtySet::full, |b| {
+            DirtySet::single(blit_to_rect(b), clean.width, clean.height)
+        });
+        Some((clean, dirty))
     }
 
-    fn set_rect(&mut self, rect: Option<PopupRect>, scale: f32) -> Option<BgraFrame> {
+    fn set_rect(&mut self, rect: Option<PopupRect>, scale: f32) -> Option<(BgraFrame, DirtySet)> {
         let Some(next) = rect else {
             self.rect = None;
             self.popup = None;
-            return None;
+            return self.clear_composited_popup();
         };
-        if self.rect.is_some_and(|prev| prev.width != next.width || prev.height != next.height) {
+        let resized = self.rect.is_some_and(|prev| prev.width != next.width || prev.height != next.height);
+        if resized {
             self.popup = None;
         }
         let moved = self.rect != Some(next);
         self.rect = Some(next);
+        if resized {
+            return self.clear_composited_popup();
+        }
         if moved && self.shown {
-            self.composite(scale)
+            self.composite(scale, None, true)
         } else {
             None
         }
     }
 
     /// Stores and composites a `PET_VIEW` frame while a popup is open (`self.shown == true`).
-    fn paint_view(&mut self, width: u32, height: u32, bgra: &[u8], scale: f32) -> Vec<u8> {
+    fn paint_view(
+        &mut self,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        view_dirty: DirtySet,
+        scale: f32,
+    ) -> (Vec<u8>, DirtySet) {
+        let size_changed = self.view.as_ref().is_none_or(|v| v.width != width || v.height != height);
         self.view = Some(BgraFrame { width, height, bgra: bgra.to_vec() });
-        if let Some(frame) = self.composite(scale) {
-            frame.bgra
+        if let Some((frame, mut popup_dirty)) = self.composite(scale, None, false) {
+            if size_changed {
+                return (frame.bgra, DirtySet::full());
+            }
+            popup_dirty.merge(&view_dirty, width, height);
+            (frame.bgra, popup_dirty)
         } else {
+            let old_blit = self.last_blit.take();
             self.composited = false;
-            bgra.to_vec()
+            let mut dirty = if size_changed { DirtySet::full() } else { view_dirty };
+            if let Some(old) = old_blit {
+                dirty.push_rect(blit_to_rect(old), width, height);
+            }
+            (bgra.to_vec(), dirty)
         }
     }
 
-    fn paint_popup(&mut self, width: u32, height: u32, bgra: &[u8], scale: f32) -> CpuPopupPaint {
+    fn paint_popup(
+        &mut self,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        popup_dirty: Option<&[Rect]>,
+        scale: f32,
+    ) -> CpuPopupPaint {
         if !self.shown {
             return CpuPopupPaint::Ignore;
         }
         self.popup = Some(BgraFrame { width, height, bgra: bgra.to_vec() });
-        if let Some(frame) = self.composite(scale) {
-            CpuPopupPaint::Frame(frame)
+        if let Some((frame, dirty)) = self.composite(scale, popup_dirty, true) {
+            CpuPopupPaint::Frame(frame, dirty)
         } else if self.view.is_none() {
             CpuPopupPaint::NeedsView
         } else {
@@ -323,31 +393,94 @@ impl CpuPopupState {
         }
     }
 
-    fn composite(&mut self, scale: f32) -> Option<BgraFrame> {
+    fn composite(
+        &mut self,
+        scale: f32,
+        popup_dirty: Option<&[Rect]>,
+        include_static_popup: bool,
+    ) -> Option<(BgraFrame, DirtySet)> {
         let view = self.view.as_ref()?;
         let popup = self.popup.as_ref()?;
         let rect = self.rect?;
         let mut out = view.bgra.clone();
         let (pos_x, pos_y) = rect.to_device_origin(scale);
-        if let Some(blit) = clip_popup_blit(pos_x, pos_y, popup.width, popup.height, view.width, view.height) {
-            blend_bgra_premul(&mut out, view.width, &popup.bgra, popup.width, blit);
-            self.composited = true;
+        let old_blit = self.last_blit;
+        let new_blit = clip_popup_blit(pos_x, pos_y, popup.width, popup.height, view.width, view.height);
+        if let Some(blit) = new_blit {
+            blend_bgra_premul(&mut out, view.width, view.height, &popup.bgra, popup.width, popup.height, blit);
         }
-        Some(BgraFrame { width: view.width, height: view.height, bgra: out })
+        self.composited = new_blit.is_some();
+        self.last_blit = new_blit;
+        let mut dirty = DirtySet::Empty;
+        if old_blit != new_blit {
+            if let Some(old) = old_blit {
+                dirty.push_rect(blit_to_rect(old), view.width, view.height);
+            }
+            if let Some(new) = new_blit {
+                dirty.push_rect(blit_to_rect(new), view.width, view.height);
+            }
+        } else if include_static_popup && let Some(blit) = new_blit {
+            if let Some(p_rects) = popup_dirty.filter(|d| !d.is_empty()) {
+                let bx0 = i64::from(blit.dst_x);
+                let by0 = i64::from(blit.dst_y);
+                let bx1 = bx0 + i64::from(blit.width);
+                let by1 = by0 + i64::from(blit.height);
+                for r in p_rects {
+                    if r.width <= 0 || r.height <= 0 {
+                        continue;
+                    }
+                    let rx0 = (i64::from(pos_x) + i64::from(r.x)).max(bx0);
+                    let ry0 = (i64::from(pos_y) + i64::from(r.y)).max(by0);
+                    let rx1 = (i64::from(pos_x) + i64::from(r.x) + i64::from(r.width)).min(bx1);
+                    let ry1 = (i64::from(pos_y) + i64::from(r.y) + i64::from(r.height)).min(by1);
+                    if rx1 > rx0 && ry1 > ry0 {
+                        dirty.push_rect(
+                            [rx0 as u32, ry0 as u32, (rx1 - rx0) as u32, (ry1 - ry0) as u32],
+                            view.width,
+                            view.height,
+                        );
+                    }
+                }
+            }
+            if dirty.is_empty() {
+                dirty.push_rect(blit_to_rect(blit), view.width, view.height);
+            }
+        }
+        Some((BgraFrame { width: view.width, height: view.height, bgra: out }, dirty))
     }
 }
 
 enum CpuPopupPaint {
     Ignore,
     NeedsView,
-    Frame(BgraFrame),
+    Frame(BgraFrame, DirtySet),
 }
 
 /// Premultiplied BGRA src-over composite over `blit` (fast-pathing opaque and transparent pixels).
-fn blend_bgra_premul(dst: &mut [u8], dst_w: u32, src: &[u8], src_w: u32, blit: BlitRect) {
-    let dst_stride = (dst_w as usize) * 4;
-    let src_stride = (src_w as usize) * 4;
-    let row_bytes = (blit.width as usize) * 4;
+fn blend_bgra_premul(
+    dst: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    blit: BlitRect,
+) {
+    let Some(dst_stride) = (dst_w as usize).checked_mul(4) else { return };
+    let Some(src_stride) = (src_w as usize).checked_mul(4) else { return };
+    let Some(row_bytes) = (blit.width as usize).checked_mul(4) else { return };
+    let Some(dst_total) = dst_stride.checked_mul(dst_h as usize) else { return };
+    let Some(src_total) = src_stride.checked_mul(src_h as usize) else { return };
+    if dst.len() < dst_total || src.len() < src_total {
+        return;
+    }
+    if blit.src_x.checked_add(blit.width).is_none_or(|e| e > src_w)
+        || blit.src_y.checked_add(blit.height).is_none_or(|e| e > src_h)
+        || blit.dst_x.checked_add(blit.width).is_none_or(|e| e > dst_w)
+        || blit.dst_y.checked_add(blit.height).is_none_or(|e| e > dst_h)
+    {
+        return;
+    }
     for row in 0..(blit.height as usize) {
         let s_off = (blit.src_y as usize + row) * src_stride + (blit.src_x as usize) * 4;
         let d_off = (blit.dst_y as usize + row) * dst_stride + (blit.dst_x as usize) * 4;
@@ -422,16 +555,17 @@ pub(crate) fn on_popup_show(
     }
     #[cfg(not(windows))]
     let _ = frames;
-    let (clean, sink) = {
+    let (clean, sink, shm) = {
         let mut state = cpu_popup.lock().unwrap();
         let clean = state.set_shown(show);
         let sink = clean.as_ref().map(|_| state.dmabuf_sink());
-        (clean, sink)
+        let shm = clean.as_ref().and_then(|_| state.cpu_shm_sink());
+        (clean, sink, shm)
     };
-    if let (Some(clean), Some(sink)) = (clean, sink)
+    if let (Some((clean, dirty)), Some(sink)) = (clean, sink)
         && awake
     {
-        emit_cpu_owned(tab_id, browser, next_id(frame_seq), clean, sink, out_tx);
+        emit_cpu_owned(tab_id, browser, next_id(frame_seq), clean, dirty, sink, shm, out_tx);
     } else {
         let _ = browser;
     }
@@ -461,16 +595,17 @@ pub(crate) fn on_popup_size(
     }
     #[cfg(not(windows))]
     let _ = frames;
-    let (frame, sink) = {
+    let (frame, sink, shm) = {
         let mut state = cpu_popup.lock().unwrap();
         let frame = state.set_rect(parsed, scale);
         let sink = frame.as_ref().map(|_| state.dmabuf_sink());
-        (frame, sink)
+        let shm = frame.as_ref().and_then(|_| state.cpu_shm_sink());
+        (frame, sink, shm)
     };
-    if let (Some(frame), Some(sink)) = (frame, sink)
+    if let (Some((frame, dirty)), Some(sink)) = (frame, sink)
         && awake
     {
-        emit_cpu_owned(tab_id, browser, next_id(frame_seq), frame, sink, out_tx);
+        emit_cpu_owned(tab_id, browser, next_id(frame_seq), frame, dirty, sink, shm, out_tx);
     } else {
         let _ = browser;
     }
@@ -540,12 +675,15 @@ fn try_push_linux_dmabuf(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_cpu_owned(
     tab_id: u64,
     browser: Option<&mut Browser>,
     frame_id: u64,
     frame: BgraFrame,
+    dirty: DirtySet,
     sink: DmabufSink,
+    shm: CpuShmSink,
     out_tx: &Output,
 ) {
     #[cfg(target_os = "linux")]
@@ -554,6 +692,11 @@ fn emit_cpu_owned(
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (browser, sink);
+    if let Some(shm) = shm
+        && shm.lock().unwrap().paint(frame.width, frame.height, &frame.bgra, dirty, out_tx) == PaintAction::Consumed
+    {
+        return;
+    }
     let _ = out_tx.paint(tab_id, Paint { frame_id, width: frame.width, height: frame.height, bgra: frame.bgra });
 }
 
@@ -563,6 +706,7 @@ pub(crate) fn on_cpu_paint(
     tab_id: u64,
     browser: Option<&mut Browser>,
     type_: PaintElementType,
+    dirty: Option<&[Rect]>,
     slice: &[u8],
     width: u32,
     height: u32,
@@ -572,22 +716,27 @@ pub(crate) fn on_cpu_paint(
     out_tx: &Output,
 ) {
     if type_ == PaintElementType::VIEW {
-        let (composited, sink) = {
+        let Some(view_dirty) = clip_cef_dirty_rects(width, height, dirty) else {
+            return;
+        };
+        let (composited, sink, shm) = {
             let mut state = cpu_popup.lock().unwrap();
             let sink = state.dmabuf_sink();
+            let shm = state.cpu_shm_sink();
             let composited = if !state.shown {
                 state.view = None;
                 state.popup = None;
                 state.composited = false;
+                state.last_blit = None;
                 None
             } else {
-                Some(state.paint_view(width, height, slice, scale))
+                Some(state.paint_view(width, height, slice, view_dirty.clone(), scale))
             };
-            (composited, sink)
+            (composited, sink, shm)
         };
         let frame_id = next_id(frame_seq);
-        if let Some(bgra) = composited {
-            emit_cpu_owned(tab_id, browser, frame_id, BgraFrame { width, height, bgra }, sink, out_tx);
+        if let Some((bgra, comp_dirty)) = composited {
+            emit_cpu_owned(tab_id, browser, frame_id, BgraFrame { width, height, bgra }, comp_dirty, sink, shm, out_tx);
             return;
         }
         #[cfg(target_os = "linux")]
@@ -596,21 +745,28 @@ pub(crate) fn on_cpu_paint(
         }
         #[cfg(not(target_os = "linux"))]
         let _ = (browser, sink);
+        if let Some(shm) = shm
+            && shm.lock().unwrap().paint(width, height, slice, view_dirty, out_tx) == PaintAction::Consumed
+        {
+            return;
+        }
         let _ = out_tx.paint(tab_id, Paint { frame_id, width, height, bgra: slice.to_vec() });
     } else if type_ == PaintElementType::POPUP {
-        let (result, sink) = {
+        let (result, sink, shm) = {
             let mut state = cpu_popup.lock().unwrap();
-            let result = state.paint_popup(width, height, slice, scale);
-            let sink = matches!(result, CpuPopupPaint::Frame(_)).then(|| state.dmabuf_sink());
-            (result, sink)
+            let result = state.paint_popup(width, height, slice, dirty, scale);
+            let matched = matches!(result, CpuPopupPaint::Frame(..));
+            let sink = matched.then(|| state.dmabuf_sink());
+            let shm = matched.then(|| state.cpu_shm_sink()).flatten();
+            (result, sink, shm)
         };
         match (result, sink) {
             (CpuPopupPaint::Ignore, _) => { let _ = browser; }
             (CpuPopupPaint::NeedsView, _) => invalidate_view(browser),
-            (CpuPopupPaint::Frame(frame), Some(sink)) => {
-                emit_cpu_owned(tab_id, browser, next_id(frame_seq), frame, sink, out_tx);
+            (CpuPopupPaint::Frame(frame, popup_dirty), Some(sink)) => {
+                emit_cpu_owned(tab_id, browser, next_id(frame_seq), frame, popup_dirty, sink, shm, out_tx);
             }
-            (CpuPopupPaint::Frame(_), None) => unreachable!(),
+            (CpuPopupPaint::Frame(..), None) => unreachable!(),
         }
     }
 }

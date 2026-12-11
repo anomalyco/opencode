@@ -210,6 +210,7 @@ impl BrowserHost {
             cpu_pixels_mode: self.cpu_pixels_mode.clone(),
             #[cfg(target_os = "linux")]
             dmabuf_pools: self.dmabuf_pools.clone(),
+            cpu_slots: self.cpu_slots.clone(),
         };
         let prefetch = self.prefetch.clone();
         let spawned = std::thread::Builder::new().name("opencode-browser-connect".into()).spawn(move || {
@@ -223,7 +224,7 @@ impl BrowserHost {
                     link.profile.as_deref(),
                     &format!("gen={generation} attach-existing sock={}", sock.display()),
                 );
-                let _ = wire_stream(stream, mach_service, &link, ConnectOrigin::Reused, None);
+                let _ = wire_stream(stream, mach_service, &link, ConnectOrigin::Reused, None, None);
                 return;
             }
             let Some(profile) = profile else {

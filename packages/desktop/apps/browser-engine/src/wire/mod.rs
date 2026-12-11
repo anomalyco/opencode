@@ -12,6 +12,16 @@ pub const MOD_SHIFT: u8 = 1 << 0;
 pub const MOD_CTRL: u8 = 1 << 1;
 pub const MOD_ALT: u8 = 1 << 2;
 pub const MOD_CMD: u8 = 1 << 3;
+/// Version of the damage-aware shared-memory CPU OSR transport negotiated in `Hello`/`Ready`.
+pub const CPU_SHM_PROTOCOL_VERSION: u32 = 1;
+
+/// Pixel format stored inside host-allocated CPU shared-memory slots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuPixelFormat {
+    #[default]
+    Bgra8Premul,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,6 +138,9 @@ pub enum HostMsg {
         /// The host window settled on software rendering and requires CPU BGRA frames.
         #[serde(default)]
         software_frames: bool,
+        /// Highest damage-aware shared-memory CPU OSR protocol version supported by the host.
+        #[serde(default)]
+        cpu_shm_version: u32,
     },
     OpenTab {
         tab_id: u64,
@@ -304,6 +317,44 @@ pub enum HostMsg {
     },
     /// Linux: the app can't import the engine's dmabufs; frames come as BGRA paints from now on.
     DmabufFailed { reason: String },
+    /// Host grants bounded shared-memory ring slots for a tab's software OSR frames.
+    /// On Unix, `slots` descriptors accompany this line via `SCM_RIGHTS`; on Windows, `handles`
+    /// holds process-bound section handles duplicated into the engine PID.
+    CpuShmGrant {
+        tab_id: u64,
+        request_id: u64,
+        generation: u64,
+        width: u32,
+        height: u32,
+        stride: u32,
+        slots: u32,
+        #[serde(default)]
+        format: CpuPixelFormat,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        handles: Vec<u64>,
+    },
+    /// Host declined shared-memory slot allocation; engine falls back to base64 `CpuFrame`.
+    CpuShmDeny {
+        tab_id: u64,
+        request_id: u64,
+        reason: String,
+    },
+    /// Host finished reading dirty regions out of `slot` for `seq` and releases it for reuse.
+    CpuShmAck {
+        tab_id: u64,
+        generation: u64,
+        slot: u32,
+        seq: u64,
+        #[serde(default = "default_frame_accepted")]
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        need_keyframe: bool,
+    },
+    /// Host evicted or no longer holds `generation` for `tab_id`; engine drops to `Idle` and re-negotiates.
+    CpuShmReset {
+        tab_id: u64,
+        generation: u64,
+    },
     /// The app's answer to a held JavaScript dialog or `beforeunload` (`EngineMsg::Dialog`).
     AnswerDialog { tab_id: u64, id: u64, accept: bool, text: String },
     /// The app's answer to a held permission request (`EngineMsg::PermissionRequest`).
@@ -465,6 +516,9 @@ pub enum EngineMsg {
         /// The engine is actively producing CPU BGRA `CpuFrame`s (software OSR mode).
         #[serde(default)]
         software_frames: bool,
+        /// Negotiated damage-aware shared-memory CPU OSR protocol version (`0` when disabled).
+        #[serde(default)]
+        cpu_shm_version: u32,
     },
     /// Copy image's result: the image under the menu, as PNG (base64), for the app's clipboard.
     CopiedImage { tab_id: u64, png_b64: String },
@@ -556,6 +610,37 @@ pub enum EngineMsg {
         bgra_b64: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         downscaled: bool,
+    },
+    /// Engine requests host-allocated shared-memory slots for a tab's software OSR frames.
+    CpuShmRequest {
+        tab_id: u64,
+        request_id: u64,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        format: CpuPixelFormat,
+    },
+    /// Small JSON control message announcing a software OSR frame written into a granted SHM slot.
+    CpuShmFrame {
+        tab_id: u64,
+        generation: u64,
+        slot: u32,
+        seq: u64,
+        predecessor: u64,
+        width: u32,
+        height: u32,
+        stride: u32,
+        #[serde(default)]
+        format: CpuPixelFormat,
+        #[serde(default)]
+        full: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dirty_rects: Vec<[u32; 4]>,
+    },
+    /// Engine released its shared-memory mappings for `(tab_id, generation)`.
+    CpuShmRelease {
+        tab_id: u64,
+        generation: u64,
     },
     /// Windows: a finished BGRA frame in the named D3D11 shared texture. The app signals the
     /// named shared fence to `frame_id` once it has read it, and the engine reuses the texture
