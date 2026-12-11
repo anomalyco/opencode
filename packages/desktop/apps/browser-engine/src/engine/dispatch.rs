@@ -20,8 +20,8 @@ fn mouse_event(x: f32, y: f32, mods: u8, held_buttons: u32) -> MouseEvent {
 impl EngineManager {
     pub(super) fn handle_msg(&mut self, msg: HostMsg) -> bool {
         match msg {
-            HostMsg::Hello { mach_service, prompts, extensions, download_save, tab_lifecycle, .. } => {
-                self.handle_hello(mach_service, prompts, extensions, download_save, tab_lifecycle);
+            HostMsg::Hello { mach_service, prompts, extensions, download_save, tab_lifecycle, software_frames, .. } => {
+                self.handle_hello(mach_service, prompts, extensions, download_save, tab_lifecycle, software_frames);
             }
             HostMsg::OpenTab {
                 tab_id, url, width_pt, height_pt, scale, focused, file_roots: _,
@@ -206,15 +206,27 @@ impl EngineManager {
                 self.handle_clear_site(tab_id, request_id);
             }
             #[cfg(target_os = "linux")]
-            HostMsg::FrameRead { tab_id, pool, frame_id } => {
+            HostMsg::FrameRead { tab_id, pool, frame_id, accepted } => {
                 if let Some(ring) = self.tabs.get(&tab_id).and_then(|t| t.frames.as_ref()) {
-                    let effects = ring.lock().unwrap().step(crate::dmabuf_frames::Event::Read { pool, frame_id });
+                    let effects = ring.lock().unwrap().step(crate::dmabuf_frames::Event::Read {
+                        pool,
+                        frame_id,
+                        accepted,
+                    });
                     self.run_frames(tab_id, effects);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            HostMsg::FrameRead { tab_id, accepted, .. } => {
+                if accepted && self.tabs.contains_key(&tab_id) {
+                    crate::handlers::note_macos_tab_accepted_frame(tab_id);
                 }
             }
             #[cfg(target_os = "linux")]
             HostMsg::DmabufFailed { reason } => self.frames_failed(crate::dmabuf_frames::Failure::Share(format!("the app: {reason}"))),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            HostMsg::DmabufFailed { .. } => {}
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             HostMsg::FrameRead { .. } | HostMsg::DmabufFailed { .. } => {}
             HostMsg::AnswerDialog { tab_id, id, accept, text } => {
                 if let Some(t) = self.tabs.get(&tab_id) { t.prompts.answer_dialog(id, accept, &text); }

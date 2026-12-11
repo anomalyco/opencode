@@ -17,6 +17,47 @@ use crate::mach_tx;
 #[cfg(target_os = "macos")]
 pub use mach_tx::lookup as lookup_mach_port;
 
+#[cfg(target_os = "macos")]
+static MAC_ACCEPTED_TABS: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn mac_accepted_tabs() -> &'static Mutex<std::collections::HashSet<u64>> {
+    MAC_ACCEPTED_TABS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// macOS: records host-confirmed receipt/import (`HostMsg::FrameRead`) of an accelerated
+/// `IOSurface` frame for `tab_id`.
+#[cfg(target_os = "macos")]
+pub(crate) fn note_macos_tab_accepted_frame(tab_id: u64) {
+    if let Ok(mut set) = mac_accepted_tabs().lock() {
+        set.insert(tab_id);
+    }
+}
+
+/// macOS: true once the host has confirmed receipt/import of an accelerated `IOSurface` frame for
+/// `tab_id` (`HostMsg::FrameRead`) since its creation or the most recent host reconnect.
+#[cfg(target_os = "macos")]
+pub(crate) fn seen_macos_tab_accepted_frame(tab_id: u64) -> bool {
+    mac_accepted_tabs().lock().is_ok_and(|set| set.contains(&tab_id))
+}
+
+/// macOS: clears accepted-frame state for one closed or reopened tab.
+#[cfg(target_os = "macos")]
+pub(crate) fn clear_macos_tab_accepted_frame(tab_id: u64) {
+    if let Ok(mut set) = mac_accepted_tabs().lock() {
+        set.remove(&tab_id);
+    }
+}
+
+/// macOS: clears all per-tab accepted-frame state on host reconnect (`Hello`).
+#[cfg(target_os = "macos")]
+pub(crate) fn reset_macos_accepted_frames() {
+    if let Ok(mut set) = mac_accepted_tabs().lock() {
+        set.clear();
+    }
+}
+
 /// Windows: the tab's D3D11 frame ring; None when the engine has no D3D11 device (CPU frames).
 #[cfg(windows)]
 pub type FrameRing = Option<Arc<Mutex<crate::d3d_frames::TabFrames>>>;
@@ -376,11 +417,11 @@ wrap_render_handler! {
                 };
                 if present {
                     let port = self.mach_port.load(Ordering::Relaxed);
-                    unsafe {
-                        let _ = mach_tx::send_surface(
+                    let _ = unsafe {
+                        mach_tx::send_surface(
                             port, self.tab_id, id, tex_w, tex_h, info.shared_texture_io_surface,
-                        );
-                    }
+                        )
+                    };
                 }
             }
             #[cfg(windows)]

@@ -43,7 +43,7 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     let is_popup = matches!(target, OsrTarget::Popup);
     frame::draw(node, surface)
         .surface_anchor(Align::Start, Align::Start)
-        .surface_unscaled(true)
+        .surface_unscaled(!surface.is_downscaled())
         .on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx| {
             let host = access(s);
             if !is_popup && host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {

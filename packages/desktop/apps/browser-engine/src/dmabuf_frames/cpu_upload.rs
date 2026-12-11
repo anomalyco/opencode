@@ -127,12 +127,17 @@ impl DmabufRing {
         Effect::SendFrame { pool: self.pool, slot, frame_id }
     }
 
-    pub(super) fn on_read(&mut self, pool: u64, frame_id: u64, owed: &mut Owed) -> Vec<Effect> {
+    pub(super) fn on_read(&mut self, pool: u64, frame_id: u64, accepted: bool, owed: &mut Owed) -> Vec<Effect> {
         if self.pool != pool {
             return Vec::new();
         }
         for h in &mut self.holds {
-            if matches!(*h, Holds::Unread(f) if f <= frame_id) {
+            let release = match *h {
+                Holds::Unread(f) if accepted => f <= frame_id,
+                Holds::Unread(f) => f == frame_id,
+                Holds::Free => false,
+            };
+            if release {
                 *h = Holds::Free;
             }
         }
@@ -404,7 +409,7 @@ impl Drop for CpuBuffers {
 impl TabFrames {
     /// Creates a tab frame ring for direct CPU BGRA uploads (`Transport::BgraDmabuf`).
     pub fn new_cpu(gpu: Arc<Gpu>) -> Self {
-        Self { gpu, state: State::CpuEmpty, repaint: RepaintNeed::Idle, last_trace: None }
+        Self { gpu, state: State::CpuEmpty, repaint: RepaintNeed::Idle, accepted_frame: false, last_trace: None }
     }
 
     /// Uploads a tightly packed top-down BGRA `OnPaint` slice into a free linear dmabuf slot.

@@ -8,6 +8,10 @@ use super::{
     SitePermissionEntry, WireCookie,
 };
 
+fn default_frame_accepted() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMsg {
@@ -26,6 +30,9 @@ pub enum HostMsg {
         /// This app manages multi-pane tab visibility via `SetVisibleTabs` and `SetTabUnthrottled`.
         #[serde(default)]
         tab_lifecycle: bool,
+        /// This app settled on software rendering and requires CPU BGRA frames.
+        #[serde(default)]
+        software_frames: bool,
     },
     OpenTab {
         tab_id: u64,
@@ -134,9 +141,20 @@ pub enum HostMsg {
     },
     SiteCookies { tab_id: u64, request_id: u64 },
     ClearSite { tab_id: u64, request_id: u64 },
-    /// Linux: this app's GPU has finished reading `frame_id` (and every frame before it) of
-    /// buffer set `pool`.
-    FrameRead { tab_id: u64, pool: u64, frame_id: u64 },
+    /// Linux: releases dmabuf slot(s) up to `frame_id` of buffer set `pool`, and when `accepted`
+    /// is `true`, confirms the host imported/pushed the frame (`pool > 0` for dmabuf GPU read,
+    /// `pool == 0` for Linux `State::Readback` BGRA `CpuFrame` acceptance). When `accepted` is
+    /// `false` (missing surface, pure-CPU skip, or forgotten pool), the engine frees the dmabuf
+    /// slot without disarming the first-frame watchdog.
+    /// macOS: confirms the host received, imported, and pushed an accelerated `IOSurface` frame
+    /// for `tab_id` (`pool == 0`, `accepted == true`).
+    FrameRead {
+        tab_id: u64,
+        pool: u64,
+        frame_id: u64,
+        #[serde(default = "default_frame_accepted")]
+        accepted: bool,
+    },
     /// Linux: this app can't import the engine's dmabufs; it paints BGRA from now on.
     DmabufFailed { reason: String },
     AnswerDialog { tab_id: u64, id: u64, accept: bool, text: String },

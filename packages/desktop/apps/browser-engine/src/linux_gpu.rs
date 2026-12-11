@@ -30,20 +30,25 @@ enum Ozone {
     Headless,
 }
 
-/// Chromium's ANGLE graphics backend on Linux, chosen once before CEF initializes.
+/// Chromium's graphics/compositing backend on Linux, chosen once before CEF initializes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GpuBackend {
     /// Confirmed hardware Vulkan physical device -> ANGLE Vulkan + WebGPU/Vulkan features.
     AngleVulkan,
-    /// Non-Vulkan GPU, Linux VM, or WSLg -> ANGLE OpenGL with SwiftShader fallback allowed.
+    /// Non-Vulkan GPU, Linux VM, or WSLg -> ANGLE OpenGL (no forced Vulkan, no disable-software-rasterizer).
     AngleGl,
-    /// Explicit software rendering or headless ozone -> ANGLE SwiftShader (software rasterizer on).
-    SwiftShader,
+    /// Settled CPU / software OSR or headless ozone -> supported CEF software compositing for
+    /// DOM/Canvas2D (`--disable-gpu` + `--disable-gpu-compositing`), never forcing ANGLE/Vulkan
+    /// or unsafe SwiftShader.
+    SoftwareCompositing,
+    /// Explicit operator override `OPENCODE_BROWSER_LINUX_GPU=swiftshader` only (never automatic).
+    ExplicitSwiftShader,
 }
 
 static OZONE: OnceLock<Ozone> = OnceLock::new();
 static RENDER_NODE: OnceLock<String> = OnceLock::new();
 static GPU_BACKEND: OnceLock<GpuBackend> = OnceLock::new();
+static LAUNCH_MODE: OnceLock<crate::startup::LaunchMode> = OnceLock::new();
 
 const VULKAN_OVERRIDES: [&str; 5] = [
     "MESA_VK_DEVICE_SELECT",
@@ -67,13 +72,14 @@ fn dmabuf_disabled() -> bool {
     std::env::var_os("OPENCODE_BROWSER_DISABLE_DMABUF").is_some_and(|v| v == "1")
 }
 
-/// Honors explicit `OPENCODE_BROWSER_LINUX_GPU` (`vulkan`, `gl`/`opengl`, `swiftshader`/`software`/`cpu`).
+/// Honors explicit `OPENCODE_BROWSER_LINUX_GPU` (`vulkan`, `gl`/`opengl`, `software`/`cpu`, `swiftshader`).
 fn explicit_gpu_override() -> Option<GpuBackend> {
     let raw = std::env::var("OPENCODE_BROWSER_LINUX_GPU").ok()?;
     match raw.trim().to_ascii_lowercase().as_str() {
         "vulkan" => Some(GpuBackend::AngleVulkan),
         "gl" | "opengl" => Some(GpuBackend::AngleGl),
-        "swiftshader" | "software" | "cpu" => Some(GpuBackend::SwiftShader),
+        "software" | "cpu" => Some(GpuBackend::SoftwareCompositing),
+        "swiftshader" => Some(GpuBackend::ExplicitSwiftShader),
         _ => None,
     }
 }
@@ -225,11 +231,16 @@ fn has_hardware_vulkan() -> bool {
 }
 
 fn detect_gpu_backend() -> GpuBackend {
+    // Host-negotiated `--cpu-frames` / settled software launch mode always takes precedence over
+    // ambient GPU environment overrides so ANGLE/Vulkan is never forced on CPU sessions.
+    if LAUNCH_MODE.get().is_some_and(|m| m.is_software()) {
+        return GpuBackend::SoftwareCompositing;
+    }
     if let Some(forced) = explicit_gpu_override() {
         return forced;
     }
     if matches!(ozone(), Ozone::Headless) || env_truthy("LIBGL_ALWAYS_SOFTWARE") {
-        return GpuBackend::SwiftShader;
+        return GpuBackend::SoftwareCompositing;
     }
     if env_truthy("OPENCODE_BROWSER_DISABLE_VULKAN") {
         return GpuBackend::AngleGl;
@@ -272,7 +283,8 @@ fn render_node_pci_ids(node: &str) -> Option<(u32, u32)> {
 #[allow(unsafe_code)]
 pub fn pin_vulkan_device(node: &str) {
     let forced = explicit_gpu_override();
-    if matches!(forced, Some(GpuBackend::AngleGl | GpuBackend::SwiftShader))
+    if LAUNCH_MODE.get().is_some_and(|m| m.is_software())
+        || matches!(forced, Some(GpuBackend::AngleGl | GpuBackend::SoftwareCompositing | GpuBackend::ExplicitSwiftShader))
         || env_truthy("LIBGL_ALWAYS_SOFTWARE")
         || env_truthy("OPENCODE_BROWSER_DISABLE_VULKAN")
         || (forced != Some(GpuBackend::AngleVulkan) && is_wsl())
@@ -329,8 +341,10 @@ fn x_answers() -> bool {
 }
 
 /// Chooses the platform; returns the render node for linear dmabuf transport whenever the app
-/// imports dmabufs (`--dmabuf-device`) and a display backend (X11 or Wayland) answers.
-pub fn plan(node: Option<String>) -> Option<String> {
+/// imports dmabufs (`--dmabuf-device`), negotiated software OSR is inactive, and a display backend
+/// (X11 or Wayland) answers.
+pub fn plan(node: Option<String>, launch_mode: crate::startup::LaunchMode) -> Option<String> {
+    let _ = LAUNCH_MODE.set(launch_mode);
     let forced = std::env::var("OPENCODE_BROWSER_OZONE_PLATFORM").ok();
     let x = x_answers();
     let wayland = set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET");
@@ -350,8 +364,9 @@ pub fn plan(node: Option<String>) -> Option<String> {
         },
     };
     let _ = OZONE.set(ozone);
-    if dmabuf_disabled()
-        || matches!(explicit_gpu_override(), Some(GpuBackend::SwiftShader))
+    if launch_mode.is_software()
+        || dmabuf_disabled()
+        || matches!(explicit_gpu_override(), Some(GpuBackend::SoftwareCompositing | GpuBackend::ExplicitSwiftShader))
         || env_truthy("LIBGL_ALWAYS_SOFTWARE")
     {
         return None;
@@ -389,6 +404,10 @@ pub fn transport(gpu: Option<Result<Arc<Gpu>, String>>) -> Transport {
     let ozone = ozone();
     let backend = gpu_backend();
     let fps = crate::input_fps::default_fps();
+    if backend == GpuBackend::SoftwareCompositing {
+        eprintln!("browser engine: ozone={ozone:?} gpu={backend:?} transport=bgra fps={fps}");
+        return Transport::Bgra;
+    }
     match (ozone, backend, gpu) {
         (Ozone::X11, GpuBackend::AngleVulkan, Some(Ok(gpu))) => {
             eprintln!("browser engine: ozone={ozone:?} gpu={backend:?} transport=dmabuf fps={fps} ({})", gpu.node);
@@ -409,7 +428,7 @@ pub fn transport(gpu: Option<Result<Arc<Gpu>, String>>) -> Transport {
     }
 }
 
-pub fn configure(cmd: &mut CommandLine) {
+pub fn configure(cmd: &mut CommandLine, software_compositing: bool) {
     let value = |key: &str, val: &str| cmd.append_switch_with_value(Some(&key.into()), Some(&val.into()));
     let platform = match ozone() {
         Ozone::X11 => "x11",
@@ -417,7 +436,12 @@ pub fn configure(cmd: &mut CommandLine) {
         Ozone::Headless => "headless",
     };
     value("ozone-platform", platform);
-    match gpu_backend() {
+    let backend = if software_compositing {
+        GpuBackend::SoftwareCompositing
+    } else {
+        gpu_backend()
+    };
+    match backend {
         GpuBackend::AngleVulkan => {
             if let Some(node) = RENDER_NODE.get() {
                 value("render-node-override", node);
@@ -436,7 +460,13 @@ pub fn configure(cmd: &mut CommandLine) {
             value("use-gl", "angle");
             value("use-angle", "gl");
         }
-        GpuBackend::SwiftShader => {
+        GpuBackend::SoftwareCompositing => {
+            // Supported CEF software compositing for DOM/Canvas2D: no forced ANGLE/Vulkan,
+            // no `--disable-software-rasterizer`, no unsafe SwiftShader/WebGL, sandbox intact.
+            cmd.append_switch(Some(&"disable-gpu".into()));
+            cmd.append_switch(Some(&"disable-gpu-compositing".into()));
+        }
+        GpuBackend::ExplicitSwiftShader => {
             value("use-gl", "angle");
             value("use-angle", "swiftshader");
         }

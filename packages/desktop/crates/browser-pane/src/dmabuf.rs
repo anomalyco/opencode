@@ -102,14 +102,18 @@ pub(crate) struct PoolInfo {
 pub(crate) struct Pools {
     tabs: HashMap<u64, (u64, Vec<Arc<DmabufBuffer>>)>,
     /// Last intentionally dropped pool id per tab (on hide/close), so an already-in-flight
-    /// `DmabufFrame` for that pool replies `FrameRead` without falsely tripping `DmabufFailed`.
+    /// `DmabufFrame` for that pool releases its slot (`accepted: false`) without falsely tripping
+    /// `DmabufFailed` or disarming the engine's first-frame watchdog.
     forgotten: HashMap<u64, u64>,
+    /// Latest host-accepted BGRA `CpuFrame` id per tab on this connection, coalescing
+    /// `HostMsg::FrameRead { pool: 0, accepted: true }` acks for Linux `State::Readback`.
+    acked_bgra: HashMap<u64, u64>,
     tx: Sender<HostMsg>,
 }
 
 impl Pools {
     pub(crate) fn new(tx: Sender<HostMsg>) -> Self {
-        Self { tabs: HashMap::new(), forgotten: HashMap::new(), tx }
+        Self { tabs: HashMap::new(), forgotten: HashMap::new(), acked_bgra: HashMap::new(), tx }
     }
 
     /// Installs the tab's buffer set. The buffers it replaces come back so the caller can drop
@@ -117,6 +121,7 @@ impl Pools {
     pub(crate) fn add(&mut self, info: PoolInfo, fds: Vec<OwnedFd>) -> Option<Vec<Arc<DmabufBuffer>>> {
         let replaced = self.tabs.remove(&info.tab_id).map(|(_, buffers)| buffers);
         self.forgotten.remove(&info.tab_id);
+        self.acked_bgra.remove(&info.tab_id);
         if dmabuf_disabled_by_env() {
             fail(&self.tx, "disabled by OPENCODE_BROWSER_DISABLE_DMABUF=1".into());
             return replaced;
@@ -141,44 +146,84 @@ impl Pools {
         }
     }
 
-    /// Shows frame `frame_id`, in buffer `slot` of `pool`, on `surface`.
-    pub(crate) fn show(&self, surface: Option<&TabSurface>, tab_id: u64, frame_id: u64, pool: u64, slot: u32) {
+    /// Frees buffer slot(s) up to `frame_id` of `pool` without reporting an accepted frame
+    /// delivery (used when a dmabuf frame is skipped due to a missing surface, pure-CPU skip, or
+    /// forgotten pool).
+    fn release_slot(tx: &Sender<HostMsg>, tab_id: u64, pool: u64, frame_id: u64) {
+        tx.send(HostMsg::FrameRead { tab_id, pool, frame_id, accepted: false }).ok();
+    }
+
+    /// Shows frame `frame_id`, in buffer `slot` of `pool`, on `surface`. Returns `true` only
+    /// when the frame was accepted onto `surface` (not skipped or failed).
+    pub(crate) fn show(&self, surface: Option<&TabSurface>, tab_id: u64, frame_id: u64, pool: u64, slot: u32) -> bool {
         let tx = self.tx.clone();
-        // A tab the app already closed reads nothing: its buffer is free at once.
+        // A closed tab or pure-CPU surface reads nothing: release its slot without disarming the
+        // engine's first-frame watchdog.
         let Some(surface) = surface else {
-            tx.send(HostMsg::FrameRead { tab_id, pool, frame_id }).ok();
-            return;
+            Self::release_slot(&tx, tab_id, pool, frame_id);
+            return false;
         };
         let Some(buffer) = self.tabs.get(&tab_id).filter(|(id, _)| *id == pool).and_then(|(_, b)| b.get(slot as usize)) else {
             if self.forgotten.get(&tab_id) == Some(&pool) {
-                tx.send(HostMsg::FrameRead { tab_id, pool, frame_id }).ok();
-                return;
+                Self::release_slot(&tx, tab_id, pool, frame_id);
+                return false;
             }
-            return fail(&tx, format!("frame {frame_id} names buffer {slot} of pool {pool}, which the app doesn't have"));
+            fail(&tx, format!("frame {frame_id} names buffer {slot} of pool {pool}, which the app doesn't have"));
+            return false;
         };
-        let frame = Dmabuf::new(buffer.clone()).on_read(move |read| match read {
-            Ok(()) => {
-                tx.send(HostMsg::FrameRead { tab_id, pool, frame_id }).ok();
+        let tx_read = tx.clone();
+        match surface.push_gpu_frame(|ns| {
+            let frame = Dmabuf::new(buffer.clone()).on_read(move |read| match read {
+                Ok(()) => {
+                    tx_read.send(HostMsg::FrameRead { tab_id, pool, frame_id, accepted: true }).ok();
+                }
+                Err(reason) => fail(&tx_read, reason),
+            });
+            ns.push_dmabuf(frame, frame_id)
+        }) {
+            Ok(true) => true,
+            Ok(false) => {
+                Self::release_slot(&tx, tab_id, pool, frame_id);
+                false
             }
-            Err(reason) => fail(&tx, reason),
-        });
-        if let Err(reason) = surface.push_dmabuf(frame, frame_id) {
-            fail(&self.tx, reason);
+            Err(reason) => {
+                fail(&self.tx, reason);
+                false
+            }
+        }
+    }
+
+    /// Confirms host acceptance of a Linux `CpuFrame` (`pool == 0`) so Linux `State::Readback`
+    /// disarms its watchdog only after the host actually decoded and pushed the frame onto the
+    /// tab's surface. Coalesced per tab until `frame_id` resets or the tab's pool state resets.
+    pub(crate) fn ack_bgra(&mut self, tab_id: u64, frame_id: u64) {
+        let needs_ack = self.acked_bgra.get(&tab_id).is_none_or(|&prev| frame_id <= prev);
+        if needs_ack {
+            if self.tx.send(HostMsg::FrameRead { tab_id, pool: 0, frame_id, accepted: true }).is_ok() {
+                if self.acked_bgra.len() >= 512 {
+                    self.acked_bgra.clear();
+                }
+                self.acked_bgra.insert(tab_id, frame_id);
+            }
+        } else if let Some(prev) = self.acked_bgra.get_mut(&tab_id) {
+            *prev = frame_id;
         }
     }
 
     /// The tab's buffers go while it hides (or switches to BGRA), keeping `forgotten` so an
-    /// already-in-flight `DmabufFrame` for that pool replies `FrameRead` cleanly. The removed
-    /// buffers come back so the caller can drop them once the lock is released.
+    /// already-in-flight `DmabufFrame` for that pool releases its slot cleanly without falsely
+    /// tripping `DmabufFailed`. The removed buffers come back so the caller can drop them once
+    /// the lock is released.
     pub(crate) fn forget(&mut self, tab_id: u64) -> Option<Vec<Arc<DmabufBuffer>>> {
         let (pool_id, buffers) = self.tabs.remove(&tab_id)?;
         self.forgotten.insert(tab_id, pool_id);
         Some(buffers)
     }
 
-    /// The tab closed permanently: drop both live buffers and any `forgotten` tombstone. The
-    /// removed buffers come back so the caller can drop them once the lock is released.
+    /// The tab closed permanently: drop live buffers, any `forgotten` tombstone, and BGRA ack
+    /// state. The removed buffers come back so the caller can drop them once the lock is released.
     pub(crate) fn close(&mut self, tab_id: u64) -> Option<Vec<Arc<DmabufBuffer>>> {
+        self.acked_bgra.remove(&tab_id);
         self.forgotten.remove(&tab_id);
         self.tabs.remove(&tab_id).map(|(_, buffers)| buffers)
     }
@@ -194,7 +239,10 @@ pub(crate) enum PoolOp {
 impl PoolOp {
     fn run(self, pools: &mut Pools, tab_id: u64) -> Option<Vec<Arc<DmabufBuffer>>> {
         match self {
-            Self::Forget => pools.forget(tab_id),
+            Self::Forget => {
+                pools.acked_bgra.remove(&tab_id);
+                pools.forget(tab_id)
+            }
             Self::Close => pools.close(tab_id),
         }
     }

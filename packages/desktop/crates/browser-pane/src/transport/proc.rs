@@ -25,9 +25,16 @@ const LISTEN_TIMEOUT: Duration = Duration::from_secs(60);
 static SPAWN_SOCK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// The engine at `bin`, serving `sock` and keeping its sign-ins in `profile`, in the app's
-/// language. On Windows it renders on the GPU Rune draws this app's windows with, so its frames
-/// open there.
-fn engine_command(bin: &Path, sock: &Path, profile: &Path, extension_args: &[String]) -> Command {
+/// language. On settled software tiers (`software_frames == true`), passes `--cpu-frames` and
+/// omits GPU adapter / dmabuf render-node hints so the sidecar launches directly in supported
+/// software OSR mode. On hardware GPUs, preserves shared-texture adapter/node negotiation.
+fn engine_command(
+    bin: &Path,
+    sock: &Path,
+    profile: &Path,
+    extension_args: &[String],
+    software_frames: bool,
+) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("--socket")
         .arg(sock)
@@ -36,6 +43,9 @@ fn engine_command(bin: &Path, sock: &Path, profile: &Path, extension_args: &[Str
         .env(profile::PROFILE_ENV, profile);
     for spec in extension_args {
         cmd.arg("--extension").arg(spec);
+    }
+    if software_frames {
+        cmd.arg("--cpu-frames");
     }
     // Pipe stderr to a bounded host drain thread (or inherit when tracing) so panics, bind errors,
     // and Chromium fatal messages are preserved without leaking a writable file handle to children.
@@ -47,13 +57,16 @@ fn engine_command(bin: &Path, sock: &Path, profile: &Path, extension_args: &[Str
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    #[cfg(windows)]
-    if let Some((high, low)) = rune::native_surface::windows::adapter_luid() {
-        cmd.arg("--adapter-luid").arg(format!("{high},{low}"));
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(node) = crate::dmabuf::device() {
-        cmd.arg("--dmabuf-device").arg(node);
+    #[cfg(any(windows, target_os = "linux"))]
+    if !software_frames {
+        #[cfg(windows)]
+        if let Some((high, low)) = rune::native_surface::windows::adapter_luid() {
+            cmd.arg("--adapter-luid").arg(format!("{high},{low}"));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(node) = crate::dmabuf::device() {
+            cmd.arg("--dmabuf-device").arg(node);
+        }
     }
     cmd
 }
@@ -164,9 +177,15 @@ pub(crate) fn spawn_and_attach(
     let started = Instant::now();
     engine_log::log(
         Some(profile),
-        &format!("gen={} spawn bin={} sock={}", link.generation, engine.bin.display(), spawn_sock.display()),
+        &format!(
+            "gen={} spawn bin={} sock={} software_frames={}",
+            link.generation,
+            engine.bin.display(),
+            spawn_sock.display(),
+            link.software_frames,
+        ),
     );
-    let mut cmd = engine_command(&engine.bin, &spawn_sock, profile, &link.extension_args);
+    let mut cmd = engine_command(&engine.bin, &spawn_sock, profile, &link.extension_args, link.software_frames);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

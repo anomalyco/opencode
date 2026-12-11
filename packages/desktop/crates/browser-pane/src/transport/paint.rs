@@ -12,6 +12,8 @@ pub(super) struct WirePaint<'a> {
     width: u32,
     height: u32,
     bgra_b64: &'a str,
+    #[serde(default)]
+    downscaled: bool,
 }
 
 pub(super) struct WirePaintBytes<'a> {
@@ -20,6 +22,7 @@ pub(super) struct WirePaintBytes<'a> {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) bgra_b64: &'a [u8],
+    pub(super) downscaled: bool,
 }
 
 impl<'a> WirePaint<'a> {
@@ -30,17 +33,22 @@ impl<'a> WirePaint<'a> {
             width: self.width,
             height: self.height,
             bgra_b64: self.bgra_b64.as_bytes(),
+            downscaled: self.downscaled,
         }
     }
 }
 
 impl WirePaintBytes<'_> {
-    pub(super) fn push(self, surfaces: &Surfaces) {
+    pub(super) fn push(self, surfaces: &Surfaces) -> bool {
         let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&self.tab_id).cloned();
-        if let Some(surface) = surface && let Some(bytes) = decode_frame(self.width, self.height, self.bgra_b64) {
-            frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id);
+        if let Some(surface) = surface
+            && let Some(bytes) = decode_frame(self.width, self.height, self.bgra_b64)
+            && frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id, self.downscaled)
+        {
             paint_event(PaintEvent::Frame);
+            return true;
         }
+        false
     }
 }
 
@@ -63,11 +71,20 @@ pub(super) fn parse_cpu_frame_bytes(line: &[u8]) -> Option<WirePaintBytes<'_>> {
     let (frame_id, rest) = take_field(rest, b",\"frame_id\":")?;
     let (width, rest) = take_field(rest, b",\"width\":")?;
     let (height, rest) = take_field(rest, b",\"height\":")?;
-    let bgra_b64 = rest.strip_prefix(b",\"bgra_b64\":\"")?.strip_suffix(b"\"}")?;
+    let rest = rest.strip_prefix(b",\"bgra_b64\":\"")?;
+    let (bgra_b64, downscaled) = if let Some(b64) = rest.strip_suffix(b"\"}") {
+        (b64, false)
+    } else if let Some(b64) = rest.strip_suffix(b"\",\"downscaled\":true}") {
+        (b64, true)
+    } else if let Some(b64) = rest.strip_suffix(b"\",\"downscaled\":false}") {
+        (b64, false)
+    } else {
+        return None;
+    };
     let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
     let raw_len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     (raw_len > 0 && base64::encoded_len(raw_len, true)? == bgra_b64.len())
-        .then_some(WirePaintBytes { tab_id, frame_id, width, height, bgra_b64 })
+        .then_some(WirePaintBytes { tab_id, frame_id, width, height, bgra_b64, downscaled })
 }
 
 pub(crate) enum PaintEvent { Navigate, Frame }
@@ -113,10 +130,10 @@ fn decode_frame(width: u32, height: u32, encoded: &[u8]) -> Option<Vec<u8>> {
 #[cfg(windows)]
 pub(super) fn push_shared(surfaces: &Surfaces, tab_id: u64, frame_id: u64, width: u32, height: u32, texture: String, release_fence: String) {
     let surface = surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&tab_id).cloned();
-    if let Some(surface) = surface {
+    if let Some(surface) = surface && surface.allows_gpu_frame() {
         let frame = rune::native_surface::windows::SharedTexture::named(texture, width, height)
             .release_fence(release_fence, frame_id);
-        surface.push_shared(frame, frame_id).ok();
+        let _ = surface.push_gpu_frame(|ns| ns.push_shared(frame, frame_id));
     }
 }
 

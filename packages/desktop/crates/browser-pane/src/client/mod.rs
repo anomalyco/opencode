@@ -264,6 +264,18 @@ pub struct BrowserHost {
     pub(crate) keep_engine: bool,
     /// The scheme pages draw in: 0 not given yet, 1 light, 2 dark.
     color_scheme: std::sync::atomic::AtomicU8,
+    /// Settled Rune render tier encoded via `RenderTier::encode_opt` (0 = unknown/pending,
+    /// 1 = HardwareGpu, 2 = SoftwareCpu, 3 = SoftwareGpu).
+    pub(crate) render_tier: std::sync::atomic::AtomicU8,
+    /// Shared toggle mirrored into every tab/popup `TabSurface`: `true` only when the window has
+    /// settled on `RenderTier::SoftwareCpu` (so BGRA frames render through retained `Pixels`).
+    pub(crate) cpu_pixels_mode: Arc<std::sync::atomic::AtomicBool>,
+    /// Set when `set_render_tier` settles on a software tier while an engine is already running or
+    /// connecting so the next `poll_slice()` upgrades it to `--cpu-frames` cleanly.
+    pub(crate) software_downgrade_pending: std::sync::atomic::AtomicBool,
+    /// One-shot guard ensuring an accelerated sidecar is restarted to `--cpu-frames` at most once.
+    #[cfg(feature = "engine")]
+    pub(crate) software_restart_done: bool,
     /// Target OSR frame rate matching the window's display refresh rate in Hz (0 = not given yet).
     pub(crate) display_fps: std::sync::atomic::AtomicU32,
     /// The last laid-out page size, so a new tab opens at it instead of 800 × 600 and a resize.
@@ -353,6 +365,11 @@ impl BrowserHost {
             site_zoom: SiteZoom::default(),
             keep_engine: false,
             color_scheme: std::sync::atomic::AtomicU8::new(0),
+            render_tier: std::sync::atomic::AtomicU8::new(0),
+            cpu_pixels_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            software_downgrade_pending: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "engine")]
+            software_restart_done: false,
             display_fps: std::sync::atomic::AtomicU32::new(0),
             last_viewport: ((800.0, 600.0), 2.0),
             #[cfg(all(feature = "engine", target_os = "macos"))]
@@ -382,6 +399,48 @@ impl BrowserHost {
         if self.color_scheme.swap(want, std::sync::atomic::Ordering::Relaxed) != want {
             self.send(HostMsg::SetColorScheme { dark });
         }
+    }
+
+    /// Records the window's settled Rune render tier so sidecar launches negotiate software OSR
+    /// (`--cpu-frames`) on settled software tiers (`SoftwareCpu` / `SoftwareGpu`) and pure-CPU
+    /// windows render BGRA frames via retained `Pixels` instead of `El::native_surface`.
+    /// Cheap to call every frame (one atomic load when unchanged).
+    pub fn set_render_tier(&self, tier: Option<rune::RenderTier>) {
+        use std::sync::atomic::Ordering;
+        let encoded = rune::RenderTier::encode_opt(tier);
+        if self.render_tier.load(Ordering::Relaxed) == encoded {
+            return;
+        }
+        self.render_tier.store(encoded, Ordering::Release);
+        let want_cpu_pixels = tier.is_some_and(rune::RenderTier::is_cpu);
+        let prev = self.cpu_pixels_mode.swap(want_cpu_pixels, Ordering::AcqRel);
+        if prev != want_cpu_pixels {
+            let surfaces = self.surfaces.lock().unwrap_or_else(PoisonError::into_inner);
+            for surface in surfaces.values() {
+                surface.clear_inactive_backing(want_cpu_pixels);
+            }
+        }
+        if tier.is_some_and(rune::RenderTier::is_software)
+            && (self.is_connected() || matches!(self.status(), EngineStatus::Connecting))
+        {
+            self.software_downgrade_pending.store(true, Ordering::Release);
+            self.rearm_message_waker();
+        }
+    }
+
+    /// Last settled Rune render tier reported for this host's window (`None` while pending).
+    pub fn render_tier(&self) -> Option<rune::RenderTier> {
+        match self.render_tier.load(std::sync::atomic::Ordering::Acquire) {
+            1 => Some(rune::RenderTier::HardwareGpu),
+            2 => Some(rune::RenderTier::SoftwareCpu),
+            3 => Some(rune::RenderTier::SoftwareGpu),
+            _ => None,
+        }
+    }
+
+    /// Whether this host should negotiate software OSR (`--cpu-frames`) when spawning the engine.
+    pub fn prefers_software_frames(&self) -> bool {
+        self.render_tier().is_some_and(rune::RenderTier::is_software)
     }
 
     /// Matches off-screen browser rendering to the window's display refresh rate (60..=240 Hz).
@@ -579,8 +638,9 @@ impl BrowserHost {
         id
     }
 
-    pub(crate) fn alloc_tab_surface(&mut self, surface: TabSurface) -> (u64, TabSurface) {
+    pub(crate) fn alloc_tab_surface(&mut self, mut surface: TabSurface) -> (u64, TabSurface) {
         let id = self.alloc_tab_id();
+        surface.bind_cpu_pixels_mode(self.cpu_pixels_mode.clone());
         if let Some(w) = &self.waker {
             frame::wake_window(&surface, w);
         }

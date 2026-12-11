@@ -554,7 +554,7 @@ fn emit_cpu_owned(
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (browser, sink);
-    out_tx.paint(tab_id, Paint { frame_id, width: frame.width, height: frame.height, bgra: frame.bgra });
+    let _ = out_tx.paint(tab_id, Paint { frame_id, width: frame.width, height: frame.height, bgra: frame.bgra });
 }
 
 /// Handles `RenderHandler::on_paint` for both `PET_VIEW` and `PET_POPUP` software BGRA frames.
@@ -596,7 +596,7 @@ pub(crate) fn on_cpu_paint(
         }
         #[cfg(not(target_os = "linux"))]
         let _ = (browser, sink);
-        out_tx.paint(tab_id, Paint { frame_id, width, height, bgra: slice.to_vec() });
+        let _ = out_tx.paint(tab_id, Paint { frame_id, width, height, bgra: slice.to_vec() });
     } else if type_ == PaintElementType::POPUP {
         let (result, sink) = {
             let mut state = cpu_popup.lock().unwrap();

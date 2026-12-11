@@ -15,6 +15,9 @@ use cef::{BrowserHost, ImplBrowserHost};
 
 pub const MIN_PANE_FPS: i32 = 60;
 pub const MAX_PANE_FPS: i32 = 240;
+/// Upper ceiling for software OSR visual production so high-refresh displays and agent input
+/// bursts do not saturate CPU-only hosts while hardware shared-texture tabs keep up to 240 Hz.
+pub const SOFTWARE_MAX_FPS: i32 = 60;
 pub const AGENT_INPUT_FPS: i32 = 240;
 const IDLE_AFTER: Duration = Duration::from_secs(1);
 
@@ -26,7 +29,18 @@ thread_local! {
     static PANE_FPS: RefCell<HashMap<u64, i32>> = RefCell::new(HashMap::new());
     /// Fallback display rate for legacy hosts that send `HostMsg::SetFrameRate` without `tab_id`.
     static FALLBACK_FPS: Cell<Option<i32>> = const { Cell::new(None) };
+    /// True once the engine is running in software OSR mode (caps visual production to `<= SOFTWARE_MAX_FPS`).
+    static SOFTWARE_MODE: Cell<bool> = const { Cell::new(false) };
     static BOOSTED: RefCell<HashMap<u64, (Instant, BrowserHost)>> = RefCell::new(HashMap::new());
+}
+
+/// Switches OSR frame-rate capping between hardware (`60..=240` Hz) and software (`<= 60` Hz).
+pub fn set_software_mode(enabled: bool) {
+    SOFTWARE_MODE.with(|m| m.set(enabled));
+}
+
+pub fn is_software_mode() -> bool {
+    SOFTWARE_MODE.with(Cell::get)
 }
 
 #[cfg(windows)]
@@ -51,18 +65,27 @@ fn query_default_fps() -> i32 {
     MIN_PANE_FPS
 }
 
+fn effective_cap(fps: i32) -> i32 {
+    let max = if is_software_mode() { SOFTWARE_MAX_FPS } else { MAX_PANE_FPS };
+    fps.clamp(MIN_PANE_FPS, max)
+}
+
 fn clamp_fps(fps: u32) -> i32 {
-    fps.clamp(MIN_PANE_FPS as u32, MAX_PANE_FPS as u32) as i32
+    effective_cap(fps.clamp(MIN_PANE_FPS as u32, MAX_PANE_FPS as u32) as i32)
 }
 
 /// Default display-matched frame rate when a pane has not yet received a per-pane `SetFrameRate`.
 pub fn default_fps() -> i32 {
-    FALLBACK_FPS.with(|f| f.get()).unwrap_or_else(|| *OS_DEFAULT_FPS.get_or_init(query_default_fps))
+    let raw = FALLBACK_FPS
+        .with(|f| f.get())
+        .unwrap_or_else(|| *OS_DEFAULT_FPS.get_or_init(query_default_fps));
+    effective_cap(raw)
 }
 
 /// Target windowless frame rate for tab `tab_id` (its pane's display refresh rate, or [`default_fps`]).
 pub fn pane_fps(tab_id: u64) -> i32 {
-    PANE_FPS.with(|m| m.borrow().get(&tab_id).copied()).unwrap_or_else(default_fps)
+    let raw = PANE_FPS.with(|m| m.borrow().get(&tab_id).copied()).unwrap_or_else(default_fps);
+    effective_cap(raw)
 }
 
 /// Whether `tab_id` has an explicit per-pane display refresh rate recorded.
@@ -97,7 +120,8 @@ pub fn is_boosted(tab_id: u64) -> bool {
 
 /// An agent's input call for tab `tab_id` arrived.
 pub fn boost(tab_id: u64, host: &BrowserHost) {
-    let target = AGENT_INPUT_FPS.max(pane_fps(tab_id));
+    let base = pane_fps(tab_id);
+    let target = if is_software_mode() { base } else { AGENT_INPUT_FPS.max(base) };
     BOOSTED.with(|b| {
         let mut b = b.borrow_mut();
         if !b.contains_key(&tab_id) {

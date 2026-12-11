@@ -65,7 +65,6 @@ pub struct Gpu {
     argb_modifiers: Option<Vec<(u64, bool)>>,
     abgr_modifiers: Option<Vec<(u64, bool)>>,
     verified_copy: AtomicBool,
-    seen_accel_paint: AtomicBool,
     pub node: String,
 }
 
@@ -93,17 +92,8 @@ impl Gpu {
             argb_modifiers,
             abgr_modifiers,
             verified_copy: AtomicBool::new(false),
-            seen_accel_paint: AtomicBool::new(false),
             node: node.to_owned(),
         }))
-    }
-
-    pub(crate) fn note_accelerated_paint(&self) {
-        self.seen_accel_paint.store(true, Ordering::Release);
-    }
-
-    pub(crate) fn seen_accelerated_paint(&self) -> bool {
-        self.seen_accel_paint.load(Ordering::Acquire)
     }
 
     /// Verifies that an explicit DRM modifier is advertised for `fourcc` and usable with
@@ -454,7 +444,7 @@ pub enum Event {
     CpuMade(cpu_upload::CpuBuffers, Pool),
     Copied { slot: usize, frame_id: u64 },
     Full,
-    Read { pool: u64, frame_id: u64 },
+    Read { pool: u64, frame_id: u64, accepted: bool },
     Released,
     ReadBack,
     SourceFailed(String),
@@ -504,8 +494,8 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             Vec::new()
         }
-        Event::Read { pool, frame_id } => {
-            state_ring(state).map(|(ring, owed)| ring.on_read(pool, frame_id, owed)).unwrap_or_default()
+        Event::Read { pool, frame_id, accepted } => {
+            state_ring(state).map(|(ring, owed)| ring.on_read(pool, frame_id, accepted, owed)).unwrap_or_default()
         }
         Event::Released => {
             match state {
@@ -539,6 +529,10 @@ pub struct TabFrames {
     gpu: Arc<Gpu>,
     state: State,
     repaint: RepaintNeed,
+    /// True once the host has confirmed an accepted frame (`HostMsg::FrameRead { accepted: true }`)
+    /// matching the tab's active transport state (`pool == active_pool` in `Shared`, `pool == 0`
+    /// in `Readback`) since tab creation / last reset.
+    accepted_frame: bool,
     last_trace: Option<trace::FrameSignature>,
 }
 
@@ -548,8 +542,19 @@ impl TabFrames {
             gpu,
             state: if read_back { State::Readback } else { State::Empty },
             repaint: RepaintNeed::Idle,
+            accepted_frame: false,
             last_trace: None,
         }
+    }
+
+    pub fn has_accepted_frame(&self) -> bool {
+        self.accepted_frame
+    }
+
+    /// Re-arms host frame acceptance on host reconnect so the newly connected app must confirm
+    /// a displayable frame before disarming the watchdog.
+    pub fn reset_accepted_frame(&mut self) {
+        self.accepted_frame = false;
     }
 
     pub fn on_resize(&mut self) { step_repaint(&mut self.repaint, RepaintEvent::Resized); }
@@ -564,6 +569,21 @@ impl TabFrames {
     }
 
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
+        match event {
+            Event::Read { pool, accepted: true, .. } => {
+                let matches_state = match &self.state {
+                    State::Shared { buffers, .. } => buffers.ring.pool == pool,
+                    State::CpuShared { buffers, .. } => buffers.ring.pool == pool,
+                    State::Readback => pool == 0,
+                    State::Empty | State::CpuEmpty | State::Failed => false,
+                };
+                if matches_state {
+                    self.accepted_frame = true;
+                }
+            }
+            Event::ReadBack => self.accepted_frame = false,
+            _ => {}
+        }
         if matches!(event, Event::Released | Event::ReadBack | Event::SourceFailed(_) | Event::ProducerFailed(_)) {
             step_repaint(&mut self.repaint, RepaintEvent::Cleared);
         }
@@ -572,7 +592,6 @@ impl TabFrames {
 
     /// CEF painted frame `frame_id` (its buffer valid during this call only).
     pub fn paint(&mut self, info: &AcceleratedPaintInfo, frame_id: u64) -> Vec<Effect> {
-        self.gpu.note_accelerated_paint();
         if matches!(self.state, State::Failed | State::CpuEmpty | State::CpuShared { .. }) {
             return Vec::new();
         }
@@ -666,7 +685,9 @@ pub fn run(effects: Vec<Effect>, tab_id: u64, out: &Output, host: Option<&Browse
             Effect::SendFrame { pool, slot, frame_id } => {
                 let _ = out.send(EngineMsg::DmabufFrame { tab_id, frame_id, pool, slot: slot as u32 });
             }
-            Effect::SendBgra(paint) => out.paint(tab_id, paint),
+            Effect::SendBgra(paint) => {
+                let _ = out.paint(tab_id, paint);
+            }
             Effect::Repaint => {
                 if let Some(host) = host {
                     host.invalidate(PaintElementType::default());

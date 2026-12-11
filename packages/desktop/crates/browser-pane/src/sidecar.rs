@@ -135,7 +135,12 @@ impl BrowserHost {
         {
             if self.mach.is_none() {
                 let tag = NEXT_RECEIVER_TAG.fetch_add(1, Ordering::Relaxed);
-                self.mach = MachReceiver::start(self.surfaces.clone(), tag).ok();
+                self.mach = MachReceiver::start_with_ack(
+                    self.surfaces.clone(),
+                    Some((self.shared.clone(), self.shared_probe.clone())),
+                    tag,
+                )
+                .ok();
             }
             self.mach.as_ref().map(|m| m.service_name.clone())
         }
@@ -201,6 +206,8 @@ impl BrowserHost {
             extension_args,
             profile_permissions: self.site_permissions.list().to_vec(),
             preview_chunk_budget: self.preview_chunk_budget.clone(),
+            software_frames: self.prefers_software_frames(),
+            cpu_pixels_mode: self.cpu_pixels_mode.clone(),
             #[cfg(target_os = "linux")]
             dmabuf_pools: self.dmabuf_pools.clone(),
         };

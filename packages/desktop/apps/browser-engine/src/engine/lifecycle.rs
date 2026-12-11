@@ -199,12 +199,7 @@ fn apply_render_effect(
     if effect == RenderModeEffect::None {
         return None;
     }
-    #[cfg(target_os = "linux")]
-    {
-        t.shown = visible;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = visible;
+    t.shown = visible;
 
     match effect {
         RenderModeEffect::None => None,
@@ -356,6 +351,8 @@ impl EngineManager {
             self.focused_tab = None;
         }
         crate::input_fps::remove_pane(tab_id);
+        #[cfg(target_os = "macos")]
+        crate::handlers::clear_macos_tab_accepted_frame(tab_id);
     }
 
     /// Host-authoritative eviction of a hidden tab's retained GPU snapshot (`HostMsg::DropHiddenFrame`).

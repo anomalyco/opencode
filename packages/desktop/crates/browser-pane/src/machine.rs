@@ -742,6 +742,7 @@ pub(crate) enum EngineCaps {
         x11_clipboard: bool,
         retain_hidden_frame: bool,
         os_sandbox: bool,
+        software_frames: bool,
     },
 }
 
@@ -767,6 +768,7 @@ engine_cap_getters!(
     #[cfg(target_os = "linux")] x11_clipboard,
     retain_hidden_frame,
     #[allow(dead_code)] os_sandbox,
+    #[allow(dead_code)] software_frames,
 );
 
 /// One-shot background update check per `BrowserHost`, started once the first page reaches `Ready`.

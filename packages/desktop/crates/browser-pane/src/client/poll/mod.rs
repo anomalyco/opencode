@@ -122,7 +122,10 @@ impl BrowserHost {
     /// Whether poll would find nothing to do: no message, no download to connect for, and the
     /// status as last polled. Lock-free on the common quiet path.
     pub fn quiet(&self) -> bool {
-        if !self.held.borrow().is_empty() || !self.pending_opens.is_empty() {
+        if !self.held.borrow().is_empty()
+            || !self.pending_opens.is_empty()
+            || self.software_downgrade_pending.load(std::sync::atomic::Ordering::Acquire)
+        {
             return false;
         }
         if let Ok(msg) = self.inbox_rx.try_recv() {
@@ -149,6 +152,7 @@ impl BrowserHost {
         let snap = self.shared_probe.load();
         if has_mail
             || snap.needs_fresh
+            || self.software_downgrade_pending.load(std::sync::atomic::Ordering::Acquire)
             || self.extensions.filter_gate.deadline().is_some_and(|d| now >= d)
         {
             return (false, snap.connected, snap.ready);
@@ -304,6 +308,7 @@ impl BrowserHost {
         let mut still_needs_fresh = false;
         #[cfg(feature = "engine")]
         if needs_fresh {
+            self.software_downgrade_pending.store(false, std::sync::atomic::Ordering::Release);
             flags.0 |= Self::POLL_HOST_MUTATED;
             if self.has_engine_tabs() {
                 self.requeue_tabs();
@@ -312,6 +317,16 @@ impl BrowserHost {
                 let mut s = self.lock_shared();
                 s.step(EngineEvent::Shutdown);
             }
+            (seq, still_needs_fresh, connected, status) = {
+                let s = self.lock_shared();
+                (s.status_seq(), s.needs_fresh_spawn(), s.is_connected(), s.status())
+            };
+        } else if self.software_downgrade_pending.swap(false, std::sync::atomic::Ordering::AcqRel)
+            && self.prefers_software_frames()
+            && connected
+            && matches!(self.caps, crate::machine::EngineCaps::Known { software_frames: false, .. })
+        {
+            self.restart_engine_for_software_frames(flags);
             (seq, still_needs_fresh, connected, status) = {
                 let s = self.lock_shared();
                 (s.status_seq(), s.needs_fresh_spawn(), s.is_connected(), s.status())
@@ -371,6 +386,23 @@ impl BrowserHost {
         }
         #[cfg(not(feature = "engine"))]
         self.last_polled_seq.set(seq);
+    }
+
+    /// One-shot restart of an accelerated sidecar into `--cpu-frames` software OSR mode when
+    /// Rune settles on a software tier after an accelerated engine was already spawned or reused.
+    #[cfg(feature = "engine")]
+    pub(super) fn restart_engine_for_software_frames(&mut self, flags: &mut PollFlags) {
+        if self.software_restart_done || !self.prefers_software_frames() {
+            return;
+        }
+        self.software_restart_done = true;
+        self.caps = crate::machine::EngineCaps::Unknown;
+        flags.0 |= Self::POLL_HOST_MUTATED | Self::POLL_UI_CHANGED;
+        self.shutdown_sidecar();
+        if self.has_engine_tabs() || !self.pending_opens.is_empty() {
+            self.requeue_tabs();
+            self.connect_fresh();
+        }
     }
 
     /// Stops pending/loading spinners and waking residency once the engine is unavailable or

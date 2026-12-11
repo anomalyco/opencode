@@ -10,9 +10,7 @@ use serde_json::{Value, json};
 pub use crate::cef_runtime::CefRuntime;
 use crate::handlers::{CdpPending, FrameRing, PendingClear, ViewRectState};
 use crate::preview::{PreviewGrant, PreviewRegistry};
-#[cfg(target_os = "linux")]
-use crate::wire::PreviewSpec;
-use crate::wire::{EngineMsg, HostMsg, RemoteProxyConfig, TabSnapshot};
+use crate::wire::{EngineMsg, HostMsg, PreviewSpec, RemoteProxyConfig, TabSnapshot};
 
 /// Opaque page background (ARGB) for pages that specify none. macOS uses Rune's dark base.
 const BASE_COLOR: u32 = if cfg!(target_os = "macos") { 0xFF11_1318 } else { 0xFFFF_FFFF };
@@ -22,12 +20,10 @@ pub(crate) struct ManagedTab {
     pub(crate) host: BrowserHost,
     file_roots: Arc<Mutex<Vec<String>>>,
     allowed_ext_ids: Arc<Mutex<Vec<String>>>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     allow_extension_pages: bool,
     pub(crate) isolated: bool,
     pub(crate) is_popup: bool,
     pub(crate) preview: Option<Arc<PreviewGrant>>,
-    #[cfg(target_os = "linux")]
     preview_spec: Option<PreviewSpec>,
     pub(super) view_state: Arc<Mutex<ViewRectState>>,
     pub(crate) snap: Arc<Mutex<TabSnapshot>>,
@@ -58,10 +54,13 @@ pub(crate) struct ManagedTab {
     held_buttons: u32,
     pub(crate) render_mode: lifecycle::TabRenderMode,
     pub(crate) awake: Arc<AtomicBool>,
-    /// Linux: whether it's currently visible in a desktop pane, to reopen it so on transport reset.
-    #[cfg(target_os = "linux")]
+    /// Whether it's currently visible in a desktop pane, to preserve visibility on transport reset.
     shown: bool,
     frames: FrameRing,
+    #[cfg(target_os = "linux")]
+    pub(crate) accel_watchdog: crate::dmabuf_frames::AccelWatchdog,
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) accel_watchdog: software_mode::FirstFrameWatchdog,
     pub(crate) screen_info_sync: crate::frame_crop::ScreenInfoSync,
 }
 
@@ -125,17 +124,19 @@ pub struct EngineManager {
     /// failed frame (`crate::Event::FramesFailed`).
     #[cfg(target_os = "linux")]
     transport: crate::dmabuf_frames::Transport,
-    #[cfg(target_os = "linux")]
-    accel_watchdog: crate::dmabuf_frames::AccelWatchdog,
+    /// Cross-platform software OSR mode & bounded first-displayable-frame watchdog state.
+    software_mode: software_mode::SoftwareModeState,
 }
 
 impl EngineManager {
     /// Windows: `gpu` is the D3D11 device frames are copied on (None renders on the CPU).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         out_tx: crate::output::Output,
         downloads: crate::downloads::DownloadRoots,
         events: std::sync::mpsc::Sender<crate::Event>,
         previews: Arc<PreviewRegistry>,
+        launch_mode: crate::startup::LaunchMode,
         #[cfg(windows)] gpu: Option<Arc<crate::d3d_frames::Gpu>>,
         #[cfg(target_os = "linux")] transport: crate::dmabuf_frames::Transport,
         extensions: Option<crate::extensions::ExtensionHost>,
@@ -184,12 +185,18 @@ impl EngineManager {
             contexts: crate::context::ContextPool::new(events.clone()),
             cookies: crate::cookies::CookieController::new(events),
             profile_cache: downloads.profile.join("Default").to_string_lossy().into_owned(),
+            software_mode: software_mode::SoftwareModeState::new({
+                #[cfg(windows)]
+                { launch_mode.is_software() || gpu.is_none() }
+                #[cfg(target_os = "linux")]
+                { launch_mode.is_software() || matches!(transport, crate::dmabuf_frames::Transport::Bgra) }
+                #[cfg(target_os = "macos")]
+                { launch_mode.is_software() }
+            }),
             #[cfg(windows)]
             gpu,
             #[cfg(target_os = "linux")]
             transport,
-            #[cfg(target_os = "linux")]
-            accel_watchdog: crate::dmabuf_frames::AccelWatchdog::new(),
         }
     }
 
@@ -295,3 +302,4 @@ mod open_tab;
 mod picks;
 mod profile_cookies;
 pub(crate) mod sign_in_gate;
+mod software_mode;

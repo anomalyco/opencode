@@ -26,15 +26,6 @@ impl Transport {
         matches!(self, Transport::Dmabuf(_) | Transport::Readback(_))
     }
 
-    /// Whether any `OnAcceleratedPaint` callback has arrived on this transport (always true once
-    /// painting directly via `OnPaint` in `BgraDmabuf` or `Bgra`).
-    pub fn seen_accelerated_paint(&self) -> bool {
-        match self {
-            Transport::Dmabuf(gpu) | Transport::Readback(gpu) => gpu.seen_accelerated_paint(),
-            Transport::BgraDmabuf(_) | Transport::Bgra => true,
-        }
-    }
-
     pub fn step(&mut self, failure: Failure) -> Option<TransportEffect> {
         let (next, effect) = match (&*self, failure) {
             (Transport::Dmabuf(gpu), Failure::Share(reason)) => {

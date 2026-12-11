@@ -125,15 +125,17 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
     };
     let (p_layout, p_move, p_hover, p_drag) = (parent.clone(), parent.clone(), parent.clone(), parent.clone());
     let (p_sec, p_wheel, p_key_down, p_key_up) = (parent.clone(), parent.clone(), parent.clone(), parent);
-    el().key(["plugin-embed-aux-", embed_id].concat())
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .w_full()
-        .focusable(true)
-        .native_surface(&tab.surface, rune::SurfaceFit::Fill)
+    tab.surface
+        .draw(
+            el().key(["plugin-embed-aux-", embed_id].concat())
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .w_full()
+                .focusable(true),
+        )
         .surface_anchor(Align::Start, Align::Start)
-        .surface_unscaled(true)
+        .surface_unscaled(!tab.surface.is_downscaled())
         .on_layout_tx(move |aux: &mut App, [_, _, w, h], tx| {
             let live_scale = crate::plugin_host::aux_windows::aux_live_scale(aux);
             on_parent(&p_layout, move |host| host.embed_resize(tab_id, w, h, live_scale));

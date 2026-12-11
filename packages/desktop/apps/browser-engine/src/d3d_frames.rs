@@ -8,13 +8,15 @@
 //! a fence at `n` frees every texture holding a frame up to `n`. With every texture still unread
 //! the frame is dropped, and the engine repaints the tab once one frees up.
 
+mod probe;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE, LUID, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use cef::AcceleratedPaintInfo;
 use windows::Win32::Graphics::Direct3D11::{
@@ -27,8 +29,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIAdapter, IDXGIFactory4,
-    IDXGIResource1,
+    DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIResource1,
 };
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::core::{HSTRING, Interface};
@@ -70,19 +71,16 @@ unsafe impl Send for Gpu {}
 unsafe impl Sync for Gpu {}
 
 impl Gpu {
-    /// A device on the adapter with `luid` (`HighPart`, `LowPart`), else the default adapter.
+    /// A hardware D3D11 device on `luid` (rejecting missing/incompatible LUIDs, WARP/software
+    /// adapters, and drivers lacking shared NT texture/fence import support).
     pub fn new(luid: Option<(i32, u32)>) -> Option<Arc<Self>> {
-        let adapter: Option<IDXGIAdapter> = luid.and_then(|(high, low)| unsafe {
-            let factory: IDXGIFactory4 = CreateDXGIFactory1().ok()?;
-            factory.EnumAdapterByLuid(LUID { LowPart: low, HighPart: high }).ok()
-        });
-        let driver = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+        let adapter = probe::select_hardware_adapter(luid)?;
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
         unsafe {
             D3D11CreateDevice(
-                adapter.as_ref(),
-                driver,
+                Some(&adapter),
+                D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
@@ -94,6 +92,7 @@ impl Gpu {
         }
         .ok()?;
         let device: ID3D11Device5 = device?.cast().ok()?;
+        probe::probe_shared_import(&device)?;
         let context = context?;
         let sync = Self::make_fence_sync(&device, &context).or_else(|| {
             let mut query = None;
@@ -231,6 +230,9 @@ pub struct TabFrames {
     /// release fence passes their frame id.
     retired: Vec<Slot>,
     release: Option<Release>,
+    /// Last completed host release-fence value observed at host reset / slot release; host
+    /// acceptance is confirmed once `completed_read()` advances strictly past this baseline.
+    read_baseline: u64,
     /// Explicit repaint recovery state (`Idle`, `WaitingForSlot`, `WaitingForUnscaled`, `AllowFallback`).
     repaint: RepaintNeed,
     /// Active OSR popup widget backing textures (`PET_POPUP`), empty when closed.
@@ -274,6 +276,7 @@ impl TabFrames {
             ring: RingSlots::Empty,
             retired: Vec::new(),
             release: None,
+            read_baseline: 0,
             repaint: RepaintNeed::Idle,
             popup: PopupOverlay::default(),
         }
@@ -284,6 +287,13 @@ impl TabFrames {
         self.release
             .as_ref()
             .map_or(0, |r| unsafe { r.fence.GetCompletedValue() })
+    }
+
+    /// True once the host has signaled this tab's shared release fence beyond `read_baseline`
+    /// (confirming host acceptance/presentation on the current connection, excluding `u64::MAX` TDR).
+    pub fn has_accepted_frame(&self) -> bool {
+        let read = self.completed_read();
+        read != u64::MAX && read > self.read_baseline
     }
 
     /// Releases any previous-generation slots whose frames the host has finished reading.
@@ -381,11 +391,12 @@ impl TabFrames {
         if !was_fallback {
             step_repaint(&mut self.repaint, RepaintEvent::Delivered);
         }
+        let release_fence = self.release.as_ref()?.name.clone();
         Some(Copied {
             width: out_w,
             height: out_h,
             texture: slot.name.clone(),
-            release_fence: self.release.as_ref()?.name.clone(),
+            release_fence,
         })
     }
 
@@ -626,8 +637,13 @@ impl TabFrames {
         }
     }
 
-    /// A new app connected: the old one reads nothing more, so every texture is free.
+    /// A new app connected: the old one reads nothing more, so every texture is free and host
+    /// acceptance re-arms from the current release-fence value.
     pub fn forget_reads(&mut self) {
+        let read = self.completed_read();
+        if read != u64::MAX {
+            self.read_baseline = read;
+        }
         self.popup.clear_textures();
         self.retired.clear();
         match &mut self.ring {
@@ -669,6 +685,10 @@ impl TabFrames {
     /// Drops every shared D3D11 texture (freeze, LRU eviction, or disconnect) to release all
     /// GPU/shared memory. The next `copy()` allocates a fresh generation so handles never collide.
     pub fn release_slots(&mut self) {
+        let read = self.completed_read();
+        if read != u64::MAX {
+            self.read_baseline = read;
+        }
         self.popup.clear_textures();
         self.ring = RingSlots::Empty;
         self.retired.clear();

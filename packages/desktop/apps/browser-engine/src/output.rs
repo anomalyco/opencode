@@ -12,11 +12,81 @@ pub type Fd = std::os::fd::OwnedFd;
 #[cfg(not(unix))]
 pub type Fd = std::convert::Infallible;
 
+/// Legacy base64-over-NDJSON `CpuFrame` pixel cap (~23 MiB raw BGRA -> ~30.7 MiB base64) so
+/// 4K HiDPI software frames stay strictly below the host's 32 MiB wire line cap instead of being
+/// dropped as oversized. C5.2 replaces base64 `CpuFrame` transport with shared-memory (SHM) rings
+/// so full-resolution >32 MiB 4K payloads cross zero-copy without base64 or downscaling.
+const MAX_BASE64_CPU_PIXELS: usize = (23 * 1024 * 1024) / 4;
+
 pub struct Paint {
     pub frame_id: u64,
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+}
+
+/// Downscales an oversized BGRA software frame via integer box sampling when its base64 wire
+/// line would exceed the 32 MiB NDJSON cap (removed once C5.2 switches CPU frames to SHM).
+/// Returns the wire-ready paint plus `true` when the dimensions were reduced.
+fn fit_paint_for_base64_wire(paint: Paint) -> (Paint, bool) {
+    let expected = (paint.width as usize).saturating_mul(paint.height as usize).saturating_mul(4);
+    if paint.width == 0 || paint.height == 0 || paint.bgra.len() != expected {
+        return (paint, false);
+    }
+    let pixels = (paint.width as usize).saturating_mul(paint.height as usize);
+    if pixels <= MAX_BASE64_CPU_PIXELS {
+        return (paint, false);
+    }
+    let scale = (MAX_BASE64_CPU_PIXELS as f64 / pixels as f64).sqrt();
+    let mut dst_w = ((f64::from(paint.width) * scale).floor() as u32).clamp(1, paint.width);
+    let mut dst_h = ((f64::from(paint.height) * scale).floor() as u32).clamp(1, paint.height);
+    while (dst_w as usize).saturating_mul(dst_h as usize) > MAX_BASE64_CPU_PIXELS {
+        if dst_w >= dst_h && dst_w > 1 {
+            dst_w -= 1;
+        } else if dst_h > 1 {
+            dst_h -= 1;
+        } else {
+            break;
+        }
+    }
+    let (sw, sh, dw, dh) = (paint.width as usize, paint.height as usize, dst_w as usize, dst_h as usize);
+    let mut out = vec![0u8; dw.saturating_mul(dh).saturating_mul(4)];
+    let x_ranges: Vec<(usize, usize)> = (0..dw)
+        .map(|dx| {
+            let x0 = ((dx as u64) * u64::from(paint.width) / u64::from(dst_w)) as usize;
+            let x1 = (((dx as u64 + 1) * u64::from(paint.width)).div_ceil(u64::from(dst_w)) as usize)
+                .clamp(x0 + 1, sw);
+            (x0, x1)
+        })
+        .collect();
+    for dy in 0..dh {
+        let y0 = ((dy as u64) * u64::from(paint.height) / u64::from(dst_h)) as usize;
+        let y1 = (((dy as u64 + 1) * u64::from(paint.height)).div_ceil(u64::from(dst_h)) as usize)
+            .clamp(y0 + 1, sh);
+        let dst_row = &mut out[dy * dw * 4..(dy + 1) * dw * 4];
+        for (dx, &(x0, x1)) in x_ranges.iter().enumerate() {
+            let (mut b, mut g, mut r, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for sy in y0..y1 {
+                let row_off = sy * sw * 4;
+                for sx in x0..x1 {
+                    let off = row_off + sx * 4;
+                    b += u64::from(paint.bgra[off]);
+                    g += u64::from(paint.bgra[off + 1]);
+                    r += u64::from(paint.bgra[off + 2]);
+                    a += u64::from(paint.bgra[off + 3]);
+                    n += 1;
+                }
+            }
+            let half = n / 2;
+            let dst_off = dx * 4;
+            dst_row[dst_off] = ((b + half) / n) as u8;
+            dst_row[dst_off + 1] = ((g + half) / n) as u8;
+            dst_row[dst_off + 2] = ((r + half) / n) as u8;
+            dst_row[dst_off + 3] = ((a + half) / n) as u8;
+        }
+    }
+    let downscaled = dst_w < paint.width || dst_h < paint.height;
+    (Paint { frame_id: paint.frame_id, width: dst_w, height: dst_h, bgra: out }, downscaled)
 }
 
 enum Entry {
@@ -38,7 +108,7 @@ impl Output {
         let messages = rx.into_iter().filter_map(move |entry| match entry {
             Entry::Message(msg, fds) => Some((*msg, fds)),
             Entry::Paint(tab_id) => {
-                let paint = pending.lock().unwrap().remove(&tab_id)?;
+                let (paint, downscaled) = fit_paint_for_base64_wire(pending.lock().unwrap().remove(&tab_id)?);
                 Some((
                     EngineMsg::CpuFrame {
                         tab_id,
@@ -46,6 +116,7 @@ impl Output {
                         width: paint.width,
                         height: paint.height,
                         bgra_b64: base64::engine::general_purpose::STANDARD.encode(paint.bgra),
+                        downscaled,
                     },
                     Vec::new(),
                 ))
@@ -73,10 +144,13 @@ impl Output {
         self.entries.send(Entry::Message(Box::new(msg), fds)).map_err(|_| ())
     }
 
-    pub fn paint(&self, tab_id: u64, paint: Paint) {
-        if self.pending.lock().unwrap().insert(tab_id, paint).is_none() {
-            let _ = self.entries.send(Entry::Paint(tab_id));
+    pub fn paint(&self, tab_id: u64, paint: Paint) -> Result<(), ()> {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.insert(tab_id, paint).is_none() && self.entries.send(Entry::Paint(tab_id)).is_err() {
+            pending.remove(&tab_id);
+            return Err(());
         }
+        Ok(())
     }
 }
 

@@ -477,7 +477,7 @@ impl BrowserHost {
 
     /// Creates a synthetic preview tab without spawning CEF, used by deterministic Storybook stages.
     pub fn insert_mock_tab(&mut self, url: &str, title: &str, status: crate::installer::EngineStatus) -> u64 {
-        let (id, surface) = self.alloc_tab_surface(crate::frame::preview());
+        let (id, surface) = self.alloc_tab_surface(crate::frame::preview_with_mode(self.cpu_pixels_mode.clone()));
         let mut tab = new_tab(id, url.to_owned(), surface, (800.0, 600.0), 2.0, ContextKind::Default);
         tab.title = title.to_owned();
         tab.can_go_back = true;

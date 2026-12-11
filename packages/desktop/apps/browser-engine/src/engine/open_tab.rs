@@ -196,6 +196,8 @@ impl EngineManager {
             document: 0,
             audible: false,
         }));
+        #[cfg(target_os = "macos")]
+        crate::handlers::clear_macos_tab_accepted_frame(tab_id);
         let (frames, shared_texture, cpu_popup) = self.new_tab_frame_state(tab_id);
         let awake = Arc::new(AtomicBool::new(true));
         let render = TabRenderHandler::new(
@@ -389,7 +391,6 @@ impl EngineManager {
             ManagedTab {
                 browser, host, file_roots, allowed_ext_ids, allow_extension_pages, isolated, is_popup,
                 preview: preview_grant,
-                #[cfg(target_os = "linux")]
                 preview_spec,
                 view_state, snap, cdp_id_map, cdp_ledger, passkeys, media_gate, notification_gate,
                 clipboard_gate, input_guard, emulation_scale, internal_picked, pending_clears,
@@ -397,9 +398,10 @@ impl EngineManager {
                 context: effective_context, last_loading: false, generation: tab_generation,
                 context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0,
                 render_mode: lifecycle::TabRenderMode::AwakeBackground, awake,
-                #[cfg(target_os = "linux")]
                 shown: focused,
-                frames, screen_info_sync: crate::frame_crop::ScreenInfoSync::Idle,
+                frames,
+                accel_watchdog: Default::default(),
+                screen_info_sync: crate::frame_crop::ScreenInfoSync::Idle,
             },
         );
         // Normal human web tabs stay unarmed (zero `Runtime.enable`, `Target.setAutoAttach`, or

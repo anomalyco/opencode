@@ -103,6 +103,10 @@ pub struct PickedElement {
     pub rect: [f32; 4],
 }
 
+fn default_frame_accepted() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMsg {
@@ -121,6 +125,9 @@ pub enum HostMsg {
         download_save: bool,
         #[serde(default)]
         tab_lifecycle: bool,
+        /// The host window settled on software rendering and requires CPU BGRA frames.
+        #[serde(default)]
+        software_frames: bool,
     },
     OpenTab {
         tab_id: u64,
@@ -275,9 +282,20 @@ pub enum HostMsg {
         #[serde(default)]
         from_remote: bool,
     },
-    /// Linux: the app's GPU has finished reading `frame_id` (and every frame before it) of
-    /// buffer set `pool`; a read of a set the tab no longer has frees nothing.
-    FrameRead { tab_id: u64, pool: u64, frame_id: u64 },
+    /// Linux: releases dmabuf slot(s) up to `frame_id` of buffer set `pool`, and when `accepted`
+    /// is `true`, confirms the host imported/pushed the frame (`pool > 0` for dmabuf GPU read,
+    /// `pool == 0` for Linux `State::Readback` BGRA `CpuFrame` acceptance). When `accepted` is
+    /// `false` (missing surface, pure-CPU skip, or forgotten pool), the engine frees the dmabuf
+    /// slot without disarming the first-frame watchdog.
+    /// macOS: confirms the host received, imported, and pushed an accelerated `IOSurface` frame
+    /// for `tab_id` (`pool == 0`, `accepted == true`).
+    FrameRead {
+        tab_id: u64,
+        pool: u64,
+        frame_id: u64,
+        #[serde(default = "default_frame_accepted")]
+        accepted: bool,
+    },
     /// Linux: the app can't import the engine's dmabufs; frames come as BGRA paints from now on.
     DmabufFailed { reason: String },
     /// The app's answer to a held JavaScript dialog or `beforeunload` (`EngineMsg::Dialog`).
@@ -438,6 +456,9 @@ pub enum EngineMsg {
         /// Chromium's OS process sandbox (`no_sandbox: 0`) is active for this engine run.
         #[serde(default)]
         os_sandbox: bool,
+        /// The engine is actively producing CPU BGRA `CpuFrame`s (software OSR mode).
+        #[serde(default)]
+        software_frames: bool,
     },
     /// Copy image's result: the image under the menu, as PNG (base64), for the app's clipboard.
     CopiedImage { tab_id: u64, png_b64: String },
@@ -506,7 +527,15 @@ pub enum EngineMsg {
     InspectState { tab_id: u64, active: bool, picked: Option<PickedElement> },
     CdpResponse { tab_id: u64, request_id: u64, ok: bool, result: Value },
     CdpEvent { tab_id: u64, method: String, params: Value, session_id: Option<String> },
-    CpuFrame { tab_id: u64, frame_id: u64, width: u32, height: u32, bgra_b64: String },
+    CpuFrame {
+        tab_id: u64,
+        frame_id: u64,
+        width: u32,
+        height: u32,
+        bgra_b64: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        downscaled: bool,
+    },
     /// Windows: a finished BGRA frame in the named D3D11 shared texture. The app signals the
     /// named shared fence to `frame_id` once it has read it, and the engine reuses the texture
     /// only after that.

@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::frame::TabSurface;
+use crate::machine::{EngineProbe, SharedEngine};
+use crate::protocol::HostMsg;
 use rune::native_surface::ColorInfo;
 
 pub type MachPort = u32;
@@ -246,10 +248,19 @@ pub struct MachReceiver {
 }
 
 impl MachReceiver {
-    // Allocates a Mach receive port and receives IOSurface frames via FFI.
-    #[allow(unsafe_code)]
     pub fn start(
         surfaces: Arc<Mutex<HashMap<u64, TabSurface>>>,
+        unique_tag: u64,
+    ) -> Result<Self, String> {
+        Self::start_with_ack(surfaces, None, unique_tag)
+    }
+
+    // Allocates a Mach receive port and receives IOSurface frames via FFI, confirming host
+    // receipt/import back to the engine via `HostMsg::FrameRead` when `ack_link` is present.
+    #[allow(unsafe_code)]
+    pub(crate) fn start_with_ack(
+        surfaces: Arc<Mutex<HashMap<u64, TabSurface>>>,
+        ack_link: Option<(Arc<Mutex<SharedEngine>>, EngineProbe)>,
         unique_tag: u64,
     ) -> Result<Self, String> {
         let service_name = format!(
@@ -277,6 +288,8 @@ impl MachReceiver {
         let handle = thread::Builder::new()
             .name("rune-browser-mach".into())
             .spawn(move || {
+                let mut last_status_seq = u64::MAX;
+                let mut acked_tabs: HashMap<u64, u64> = HashMap::new();
                 while !stop_flag.load(Ordering::Relaxed) {
                     let mut rmsg = FrameRecvMsg::default();
                     // SAFETY: `FrameRecvMsg` is `#[repr(C)]` starting with `msg.header` and
@@ -315,6 +328,14 @@ impl MachReceiver {
                     let Some(port) = OwnedSendPort::new(rmsg.msg.port_desc.name) else {
                         continue;
                     };
+                    let surface = surfaces
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&rmsg.msg.tab_id)
+                        .cloned();
+                    let Some(surface) = surface.filter(|s| s.allows_gpu_frame()) else {
+                        continue;
+                    };
                     // SAFETY: the received message was verified above to be complex with one port
                     // descriptor carrying a `MACH_MSG_TYPE_PORT_SEND` right, and `port` is neither
                     // `MACH_PORT_NULL` nor `MACH_PORT_DEAD`; `IOSurfaceLookupFromMachPort` accepts
@@ -337,14 +358,42 @@ impl MachReceiver {
                     unsafe {
                         CFRelease(io_surface);
                     }
-                    if let Ok(pb) = pb_res {
-                        let surface = surfaces
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
+                    if let Ok(pb) = pb_res
+                        && surface
+                            .push_gpu_frame(|ns| ns.push(pb, rmsg.msg.frame_id))
+                            .unwrap_or(false)
+                        && let Some((shared, probe)) = &ack_link
+                    {
+                        let seq = probe.status_seq();
+                        if seq != last_status_seq {
+                            acked_tabs.clear();
+                            last_status_seq = seq;
+                        }
+                        let needs_ack = acked_tabs
                             .get(&rmsg.msg.tab_id)
-                            .cloned();
-                        if let Some(surface) = surface {
-                            surface.push(pb, rmsg.msg.frame_id).ok();
+                            .is_none_or(|&prev| rmsg.msg.frame_id <= prev);
+                        if needs_ack {
+                            let sent = shared
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .outbox()
+                                .is_some_and(|tx| {
+                                    tx.send(HostMsg::FrameRead {
+                                        tab_id: rmsg.msg.tab_id,
+                                        pool: 0,
+                                        frame_id: rmsg.msg.frame_id,
+                                        accepted: true,
+                                    })
+                                    .is_ok()
+                                });
+                            if sent {
+                                if acked_tabs.len() >= 512 {
+                                    acked_tabs.clear();
+                                }
+                                acked_tabs.insert(rmsg.msg.tab_id, rmsg.msg.frame_id);
+                            }
+                        } else if let Some(prev) = acked_tabs.get_mut(&rmsg.msg.tab_id) {
+                            *prev = rmsg.msg.frame_id;
                         }
                     }
                 }
