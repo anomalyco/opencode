@@ -110,7 +110,7 @@ const modelLayer = Layer.succeed(
   }),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("unexpected request", "unexpected") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("unexpected request", "unexpected") })
 
 const harness = Effect.fnUntraced(function* () {
   const dir = yield* tmpdirScoped()

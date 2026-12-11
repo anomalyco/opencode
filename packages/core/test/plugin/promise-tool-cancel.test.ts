@@ -23,7 +23,7 @@ import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
-const it = testEffect(Layer.merge(PluginTestLayer, TestLLM.testLayer()))
+const it = testEffect(Layer.merge(PluginTestLayer, TestLLM.layer()))
 
 const model = SessionRunnerModel.resolved(
   LanguageModel.make({

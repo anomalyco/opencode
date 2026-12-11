@@ -1,5 +1,5 @@
 import { Effect, Layer, ManagedRuntime, Schema, Stream, Struct } from "effect"
-import { fetchLayer, layerWith, middleware, withMiddleware, type Services } from "./ai.js"
+import { layerFetch, layerMiddleware, layerWith, withMiddleware, type Services } from "./ai.js"
 import {
   Decision,
   type DecisionModel,
@@ -535,7 +535,7 @@ export type Client = ReturnType<typeof make>
 export const AI = { make }
 
 const clientLayer = (options: ClientOptions) => {
-  const http = options.fetch === undefined ? fetchLayer : layerWith(RequestExecutor.fetchHttpWith(options.fetch))
+  const http = options.fetch === undefined ? layerFetch : layerWith(RequestExecutor.fetchHttpWith(options.fetch))
   const base =
     options.webSocket === undefined
       ? http
@@ -546,7 +546,7 @@ const clientLayer = (options: ClientOptions) => {
               : Layer.succeed(WebSocketPool.Service, WebSocketSource.source(options.webSocket)),
           ),
         )
-  return options.middleware === undefined ? base : middleware(fromFetch(options.middleware), base)
+  return options.middleware === undefined ? base : layerMiddleware(fromFetch(options.middleware), base)
 }
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(

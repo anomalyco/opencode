@@ -336,7 +336,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
           AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
             Bus.node.replace(Bus.configured({ persist: true })),
           ]),
-          TestLLM.testLayer(),
+          TestLLM.layer(),
         ),
       ),
       Effect.provide(Logger.layer([])),

@@ -299,7 +299,9 @@ describe("RequestExecutor", () => {
       calls.length = 0
       yield* executor.execute(request)
       expect(calls).toEqual(["outer", "handler"])
-    }).pipe(Effect.provide(AI.middleware((input, next) => record("outer").pipe(Effect.andThen(next(input))), base)))
+    }).pipe(
+      Effect.provide(AI.layerMiddleware((input, next) => record("outer").pipe(Effect.andThen(next(input))), base)),
+    )
   })
 
   it.effect("runs scoped middleware between shared and per-call middleware, outer scopes first", () => {
@@ -321,7 +323,7 @@ describe("RequestExecutor", () => {
       // Outside the scope, nothing scoped runs.
       yield* executor.execute(request)
       expect(calls).toEqual(["shared", "handler"])
-    }).pipe(Effect.provide(AI.middleware(record("shared"), base)))
+    }).pipe(Effect.provide(AI.layerMiddleware(record("shared"), base)))
   })
 
   it.effect("shows the HttpClient a request's client certificate through AI.CurrentTls", () => {

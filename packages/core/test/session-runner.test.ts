@@ -119,7 +119,7 @@ class LLMRequests extends Context.Service<LLMRequests, LLMRequest[]>()("test/LLM
 const testLLM = Layer.unwrap(
   Effect.sync(() => {
     const requests: LLMRequest[] = []
-    return TestLLM.testLayer({
+    return TestLLM.layer({
       fallback: [],
       transformRequest: (request) => {
         const transformed = {

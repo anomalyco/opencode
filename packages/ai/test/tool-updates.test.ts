@@ -297,7 +297,7 @@ describe("leading declaration", () => {
 })
 
 describe("ai.loop", () => {
-  const loopIt = testEffect(TestLLM.testLayer())
+  const loopIt = testEffect(TestLLM.layer())
 
   loopIt.effect("runs an executable tool added mid-conversation and not one removed later", () =>
     Effect.gen(function* () {

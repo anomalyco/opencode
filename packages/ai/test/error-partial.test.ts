@@ -10,7 +10,7 @@ import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
-const it = testEffect(TestLLM.testLayer())
+const it = testEffect(TestLLM.layer())
 const overloaded = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) })
 
 const textThenFail = TestLLM.failAfter(

@@ -21,7 +21,7 @@ export type HttpMiddleware = (
 ) => Effect.Effect<HttpClientResponse.HttpClientResponse, Error>
 
 export class RequestExecutorService extends Context.Service<RequestExecutorService, Interface>()(
-  "@opencode/AI/RequestExecutor",
+  "@opencode/ai/RequestExecutor",
 ) {}
 export const Service = RequestExecutorService
 
@@ -29,7 +29,7 @@ export const Service = RequestExecutorService
  * The client certificate for the HTTP request being executed. Transports set it from `http.tls`; the executor's HTTP
  * client presents it, since only the runtime's fetch can.
  */
-export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/AI/RequestExecutor/CurrentTls", {
+export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/ai/RequestExecutor/CurrentTls", {
   defaultValue: () => undefined,
 })
 
@@ -38,7 +38,7 @@ export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/AI
  * through `withTimeout`; by default it holds the defaults (`DEFAULT_HTTP_TIMEOUT_MS` for headers,
  * `DEFAULT_CHUNK_TIMEOUT_MS` between response chunks, no whole-request limit).
  */
-export const CurrentTimeout = Context.Reference<Timeouts>("@opencode/AI/RequestExecutor/CurrentTimeout", {
+export const CurrentTimeout = Context.Reference<Timeouts>("@opencode/ai/RequestExecutor/CurrentTimeout", {
   defaultValue: () => decodeTimeouts(undefined),
 })
 export type Service = RequestExecutorService
@@ -49,16 +49,16 @@ export type Service = RequestExecutorService
  * asset's own `middleware`, which a route sets only for URLs on the provider's origin.
  */
 export const CurrentMiddleware = Context.Reference<HttpMiddleware | undefined>(
-  "@opencode/AI/RequestExecutor/CurrentMiddleware",
+  "@opencode/ai/RequestExecutor/CurrentMiddleware",
   { defaultValue: () => undefined },
 )
 
 /**
- * Middleware for every request made while it is set, provider requests and `url` asset downloads alike. `AI.middleware`
+ * Middleware for every request made while it is set, provider requests and `url` asset downloads alike. `AI.layerMiddleware`
  * sets it; it wraps scoped middleware and an asset's own.
  */
 export const ClientMiddleware = Context.Reference<HttpMiddleware | undefined>(
-  "@opencode/AI/RequestExecutor/ClientMiddleware",
+  "@opencode/ai/RequestExecutor/ClientMiddleware",
   { defaultValue: () => undefined },
 )
 
@@ -74,7 +74,7 @@ export const composeMiddleware = (
 
 /**
  * Runs `fn` on every provider request `self` makes, an Effect or a Stream. Inside an outer `withMiddleware`, the outer
- * one wraps this one. Client middleware (`AI.middleware`) wraps both.
+ * one wraps this one. Client middleware (`AI.layerMiddleware`) wraps both.
  */
 export const withMiddleware =
   (fn: HttpMiddleware) =>

@@ -43,7 +43,7 @@ it.live(
       const boots: Session.ID[] = []
       const executed: Session.ID[] = []
       const commands: Session.ID[] = []
-      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
       const model = SessionRunnerModel.resolved(
         LanguageModel.make({
           id: "instance-model",
