@@ -110,23 +110,60 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     Redeemed::Paired(Pairing { url: link.urls[i].clone(), password: token })
 }
 
+/// Maximum response body accepted from `/auth/connect/<code>` (matching `opencode_kit::pairing`).
+const MAX_REDEEM_BYTES: u64 = 64 << 10;
+
 #[derive(serde::Deserialize)]
 struct TokenResponse {
     token: Option<String>,
 }
 
+fn is_loopback(base: &str) -> bool {
+    let authority = base.trim().split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map_or(authority, |(h, _)| h)
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_json_content_type(content_type: &str) -> bool {
+    let media = content_type.split(';').next().unwrap_or("").trim();
+    media.eq_ignore_ascii_case("application/json")
+        || (media.len() >= 5 && media.as_bytes()[media.len() - 5..].eq_ignore_ascii_case(b"+json"))
+}
+
 /// `GET /auth/connect/<code>` on `url`: the session token, or whether the server refused it (401).
+/// Never follows redirects so the single-use code cannot leak to another host.
 fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
-    let agent = net_trust::build_agent(net_trust::agent_config().timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false).build());
-    let mut resp = agent.get([url, "/auth/connect/", code].concat()).call().map_err(|_| false)?;
+    let config = net_trust::agent_config_for(url)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .http_status_as_error(false)
+        .max_redirects(0);
+    let agent = net_trust::build_agent(if is_loopback(url) { config.proxy(None) } else { config }.build());
+    let mut resp = agent
+        .get([url, "/auth/connect/", code].concat())
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| false)?;
     if resp.status().as_u16() == 401 {
         return Err(true);
     }
-    if !resp.status().is_success() {
+    if resp.status().as_u16() != 200 {
         return Err(false);
     }
-    let mut body = resp.body_mut().read_to_string().map_err(|_| false)?;
-    let parsed = serde_json::from_str::<TokenResponse>(&body).ok().and_then(|r| r.token).map(SecretString::new);
+    let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !is_json_content_type(content_type) {
+        return Err(false);
+    }
+    let mut body = resp.body_mut().with_config().limit(MAX_REDEEM_BYTES).read_to_string().map_err(|_| false)?;
+    let parsed = serde_json::from_str::<TokenResponse>(&body)
+        .ok()
+        .and_then(|r| r.token)
+        .filter(|t| !t.is_empty())
+        .map(SecretString::new);
     wipe_string(&mut body);
     parsed.ok_or(false)
 }

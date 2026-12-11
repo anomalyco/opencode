@@ -249,12 +249,17 @@ pub fn list() -> Vec<Server> {
     with(|r| r.list.clone())
 }
 
-/// Borrows the saved server at `url` and its last health without cloning every server's credentials.
-pub(super) fn find_with_health<R>(url: &str, f: impl FnOnce(&Server, Option<Health>) -> R) -> Option<R> {
+/// Canonical [`ServerKey`](opencode_kit::servers::ServerKey) for a saved HTTP server `url`.
+pub(super) fn key_for_url(url: &str) -> opencode_kit::servers::ServerKey {
+    opencode_servers::ServerConn::http_server(url)
+        .map_or_else(|| opencode_kit::servers::ServerKey::new(url), |conn| conn.key())
+}
+
+/// Borrows the saved server at `url` without cloning every server's credentials.
+pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
     with(|r| {
         let server = r.list.iter().find(|x| x.url == url)?;
-        let health = r.health.get(url).copied();
-        Some(f(server, health))
+        Some(f(server))
     })
 }
 

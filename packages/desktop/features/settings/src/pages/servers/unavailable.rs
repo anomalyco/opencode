@@ -3,7 +3,7 @@
 //! "Can't reach <server>", Retry and Edit server.
 
 use opencode_i18n::t;
-use opencode_servers::settings::{self, RetryEffect, RetryEvent};
+use opencode_servers::settings::{self, Availability, Reason, RetryEffect, RetryEvent};
 use opencode_ui::popup::PopupHost;
 use opencode_ui::widgets;
 use rune::machine::Attempt;
@@ -33,51 +33,133 @@ fn edit_unavailable_server(s: &mut dyn SettingsHost, http: Option<&str>, tx: &mu
     }
 }
 
+fn recover_unavailable_server(
+    s: &mut dyn SettingsHost,
+    key: &opencode_kit::servers::ServerKey,
+    http: Option<&str>,
+    tx: &mut Tx,
+) {
+    if !s.recover_signed_out_server(key, tx) {
+        edit_unavailable_server(s, http, tx);
+    }
+}
+
 /// The page `title` of a server that can't be reached (or is disabled), with its `description`.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, title: &str, description: &str) -> El {
     let server = inventory::selected(s);
     let local_disabled = server.key.is_sidecar() && s.local_server_disabled();
-    let (heading, body, actions) = if local_disabled {
+    let k = kit(p);
+    let (glyph, heading, body, actions) = if local_disabled {
         let forced = s.local_server_forced_disabled();
         let add = widgets::button(t!("dialog.server.add.button"), ButtonVariant::Contrast)
             .icon(&ic::PLUS)
             .on_press(|s: &mut H, tx: &mut Tx| s.open_server_dialog(None, tx))
-            .build(&kit(p))
+            .build(&k)
             .key("settings-server-add-remote");
         let mut enable = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
             .disabled(forced)
             .on_press(|s: &mut H, tx: &mut Tx| s.set_disable_local_server(false, tx))
-            .build(&kit(p))
+            .build(&k)
             .key("settings-server-enable-local");
         if forced {
             enable = enable.help(t!("rune.settings.servers.localForcedDisabled"));
         }
         (
+            &ic::OUTLINE_HEXAGONAL_WARNING,
             t!("rune.settings.server.disabled.title").to_owned(),
             t!("rune.settings.server.disabled.description").to_owned(),
             row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(add).child(enable),
         )
     } else {
         let retrying = s.settings_pages().server.retry.retrying();
-        let retry = widgets::button(t!("settings.server.unreachable.retry"), ButtonVariant::Neutral)
-            .icon(&ic::REFRESH)
-            .disabled(retrying)
-            .on_press(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
-            .build(&kit(p))
-            .key("settings-server-retry");
         let http = match &server.kind {
             Kind::Http(h) => Some(h.url.clone()),
             _ => None,
         };
-        let edit = widgets::button(t!("settings.server.unreachable.edit"), ButtonVariant::GhostMuted)
-            .on_press(move |s: &mut H, tx: &mut Tx| edit_unavailable_server(s, http.as_deref(), tx))
-            .build(&kit(p))
-            .key("settings-server-edit");
-        (
-            t!("settings.server.unreachable.title", server = server.name.as_str()).to_owned(),
-            t!("settings.server.unreachable.description", server = server.name.as_str()).to_owned(),
-            row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(retry).child(edit),
-        )
+        let make_retry = |variant: ButtonVariant| {
+            widgets::button(t!("settings.server.unreachable.retry"), variant)
+                .icon(&ic::REFRESH)
+                .disabled(retrying)
+                .on_press(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
+                .build(&k)
+                .key("settings-server-retry")
+        };
+        let make_secondary = |http_url: Option<String>| {
+            let label = if http_url.is_some() {
+                t!("settings.server.unreachable.edit")
+            } else {
+                t!("settings.server.switcher.manage")
+            };
+            widgets::button(label, ButtonVariant::GhostMuted)
+                .on_press(move |s: &mut H, tx: &mut Tx| edit_unavailable_server(s, http_url.as_deref(), tx))
+                .build(&k)
+                .key("settings-server-edit")
+        };
+        let default_actions = |http_url: Option<String>| {
+            row()
+                .key("settings-server-unavailable-actions")
+                .mt(12.0)
+                .gap(8.0)
+                .justify_center()
+                .child(make_retry(ButtonVariant::Neutral))
+                .child(make_secondary(http_url))
+        };
+        match &server.availability {
+            Availability::Unauthorized { .. } => {
+                let server_key = server.key.clone();
+                let http_sign_in = http.clone();
+                let sign_in = widgets::button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral)
+                    .on_press(move |s: &mut H, tx: &mut Tx| {
+                        recover_unavailable_server(s, &server_key, http_sign_in.as_deref(), tx);
+                    })
+                    .build(&k)
+                    .key("settings-server-sign-in");
+                let secondary = if http.is_some() {
+                    make_retry(ButtonVariant::GhostMuted)
+                } else {
+                    make_secondary(None)
+                };
+                (
+                    &ic::LOCK,
+                    t!("session.error.signedOut").to_owned(),
+                    t!("session.error.signedOut.description", server = server.name.as_str()),
+                    row()
+                        .key("settings-server-unavailable-actions")
+                        .mt(12.0)
+                        .gap(8.0)
+                        .justify_center()
+                        .child(sign_in)
+                        .child(secondary),
+                )
+            }
+            Availability::Unreachable { reason: Reason::Incompatible, .. } => {
+                let version = opencode_servers::health::version(server.health.as_ref()).unwrap_or("1");
+                (
+                    &ic::OUTLINE_HEXAGONAL_WARNING,
+                    t!("session.error.incompatible").to_owned(),
+                    t!("session.error.incompatible.description", server = server.name.as_str(), version = version),
+                    default_actions(http),
+                )
+            }
+            Availability::Unreachable { reason: Reason::Stopped, .. } => (
+                &ic::OUTLINE_HEXAGONAL_WARNING,
+                t!("rune.settings.server.stopped.title", server = server.name.as_str()),
+                t!("rune.settings.server.stopped.description", server = server.name.as_str()),
+                default_actions(http),
+            ),
+            Availability::Starting => (
+                &ic::OUTLINE_HEXAGONAL_WARNING,
+                t!("rune.settings.server.starting.title", server = server.name.as_str()),
+                t!("rune.settings.server.starting.description", server = server.name.as_str()),
+                default_actions(http),
+            ),
+            Availability::Unreachable { reason: Reason::Offline, .. } | Availability::Ready { .. } => (
+                &ic::OUTLINE_HEXAGONAL_WARNING,
+                t!("settings.server.unreachable.title", server = server.name.as_str()),
+                t!("settings.server.unreachable.description", server = server.name.as_str()),
+                default_actions(http),
+            ),
+        }
     };
     let block = col()
         .key("settings-server-unavailable")
@@ -87,7 +169,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
         .py(40.0)
         .gap(8.0)
         .items_center()
-        .child(icon(&ic::OUTLINE_HEXAGONAL_WARNING, 16.0).color(p.icon_muted).mb(4.0))
+        .child(icon(glyph, 16.0).color(p.icon_muted).mb(4.0))
         .child(text(heading).font(TITLE).color(p.text).align(rune::Align::Center))
         .child(text(body).font(DESCRIPTION).color(p.muted).align(rune::Align::Center).wrap().max_w(360.0))
         .child(actions);

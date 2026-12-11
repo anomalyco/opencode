@@ -352,6 +352,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         false
     }
     fn open_server_dialog(&mut self, _edit_url: Option<&str>, _tx: &mut Tx) {}
+    /// Runs the sign-in or reconnect recovery action for a signed-out server.
+    /// Returns `true` when handled; `false` falls back to Edit server / Servers page.
+    fn recover_signed_out_server(&mut self, _key: &ServerKey, _tx: &mut Tx) -> bool {
+        false
+    }
     /// Remove… on a saved server: asks before the server at `url` goes.
     fn ask_remove_http_server(&mut self, _url: &str, _tx: &mut Tx) {}
     fn server_is_hidden(&self, _key: &ServerKey) -> bool {

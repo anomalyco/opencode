@@ -35,12 +35,30 @@ fn resolve_program(program: &str) -> Option<opencode_plugin_runtime::process::Re
             base_env: Some(env.into_iter().collect()),
         });
     }
+    #[cfg(windows)]
+    if let Some(wsl) = resolve_wsl(program) {
+        return Some(opencode_plugin_runtime::process::Resolved {
+            program: wsl,
+            prefix_args: Vec::new(),
+            base_env: None,
+        });
+    }
     let env = crate::servers::sidecar::login_env()?;
     Some(opencode_plugin_runtime::process::Resolved {
         program: program.to_owned(),
         prefix_args: Vec::new(),
         base_env: Some(env.into_iter().collect()),
     })
+}
+
+#[cfg(windows)]
+fn resolve_wsl(program: &str) -> Option<String> {
+    if !(program.eq_ignore_ascii_case("wsl.exe") || program.eq_ignore_ascii_case("wsl")) {
+        return None;
+    }
+    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
+    let candidate = std::path::PathBuf::from(root).join("System32").join("wsl.exe");
+    candidate.is_file().then(|| candidate.to_string_lossy().into_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

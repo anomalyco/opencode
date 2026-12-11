@@ -111,8 +111,12 @@ pub fn pairing_link(value: &str) -> Option<Link> {
         };
         return Some(Link { urls, code: code.to_owned(), name });
     }
-    let url = parse(trimmed)?;
-    let code = url.path.strip_prefix("/auth/connect/").filter(|c| !c.contains('/'))?;
+    let without_fragment = trimmed.split_once('#').map_or(trimmed, |(base, _)| base);
+    let url = parse(without_fragment)?;
+    let code = url.path.strip_prefix("/auth/connect/")?.trim_end_matches('/');
+    if code.contains('/') {
+        return None;
+    }
     let address = server_address(&format!("{}://{}", url.scheme, url.authority))?;
     valid_code(code).then(|| Link { urls: vec![address], code: code.to_owned(), name: None })
 }

@@ -11,7 +11,7 @@ use std::time::Duration;
 pub fn run_if_asked() {
     let Some(port) = std::env::var_os("OPENCODE_SSH_ASKPASS_PORT") else { return };
     let token = std::env::var_os("OPENCODE_SSH_ASKPASS_TOKEN").unwrap_or_default();
-    let text = std::env::args().nth(1).unwrap_or_default();
+    let text = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     // OpenSSH sets `SSH_ASKPASS_PROMPT=confirm` for a yes/no question, as a host's key is.
     let confirm = std::env::var_os("SSH_ASKPASS_PROMPT").is_some_and(|p| p == "confirm") || text.contains("(yes/no");
     let answer = ask(&port.to_string_lossy(), &token.to_string_lossy(), &text, confirm);

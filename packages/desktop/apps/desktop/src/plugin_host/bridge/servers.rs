@@ -60,6 +60,8 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     if facts.health.len() != before_health {
         facts.health_version = facts.health_version.wrapping_add(1);
     }
+    sync_actions_with(&servers);
+    flush_removed(app, tx);
     let fresh: Vec<Contributed> = servers.into_iter().filter(|s| !s.by_address() && s.rec.state == ServerState::Ready && !s.rec.url.is_empty() && !app.plugins.checking.contains(&s.key)).filter(|s| !app.plugins.shared.facts.health.contains_key(&s.key)).collect();
     for s in fresh {
         app.plugins.checking.insert(s.key.clone());
@@ -179,12 +181,17 @@ enum Link {
     Reconnecting { since_health_version: u64 },
 }
 
+const MAX_REMOVED_LOG: usize = 32;
+
 thread_local! {
     static ACTIONS: RefCell<HashMap<String, Action>> = RefCell::default();
     /// `connect` tasks that returned, as `(key, attempt, ready)`, for the next poll.
     static SETTLED: RefCell<Vec<(String, Attempt, bool)>> = const { RefCell::new(Vec::new()) };
     /// Last `(server_sources::version, servers::version, health::version)` processed by `poll_actions`.
     static LAST_POLL_STAMP: Cell<Option<(u64, u64, u64)>> = const { Cell::new(None) };
+    /// Bounded log of disappeared plugin server keys so every window closes orphaned tabs.
+    static REMOVED: RefCell<Vec<(u64, opencode_kit::servers::ServerKey)>> = const { RefCell::new(Vec::new()) };
+    static REMOVED_SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Signs in to plugin server `key`, which waits for it (Home's Authenticate, a signed-out tab's
@@ -289,7 +296,8 @@ pub fn poll_actions(app: &mut App, tx: &mut Tx) {
         Timeout::Off => None,
     }).reduce(f64::min));
     let timeout_due = next_due.is_some_and(|at| now >= at);
-    if !stamp_changed && !has_settled && !timeout_due {
+    let has_removed = pending_flush(&rune::Tracked::untracked(&app.plugins).cover_visit);
+    if !stamp_changed && !has_settled && !timeout_due && !has_removed {
         if let Some(at) = next_due {
             tx.wake_at(at);
         }
@@ -300,6 +308,7 @@ pub fn poll_actions(app: &mut App, tx: &mut Tx) {
     if let Some(ref list) = listed {
         sync_actions_with(list);
     }
+    flush_removed(app, tx);
     if has_settled {
         for (key, attempt, ready) in SETTLED.take() {
             let effects = ACTIONS.with_borrow_mut(|a| a.get_mut(&key).map(|slot| plugin_server::step(&mut slot.machine, plugin_server::Event::ConnectSettled { attempt, ready })));
@@ -363,8 +372,23 @@ fn sync_actions(app: &App) {
 
 fn sync_actions_with(list: &[Contributed]) {
     let servers: Vec<(String, PluginEntry)> = list.iter().filter(|c| !c.by_address()).map(|c| (c.key.clone(), entry(c))).collect();
+    let pending = super::server_sources::pending_sources();
+    let mut disappeared = Vec::new();
     ACTIONS.with_borrow_mut(|a| {
-        a.retain(|key, _| servers.iter().any(|(k, _)| k == key));
+        a.retain(|key, _| {
+            if servers.iter().any(|(k, _)| k == key) {
+                return true;
+            }
+            // Keep keys whose source is still pending so a subsequent complete inventory reports removal.
+            let is_pending = key
+                .split_once(':')
+                .is_some_and(|(plugin, _)| pending.iter().any(|(p, _)| p.as_str() == plugin));
+            if is_pending {
+                return true;
+            }
+            disappeared.push(opencode_kit::servers::ServerKey::new(key));
+            false
+        });
         for (key, e) in servers {
             match a.get_mut(&key) {
                 Some(slot) => {
@@ -379,6 +403,95 @@ fn sync_actions_with(list: &[Contributed]) {
             }
         }
     });
+    if !disappeared.is_empty() {
+        REMOVED.with_borrow_mut(|log| {
+            for key in disappeared {
+                let seq = REMOVED_SEQ.get().wrapping_add(1);
+                REMOVED_SEQ.set(seq);
+                log.push((seq, key));
+            }
+            if log.len() > MAX_REMOVED_LOG {
+                let excess = log.len() - MAX_REMOVED_LOG;
+                log.drain(..excess);
+                if log.capacity() > MAX_REMOVED_LOG * 2 {
+                    log.shrink_to(MAX_REMOVED_LOG);
+                }
+            }
+        });
+    }
+}
+
+fn pending_flush(visit: &CoverVisit) -> bool {
+    let latest = REMOVED_SEQ.get();
+    if visit.needs_reconcile {
+        visit.reconcile_stamp != (super::server_sources::version(), latest)
+    } else {
+        visit.removed_seq != latest
+    }
+}
+
+fn flush_removed(app: &mut App, tx: &mut Tx) {
+    let (seen, needs_reconcile) = {
+        let visit = &rune::Tracked::untracked(&app.plugins).cover_visit;
+        if !pending_flush(visit) {
+            return;
+        }
+        (visit.removed_seq, visit.needs_reconcile)
+    };
+    let latest = REMOVED_SEQ.get();
+    let sources_ver = super::server_sources::version();
+    let (overflowed, mut keys) = REMOVED.with_borrow(|log| {
+        let overflowed = seen != latest
+            && log.first().is_some_and(|(oldest, _)| seen.saturating_add(1) < *oldest);
+        let keys: Vec<opencode_kit::servers::ServerKey> = if seen != latest {
+            log.iter()
+                .filter(|(seq, _)| *seq > seen)
+                .map(|(_, key)| key.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (overflowed, keys)
+    });
+    let mut skipped_pending = false;
+    if overflowed || needs_reconcile {
+        let pending = super::server_sources::pending_sources();
+        let mut consider = |k: &opencode_kit::servers::ServerKey| {
+            if k.is_sidecar() || k.as_str().starts_with("http://") || k.as_str().starts_with("https://") {
+                return;
+            }
+            let Some((plugin, _)) = k.as_str().split_once(':') else { return };
+            if pending.iter().any(|(p, _)| p.as_str() == plugin) {
+                skipped_pending = true;
+                return;
+            }
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        };
+        for tab in app.tabs.iter() {
+            consider(&tab.server);
+        }
+        if let crate::Route::Session { server, .. } = &*app.route {
+            consider(server);
+        }
+    }
+    // Only mark caught-up once any overflow/reconcile scan finished with zero pending-source tabs
+    // skipped; otherwise stay pending until the next source inventory update resolves them.
+    let visit = &mut app.plugins.cover_visit;
+    if skipped_pending {
+        visit.needs_reconcile = true;
+        visit.reconcile_stamp = (sources_ver, latest);
+    } else {
+        visit.removed_seq = latest;
+        visit.needs_reconcile = false;
+        visit.reconcile_stamp = (sources_ver, latest);
+    }
+    // Never close tabs for a server key that was re-added and is present in `ACTIONS` again.
+    ACTIONS.with_borrow(|a| keys.retain(|k| !a.contains_key(k.as_str())));
+    for key in keys {
+        app.remove_server_tabs(&key, tx);
+    }
 }
 
 fn run_actions(app: &mut App, key: &str, effects: rune::machine::Effects<plugin_server::Effect>, tx: &mut Tx) {
@@ -412,10 +525,24 @@ fn run_actions(app: &mut App, key: &str, effects: rune::machine::Effects<plugin_
 
 /// The window's visits: each page change starts a new one (Desktop's routed path, the SSH
 /// window machine's `visit.changed`), on which a cover may offer a sign-in once per server.
-#[derive(Default)]
 pub struct CoverVisit {
     page: Option<(crate::Route, bool)>,
     visit: i64,
+    removed_seq: u64,
+    needs_reconcile: bool,
+    reconcile_stamp: (u64, u64),
+}
+
+impl Default for CoverVisit {
+    fn default() -> Self {
+        Self {
+            page: None,
+            visit: 0,
+            removed_seq: REMOVED_SEQ.get(),
+            needs_reconcile: false,
+            reconcile_stamp: (0, 0),
+        }
+    }
 }
 
 impl CoverVisit {

@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -345,8 +345,10 @@ fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune
             text: v["text"].as_str().unwrap_or_default().to_owned(),
             confirm: v["confirm"].as_bool().unwrap_or(false),
         });
-        let answer = wait(shared, &id);
-        if let Some(value) = answer {
+        let nonblocking = stream.set_nonblocking(true).is_ok();
+        let answer = wait(shared, &id, nonblocking.then_some(&stream));
+        let blocking_ok = !nonblocking || stream.set_nonblocking(false).is_ok();
+        if blocking_ok && let Some(value) = answer {
             let mut stream = stream;
             stream
                 .write_all(format!("{}\n", serde_json::json!({ "value": value })).as_bytes())
@@ -356,16 +358,39 @@ fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune
     }
 }
 
-fn wait(shared: &Shared, id: &str) -> Option<String> {
+/// Non-blocking check for whether the askpass helper exited and closed its socket.
+fn peer_disconnected(stream: &TcpStream) -> bool {
+    let mut buf = [0u8; 1];
+    match stream.peek(&mut buf) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::Interrupted
+                    | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+fn wait(shared: &Shared, id: &str, stream: Option<&TcpStream>) -> Option<String> {
     let started = Instant::now();
     let mut answers = shared.answers.lock().ok()?;
     while !shared.closed.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(300) {
         if let Some(at) = answers.iter().position(|(p, _)| p == id) {
             return answers.remove(at).1;
         }
+        if stream.is_some_and(peer_disconnected) {
+            return None;
+        }
         answers = shared
             .answered
-            .wait_timeout(answers, Duration::from_millis(500))
+            .wait_timeout(answers, Duration::from_millis(100))
             .ok()?
             .0;
     }

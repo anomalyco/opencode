@@ -35,8 +35,85 @@ function isSpace(c) {
     return /^\s$/.test(c);
 }
 
-// `parseTarget`: `host`, `user@host`, or an `ssh` command with only connection options
-// (`-p -l -i -F -J`, `-o` for a few, `-4 -6 -C -A -a`) and no remote command. Null when it isn't one.
+function validPort(value) {
+    if (!/^\d+$/.test(value)) {
+        return false;
+    }
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 1 && n <= 65535;
+}
+
+// Parses `host`, `user@host`, `user@host:2222`, `[ipv6]:2222`, or `ssh://user@host:2222`.
+function parseDestination(raw) {
+    let text = raw;
+    let isUri = false;
+    if (/^ssh:\/\//i.test(text)) {
+        isUri = true;
+        text = text.slice(6).replace(/\/+$/, "");
+        if (!text || text.includes("/") || text.includes("?") || text.includes("#")) {
+            return null;
+        }
+    }
+    if (!text || !/^[A-Za-z0-9_@.:[\]%-]+$/.test(text) || text.startsWith("-")) {
+        return null;
+    }
+    const at = text.lastIndexOf("@");
+    let user = "";
+    let addr = text;
+    if (at !== -1) {
+        user = text.slice(0, at);
+        addr = text.slice(at + 1);
+        if (!user || !addr || user.includes(":") || user.includes("@")) {
+            return null;
+        }
+    }
+    let hostPart = addr;
+    let port = null;
+    if (addr.startsWith("[")) {
+        const close = addr.indexOf("]");
+        if (close === -1) {
+            return null;
+        }
+        hostPart = addr.slice(1, close);
+        const rest = addr.slice(close + 1);
+        if (!hostPart) {
+            return null;
+        }
+        if (rest.length > 0) {
+            if (!rest.startsWith(":")) {
+                return null;
+            }
+            const p = rest.slice(1);
+            if (!validPort(p)) {
+                return null;
+            }
+            port = p;
+        }
+    } else {
+        const firstColon = addr.indexOf(":");
+        const lastColon = addr.lastIndexOf(":");
+        if (firstColon !== -1 && firstColon === lastColon) {
+            // Single colon: `host:port` (bare IPv6 literals contain multiple colons).
+            hostPart = addr.slice(0, firstColon);
+            const p = addr.slice(firstColon + 1);
+            if (!hostPart || !validPort(p)) {
+                return null;
+            }
+            port = p;
+        } else if (isUri && firstColon !== -1) {
+            return null;
+        }
+    }
+    if (!hostPart || hostPart.startsWith("-")) {
+        return null;
+    }
+    const host = user ? `${user}@${hostPart}` : hostPart;
+    return { host, port };
+}
+
+// `parseTarget`: `host`, `user@host`, `user@host:port`, `ssh://user@host:port`, or an `ssh`
+// command with only connection options (`-p -l -i -F -J`, `-o` for a few, `-4 -6 -C -A -a`)
+// and no remote command. Null when it isn't one.
 command.parseTarget = function parseTarget(input) {
     const tokens = [];
     let word = "";
@@ -106,14 +183,8 @@ command.parseTarget = function parseTarget(input) {
         if (!value || value.length === 0 || value.startsWith("-")) {
             return null;
         }
-        if (flag === "-p") {
-            if (!/^\d+$/.test(value)) {
-                return null;
-            }
-            const n = Number(value);
-            if (!Number.isFinite(n) || n < 1 || n > 65535) {
-                return null;
-            }
+        if (flag === "-p" && !validPort(value)) {
+            return null;
         }
         if (flag === "-o") {
             const match = value.match(/^[^=\s]*/);
@@ -124,15 +195,26 @@ command.parseTarget = function parseTarget(input) {
         }
         args.push(flag, value);
     }
-    const host = tokens[0];
-    if (tokens.length !== 1 || !host || !/^[A-Za-z0-9_@.:[\]%-]+$/.test(host) || host.startsWith("-")) {
+    if (tokens.length !== 1 || !tokens[0]) {
         return null;
     }
-    const at = host.lastIndexOf("@");
-    if (at !== -1 && host.slice(0, at).includes(":")) {
+    const dest = parseDestination(tokens[0]);
+    if (!dest) {
         return null;
     }
-    return { host, args };
+    if (dest.port !== null) {
+        let hasPort = false;
+        for (let k = 0; k < args.length; k += 1) {
+            if (args[k] === "-p") {
+                hasPort = true;
+                break;
+            }
+        }
+        if (!hasPort) {
+            args.push("-p", dest.port);
+        }
+    }
+    return { host: dest.host, args };
 };
 
 // `sshArgs`: every connection's options, then the target's.
@@ -329,12 +411,21 @@ command.remoteAddress = function remoteAddress(url) {
 command.hostname = function hostname(target) {
     const words = target.match(/\S+/g);
     let last = words ? words[words.length - 1] : "";
-    last = last.replace(/["'\\]/g, "");
+    last = last.replace(/["'\\]/g, "").replace(/^ssh:\/\//i, "").replace(/\/+$/, "");
     if (last.endsWith("@")) {
         return "";
     }
     const parts = last.match(/[^@]+/g);
-    return parts ? parts[parts.length - 1] : last;
+    let host = parts ? parts[parts.length - 1] : last;
+    const bracketed = host.match(/^\[([^\]]+)\](?::\d+)?$/);
+    if (bracketed) {
+        return bracketed[1];
+    }
+    const firstColon = host.indexOf(":");
+    if (firstColon !== -1 && firstColon === host.lastIndexOf(":")) {
+        host = host.slice(0, firstColon);
+    }
+    return host;
 };
 
 // `sshName`: the name given, or the host the target ends with.

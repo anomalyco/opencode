@@ -50,11 +50,21 @@ module.exports = plugin.defineApp((ctx) => {
     const state = machine.create(readSaved());
     const conns = {};
     const retries = {};
+    const resolving = {};
     const results = {};
     const order = [];
     let calls = 0;
     let revision = 0;
-    const source = ctx.AddServerSource({ id: "ssh", title: I18n.T("label"), order: 2 });
+    const source = ctx.AddServerSource({
+        id: "ssh",
+        title: I18n.T("label"),
+        order: 2,
+        reconnect: (id) => {
+            task.spawn(async () => {
+                await resolve(id);
+            });
+        },
+    });
     let provided = null;
 
     function publish() {
@@ -106,12 +116,63 @@ module.exports = plugin.defineApp((ctx) => {
         }
     }
 
+    function utf8ByteLength(str) {
+        let bytes = 0;
+        for (let i = 0; i < str.length; i += 1) {
+            const cp = str.codePointAt(i);
+            if (cp <= 0x7f) {
+                bytes += 1;
+            } else if (cp <= 0x7ff) {
+                bytes += 2;
+            } else if (cp <= 0xffff) {
+                bytes += 3;
+            } else {
+                bytes += 4;
+                i += 1;
+            }
+        }
+        return bytes;
+    }
+
+    // Unix ControlMaster socket path (Official `packages/gui-plugins/src/ssh/controller.ts:107-114`):
+    // macOS caps `sun_path` at 104 UTF-8 bytes and OpenSSH appends a ~17-byte suffix while binding.
+    // A fresh random suffix prevents multiplexing onto a stale `ControlPersist=60` master after crash.
+    function controlPath() {
+        if (App.Platform === "windows") {
+            return null;
+        }
+        const rand = System.RandomId().replace(/-/g, "").slice(0, 12);
+        const dir = typeof App.TempDir === "function" ? App.TempDir() : "";
+        const base = dir ? dir.replace(/\/+$/, "") : "";
+        const candidate = base ? `${base}/s-${rand}` : "";
+        if (candidate && utf8ByteLength(candidate) <= 84) {
+            return candidate;
+        }
+        return `/tmp/oc-ssh-${rand}`;
+    }
+
+    function closeControl(control, host) {
+        if (!control || !host) {
+            return;
+        }
+        // Spawn detached so plugin disposal or quit never reaps `-O exit` before it closes the master.
+        Process.Spawn({
+            program,
+            args: ["-o", `ControlPath=${control}`, "-O", "exit", host],
+            timeout: 2,
+            detached: true,
+        });
+    }
+
     function stopConn(attempt) {
         const conn = conns[attempt];
         if (!conn) {
             return;
         }
         delete conns[attempt];
+        const control = conn.control;
+        const host = conn.host;
+        conn.control = null;
         for (const p of conn.processes) {
             p.Kill();
         }
@@ -121,6 +182,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (conn.listener) {
             conn.listener.Close();
         }
+        closeControl(control, host);
     }
 
     function fail(attempt, failure) {
@@ -352,6 +414,8 @@ module.exports = plugin.defineApp((ctx) => {
             prompts: {},
             processes: [],
             tunnel: null,
+            control: null,
+            host: null,
             tail: "",
             deadline: System.Now(),
         };
@@ -387,6 +451,21 @@ module.exports = plugin.defineApp((ctx) => {
         if (!target) {
             fail(attempt, command.failure("input"));
             return;
+        }
+        // Share one Unix SSH master across discovery/install/tunnel so password/2FA prompts once
+        // (`packages/gui-plugins/src/ssh/controller.ts:107-114`).
+        const control = controlPath();
+        if (control) {
+            conn.control = control;
+            conn.host = target.host;
+            target.args.unshift(
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                "ControlPersist=60",
+                "-o",
+                `ControlPath=${control}`
+            );
         }
         const args = command.sshArgs(target);
         args.push("-G", target.host);
@@ -464,6 +543,58 @@ module.exports = plugin.defineApp((ctx) => {
         publish();
     }
 
+    function findServer(id) {
+        for (const r of state.servers) {
+            if (r.config.id === id) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    // Sleep/wake & dropped-stream recovery (Official `packages/gui-plugins/src/ssh/controller.ts:344-365`):
+    // probe the active tunnel with a 2 s timeout and restart immediately if dead rather than waiting
+    // ~45 s for OpenSSH ServerAlive keepalives to time out.
+    async function resolve(id) {
+        const r = findServer(id);
+        if (!r) {
+            return;
+        }
+        const p = r.phase;
+        if (p.kind === "ready" && p.http) {
+            const attempt = p.attempt;
+            if (resolving[id] === attempt) {
+                return;
+            }
+            resolving[id] = attempt;
+            try {
+                const answer = await Http.FetchAsync({
+                    url: `${p.http.url}/api/info`,
+                    basicAuth: { user: "opencode", password: p.http.password },
+                    timeout: 2,
+                });
+                if (answer.ok) {
+                    return;
+                }
+                const now = findServer(id);
+                if (now && now.phase.kind === "ready" && now.phase.attempt === attempt) {
+                    dispatch({ type: "reconnect", id, attempt });
+                }
+            } finally {
+                if (resolving[id] === attempt) {
+                    delete resolving[id];
+                }
+            }
+            return;
+        }
+        if (
+            (p.kind === "failed" && p.retry !== null && p.retry !== undefined) ||
+            (p.kind === "disconnected" && r.saved !== null && r.saved !== undefined)
+        ) {
+            dispatch({ type: "reconnect", id });
+        }
+    }
+
     // A window's request: its outcome shows in the contract's `results` under the id returned.
     function request(kind, p) {
         calls += 1;
@@ -473,6 +604,10 @@ module.exports = plugin.defineApp((ctx) => {
                 type: "start",
                 config: { id: p.id, target: p.target, name: p.name || "" },
                 background: p.background === true,
+            });
+        } else if (kind === "resolve") {
+            task.spawn(async () => {
+                await resolve(p.id);
             });
         } else if (kind === "respond") {
             dispatch({ type: "respond", id: p.id, prompt: p.prompt, value: p.value });
@@ -501,7 +636,18 @@ module.exports = plugin.defineApp((ctx) => {
         }
     });
 
+    if (App.BeforeQuit) {
+        App.BeforeQuit.Connect(() => {
+            for (const attempt of Object.keys(conns)) {
+                stopConn(attempt);
+            }
+        });
+    }
+
     ctx.Disposing.Connect(() => {
+        for (const attempt of Object.keys(conns)) {
+            stopConn(attempt);
+        }
         if (provided) {
             provided.Withdraw();
         }

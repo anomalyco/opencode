@@ -306,6 +306,12 @@ module.exports = plugin.defineWindow((ctx) => {
         row: (v, props) => getRow().render(env, v, props),
         cover: (v, props) => getCover().render(env, v, props),
         connect: connectAndWait,
+        reconnect: (id) => {
+            const a = api();
+            if (a) {
+                a.request("resolve", { id });
+            }
+        },
         remove: (id) => {
             env.forget(id);
         },

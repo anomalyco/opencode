@@ -100,6 +100,7 @@ runtime.firstLine = function firstLine(value) {
 };
 
 // `opencode --version`'s version: the word after its last ` v`, or the line.
+// Reject error text that wsl.exe prints to stdout when a distro is missing.
 runtime.parseVersion = function parseVersion(output) {
     const line = runtime.firstLine(output);
     if (!line) {
@@ -107,7 +108,7 @@ runtime.parseVersion = function parseVersion(output) {
     }
     const at = line.lastIndexOf(" v");
     const version = at !== -1 ? line.slice(at + 2) : line;
-    return version.length > 0 ? version : null;
+    return validVersion(version) ? version : null;
 };
 
 // A row's first column and the rest, split at the first run of two or more spaces.
@@ -125,20 +126,22 @@ function splitColumns(line) {
 }
 
 // `wsl --list --verbose`: `* NAME  STATE  VERSION` rows, the default marked.
+// Parse VERSION from the trailing integer so localized multi-word states
+// ("Wird ausgeführt", "En cours d'exécution") are never dropped.
 runtime.parseInstalled = function parseInstalled(output) {
     const out = [];
     for (const raw of output.split(/[\r\n]+/)) {
-        const line = trim(raw);
+        const line = trim(raw.replace(/^\uFEFF/, ""));
         if (line.length > 0) {
             const isDefault = line.startsWith("*");
             const rest = trim(line.replace(/^\*+/, ""));
             const [name, tail] = splitColumns(rest);
             if (name && tail && name.toLowerCase() !== "name") {
-                const words = tail.match(/\S+/g) || [];
-                if (words.length === 2) {
-                    const parsed = Number(words[1]);
+                const versionMatch = tail.match(/\s+(\d+)\s*$/);
+                if (versionMatch) {
+                    const parsed = Number(versionMatch[1]);
                     const entry = { name, isDefault };
-                    if (words[1].trim().length > 0 && Number.isFinite(parsed)) {
+                    if (Number.isFinite(parsed)) {
                         entry.version = parsed;
                     }
                     out.push(entry);
@@ -147,6 +150,17 @@ runtime.parseInstalled = function parseInstalled(output) {
         }
     }
     return out;
+};
+
+// `wsl --list --verbose` exits non-zero when WSL is installed with 0 distributions.
+runtime.isNoInstalledDistros = function isNoInstalledDistros(out) {
+    if (!out || out.ok || out.timedOut || out.error) {
+        return false;
+    }
+    const text = `${out.stdout || ""}\n${out.stderr || ""}`;
+    return /no installed distributions|wsl(?:\.exe)?\s+--list\s+--online|wsl(?:\.exe)?\s+--install|aka\.ms\/wslstore/i.test(
+        text
+    );
 };
 
 // `wsl --list --online`: `NAME  FRIENDLY NAME` rows after the preamble.

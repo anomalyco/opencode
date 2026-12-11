@@ -148,8 +148,9 @@ module.exports = plugin.defineApp((ctx) => {
     }
 
     // Runs `wsl.exe args`: its output, or why it didn't run.
+    // `WSL_UTF8=1` makes `wsl.exe` emit UTF-8 instead of BOM-less UTF-16LE (avoiding chunk/CJK mojibake).
     async function wsl(args, timeout) {
-        const out = await Process.RunAsync({ program, args, timeout });
+        const out = await Process.RunAsync({ program, args, timeout, env: { WSL_UTF8: "1" } });
         if (out.timedOut) {
             return [
                 null,
@@ -173,27 +174,44 @@ module.exports = plugin.defineApp((ctx) => {
         return { available: false, error: runtime.failed(out, I18n.T("error.unavailable")) };
     }
 
-    async function listed(args, fallback) {
-        const [out, err] = await wsl(args, runtime.TIMEOUT);
-        if (!out) {
-            return [null, err];
-        }
-        const failed = runtime.failed(out, fallback);
-        if (failed) {
-            return [null, failed];
-        }
-        return [out.stdout, null];
-    }
-
     // `--list --verbose` and `--list --online`, both at once.
+    // Cold machines with 0 installed distros return non-zero from `--list --verbose` -> `installed = []`.
+    // Offline machines fail `--list --online` -> `online = []` while preserving installed distros.
     async function listDistros() {
-        const [[text1, err1], [text2, err2]] = await Promise.all([
-            listed(["--list", "--verbose"], I18n.T("error.listInstalled")),
-            listed(["--list", "--online"], I18n.T("error.listOnline")),
+        const [[out1, err1], [out2, err2]] = await Promise.all([
+            wsl(["--list", "--verbose"], runtime.TIMEOUT),
+            wsl(["--list", "--online"], runtime.TIMEOUT),
         ]);
-        const installed = text1 !== null ? runtime.parseInstalled(text1) : null;
-        const online = text2 !== null ? runtime.parseOnline(text2) : null;
-        return [installed, online, err1 || err2];
+        let installed = null;
+        let installedErr = err1;
+        if (out1) {
+            if (out1.ok) {
+                installed = runtime.parseInstalled(out1.stdout);
+                installedErr = null;
+            } else if (runtime.isNoInstalledDistros(out1)) {
+                installed = [];
+                installedErr = null;
+            } else {
+                installedErr = runtime.failed(out1, I18n.T("error.listInstalled"));
+            }
+        }
+        let online = null;
+        let onlineErr = err2;
+        if (out2) {
+            if (out2.ok) {
+                online = runtime.parseOnline(out2.stdout);
+                onlineErr = null;
+            } else {
+                onlineErr = runtime.failed(out2, I18n.T("error.listOnline"));
+            }
+        }
+        if (installed !== null) {
+            if (online === null && onlineErr) {
+                log(false, `wsl --list --online failed (continuing with installed distros): ${onlineErr}`);
+            }
+            return [installed, online || [], null];
+        }
+        return [null, null, installedErr || onlineErr];
     }
 
     // Can the distro run commands, and does it have bash and curl.
@@ -219,12 +237,15 @@ module.exports = plugin.defineApp((ctx) => {
         if (!out) {
             return [null, err];
         }
+        if (!out.ok) {
+            return [null, runtime.failed(out, I18n.T("error.executeDistro"))];
+        }
         const path = runtime.firstLine(out.stdout);
         if (!path) {
             return [{ distro, error: I18n.T("error.opencodeMissing") }, null];
         }
         const [v] = await wsl(runtime.sh(runtime.versionScript(runtime.quote(path)), distro), runtime.TIMEOUT);
-        const version = v ? runtime.parseVersion(v.stdout) : null;
+        const version = v && v.ok ? runtime.parseVersion(v.stdout) : null;
         if (!version) {
             return [{ distro, resolvedPath: path, error: I18n.T("error.opencodeCannotRun") }, null];
         }
@@ -245,9 +266,9 @@ module.exports = plugin.defineApp((ctx) => {
             dispatch({ type: "distros.listed", attempt, installed, online });
             return;
         }
-        // WSL itself, elevated through PowerShell.
+        // WSL itself, elevated through PowerShell (preferring %SystemRoot%\System32\wsl.exe when present).
         const script =
-            "$ErrorActionPreference = 'Stop'; $process = Start-Process -FilePath 'wsl.exe' -Verb RunAs -ArgumentList @('--install','--no-distribution') -Wait -PassThru; if ($null -ne $process.ExitCode) { exit $process.ExitCode }";
+            "$ErrorActionPreference = 'Stop'; $wsl = if ($env:SystemRoot -and (Test-Path (Join-Path $env:SystemRoot 'System32\\wsl.exe'))) { Join-Path $env:SystemRoot 'System32\\wsl.exe' } else { 'wsl.exe' }; $process = Start-Process -FilePath $wsl -Verb RunAs -ArgumentList @('--install','--no-distribution') -Wait -PassThru; if ($null -ne $process.ExitCode) { exit $process.ExitCode }";
         const out = await Process.RunAsync({
             program: "powershell.exe",
             args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -436,6 +457,7 @@ module.exports = plugin.defineApp((ctx) => {
             program,
             args: runtime.inDistro(["bash", "-se"], distro),
             stdin: runtime.sidecarScript(path, side.password, port, packaged),
+            env: { WSL_UTF8: "1" },
         });
         side.process = process;
         process.Output.Connect((stream, text) => {

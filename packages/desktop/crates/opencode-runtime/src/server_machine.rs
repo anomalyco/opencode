@@ -94,6 +94,8 @@ pub enum Error {
     AddressInvalid,
     /// Already worded: why the link didn't redeem.
     Redeem(String),
+    /// The server answered HTTP 401 for the supplied credentials.
+    Unauthorized,
     ConnectionFailed,
 }
 

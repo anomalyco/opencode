@@ -188,9 +188,9 @@ pub fn resolved(id: u64) -> bool {
 
 /// Each poll: the registry's changes reach the machine, answers that came in land, and a due
 /// poll probes again. True when a server's health changed.
-pub fn poll(s: &App, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !s.live() {
-        return false;
+        return super::dialog::poll(s, tx);
     }
     let before = version();
     let reg_stamp = (
@@ -319,7 +319,8 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
     } else {
         sync_wake(s, None, tx);
     }
-    version() != before
+    let health_changed = version() != before;
+    super::dialog::poll(s, tx) || health_changed
 }
 
 type Shown = Vec<(ServerKey, Health, Option<String>)>;

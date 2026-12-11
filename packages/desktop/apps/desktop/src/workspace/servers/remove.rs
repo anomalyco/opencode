@@ -61,16 +61,115 @@ pub fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
             }
             Effect::Closed => opencode_kernel::AppOverlays::on_overlay_closed(s, OVERLAY_ID),
             Effect::Remove(url) => {
+                let key = super::key_for_url(&url);
                 super::remove_offering(s, &url);
+                s.remove_server_tabs_everywhere(&key, tx);
                 super::dialog::sync(s, tx);
             }
         }
     }
 }
 
+impl App {
+    /// Closes orphaned tabs for deleted/replaced server `key` in this window and every other open
+    /// live window (including main windows when triggered from the popped-out Settings window).
+    pub(crate) fn remove_server_tabs_everywhere(&mut self, key: &opencode_kit::servers::ServerKey, tx: &mut Tx) {
+        self.remove_server_tabs(key, tx);
+        crate::windows::sync_server_removed(&self.window.id, key);
+    }
+
+    /// Closes every open tab belonging to removed or replaced server `key`, leaves any route or
+    /// preview on `key` for the next visible tab (or Home), and switches checkout to the first
+    /// visible server (mirroring `App::leave_hidden_server` in `shell/tabs/actions.rs`).
+    pub(crate) fn remove_server_tabs(&mut self, key: &opencode_kit::servers::ServerKey, tx: &mut Tx) {
+        if self.previewed_tab().and_then(|uid| self.tab(uid)).is_some_and(|t| t.server == *key) {
+            self.clear_preview(tx);
+        }
+        let on_removed_draft = match &*self.route {
+            crate::Route::Draft(id) => self.tabs.iter().any(|t| t.is_draft() && t.id == *id && t.server == *key),
+            _ => false,
+        };
+        let on_removed = on_removed_draft
+            || matches!(&*self.route, crate::Route::Session { server, .. } if server == key);
+        let removed_indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.server == *key)
+            .map(|(i, _)| i)
+            .collect();
+        let removed_uids: Vec<String> = removed_indices.iter().map(|&i| self.tabs[i].uid()).collect();
+        if self
+            .gestures
+            .home_return_tab
+            .as_deref()
+            .is_some_and(|uid| removed_uids.iter().any(|r| r == uid))
+        {
+            *self.gestures.home_return_tab = None;
+        }
+        let mut closed_sessions = Vec::new();
+        let mut removed_drafts = Vec::new();
+        for i in removed_indices.into_iter().rev() {
+            let tab = self.tabs.remove(i);
+            self.notify_tab_closed_groups(&tab);
+            match tab.kind {
+                crate::tabs::TabKind::Session => closed_sessions.push((tab.server, tab.id)),
+                crate::tabs::TabKind::Draft => {
+                    self.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(&tab.id);
+                    self.kernel
+                        .slots
+                        .get_mut(&crate::add_menu::ADD_MENU)
+                        .park(tab.id.clone(), session_view::composer::mode::Mode::Normal);
+                    removed_drafts.push(tab.id);
+                }
+            }
+        }
+        if on_removed_draft {
+            self.drop_shown_draft();
+        }
+        if !removed_uids.is_empty() || on_removed {
+            self.sync_history();
+            self.nav.forget(|p| match &p.route {
+                crate::Route::Session { server, .. } => server == key,
+                crate::Route::Draft(id) => removed_drafts.iter().any(|d| d == id),
+                crate::Route::Home | crate::Route::Automations => false,
+            });
+        }
+        if on_removed {
+            let next = self
+                .gestures
+                .home_return_tab
+                .as_deref()
+                .and_then(|uid| self.tabs.iter().find(|t| t.uid() == uid && self.tab_visible(t)).map(crate::tabs::Tab::uid))
+                .or_else(|| self.tabs.iter().rev().find(|t| self.tab_visible(t)).map(crate::tabs::Tab::uid));
+            match next {
+                Some(uid) => self.select_tab(&uid, tx),
+                None => self.go_home(tx),
+            }
+        }
+        for (server, id) in closed_sessions {
+            crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, on_removed);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
+            if !still_open {
+                self.leave_session_queue_edit(&id);
+                self.hibernate_browser_tabs_for_session(&id);
+            }
+        }
+        if !removed_uids.is_empty() {
+            self.save_tabs();
+        }
+        if *crate::servers::runtime::active(self) == *key
+            && let Some(first) = crate::servers::registry::visible(self).first()
+        {
+            crate::servers::runtime::switch(self, &first.key());
+        }
+    }
+}
+
 /// Remove… on a saved server's menu: asks before `url` goes.
 pub fn ask(s: &mut App, url: &str, tx: &mut Tx) {
-    let Some(label) = super::find_with_health(url, |server, _| server.label()) else { return };
+    let Some(label) = super::find(url, super::Server::label) else { return };
     dispatch(s, Event::Asked { url: url.to_owned(), label }, tx);
 }
 

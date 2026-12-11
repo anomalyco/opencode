@@ -660,5 +660,10 @@
   "rune.sidecar.restartFailed.cliNotFound": "OpenCode CLI executable not found.",
   "rune.sidecar.restartFailed.detail": "The bundled local server failed to start ({{why}}).",
   "rune.sidecar.restarted.title": "Local server restarted",
-  "rune.sidecar.restarted.description": "Connected to OpenCode {{version}}."
+  "rune.sidecar.restarted.description": "Connected to OpenCode {{version}}.",
+  "rune.dialog.server.unauthorized": "Authentication failed. Check the password or paste a new pairing link.",
+  "rune.settings.server.stopped.title": "{{server}} is stopped",
+  "rune.settings.server.stopped.description": "Start {{server}} to view and change its settings.",
+  "rune.settings.server.starting.title": "Connecting to {{server}}…",
+  "rune.settings.server.starting.description": "{{server}} is starting. Its settings will appear here once it is ready."
 }

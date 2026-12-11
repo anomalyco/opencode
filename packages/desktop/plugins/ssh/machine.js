@@ -199,6 +199,37 @@ machine.step = function step(s, e) {
         }
         return effects;
     }
+    if (t === "reconnect") {
+        const i = find(s, e.id);
+        if (i === -1) {
+            return [];
+        }
+        const r = s.servers[i];
+        const p = r.phase;
+        // Replace a ready attempt whose health probe failed, or wake a saved/retrying host immediately.
+        const canRestart =
+            (p.kind === "ready" && (e.attempt === undefined || p.attempt === e.attempt)) ||
+            (p.kind === "failed" && p.retry !== null && p.retry !== undefined) ||
+            (p.kind === "disconnected" && r.saved !== null && r.saved !== undefined);
+        if (!canRestart) {
+            return [];
+        }
+        s.issued += 1;
+        const attempt = s.issued;
+        const config = r.saved !== null && r.saved !== undefined ? { ...r.saved } : { ...r.config };
+        const failures = p.kind === "failed" ? p.failures : 0;
+        r.config = config;
+        r.phase = {
+            kind: "connecting",
+            attempt,
+            interactive: false,
+            failures,
+            resting: restingOf(p),
+        };
+        const effects = halt(p);
+        effects.push({ type: "attempt.start", id: e.id, attempt, config });
+        return effects;
+    }
     if (t === "retry.due") {
         const i = find(s, e.id);
         if (i === -1) {
