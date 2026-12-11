@@ -3,7 +3,7 @@
 //! Port of `packages/ai/src/protocols/bedrock-converse.ts`, `bedrock-cache.ts`, `bedrock-media.ts`,
 //! `claude-model.ts`, and `mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -73,9 +73,7 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
 
-fn is_valid_mistral_id(id: &str) -> bool {
-    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
+use crate::protocols::shared::MistralIdNormalizer;
 
 // =============================================================================
 // Typed Provider Options (unknown keys pass through to additionalModelRequestFields)
@@ -545,97 +543,7 @@ impl BedrockBreakpoints {
 // Mistral Tool Call ID Normalization
 // =============================================================================
 
-struct MistralIdNormalizer {
-    used: HashSet<String>,
-    normalized: HashMap<String, String>,
-}
-
-impl MistralIdNormalizer {
-    fn new(messages: &[Message]) -> Self {
-        let mut used = HashSet::new();
-        for msg in messages {
-            match msg {
-                Message::Assistant(a) => {
-                    for p in &a.content {
-                        match p {
-                            AssistantContentPart::ToolCall(tc) if is_valid_mistral_id(&tc.id) => {
-                                used.insert(tc.id.clone());
-                            }
-                            AssistantContentPart::ToolResult(tr) if is_valid_mistral_id(&tr.id) => {
-                                used.insert(tr.id.clone());
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Message::Tool(t) => {
-                    for tr in &t.content {
-                        if is_valid_mistral_id(&tr.id) {
-                            used.insert(tr.id.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self {
-            used,
-            normalized: HashMap::new(),
-        }
-    }
-
-    fn normalize(&mut self, id: &str) -> String {
-        if is_valid_mistral_id(id) {
-            return id.to_owned();
-        }
-        if let Some(existing) = self.normalized.get(id) {
-            return existing.clone();
-        }
-        let mut attempt = 0u64;
-        let mut candidate = mistral_hash(id);
-        while self.used.contains(&candidate) {
-            attempt += 1;
-            candidate = mistral_hash(&format!("{id}:{attempt}"));
-        }
-        self.used.insert(candidate.clone());
-        self.normalized.insert(id.to_owned(), candidate.clone());
-        candidate
-    }
-}
-
-fn mistral_hash(value: &str) -> String {
-    fn fnv1a_base36(value: &str, seed: u32) -> String {
-        let mut result = seed;
-        for unit in value.encode_utf16() {
-            result = (result ^ u32::from(unit)).wrapping_mul(16_777_619);
-        }
-        let encoded = to_base36(result);
-        if encoded.len() >= 7 {
-            encoded
-        } else {
-            format!("{}{encoded}", "0".repeat(7 - encoded.len()))
-        }
-    }
-    let combined = format!(
-        "{}{}",
-        fnv1a_base36(value, 2_166_136_261),
-        fnv1a_base36(value, 2_246_822_519)
-    );
-    combined[combined.len() - 9..].to_owned()
-}
-
-fn to_base36(mut n: u32) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if n == 0 {
-        return "0".to_owned();
-    }
-    let mut chars = Vec::new();
-    while n > 0 {
-        chars.push(DIGITS[(n % 36) as usize] as char);
-        n /= 36;
-    }
-    chars.into_iter().rev().collect()
-}
+// Mistral tool call ID normalization is shared in `crate::protocols::shared`.
 
 // =============================================================================
 // Bedrock Media Lowering
@@ -1204,7 +1112,7 @@ fn lower_messages(
         .model
         .id()
         .contains("mistral.")
-        .then(|| MistralIdNormalizer::new(normalized));
+        .then(|| MistralIdNormalizer::from_messages(normalized));
     let metadata_key = request.model.metadata_key();
     let hoist_images = !keep_tool_images_inline(request.model.id());
     let mut pending_images: Vec<Value> = Vec::new();
@@ -1946,11 +1854,12 @@ mod tests {
 
     #[test]
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
-        let h1 = mistral_hash("a");
-        let h2 = mistral_hash("tooluse_GQn7COr2AN8bw2oVKYyYzZ");
-        assert!(is_valid_mistral_id(&h1));
-        assert!(is_valid_mistral_id(&h2));
-        assert_eq!(h1, mistral_hash("a"));
+        use crate::protocols::shared::{hash_mistral_tool_id, is_valid_mistral_tool_id};
+        let h1 = hash_mistral_tool_id("a");
+        let h2 = hash_mistral_tool_id("tooluse_GQn7COr2AN8bw2oVKYyYzZ");
+        assert!(is_valid_mistral_tool_id(&h1));
+        assert!(is_valid_mistral_tool_id(&h2));
+        assert_eq!(h1, hash_mistral_tool_id("a"));
         assert_ne!(h1, h2);
     }
 
@@ -2017,6 +1926,16 @@ mod tests {
         assert_eq!(
             body.get("system").and_then(Value::as_array).map(Vec::len),
             Some(1)
+        );
+    }
+
+    #[cfg(feature = "mistral")]
+    #[test]
+    fn bedrock_mistral_hash_matches_mistral_chat_for_astral_chars() {
+        let mut normalizer = MistralIdNormalizer::from_messages(&[]);
+        assert_eq!(
+            normalizer.normalize("call_\u{1F600}"),
+            crate::protocols::mistral_chat::hash_mistral_tool_id("call_\u{1F600}")
         );
     }
 }

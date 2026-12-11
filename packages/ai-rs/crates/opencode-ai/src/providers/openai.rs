@@ -121,7 +121,10 @@ impl OpenAiBuilder {
 
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().trim().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 

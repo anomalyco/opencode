@@ -312,7 +312,10 @@ impl GoogleVertexBuilder {
 
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().trim().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
@@ -674,25 +677,11 @@ impl AuthResolver for VertexHybridAuth {
     ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
         Box::pin(async move {
             if let Some(key) = override_key {
-                let raw = key.expose();
-                if raw.trim().is_empty() {
-                    return Err(AiError::new(
-                        AiErrorReason::Authentication,
-                        "Explicit API key is empty",
-                    )
-                    .with_code(Some(format!("missing_{provider}_api_key"))));
-                }
+                let raw = crate::provider::validate_explicit_key(provider, key)?;
                 return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
             }
             if let Some(key) = &self.express_key {
-                let raw = key.expose();
-                if raw.trim().is_empty() {
-                    return Err(AiError::new(
-                        AiErrorReason::Authentication,
-                        "Explicit API key is empty",
-                    )
-                    .with_code(Some(format!("missing_{provider}_api_key"))));
-                }
+                let raw = crate::provider::validate_explicit_key(provider, key)?;
                 return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
             }
             self.oauth.resolve_async(provider, None).await
@@ -705,25 +694,11 @@ impl AuthResolver for VertexHybridAuth {
         override_key: Option<&Secret>,
     ) -> Result<Vec<(String, String)>> {
         if let Some(key) = override_key {
-            let raw = key.expose();
-            if raw.trim().is_empty() {
-                return Err(AiError::new(
-                    AiErrorReason::Authentication,
-                    "Explicit API key is empty",
-                )
-                .with_code(Some(format!("missing_{provider}_api_key"))));
-            }
+            let raw = crate::provider::validate_explicit_key(provider, key)?;
             return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
         }
         if let Some(key) = &self.express_key {
-            let raw = key.expose();
-            if raw.trim().is_empty() {
-                return Err(AiError::new(
-                    AiErrorReason::Authentication,
-                    "Explicit API key is empty",
-                )
-                .with_code(Some(format!("missing_{provider}_api_key"))));
-            }
+            let raw = crate::provider::validate_explicit_key(provider, key)?;
             return Ok(vec![("x-goog-api-key".into(), raw.to_owned())]);
         }
         Ok(self.oauth.resolve(provider, None)?.into_iter().collect())

@@ -30,9 +30,15 @@ pub fn mint_item_id(prefix: &str) -> String {
 }
 
 /// Flatten nested [`ToolEntry`] namespaces into a flat list of [`ToolDefinition`]s,
-/// preserving declaration order for prompt-cache stability.
+/// preserving first-seen declaration order while keeping the last definition per flattened name
+/// (matching TS `flattenTools`).
 pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
-    fn walk(entries: &[ToolEntry], prefix: Option<&str>, out: &mut Vec<ToolDefinition>) {
+    fn walk(
+        entries: &[ToolEntry],
+        prefix: Option<&str>,
+        out: &mut Vec<ToolDefinition>,
+        positions: &mut HashMap<String, usize>,
+    ) {
         for entry in entries {
             match entry {
                 ToolEntry::Tool(def) => {
@@ -40,21 +46,132 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
                     if let Some(ns) = prefix {
                         cloned.name = format!("{ns}_{}", def.name);
                     }
-                    out.push(cloned);
+                    if let Some(&idx) = positions.get(&cloned.name) {
+                        out[idx] = cloned;
+                    } else {
+                        positions.insert(cloned.name.clone(), out.len());
+                        out.push(cloned);
+                    }
                 }
                 ToolEntry::Namespace(ns) => {
                     let next = match prefix {
                         Some(p) => format!("{p}_{}", ns.name),
                         None => ns.name.clone(),
                     };
-                    walk(&ns.tools, Some(&next), out);
+                    walk(&ns.tools, Some(&next), out, positions);
                 }
             }
         }
     }
     let mut out = Vec::new();
-    walk(entries, None, &mut out);
+    let mut positions = HashMap::new();
+    walk(entries, None, &mut out, &mut positions);
     out
+}
+
+#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+pub(crate) fn is_valid_mistral_tool_id(id: &str) -> bool {
+    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+fn write_base36_padded_7(mut value: u32, dst: &mut [u8; 7]) {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    *dst = [b'0'; 7];
+    let mut pos = 7;
+    while value > 0 && pos > 0 {
+        pos -= 1;
+        dst[pos] = DIGITS[(value % 36) as usize];
+        value /= 36;
+    }
+}
+
+#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+pub(crate) fn hash_mistral_tool_id(value: &str) -> String {
+    let hash_with = |seed: u32| -> u32 {
+        let mut result = seed;
+        let mut utf16 = [0u16; 2];
+        for ch in value.chars() {
+            let code = ch.encode_utf16(&mut utf16)[0] as u32;
+            result = (result ^ code).wrapping_mul(16_777_619);
+        }
+        result
+    };
+    let mut first = [b'0'; 7];
+    let mut second = [b'0'; 7];
+    write_base36_padded_7(hash_with(2_166_136_261), &mut first);
+    write_base36_padded_7(hash_with(2_246_822_519), &mut second);
+    let mut out = String::with_capacity(9);
+    for &b in first[5..].iter().chain(second.iter()) {
+        out.push(b as char);
+    }
+    out
+}
+
+#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+pub(crate) struct MistralIdNormalizer {
+    used: HashSet<String>,
+    mapped: HashMap<String, String>,
+}
+
+#[cfg(any(feature = "mistral", feature = "amazon-bedrock"))]
+impl MistralIdNormalizer {
+    pub(crate) fn from_messages(messages: &[Message]) -> Self {
+        use crate::schema::messages::AssistantContentPart;
+
+        let mut used = HashSet::new();
+        for msg in messages {
+            match msg {
+                Message::Assistant(a) => {
+                    for part in &a.content {
+                        match part {
+                            AssistantContentPart::ToolCall(tc)
+                                if is_valid_mistral_tool_id(&tc.id) =>
+                            {
+                                used.insert(tc.id.clone());
+                            }
+                            AssistantContentPart::ToolResult(tr)
+                                if is_valid_mistral_tool_id(&tr.id) =>
+                            {
+                                used.insert(tr.id.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Message::Tool(t) => {
+                    for part in &t.content {
+                        if is_valid_mistral_tool_id(&part.id) {
+                            used.insert(part.id.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self {
+            used,
+            mapped: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn normalize(&mut self, id: &str) -> String {
+        if is_valid_mistral_tool_id(id) {
+            return id.to_owned();
+        }
+        if let Some(prev) = self.mapped.get(id) {
+            return prev.clone();
+        }
+        let mut attempt = 0u64;
+        let mut candidate = hash_mistral_tool_id(id);
+        while self.used.contains(&candidate) {
+            attempt += 1;
+            candidate = hash_mistral_tool_id(&format!("{id}:{attempt}"));
+        }
+        self.used.insert(candidate.clone());
+        self.mapped.insert(id.to_owned(), candidate.clone());
+        candidate
+    }
 }
 
 /// Project every tool schema in `request.tools` and `Message::System.tools` through
@@ -1260,5 +1377,30 @@ fn plan_tool_updates_with(
         tools: final_tools,
         messages: next_messages,
         ..request
+    }
+}
+
+#[cfg(test)]
+mod flatten_tools_tests {
+    use crate::schema::tools::{ToolDefinition, ToolEntry, ToolNamespace};
+
+    #[test]
+    fn flatten_tools_dedupes_flattened_names() {
+        let tools: Vec<ToolEntry> = vec![
+            ToolDefinition::new("crm_lookup", "a", serde_json::json!({"type": "object"})).into(),
+            ToolNamespace {
+                name: "crm".into(),
+                description: None,
+                tools: vec![
+                    ToolDefinition::new("lookup", "b", serde_json::json!({"type": "object"}))
+                        .into(),
+                ],
+            }
+            .into(),
+        ];
+        let flat = super::flatten_tools(&tools);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].name, "crm_lookup");
+        assert_eq!(flat[0].description, "b");
     }
 }
