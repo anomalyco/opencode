@@ -143,13 +143,20 @@ impl OpenAiBuilder {
             .base_url(base_url)
             .auth(auth)
             .api(openai_responses::api().with(|o| {
-                o.native_defaults_fn = Some(Arc::new(
-                    crate::protocols::shared::openai_responses_default_options,
-                ));
+                o.native_defaults_fn = Some(Arc::new(|model_id| {
+                    crate::protocols::shared::openai_responses_default_options_for(
+                        model_id,
+                        catalog_reasoning_supported(model_id),
+                    )
+                }));
             }))
             .api(openai_chat::api().with(|o| {
-                o.native_defaults_fn =
-                    Some(Arc::new(crate::protocols::shared::openai_default_options));
+                o.native_defaults_fn = Some(Arc::new(|model_id| {
+                    crate::protocols::shared::openai_default_options_for(
+                        model_id,
+                        catalog_reasoning_supported(model_id),
+                    )
+                }));
                 o.capabilities.affinity = Some(true);
             }));
 
@@ -321,4 +328,46 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
         }),
     )
     .with_hosted_native(native)
+}
+
+fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
+    #[cfg(feature = "catalog")]
+    {
+        crate::catalog::openai()
+            .lookup(model_id)
+            .and_then(|(_, entry)| entry.capabilities.reasoning.as_ref())
+            .and_then(|r| r.supported)
+    }
+    #[cfg(not(feature = "catalog"))]
+    {
+        let _ = model_id;
+        None
+    }
+}
+
+#[cfg(all(test, feature = "catalog"))]
+mod tests {
+    use super::*;
+    use crate::schema::request::Request;
+
+    #[test]
+    fn skips_default_reasoning_effort_when_catalog_marks_reasoning_unsupported() {
+        let model = OpenAi::builder()
+            .api_key("test")
+            .build()
+            .model("gpt-5-search-api");
+        assert_eq!(
+            model
+                .capabilities()
+                .reasoning
+                .as_ref()
+                .and_then(|r| r.supported),
+            Some(false)
+        );
+        let req = Request::prompt(model, "Latest news?");
+        let body = crate::client::compile_request_standalone(&req)
+            .expect("compiled")
+            .body;
+        assert!(body.get("reasoning_effort").is_none());
+    }
 }
