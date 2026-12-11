@@ -397,7 +397,16 @@ wrap_dev_tools_message_observer! {
             success: i32,
             result: Option<&[u8]>,
         ) {
-            self.pending.answered(message_id, success != 0, result);
+            // Defer follow-up `send_dev_tools_message` calls onto `ThreadId::UI` so CEF's
+            // non-reentrant `DevToolsMessageObserver` list is never re-entered.
+            let pending = self.pending.clone();
+            let ok = success != 0;
+            let payload = result.map(<[u8]>::to_vec);
+            if !crate::cef_runtime::post_ui_task(move || {
+                pending.answered(message_id, ok, payload.as_deref());
+            }) {
+                self.pending.finish(false);
+            }
         }
 
         fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
@@ -475,7 +484,12 @@ wrap_load_handler! {
             _can_go_forward: ::std::os::raw::c_int,
         ) {
             if is_loading == 0 {
-                self.pending.ready(true, false);
+                let pending = self.pending.clone();
+                if !crate::cef_runtime::post_ui_task(move || {
+                    pending.ready(true, false);
+                }) {
+                    self.pending.finish(false);
+                }
             }
         }
     }

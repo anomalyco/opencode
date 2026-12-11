@@ -53,9 +53,9 @@ impl EngineManager {
         ext_open_request_id: Option<u64>,
     ) {
         // Cleanly release any prior browser/grant/context on duplicate `tab_id` before opening.
-        if let Some(prev) = self.tabs.remove(&tab_id) {
+        if let Some(mut prev) = self.tabs.remove(&tab_id) {
             self.permissions.on_tab_closed(tab_id);
-            self.teardown_tab_handles(tab_id, &prev);
+            self.teardown_tab_handles(tab_id, &mut prev, true);
             self.downloads.close_tab(tab_id, prev.download_gen);
             for old_gen in prev.prior_download_gens {
                 self.downloads.close_tab(tab_id, old_gen);

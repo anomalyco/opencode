@@ -373,8 +373,8 @@ impl EngineManager {
                 self.permissions.shutdown();
                 crate::input_fps::clear_all();
                 let drained: Vec<_> = self.tabs.drain().collect();
-                for (tab_id, t) in drained {
-                    self.teardown_tab_handles(tab_id, &t);
+                for (tab_id, mut t) in drained {
+                    self.teardown_tab_handles(tab_id, &mut t, false);
                 }
                 self.downloads.close_all();
                 self.previews.cancel_all_proxies();

@@ -2,8 +2,10 @@
 //! isolation, and Windows job-object / high-resolution timer scoping.
 
 pub mod launch_mode;
+mod temp;
 
 pub(crate) use launch_mode::{LaunchMode, StartupArgs, handle_early_probe};
+pub(crate) use temp::{ProfileTemp, prepare_profile_temp};
 
 #[cfg(not(unix))]
 use std::io::{BufRead, BufReader};
@@ -36,20 +38,6 @@ pub(crate) fn bind_socket(sock_path: &Path) -> UnixListener {
     let _ = out.write_all(b"listening\n");
     let _ = out.flush();
     listener
-}
-
-/// Redirects `TMP`/`TEMP` into `<profile>/Temp` while still single-threaded so Chromium and its
-/// helpers keep all temporary files inside the profile root.
-#[allow(unsafe_code)]
-pub(crate) fn prepare_profile_temp(profile: &crate::profile::Profile) {
-    let temp = profile.root.join("Temp");
-    let _ = std::fs::remove_dir_all(&temp);
-    let _ = std::fs::create_dir_all(&temp);
-    // SAFETY: called single-threaded before any worker or CEF thread is spawned.
-    unsafe {
-        std::env::set_var("TMP", &temp);
-        std::env::set_var("TEMP", &temp);
-    }
 }
 
 /// Puts the engine in a job that ends every process in it when the engine's last handle to it

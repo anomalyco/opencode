@@ -2,7 +2,7 @@
 //!
 //! Listens on a private Unix domain socket (AF_UNIX on Windows too), streams GPU frames (2x
 //! Retina `IOSurface`s over Mach ports on macOS, D3D11 shared textures on Windows), survives UI
-//! hot-reloads (15s reconnect grace window), and exits cleanly after 60s with 0 tabs.
+//! hot-reloads (15s reconnect grace window), and exits cleanly after 300s with 0 tabs.
 //!
 //! The main thread sleeps until something happens: a message from the app, a connection, or
 //! the time CEF asked to do its work at (`external_message_pump`). Nothing polls.
@@ -76,7 +76,7 @@ use crate::wire::HostMsg;
 /// How long the engine waits for its app to come back after it disconnected without a Shutdown.
 const RECONNECT_GRACE: Duration = Duration::from_secs(15);
 /// How long the engine stays up with no tab open, so a page opened again soon starts at once.
-const EMPTY_GRACE: Duration = Duration::from_secs(60);
+const EMPTY_GRACE: Duration = Duration::from_secs(300);
 /// Maximum queued host events or macOS `CFRunLoop` iterations drained per main-loop turn so no
 /// single hot producer can starve CEF work or incoming IPC.
 const MAX_DRAIN: usize = 64;
@@ -309,12 +309,26 @@ pub fn run_browser(
     let listener = startup::bind_socket(&sock_path);
     step("listening");
 
+    // Prepare profile and Unix `TMPDIR` strictly single-threaded BEFORE spawning ANY worker
+    // thread pool (`PreviewRegistry` / `preview-io-*`, `CdpPipe`, `engine-ext-verify`,
+    // `engine-sock-accept`), `NSApplication`, or CEF.
+    let profile = profile::Profile::open();
+    let profile_temp = match startup::prepare_profile_temp(&profile) {
+        Ok(temp) => temp,
+        Err(err) => {
+            eprintln!("browser engine: {err}");
+            if !ext_specs.is_empty() {
+                extensions::pipe::release_reserved_unix_fds();
+            }
+            drop(listener);
+            let _ = std::fs::remove_file(&sock_path);
+            return 1;
+        }
+    };
+
     // Lossless unbounded control event channel (`TabMeta`, `Pump`, `FramesFailed`, `Host` control
     // messages are never dropped and never wait behind preview stream bytes).
     let (events, rx) = mpsc::channel::<Event>();
-    let previews = preview::PreviewRegistry::new();
-    let profile = profile::Profile::open();
-    startup::prepare_profile_temp(&profile);
 
     // Fast (<1 ms) pre-CEF preparation: validate only MV3 manifest + key->id and write 100-byte
     // inert exemption stubs (0 perms, 0 scripts, 0 DNR) so `--disable-extensions-except` locks
@@ -381,6 +395,7 @@ pub fn run_browser(
                 let _ = verify_tx.send(Event::ExtensionsVerified(res));
             });
     }
+    let previews = preview::PreviewRegistry::new();
     let client_writer: Arc<Mutex<Option<(u64, Arc<UnixStream>)>>> = Arc::default();
     startup::accept_connections(listener, events.clone(), Arc::clone(&previews));
 
@@ -406,6 +421,7 @@ pub fn run_browser(
         .expect("spawn engine-gpu");
     let _cef = CefRuntime::initialize(
         profile,
+        profile_temp,
         adapter_luid,
         launch_mode,
         locale.as_deref(),

@@ -28,6 +28,11 @@ thread_local! {
     static WORK: Cell<Option<(Instant, Option<Turn>)>> = const { Cell::new(None) };
 }
 
+/// Returns `true` while inside `cef::do_message_loop_work` (including nested modal dialog turns).
+pub(crate) fn is_active() -> bool {
+    WORK.get().is_some()
+}
+
 /// Starts the timer on the CEF UI thread (the main thread). Nothing pumps this thread's messages
 /// outside a native dialog's loop, so the timer costs nothing until one opens.
 #[allow(unsafe_code)]

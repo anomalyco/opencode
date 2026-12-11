@@ -312,7 +312,7 @@ impl EngineManager {
     pub(super) fn reopen_tabs_for_transport_change(&mut self) {
         let ids: Vec<u64> = self.tabs.keys().copied().collect();
         for tab_id in ids {
-            let Some(tab) = self.tabs.remove(&tab_id) else {
+            let Some(mut tab) = self.tabs.remove(&tab_id) else {
                 continue;
             };
             // Gate the closing render handler before reopening the same `tab_id` so a late
@@ -325,7 +325,7 @@ impl EngineManager {
             tab.menu.cancel_all();
             tab.prompts.dismiss_all();
             tab.download_alive.store(false, Ordering::Release);
-            tab.host.close_browser(1);
+            tab.close_cef(true, &self.events);
             if self.downloads.has_tab_files(tab_id) {
                 let gens = self.hibernated_downloads.entry(tab_id).or_default();
                 gens.extend(tab.prior_download_gens);

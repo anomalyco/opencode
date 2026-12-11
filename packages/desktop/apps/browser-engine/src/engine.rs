@@ -71,7 +71,48 @@ pub(crate) struct ManagedTab {
 impl ManagedTab {
     pub(super) fn set_focus(&self, focused: bool) {
         self.clipboard_gate.set_focused(focused);
+        #[cfg(windows)]
+        if crate::modal_pump::is_active() {
+            let host = self.host.clone();
+            if crate::cef_runtime::post_ui_task(move || {
+                host.set_focus(i32::from(focused));
+            }) {
+                return;
+            }
+        }
         self.host.set_focus(i32::from(focused));
+    }
+
+    /// Detaches the tab's DevTools observer registration before closing the CEF browser.
+    /// On Windows outside final engine shutdown, defers observer removal and `close_browser(1)`
+    /// onto `ThreadId::UI` via `cef::post_task` so nested modal loops / callbacks never re-enter
+    /// Chromium's non-reentrant `base::ObserverList`.
+    pub(super) fn close_cef(&mut self, defer_on_windows: bool, events: &std::sync::mpsc::Sender<crate::Event>) {
+        let reg = self._cdp_reg.take();
+        let host = self.host.clone();
+        #[cfg(windows)]
+        if defer_on_windows {
+            let pending = Arc::new(Mutex::new(Some((reg, host))));
+            let task_pending = Arc::clone(&pending);
+            if crate::cef_runtime::post_ui_task(move || {
+                if let Some((reg, host)) = task_pending.lock().unwrap().take() {
+                    drop(reg);
+                    host.close_browser(1);
+                }
+            }) {
+                let _ = events.send(crate::Event::Pump(0));
+                return;
+            }
+            if let Some((reg, host)) = pending.lock().unwrap().take() {
+                drop(reg);
+                host.close_browser(1);
+            }
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = (defer_on_windows, events);
+        drop(reg);
+        host.close_browser(1);
     }
 }
 
@@ -239,13 +280,13 @@ impl EngineManager {
         self.previews.cancel_tab_proxies(tab_id);
     }
 
-    fn teardown_tab_handles(&self, tab_id: u64, t: &ManagedTab) {
+    fn teardown_tab_handles(&self, tab_id: u64, t: &mut ManagedTab, defer_on_windows: bool) {
         t.cpu_shm.lock().unwrap().release(&self.out_tx);
         self.release_preview(tab_id, t.preview.as_ref());
         t.menu.cancel_all();
         t.prompts.dismiss_all();
         t.download_alive.store(false, Ordering::Release);
-        t.host.close_browser(1);
+        t.close_cef(defer_on_windows, &self.events);
     }
 
     fn send_refused(&self, tab_id: u64, reason: impl Into<String>) {

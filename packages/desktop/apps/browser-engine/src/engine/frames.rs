@@ -138,6 +138,7 @@ impl EngineManager {
         if !t.render_mode.is_awake() {
             super::lifecycle::note_hidden_resize(&mut t.render_mode, scale_changed);
         } else {
+            #[cfg(not(target_os = "macos"))]
             t.host.notify_move_or_resize_started();
             if scale_changed {
                 t.screen_info_sync.step(ScreenInfoEvent::Cleared);

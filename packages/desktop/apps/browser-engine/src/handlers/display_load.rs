@@ -69,11 +69,13 @@ wrap_display_handler! {
                     if let Some(gate) = &self.notification_gate {
                         gate.clear_committed();
                     }
-                    if let Some(b) = browser.as_deref() {
-                        b.stop_load();
-                        if let Some(f) = b.main_frame() {
-                            f.load_url(Some(&CefString::from("about:blank")));
-                        }
+                    if let Some(b) = browser.as_deref().cloned() {
+                        let _ = crate::cef_runtime::post_ui_task(move || {
+                            b.stop_load();
+                            if let Some(f) = b.main_frame() {
+                                f.load_url(Some(&CefString::from("about:blank")));
+                            }
+                        });
                     }
                     let _ = self.out_tx.send(EngineMsg::ControlledPermissionRefused {
                         tab_id: self.tab_id,
@@ -137,13 +139,14 @@ wrap_display_handler! {
         ) {
             let (Some(browser), Some(list)) = (browser, icon_urls) else { return };
             let candidates = crate::menu::read_cef_string_list(list);
-            self.favicon.fetch_candidates(
-                browser,
-                candidates,
-                self.preview.as_ref(),
-                self.snap.clone(),
-                self.out_tx.clone(),
-            );
+            let favicon = Arc::clone(&self.favicon);
+            let browser = browser.clone();
+            let preview = self.preview.clone();
+            let snap = self.snap.clone();
+            let out_tx = self.out_tx.clone();
+            let _ = crate::cef_runtime::post_ui_task(move || {
+                favicon.fetch_candidates(&browser, candidates, preview.as_ref(), snap, out_tx);
+            });
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {

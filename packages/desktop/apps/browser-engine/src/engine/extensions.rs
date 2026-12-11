@@ -285,13 +285,13 @@ impl EngineManager {
                     {
                         continue;
                     }
-                    if let Some(tab) = self.tabs.remove(&engine_tab_id) {
+                    if let Some(mut tab) = self.tabs.remove(&engine_tab_id) {
                         self.on_tab_closed_lifecycle(engine_tab_id);
                         self.permissions.on_tab_closed(engine_tab_id);
                         tab.menu.cancel_all();
                         tab.prompts.dismiss_all();
                         tab.download_alive.store(false, Ordering::Release);
-                        tab.host.close_browser(1);
+                        tab.close_cef(true, &self.events);
                         self.downloads.close_tab(engine_tab_id, tab.download_gen);
                         for old_gen in tab.prior_download_gens {
                             self.downloads.close_tab(engine_tab_id, old_gen);
@@ -385,11 +385,11 @@ impl EngineManager {
                             .map(|(&id, _)| id)
                             .collect();
                         for pid in stale_popups {
-                            if let Some(tab) = self.tabs.remove(&pid) {
+                            if let Some(mut tab) = self.tabs.remove(&pid) {
                                 tab.menu.cancel_all();
                                 tab.prompts.dismiss_all();
                                 tab.download_alive.store(false, Ordering::Release);
-                                tab.host.close_browser(1);
+                                tab.close_cef(true, &self.events);
                                 self.downloads.close_tab(pid, tab.download_gen);
                                 let _ = self.out_tx.send(EngineMsg::TabClosed { tab_id: pid });
                             }

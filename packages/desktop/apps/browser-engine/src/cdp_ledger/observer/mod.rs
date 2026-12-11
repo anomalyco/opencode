@@ -83,7 +83,9 @@ wrap_dev_tools_message_observer! {
                         && let Some(frame) = browser.as_deref().and_then(cef::ImplBrowser::main_frame)
                     {
                         self.prompts.set_pending_top_url(Some(url.clone()));
-                        cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
+                        let _ = crate::cef_runtime::post_ui_task(move || {
+                            cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
+                        });
                     }
                     return;
                 }
@@ -384,7 +386,9 @@ impl TabCdpObserver {
                             cef::ImplBrowser::focused_frame(b).or_else(|| cef::ImplBrowser::main_frame(b))
                         })
                     {
-                        cef::ImplFrame::del(&frame);
+                        let _ = crate::cef_runtime::post_ui_task(move || {
+                            cef::ImplFrame::del(&frame);
+                        });
                     }
                 }
             }
@@ -426,11 +430,22 @@ impl TabCdpObserver {
             report_copy_image_failure(self.tab_id, url, stage, reason, &self.out_tx);
         };
         let try_download = |url: &str, stage: &str, reason: &str| {
-            let started = !self.is_preview
-                && browser
-                    .and_then(cef::ImplBrowser::host)
-                    .is_some_and(|host| start_download_image_fallback(self.tab_id, &host, url, &self.out_tx));
-            if !started {
+            if self.is_preview {
+                return report_fail(url, stage, reason);
+            }
+            let Some(host) = browser.and_then(cef::ImplBrowser::host) else {
+                return report_fail(url, stage, reason);
+            };
+            let tab_id = self.tab_id;
+            let url_owned = url.to_owned();
+            let stage_owned = stage.to_owned();
+            let reason_owned = reason.to_owned();
+            let out_tx = self.out_tx.clone();
+            if !crate::cef_runtime::post_ui_task(move || {
+                if !start_download_image_fallback(tab_id, &host, &url_owned, &out_tx) {
+                    report_copy_image_failure(tab_id, &url_owned, &stage_owned, &reason_owned, &out_tx);
+                }
+            }) {
                 report_fail(url, stage, reason);
             }
         };
