@@ -102,7 +102,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
+      message:
+        "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
       location: { line: 1, column: 14 },
     })
   })
@@ -823,6 +824,24 @@ describe("CodeMode public contract", () => {
     // bind at run time, so the second run neither exhausts the budget nor leaks run 1's logs.
     expect(first).toStrictEqual(second)
     expect(second).toStrictEqual({ ok: true, value: 1, logs: ["hi"], toolCalls: [{ name: "host.echo" }] })
+  })
+
+  test("a session cell reusing a runId gets a fresh tool-call budget", async () => {
+    const echo = Tool.make({
+      description: "echo",
+      input: Schema.Struct({}),
+      output: Schema.Number,
+      execute: () => Effect.succeed(1),
+    })
+    const session = CodeMode.make({ tools: { host: { echo } }, limits: { maxToolCalls: 2 } }).experimental.session()
+    const code = "return (await tools.host.echo({})) + (await tools.host.echo({}))"
+    // Each cell drops its calls from the session's shared history, so the same runId starts over at zero.
+    for (let i = 0; i < 3; i++) {
+      expect(await Effect.runPromise(session.eval(code, undefined, { runId: "same" }))).toMatchObject({
+        ok: true,
+        value: 2,
+      })
+    }
   })
 
   test("describes the catalog and keeps the search built-in registered", async () => {
