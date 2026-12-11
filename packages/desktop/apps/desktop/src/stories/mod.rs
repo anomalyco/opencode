@@ -633,7 +633,47 @@ fn reply_picture() -> &'static [u8] {
     PIC.get_or_init(|| gradient((1200, 760), [0.16, 0.62, 0.52], [0.18, 0.30, 0.70]))
 }
 
+/// Minimal 8-bit RGB PNG encoder for storybook fixtures on `wasm32` (omits pure-Rust `image`
+/// codecs from `app_bg.wasm` while keeping browser playground stories intact).
+#[cfg(target_arch = "wasm32")]
+pub(super) fn encode_rgb_png(w: u32, h: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+    use std::io::Write;
+    fn chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32fast::hash(&out[start..]).to_be_bytes());
+    }
+    let mut raw = Vec::with_capacity((h as usize).saturating_mul((w as usize).saturating_mul(3) + 1));
+    for y in 0..h {
+        raw.push(0);
+        for x in 0..w {
+            raw.extend_from_slice(&pixel(x, y));
+        }
+    }
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    if z.write_all(&raw).is_err() {
+        return Vec::new();
+    }
+    let Ok(idat) = z.finish() else {
+        return Vec::new();
+    };
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    let mut out = Vec::with_capacity(idat.len() + 64);
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    chunk(&mut out, *b"IHDR", &ihdr);
+    chunk(&mut out, *b"IDAT", &idat);
+    chunk(&mut out, *b"IEND", &[]);
+    out
+}
+
 /// A `w`×`h` PNG shading from `a` to `b`.
+#[cfg(not(target_arch = "wasm32"))]
 fn gradient((w, h): (u32, u32), a: [f32; 3], b: [f32; 3]) -> Vec<u8> {
     let img = image::RgbaImage::from_fn(w, h, |x, y| {
         let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
@@ -643,6 +683,16 @@ fn gradient((w, h): (u32, u32), a: [f32; 3], b: [f32; 3]) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).ok();
     out.into_inner()
+}
+
+/// A `w`×`h` PNG shading from `a` to `b`.
+#[cfg(target_arch = "wasm32")]
+fn gradient((w, h): (u32, u32), a: [f32; 3], b: [f32; 3]) -> Vec<u8> {
+    encode_rgb_png(w, h, |x, y| {
+        let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
+        let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
+        [c(0), c(1), c(2)]
+    })
 }
 
 /// A prompt with two images and a quote arrives, both above its words, and a reply shows its

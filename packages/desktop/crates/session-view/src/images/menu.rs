@@ -74,11 +74,7 @@ pub fn open_default<S: TimelineHost>(_s: &mut S, at: MenuAt, press: PointerPress
 /// Runs image item `id` on `d`. False when `id` isn't an image item.
 pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
     match id {
-        COPY => {
-            if let Some(content) = clipboard(s, d) {
-                tx.copy_rich(content);
-            }
-        }
+        COPY => copy_image(s, d, tx),
         SAVE => {
             let Some((bytes, hint)) = s.media_store().image_bytes(d) else { return true };
             let options = FileDialogOptions { title: opencode_i18n::t!("rune.image.save").trim_end_matches('\u{2026}').to_owned(), file_name: Some(save_file_name(&hint, &bytes)), ..Default::default() };
@@ -107,6 +103,17 @@ pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bo
     true
 }
 
+fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
+    if let Some(content) = clipboard(s, d) {
+        tx.copy_rich(content);
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(image) = copyable_image(s.media_store(), d) {
+        tx.copy_image(&image);
+    }
+}
+
 /// What Copy Image puts on the clipboard: the picture as PNG (macOS adds TIFF), and its file,
 /// so Messages, Slack and Preview paste the image and Finder pastes the file.
 pub fn clipboard<S: TimelineHost>(s: &S, d: &Dragged) -> Option<ClipboardContent> {
@@ -120,6 +127,7 @@ pub fn clipboard<S: TimelineHost>(s: &S, d: &Dragged) -> Option<ClipboardContent
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
@@ -131,6 +139,48 @@ fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    // Non-PNG raster transcode relies on CPU image codecs omitted from wasm32; PNG inputs pass
+    // through directly here, and `run` falls back to `Tx::copy_image` on the decoded `rune::Image`.
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n").then(|| bytes.to_vec())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn same_dragged(a: &Dragged, b: &Dragged) -> bool {
+    match (a, b) {
+        (Dragged::File(fa), Dragged::File(fb)) => match (&fa.media, &fb.media) {
+            (Some(ma), Some(mb)) => ma == mb,
+            (None, None) => std::sync::Arc::ptr_eq(&fa.bytes, &fb.bytes),
+            _ => false,
+        },
+        (
+            Dragged::Markdown { directory: da, src: sa },
+            Dragged::Markdown { directory: db, src: sb },
+        ) => da == db && sa == sb,
+        _ => false,
+    }
+}
+
+/// Returns an already-decoded `rune::Image` for `d` on `wasm32` so `Tx::copy_image` can
+/// encode JPEG/WebP/GIF/AVIF/SVG copies to PNG off the UI thread without pure-Rust codecs.
+#[cfg(target_arch = "wasm32")]
+fn copyable_image(store: &super::MediaStore, d: &Dragged) -> Option<rune::Image> {
+    if let Some(viewing) = &store.viewing
+        && same_dragged(&viewing.dragged, d)
+        && let super::viewer::Resolution::Ready(img) = &viewing.resolution
+        && img.is_ready()
+        && img.error().is_none()
+    {
+        return Some(img.clone());
+    }
+    let img = match d {
+        Dragged::File(f) => store.image_sized(f, 1.0),
+        Dragged::Markdown { directory, src } => store.markdown.image(directory.as_deref(), src),
+    }?;
+    (img.is_ready() && img.error().is_none()).then_some(img)
 }
 
 /// Safely reveals `path` in the file manager instead of executing it with the OS default handler.

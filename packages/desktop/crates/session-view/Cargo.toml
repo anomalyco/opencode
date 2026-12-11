@@ -10,7 +10,6 @@ publish = false
 browser-policy = { path = "../browser-policy" }
 harness-log = { path = "../harness-log" }
 pulldown-cmark = { version = "0.13", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 opencode-i18n = { path = "../opencode-i18n" }
 opencode-kit = { path = "../opencode-kit" }
 opencode-runtime = { path = "../opencode-runtime" }
@@ -28,6 +27,7 @@ sha2 = "0.10"
 unicode-segmentation = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 tempfile = "3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

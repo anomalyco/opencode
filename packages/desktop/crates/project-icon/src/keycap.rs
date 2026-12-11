@@ -178,7 +178,7 @@ fn over(a: [f32; 3], aa: f32, b: [f32; 3], ba: f32) -> ([f32; 3], f32) {
 /// Re-inks a transparent monochrome icon whose ink would vanish into the neutral whisper tile
 /// (pure-white glyphs in light mode, or pure-black glyphs in dark mode), leaving opaque plates
 /// and colourful icons untouched.
-pub(crate) fn adapt_monochrome(src: &image::RgbaImage, dark: bool) -> Option<Vec<u8>> {
+pub(crate) fn adapt_monochrome(src: &crate::pixels::RgbaImage, dark: bool) -> Option<Vec<u8>> {
     let (w, h) = src.dimensions();
     if w < 4 || h < 4 {
         return None;

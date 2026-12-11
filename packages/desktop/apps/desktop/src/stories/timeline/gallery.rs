@@ -47,6 +47,7 @@ fn pictures() -> &'static [Attachment] {
 }
 
 /// A `w`×`h` PNG shading from `a` to `b`, with a light frame so its edges show when clipped.
+#[cfg(not(target_arch = "wasm32"))]
 fn gradient((w, h): (u32, u32), a: [u8; 3], b: [u8; 3]) -> Vec<u8> {
     let edge = (w.min(h) / 40).max(4);
     let img = image::RgbImage::from_fn(w, h, |x, y| {
@@ -60,6 +61,20 @@ fn gradient((w, h): (u32, u32), a: [u8; 3], b: [u8; 3]) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).ok();
     out.into_inner()
+}
+
+/// A `w`×`h` PNG shading from `a` to `b`, with a light frame so its edges show when clipped.
+#[cfg(target_arch = "wasm32")]
+fn gradient((w, h): (u32, u32), a: [u8; 3], b: [u8; 3]) -> Vec<u8> {
+    let edge = (w.min(h) / 40).max(4);
+    crate::stories::encode_rgb_png(w, h, |x, y| {
+        if x < edge || y < edge || x >= w - edge || y >= h - edge {
+            return [245, 245, 245];
+        }
+        let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
+        let c = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8;
+        [c(0), c(1), c(2)]
+    })
 }
 
 /// The session ends on a finished turn whose one tool call returned the pictures.

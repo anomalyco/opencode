@@ -19,8 +19,10 @@ rune.workspace = true
 rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
-scraper = { version = "0.24", default-features = false }
 serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+scraper = { version = "0.24", default-features = false }
 
 [lints]
 workspace = true

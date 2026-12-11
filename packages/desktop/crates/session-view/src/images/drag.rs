@@ -116,24 +116,7 @@ pub(crate) fn write(root: &Path, bytes: &[u8], hint: &str) -> Option<PathBuf> {
 /// Sniffs `bytes` against an explicit allow-list of safe raster image formats. Never trusts a
 /// URL or attachment extension.
 pub(crate) fn sniff_image_ext(bytes: &[u8]) -> Option<&'static str> {
-    match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => Some("png"),
-        Ok(image::ImageFormat::Jpeg) => Some("jpg"),
-        Ok(image::ImageFormat::Gif) => Some("gif"),
-        Ok(image::ImageFormat::WebP) => Some("webp"),
-        Ok(image::ImageFormat::Bmp) => Some("bmp"),
-        Ok(image::ImageFormat::Ico) => Some("ico"),
-        _ => {
-            if bytes.len() >= 12
-                && &bytes[4..8] == b"ftyp"
-                && matches!(&bytes[8..12], b"avif" | b"avis")
-            {
-                Some("avif")
-            } else {
-                None
-            }
-        }
-    }
+    super::sniff::image_ext(bytes)
 }
 
 fn sanitize_stem(hint: &str) -> String {

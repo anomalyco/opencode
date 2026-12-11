@@ -28,12 +28,12 @@ impl Icons {
             .or_else(|| chosen_color(project.color).and_then(|v| AVATAR_HUES[v]))
     }
 
-    fn cached_hue(&self, key: AdaptedKey, src: &image::RgbaImage) -> Option<f32> {
+    fn cached_hue(&self, key: AdaptedKey, src: &crate::pixels::RgbaImage) -> Option<f32> {
         cached_or(&self.hues, MAX_HUES, key, || image_hue(src))
     }
 }
 
-fn image_hue(img: &image::RgbaImage) -> Option<f32> {
+fn image_hue(img: &crate::pixels::RgbaImage) -> Option<f32> {
     let (mut a, mut b, mut opaque, mut colourful) = (0.0_f32, 0.0_f32, 0_u32, 0_u32);
     for px in img.pixels() {
         let [r, g, bl, alpha] = px.0;

@@ -7,6 +7,7 @@ mod cache;
 pub mod drag;
 pub mod markdown;
 pub mod menu;
+mod sniff;
 pub mod viewer;
 
 use std::cell::RefCell;

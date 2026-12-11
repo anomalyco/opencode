@@ -3,6 +3,7 @@
 //! transparent, including over a selected row. The dot and the letter remain native elements.
 
 use super::*;
+use crate::pixels::{Buf, RgbaImage};
 use rune::Pixels;
 
 #[derive(Hash, PartialEq, Eq)]
@@ -53,10 +54,10 @@ impl Icons {
         let chosen = (variant < 8).then_some(variant);
         let image = self.found(&p);
         let (art, src) = match &image {
-            None => (Art::Letter, None),
-            Some(Shown::Tile(i, src)) => (Art::Tile(i.id()), Some(src)),
-            Some(Shown::Mark(i, src)) => (Art::Mark(i.id()), Some(src)),
-            Some(Shown::Vector(_, hash, src)) => (Art::Vector(*hash), Some(src)),
+            Some(Shown::Tile(i, src)) if src.width() > 0 && src.height() > 0 => (Art::Tile(i.id()), Some(src)),
+            Some(Shown::Mark(i, src)) if src.width() > 0 && src.height() > 0 => (Art::Mark(i.id()), Some(src)),
+            Some(Shown::Vector(_, hash, src)) if src.width() > 0 && src.height() > 0 => (Art::Vector(*hash), Some(src)),
+            _ => (Art::Letter, None),
         };
         let mark = matches!(art, Art::Mark(_));
         let (bg, border) = if mark { (pal.tile, pal.ring) } else { pal.avatars[variant] };
@@ -70,7 +71,7 @@ impl Icons {
                 let logo_buf = src.map(|s| {
                     let side = if mark { (size as f32 * 0.75).round().max(1.0) as u32 } else { size };
                     let adapted = keycap::adapt_monochrome(s, pal.dark)
-                        .and_then(|px| image::RgbaImage::from_raw(s.width(), s.height(), px));
+                        .and_then(|px| RgbaImage::from_raw(s.width(), s.height(), px));
                     let buf = Buf::from_rgba8(adapted.as_ref().unwrap_or(s)).resize(side, side).to_rgba8();
                     (buf, side, (size - side) / 2)
                 });
@@ -140,7 +141,7 @@ impl Icons {
 
 /// A small, centre-cropped copy of a vector logo for the notched tile. Decode on the existing
 /// icon worker, never on the key that first puts an unread project on screen.
-pub(super) fn svg_miniature(bytes: &[u8]) -> Option<image::RgbaImage> {
+pub(super) fn svg_miniature(bytes: &[u8]) -> Option<RgbaImage> {
     let rgba = rune::image::svg_rgba_cover(bytes, PX).ok()?;
-    image::RgbaImage::from_raw(PX, PX, rgba)
+    RgbaImage::from_raw(PX, PX, rgba)
 }

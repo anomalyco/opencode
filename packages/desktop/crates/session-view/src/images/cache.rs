@@ -114,12 +114,7 @@ pub(crate) fn target_px(size_pt: f32, scale: f32) -> u32 {
 
 /// The image's upright header dimensions without decoding its pixels.
 pub(crate) fn dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
-    use image::ImageDecoder;
-    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
-    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
-    let (w, h) = decoder.dimensions();
-    let turned = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
-    (w > 0 && h > 0).then_some(if turned { [h, w] } else { [w, h] })
+    super::sniff::dimensions(bytes)
 }
 
 /// Decoded RGBA8 + linear-light mip-chain weight in bytes for an image downscaled to fit
