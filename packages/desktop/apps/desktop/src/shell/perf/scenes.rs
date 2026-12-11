@@ -144,10 +144,12 @@ impl FastPathsSeed {
             Self::Gpu => Some(FastPathsReport {
                 remount: seeded_remount(),
                 upload: Some(seeded_upload()),
+                damage: None,
             }),
             Self::CpuOnly => Some(FastPathsReport {
                 remount: seeded_remount(),
                 upload: None,
+                damage: None,
             }),
         }
     }
