@@ -304,7 +304,8 @@ export default function shout(_read, fence) {
 - **An imported file nested more than 256 levels deep is refused** before it is parsed; a file no module imports is
   not screened. The depth is read without parsing: its brackets outside strings, comments and regular expressions, in
   each item the run of prefix operators, assignments, arrows, conditionals and `if`s, and in a `.ts` file each `<`
-  until its `>` and type operators such as `keyof`.
+  until its `>` or the end of its statement and type operators such as `keyof`. `<=` and a shift such as `1 << 4`
+  open nothing.
 - **Nothing loads after the build:** an `import()` of a module the build did not load fails, and so does
   psychoscript-std's `__ps_mod_host.lookup` of one. Its `__ps_mod_host.value` is gone.
 

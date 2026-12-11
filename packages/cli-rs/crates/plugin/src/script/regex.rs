@@ -62,8 +62,9 @@ pub(crate) fn screen(path: &str, code: &str, program: &Program) -> Result<(), St
 /// How deep `code` may nest, read without parsing: its brackets outside strings, templates' text, comments and
 /// regular expressions, and in each item the run of what the parsers recurse through without a bracket: prefix
 /// operators, assignments, arrows, conditionals and keywords such as `if` and `typeof`. A line break ends an item only
-/// after a value. In `typescript`, each `<` nests until a `>` closes it, and neither a `,` nor a line break ends an
-/// item it holds, as in `B<0,\nB<0, ..>>`; type operators such as `keyof` nest too.
+/// after a value. In `typescript`, each `<` nests until a `>`, a `;`, its bracket's end or the next statement closes
+/// it, and neither a `,` nor a line break ends an item it holds, as in `B<0,\nB<0, ..>>`; type operators such as
+/// `keyof` nest too. `<=`, `<<=` and a `<<` before a number or `(` open no list.
 fn code_nesting(code: &str, typescript: bool) -> usize {
     let bytes = code.as_bytes();
     let (mut at, mut depth, mut run, mut deepest) = (0, 0usize, 0usize, 0usize);
@@ -182,12 +183,23 @@ fn code_nesting(code: &str, typescript: bool) -> usize {
             b'=' => (at, run, value) = (at + usize::from(next(at) == b'>'), run + 1, false),
             b'?' if matches!(next(at), b'.' | b'?') => (at, value) = (at + 1, false),
             b'?' => (run, value) = (run + 1, false),
+            // No type starts with `=`, so `<=` compares and `<<=` assigns. Before a type parameter `<<` is two `<`
+            // (`A<<T>() => R>`); before a digit or `(` it shifts.
+            b'<' if next(at) == b'=' => (at, value) = (at + 1, false),
+            b'<' if next(at) == b'<' && next(at + 1) == b'=' => (at, run, value) = (at + 2, run + 1, false),
+            b'<' if next(at) == b'<' && (!typescript || shifts(&bytes[at + 2..])) => (at, value) = (at + 1, false),
             b'<' if typescript => (angles, value) = (angles + 1, false),
             // A `>` may close a list of types, after which a `/` divides: `f<T> / 2`.
             b'>' if typescript => (angles, value) = (angles - usize::from(listed), true),
             byte if word(byte) => {
                 let end = bytes[at..].iter().position(|&b| !word(b)).map_or(bytes.len(), |len| at + len);
                 let name = &bytes[at..end];
+                // A word on a new line after a value starts a statement unless it continues an expression or a type:
+                // no list of types holds it, so a `<` still open compared.
+                if broken && value && !matches!(name, b"as" | b"satisfies" | b"extends" | b"is" | b"in" | b"instanceof")
+                {
+                    (run, angles) = (0, outer.last().copied().unwrap_or(0));
+                }
                 divides = typescript && matches!(name, b"keyof" | b"readonly" | b"unique" | b"infer");
                 let nests = divides
                     || matches!(name, b"if" | b"else" | b"typeof" | b"void" | b"delete" | b"await" | b"new" | b"yield");
@@ -206,6 +218,11 @@ fn code_nesting(code: &str, typescript: bool) -> usize {
         deepest = deepest.max(depth + angles + run);
     }
     deepest
+}
+
+/// Whether the token at the start of `rest` is a number or a `(`, which no type parameter starts with.
+fn shifts(rest: &[u8]) -> bool {
+    rest.iter().find(|b| !b.is_ascii_whitespace()).is_some_and(|&b| b.is_ascii_digit() || b == b'(')
 }
 
 /// Whether `byte` is part of a name, a keyword or a number.
@@ -596,5 +613,21 @@ mod tests {
         let lines =
             "const narrow = width < 80\nconst wide = width > 120\nif (narrow) { f<A, B>(a, b) }\ntype F = () => void\n";
         assert!(nesting(&lines.repeat(200)) < 10, "{}", nesting(&lines.repeat(200)));
+    }
+
+    #[test]
+    fn a_comparison_or_a_shift_holds_no_list_past_its_statement() {
+        let lines = |line: &str| (0..300).map(|n| line.replace('N', &n.to_string()) + "\n").collect::<String>();
+        for line in ["const aN = N < 5", "const aN = N <= 5", "const aN = N << 1", "const aN = 1 << n", "a < b"] {
+            for code in [lines(line), format!("function f() {{\n{}}}", lines(line))] {
+                assert_eq!(super::bounded("init.ts", &code), Ok(()), "{line}");
+            }
+        }
+        assert_eq!(super::bounded("init.ts", &format!("const flags = {{\n{}}}", lines("aN: 1 << N,"))), Ok(()));
+        // `<<` before a type parameter opens two lists.
+        for open in ["B<0, ", "B<\n", "B<0\n, ", "A<<T>() => 0, "] {
+            let code = format!("type A = {}x{}", open.repeat(300), ">".repeat(300));
+            assert!(super::bounded("init.ts", &code).is_err(), "{open:?}");
+        }
     }
 }
