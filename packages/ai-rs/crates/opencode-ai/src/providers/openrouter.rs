@@ -211,6 +211,10 @@ impl LanguageProtocol for OpenRouterResponsesProtocol {
         OPENROUTER_RESPONSES_NATIVE_KEYS
     }
 
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
+    }
+
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         let mut body = encode_request_with_adapter(request, &BaseAdapter)?;
         apply_shared_options(&request.native, &mut body);
