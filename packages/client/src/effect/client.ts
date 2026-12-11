@@ -32,30 +32,21 @@ export const make = Effect.fn("OpenCode.make")(function* (options?: { readonly b
   class EventFailure {
     constructor(readonly cause: Cause.Cause<Stream.Error<typeof native>>) {}
   }
-  const shared = SharedEvents.make((signal) =>
-    Stream.toAsyncIterableWith(
-      native.pipe(
-        Stream.interruptWhen(RpcClientRuntime.aborted(signal)),
-        Stream.catchCause((cause) => Stream.fail(new EventFailure(cause))),
+  const connect = (stream: typeof native) =>
+    SharedEvents.make((signal) =>
+      Stream.toAsyncIterableWith(
+        stream.pipe(
+          Stream.interruptWhen(RpcClientRuntime.aborted(signal)),
+          Stream.catchCause((cause) => Stream.fail(new EventFailure(cause))),
+        ),
+        context,
       ),
-      context,
-    ),
-  )
+    )
+  const shared = connect(native)
   const subscribe = <Type extends EventType = EventType>(
     input?: { readonly types?: ReadonlyArray<Type> } & Pick<EventSubscribeInput, "focusSessionIDs">,
   ) => {
-    const events =
-      input?.focusSessionIDs === undefined
-        ? shared
-        : SharedEvents.make((signal) =>
-            Stream.toAsyncIterableWith(
-              raw.event.subscribe(input).pipe(
-                Stream.interruptWhen(RpcClientRuntime.aborted(signal)),
-                Stream.catchCause((cause) => Stream.fail(new EventFailure(cause))),
-              ),
-              context,
-            ),
-          )
+    const events = input?.focusSessionIDs === undefined ? shared : connect(raw.event.subscribe(input))
     return Stream.fromAsyncIterable(events.subscribe({ types: input?.types }), (error) => error).pipe(
       Stream.catch((error) =>
         Stream.failCause(error instanceof EventFailure ? error.cause : Cause.fail(new ClientError({ cause: error }))),

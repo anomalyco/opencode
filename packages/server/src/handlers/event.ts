@@ -25,26 +25,17 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
       .handleRaw("event.subscribe", (ctx) =>
         Effect.gen(function* () {
           const output = Stream.unwrap(
-            feed
-              .subscribe(
-                ctx.query.types,
-                ctx.query.focusSessionIDs === undefined
-                  ? undefined
-                  : ctx.query.focusSessionIDs === ""
-                    ? []
-                    : ctx.query.focusSessionIDs.split(",").map((id) => Session.ID.make(id)),
-              )
-              .pipe(
-                Effect.map((subscription) =>
-                  Stream.make(
-                    EventFeed.frame({
-                      id: Event.ID.create(),
-                      type: "server.connected",
-                      data: { stream: subscription.id },
-                    }),
-                  ).pipe(Stream.concat(subscription.events)),
-                ),
+            feed.subscribe(ctx.query.types, parseFocus(ctx.query.focusSessionIDs)).pipe(
+              Effect.map((subscription) =>
+                Stream.make(
+                  EventFeed.frame({
+                    id: Event.ID.create(),
+                    type: "server.connected",
+                    data: { stream: subscription.id },
+                  }),
+                ).pipe(Stream.concat(subscription.events)),
               ),
+            ),
           )
           const heartbeat = Stream.tick("15 seconds").pipe(Stream.map(() => ": heartbeat\n\n"))
           return HttpServerResponse.stream(
@@ -62,3 +53,9 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
       )
   }),
 )
+
+function parseFocus(query: string | undefined) {
+  if (query === undefined) return undefined
+  if (query === "") return []
+  return query.split(",").map((id) => Session.ID.make(id))
+}

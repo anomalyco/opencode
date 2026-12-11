@@ -6,6 +6,7 @@ import type { Schema } from "effect"
 const TextBytes = 20_000
 const RecordBytes = 32_768
 const CollectionLimit = 100
+const ContentLimit = 32
 const DepthLimit = 4
 const Marker = "\n… output truncated"
 const IdentityKeys = new Set(["shellID", "sessionID", "jobID", "title", "name", "exit", "status"])
@@ -56,6 +57,7 @@ function bounded() {
       return bytes.subarray(0, end).toString("utf8") + (limit >= Buffer.byteLength(Marker) ? Marker : "")
     },
     record(value: Readonly<Record<string, unknown>>): Record<string, Schema.Json> {
+      if (fitsRecord(value)) return value
       let remaining = RecordBytes
       const visit = (value: unknown, depth: number): Schema.Json => {
         if (typeof value === "string") {
@@ -106,7 +108,7 @@ function bounded() {
       let remaining = TextBytes
       const items: Tool.Content[] = []
       for (const item of value) {
-        if (items.length === 32 || remaining <= 0) {
+        if (items.length === ContentLimit || remaining <= 0) {
           result.truncated = true
           break
         }
@@ -128,8 +130,42 @@ function bounded() {
         items.push(item)
       }
       const [first, ...rest] = items
+      // Tool content requires a non-empty tuple, even when the display budget omits every item.
       return [first ?? { type: "text", text: Marker }, ...rest]
     },
   }
   return result
+}
+
+/** Check without sorting or copying; small records retain their identity and insertion order. */
+function fitsRecord(value: Readonly<Record<string, unknown>>): value is Record<string, Schema.Json> {
+  let remaining = RecordBytes
+  const visit = (value: unknown, depth: number): boolean => {
+    if (typeof value === "string") {
+      const bytes = Buffer.byteLength(value)
+      remaining -= bytes
+      return bytes <= TextBytes && remaining >= 0
+    }
+    remaining -= 8
+    if (value === null || typeof value === "boolean") return remaining >= 0
+    if (typeof value === "number") return Number.isFinite(value) && remaining >= 0
+    if (depth === 0 || remaining <= 0) return false
+    if (Array.isArray(value)) {
+      if (value.length > CollectionLimit) return false
+      for (const item of value) if (remaining <= 0 || !visit(item, depth - 1)) return false
+      return true
+    }
+    return isRecord(value) && record(value, depth - 1)
+  }
+  const record = (value: Readonly<Record<string, unknown>>, depth: number): boolean => {
+    let count = 0
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue
+      if (++count > CollectionLimit) return false
+      remaining -= Buffer.byteLength(key)
+      if (remaining <= 0 || !visit(value[key], depth)) return false
+    }
+    return true
+  }
+  return record(value, DepthLimit)
 }

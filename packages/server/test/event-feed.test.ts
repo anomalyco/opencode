@@ -256,6 +256,7 @@ const focusedTypes = [
   "session.inbox.enqueued",
   "session.inbox.cancelled",
   "session.inbox.delivery.changed",
+  "session.compaction.delta",
 ]
 
 it.effect("focus scopes every public content type while all other manifest events stay global", () =>
@@ -325,5 +326,40 @@ it.effect("focus replaces, clears, composes with types and disappears on close o
     yield* source.publish(event("two"))
     yield* source.publish(event("three"))
     expect(yield* feed.focus(overflow.id, null)).toBe(false)
+  }),
+)
+
+it.effect("focus filters compaction deltas while keeping compaction lifecycle events global", () =>
+  Effect.gen(function* () {
+    const source = makeSource()
+    const feed = yield* EventFeed.make(source.observe, { encode: (event) => event.type })
+    const focused = Session.ID.make("ses_focused")
+    const subscription = yield* feed.subscribe(undefined, [focused])
+    for (const type of [
+      "session.compaction.started",
+      "session.compaction.delta",
+      "session.compaction.ended",
+      "session.compaction.failed",
+    ])
+      yield* source.publish({
+        id: Event.ID.create(),
+        created: 0,
+        type,
+        data: { sessionID: Session.ID.make("ses_other") },
+      })
+    yield* source.publish({
+      id: Event.ID.create(),
+      created: 0,
+      type: "session.compaction.delta",
+      data: { sessionID: focused },
+    })
+    yield* source.publish(event("marker"))
+    expect(Array.from(yield* subscription.events.pipe(Stream.take(5), Stream.runCollect))).toEqual([
+      "session.compaction.started",
+      "session.compaction.ended",
+      "session.compaction.failed",
+      "session.compaction.delta",
+      "agent.updated",
+    ])
   }),
 )

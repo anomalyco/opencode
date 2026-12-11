@@ -107,3 +107,52 @@ test("small tool results stay intact and completed compactions lose only native 
     time: { created: 1 },
   })
 })
+
+test("small input and metadata records preserve identity and exact key order", () => {
+  const message = assistant([
+    {
+      status: "running",
+      input: { z: ["last", { z: 2, a: 1 }], title: "Title", a: "first" },
+      metadata: { z: { z: true, a: null }, jobID: "job_visible", a: 1 },
+    },
+  ])
+  const original = message.content[0]
+  const projected = displayMessage(message).content[0]
+  if (
+    original?.type !== "tool" ||
+    original.state.status !== "running" ||
+    projected?.type !== "tool" ||
+    projected.state.status !== "running"
+  )
+    throw new Error("Expected running tools")
+  expect(projected.state.input).toBe(original.state.input)
+  expect(projected.state.metadata).toBe(original.state.metadata)
+  expect(Object.keys(projected.state.input)).toEqual(["z", "title", "a"])
+  expect(Object.keys(projected.state.metadata)).toEqual(["z", "jobID", "a"])
+  expect(JSON.stringify(projected.state.input)).toBe(JSON.stringify(original.state.input))
+  expect(JSON.stringify(projected.state.metadata)).toBe(JSON.stringify(original.state.metadata))
+})
+
+test.each([
+  ["nested string", { nested: { text: "x".repeat(20_001) } }],
+  ["nested array", { nested: Array.from({ length: 101 }, () => 1) }],
+  ["nested record", { nested: Object.fromEntries(Array.from({ length: 101 }, (_, index) => [`key${index}`, 1])) }],
+  ["depth", { a: { b: { c: { d: { e: { f: "deep" } } } } } }],
+  ["shared bytes", { a: "x".repeat(20_000), b: "x".repeat(20_000) }],
+  ["key bytes", { ["x".repeat(32_768)]: "value" }],
+])("record fast path still bounds %s", (_, input) => {
+  const message = assistant([{ status: "running", input, metadata: {} }])
+  const original = message.content[0]
+  const projected = displayMessage(message)
+  const tool = projected.content[0]
+  if (
+    original?.type !== "tool" ||
+    original.state.status !== "running" ||
+    tool?.type !== "tool" ||
+    tool.state.status !== "running"
+  )
+    throw new Error("Expected running tools")
+  expect(tool.state.input).not.toBe(original.state.input)
+  expect(projected.metadata?.displayTruncated).toBe(true)
+  wire(projected)
+})

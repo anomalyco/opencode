@@ -7,6 +7,8 @@ import { isOpenCodeEvent, type OpenCodeEvent } from "@opencode/protocol/groups/e
 import { Cause, Context, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
 
 export const SubscriberCapacity = 4_096
+// Content is scoped; compaction boundaries and other lifecycle/attention events stay global.
+const ScopedEvent = /^session\.(text|reasoning|tool|step|usage|inbox)\.|^session\.compaction\.delta$/
 
 export class SubscriberOverflowError extends Schema.TaggedError<SubscriberOverflowError>()(
   "EventFeed.SubscriberOverflow",
@@ -81,17 +83,11 @@ export const make = Effect.fn("EventFeed.make")(function* (
 
   const publish = Effect.fnUntraced(function* (event: Event.Payload) {
     if (!isOpenCodeEvent(event)) return
+    const sessionID = ScopedEvent.test(event.type) && "sessionID" in event.data ? event.data.sessionID : undefined
     let encoded: string | undefined
     for (const [id, subscriber] of subscribers) {
       if (subscriber.types && !subscriber.types.has(event.type)) continue
-      // Only these content families are scoped. New lifecycle, attention and catalog events stay global.
-      if (
-        subscriber.focus &&
-        /^session\.(text|reasoning|tool|step|usage|inbox)\./.test(event.type) &&
-        "sessionID" in event.data &&
-        !subscriber.focus.has(event.data.sessionID)
-      )
-        continue
+      if (subscriber.focus && sessionID !== undefined && !subscriber.focus.has(sessionID)) continue
       encoded ??= yield* Effect.try({
         try: () => render(event),
         catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
