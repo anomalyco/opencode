@@ -14,8 +14,8 @@ use futures_util::StreamExt;
 use opencode_ai::providers::{byteplus, google, minimax, openrouter, volcengine, xai};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, AwaitOptions, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource,
-    PollConfig, RunOptions, UsageCostSource, VideoEvent, VideoRequest, middleware_fn,
+    AiErrorReason, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource, PollConfig,
+    UsageCostSource, VideoEvent, VideoRequest, middleware_fn,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};
@@ -106,7 +106,7 @@ fn bytes_resp(status: u16, content_type: &str, data: &[u8]) -> HttpResponse {
 
 #[tokio::test]
 async fn xai_video_start_modes_validation_and_no_submit_retry() {
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("test")
         .base_url("https://xai.test/v1")
         .video("grok-imagine-video-1.5");
@@ -317,7 +317,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
 
 #[tokio::test]
 async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("test")
         .base_url("https://xai.test/v1")
         .video("grok-imagine-video-1.5");
@@ -500,11 +500,8 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     let h_gen = tokio::spawn(async move {
         c_gen
             .video()
-            .generate_with(
-                VideoRequest::new(m_gen, "x"),
-                AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(1))),
-                Default::default(),
-            )
+            .generate(VideoRequest::new(m_gen, "x"))
+            .poll(PollConfig::new().interval(Duration::from_secs(1)))
             .await
     });
     let gen_res = clock_gen
@@ -534,11 +531,8 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         .unwrap();
     let mut stream = c_st
         .video()
-        .stream_with(
-            VideoRequest::new(model.clone(), "x"),
-            AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(1))),
-            Default::default(),
-        )
+        .stream(VideoRequest::new(model.clone(), "x"))
+        .poll(PollConfig::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
     let h_st = tokio::spawn(async move {
@@ -668,7 +662,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
 
 #[tokio::test]
 async fn google_interactions_video_full_lifecycle_and_errors() {
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .video("gemini-omni-1.2-flash");
@@ -924,7 +918,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
 
 #[tokio::test]
 async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() {
-    let model = minimax::provider()
+    let model = minimax::MiniMax::from_env()
         .api_key("test")
         .base_url("https://minimax.test/v1")
         .video("MiniMax-H3-Lite");
@@ -1081,7 +1075,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
 
 #[tokio::test]
 async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware() {
-    let model = openrouter::provider()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("test")
         .base_url("https://openrouter.test/api/v1")
         .video("x-ai/grok-imagine-video-1.5-lite");
@@ -1177,12 +1171,8 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
     });
     let own = client
         .video()
-        .result_with(
-            &model,
-            "gen-vid-1-abc",
-            Default::default(),
-            RunOptions::new().middleware(mw.clone()),
-        )
+        .result(&model, "gen-vid-1-abc")
+        .middleware(mw.clone())
         .await
         .unwrap();
     assert_eq!(own.videos[0].expires_at, Some(1_794_633_487_000));
@@ -1197,12 +1187,8 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
 
     let other = client
         .video()
-        .result_with(
-            &model,
-            "other",
-            Default::default(),
-            RunOptions::new().middleware(mw),
-        )
+        .result(&model, "other")
+        .middleware(mw)
         .await
         .unwrap();
     assert!(other.videos[0].download_headers().is_empty());
@@ -1244,7 +1230,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
 
 #[tokio::test]
 async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors() {
-    let volc = volcengine::provider()
+    let volc = volcengine::Volcengine::from_env()
         .api_key("test")
         .base_url("https://ark.test/api/v3")
         .video("doubao-seedance-2-0-260128");
@@ -1337,7 +1323,7 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .await
         .unwrap();
     // 3. BytePlus uses its own Ark host and provider ref namespace
-    let bp = byteplus::provider()
+    let bp = byteplus::BytePlus::from_env()
         .api_key("bp")
         .video("dreamina-seedance-2-0-260128");
     client

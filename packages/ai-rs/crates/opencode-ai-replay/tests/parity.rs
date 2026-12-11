@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::providers::{google_vertex_messages, openai, xai};
+use opencode_ai::providers::{google_vertex, openai, xai};
 use opencode_ai::schema::events::{TextDeltaEvent, TextEndEvent, TextStartEvent};
 use opencode_ai::testing::{
     TestAI, TestImageOps, TestLLM, TestLlmOptions, TestResponse, compile_request,
@@ -22,14 +22,15 @@ use opencode_ai::transport::{
 use opencode_ai::{
     AiError, AiErrorReason, Client, CompactionCheckpointResponse, CompactionPart,
     CompactionResponse, FinishDetails, FinishReason, ImageRequest, ImageResponse, JsonSchema,
-    LoopOptions, MediaAsset, Message, Model, ProviderProblem, Request, RunOptions, StreamEvent,
-    Tool,
+    MediaAsset, Message, Model, ProviderProblem, Request, StreamEvent, Tool,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 fn fixture_model() -> Model {
-    openai::provider().api_key("fixture").model("gpt-4.1-mini")
+    openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4.1-mini")
 }
 
 fn fixture_request() -> Request {
@@ -246,15 +247,8 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
         ),
     ]);
     let collected = client
-        .collect(
-            client
-                .loop_stream(
-                    Request::prompt(fixture_model(), "Weather in Paris?").tools([weather]),
-                    LoopOptions::new(),
-                )
-                .await
-                .unwrap(),
-        )
+        .agent_loop(Request::prompt(fixture_model(), "Weather in Paris?").tools([weather]))
+        .collect()
         .await
         .unwrap();
     assert_eq!(collected.steps.len(), 2);
@@ -319,7 +313,7 @@ async fn test_ai_serves_stubbed_ops_and_rejects_unstubbed_as_unsupported() {
     let img = client
         .image()
         .generate(ImageRequest::new(
-            openai::provider().api_key("k").image("gpt-image-2"),
+            openai::OpenAi::from_env().api_key("k").image("gpt-image-2"),
             "A dot",
         ))
         .await
@@ -330,7 +324,9 @@ async fn test_ai_serves_stubbed_ops_and_rejects_unstubbed_as_unsupported() {
     let err = client
         .video()
         .status(
-            &xai::provider().api_key("k").video("grok-imagine-video-1.5"),
+            &xai::Xai::from_env()
+                .api_key("k")
+                .video("grok-imagine-video-1.5"),
             "vid-1",
         )
         .await
@@ -390,7 +386,7 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
         }))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("k")
         .model_with(
             "gpt-4o-mini",
@@ -409,48 +405,43 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
         }
     });
     let collected = client
-        .collect(
-            client
-                .loop_stream_with(
-                    Request::prompt(model.clone(), "Hi"),
-                    LoopOptions::new(),
-                    RunOptions::new().middleware(mw),
-                )
-                .await
-                .unwrap(),
-        )
+        .agent_loop(Request::prompt(model.clone(), "Hi"))
+        .middleware(mw)
+        .collect()
         .await
         .unwrap();
     assert_eq!(collected.message.text(), "Hello");
     assert_eq!(mw_hits.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    // Dispose is idempotent and blocks subsequent calls without hitting the transport.
-    client.dispose().await;
-    client.dispose().await;
+    // Close consumes the handle, is idempotent across clones, and blocks subsequent calls.
+    let client_clone = client.clone();
+    let client_check = client.clone();
+    client.close().await;
+    client_clone.close().await;
 
-    let err = client
+    let err = client_check
         .text(Request::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
-    assert_eq!(err.message(), "client is disposed");
+    assert_eq!(err.message(), "client is closed");
 
-    let stream_err = client
+    let stream_err = client_check
         .stream(Request::prompt(model.clone(), "Hi"))
         .await
         .err()
         .unwrap();
-    assert_eq!(stream_err.message(), "client is disposed");
+    assert_eq!(stream_err.message(), "client is closed");
 
-    let write_err = client
+    let write_err = client_check
         .write(
             &MediaAsset::bytes(vec![1, 2], "image/png"),
             std::env::temp_dir().join("should-not-exist-ai-rs.png"),
         )
         .await
         .unwrap_err();
-    assert_eq!(write_err.message(), "client is disposed");
+    assert_eq!(write_err.message(), "client is closed");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -522,19 +513,17 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
         )
         .build()
         .unwrap();
-    let model = openai::provider().api_key("k").model("gpt-5.4");
+    let model = openai::OpenAi::from_env().api_key("k").model("gpt-5.4");
     assert_eq!(
         owned
-            .text_with(
-                Request::prompt(model.clone(), "Hi"),
-                RunOptions::new().websocket(WebSocketOptions::session("s1")),
-            )
+            .text(Request::prompt(model.clone(), "Hi"))
+            .websocket(WebSocketOptions::session("s1"))
             .await
             .unwrap(),
         "Hi"
     );
     assert_eq!(closes1.load(Ordering::SeqCst), 0);
-    owned.dispose().await;
+    owned.close().await;
     assert_eq!(closes1.load(Ordering::SeqCst), 1);
 
     // 2. Owned pool closes automatically when the last Client clone drops
@@ -550,10 +539,8 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
             .unwrap();
         assert_eq!(
             drop_client
-                .text_with(
-                    Request::prompt(model.clone(), "Hi"),
-                    RunOptions::new().websocket(WebSocketOptions::session("s2")),
-                )
+                .text(Request::prompt(model.clone(), "Hi"))
+                .websocket(WebSocketOptions::session("s2"))
                 .await
                 .unwrap(),
             "Hi"
@@ -577,15 +564,13 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
         .unwrap();
     assert_eq!(
         shared_client
-            .text_with(
-                Request::prompt(model, "Hi"),
-                RunOptions::new().websocket(WebSocketOptions::session("s3")),
-            )
+            .text(Request::prompt(model, "Hi"))
+            .websocket(WebSocketOptions::session("s3"))
             .await
             .unwrap(),
         "Hi"
     );
-    shared_client.dispose().await;
+    shared_client.close().await;
     assert_eq!(closes3.load(Ordering::SeqCst), 0);
     shared_pool.close_all().await;
     assert_eq!(closes3.load(Ordering::SeqCst), 1);
@@ -596,15 +581,40 @@ async fn client_dispose_and_drop_close_owned_websocket_pool_only() {
 // =============================================================================
 
 #[test]
-fn google_vertex_messages_alias_selects_messages_api() {
-    let model = google_vertex_messages::model(
-        google_vertex_messages::provider()
-            .project("demo-project")
-            .location("us-east5")
-            .access_token("vertex-token"),
-        "claude-sonnet-4-6",
-    )
-    .unwrap();
+fn dynamic_provider_try_methods_return_err_instead_of_panicking() {
+    let custom = opencode_ai::Provider::builder("language-only")
+        .base_url("https://example.test/v1")
+        .api(opencode_ai::apis::chat_completions())
+        .build()
+        .unwrap();
+    let model = custom.try_model("gpt-4.1-mini").unwrap();
+    assert_eq!(model.id(), "gpt-4.1-mini");
+
+    let img_err = custom.try_image("dall-e-3").unwrap_err();
+    assert!(matches!(
+        img_err.reason(),
+        AiErrorReason::ProviderConfiguration { .. }
+    ));
+
+    let speech_err = custom.try_speech("tts-1").unwrap_err();
+    assert!(matches!(
+        speech_err.reason(),
+        AiErrorReason::ProviderConfiguration { .. }
+    ));
+
+    // Client::default() builds the default HTTP client cleanly.
+    let _default_client = Client::default();
+}
+
+#[test]
+fn google_vertex_messages_selects_messages_api() {
+    let model = google_vertex::GoogleVertex::builder()
+        .project("demo-project")
+        .location("us-east5")
+        .access_token("vertex-token")
+        .build()
+        .messages("claude-sonnet-4-6")
+        .unwrap();
     assert_eq!(model.provider(), "google-vertex");
     assert_eq!(model.api().name(), "messages");
     let compiled = compile_request(&Request::prompt(model, "Hi")).unwrap();

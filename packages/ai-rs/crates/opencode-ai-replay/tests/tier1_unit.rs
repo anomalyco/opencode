@@ -142,7 +142,7 @@ fn chat_frame(delta: Value, finish_reason: Option<&str>) -> Value {
 
 #[test]
 fn groq_defaults_to_parsed_reasoning_without_strict_tools() {
-    let model = groq::provider()
+    let model = groq::Groq::from_env()
         .api_key("fixture")
         .model("llama-3.3-70b-versatile");
     assert_eq!(model.base_url(), Some("https://api.groq.com/openai/v1"));
@@ -184,7 +184,7 @@ fn groq_defaults_to_parsed_reasoning_without_strict_tools() {
 fn groq_lowers_options_for_custom_endpoint_and_overrides() {
     let mut overlay = Map::new();
     overlay.insert("custom".into(), json!("value"));
-    let custom = groq::provider()
+    let custom = groq::Groq::from_env()
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
         .header("x-client", "test")
@@ -242,7 +242,7 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
 
 #[test]
 fn groq_sends_parallel_tool_calls_only_with_tools() {
-    let oss = groq::provider()
+    let oss = groq::Groq::from_env()
         .api_key("fixture")
         .model("openai/gpt-oss-20b");
     let with_tools = compiler()
@@ -266,7 +266,7 @@ fn groq_sends_parallel_tool_calls_only_with_tools() {
 
 #[test]
 fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
-    let oss = groq::provider()
+    let oss = groq::Groq::from_env()
         .api_key("fixture")
         .model("openai/gpt-oss-20b");
     let replayed = compiler()
@@ -303,7 +303,7 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
         "openai/gpt-oss-120b",
         "openai/gpt-oss-safeguard-20b",
     ] {
-        let m = groq::provider().api_key("fixture").model(id);
+        let m = groq::Groq::from_env().api_key("fixture").model(id);
         let c = compiler()
             .compile_request(&Request::prompt(m, "Hello"))
             .unwrap();
@@ -316,8 +316,11 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
 fn groq_rejects_invalid_option_types() {
     let bad = compiler()
         .compile_request(
-            &Request::prompt(groq::provider().api_key("fixture").model("qwen"), "Hello")
-                .native_entry("includeReasoning", "false"),
+            &Request::prompt(
+                groq::Groq::from_env().api_key("fixture").model("qwen"),
+                "Hello",
+            )
+            .native_entry("includeReasoning", "false"),
         )
         .unwrap_err();
     assert!(matches!(bad.reason(), AiErrorReason::InvalidRequest { .. }));
@@ -329,7 +332,7 @@ fn groq_rejects_invalid_option_types() {
 
 #[test]
 fn cohere_exposes_native_and_compatible_endpoints() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     assert_eq!(
         prov.model("command-a-03-2025").base_url(),
         Some("https://api.cohere.com/v2")
@@ -347,7 +350,7 @@ fn cohere_exposes_native_and_compatible_endpoints() {
 
 #[test]
 fn cohere_lowers_native_history_thinking_tools_and_sampling() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let compiled = compiler()
         .compile_request(
             &Request::messages(
@@ -392,7 +395,7 @@ fn cohere_lowers_native_history_thinking_tools_and_sampling() {
 
 #[test]
 fn cohere_compatibility_omits_unsupported_openai_fields() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let compat = compiler()
         .compile_request(
             &Request::prompt(
@@ -421,7 +424,7 @@ fn cohere_compatibility_omits_unsupported_openai_fields() {
 
 #[tokio::test]
 async fn cohere_maps_inclusive_usage_and_retains_billed_units() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(
         vec![
             json!({ "type": "message-start" }),
@@ -466,7 +469,7 @@ async fn cohere_maps_inclusive_usage_and_retains_billed_units() {
 
 #[tokio::test]
 async fn cohere_rejects_incomplete_stream() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(vec![json!({ "type": "message-start" })], false);
     let err = mock
         .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
@@ -484,7 +487,7 @@ async fn cohere_rejects_incomplete_stream() {
 
 #[tokio::test]
 async fn cohere_ignores_unknown_events_but_rejects_malformed_known_ones() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(
         vec![
             json!({ "type": "message-start" }),
@@ -518,7 +521,7 @@ async fn cohere_ignores_unknown_events_but_rejects_malformed_known_ones() {
 
 #[tokio::test]
 async fn cohere_preserves_native_tool_plans_in_continued_history() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(
         vec![
             json!({ "type": "message-start" }),
@@ -559,7 +562,7 @@ async fn cohere_preserves_native_tool_plans_in_continued_history() {
 
 #[test]
 fn cohere_validates_media_and_thinking_budget() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let bad_media = compiler()
         .compile_request(&Request::messages(
             prov.model("command-a-03-2025"),
@@ -599,7 +602,7 @@ fn cohere_validates_media_and_thinking_budget() {
 
 #[tokio::test]
 async fn cohere_maps_http_errors_to_ai_error_reasons() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
     let cases = [
         (
             401,
@@ -684,7 +687,7 @@ async fn cohere_maps_http_errors_to_ai_error_reasons() {
 
 #[test]
 fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
-    let model = digitalocean::provider()
+    let model = digitalocean::DigitalOcean::from_env()
         .api_key("test-key")
         .model("anthropic-claude-fable-5.1");
     assert_eq!(model.provider(), "digitalocean");
@@ -727,7 +730,7 @@ fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
 
 #[tokio::test]
 async fn digitalocean_parses_cache_usage_fields() {
-    let model = digitalocean::provider()
+    let model = digitalocean::DigitalOcean::from_env()
         .api_key("test-key")
         .model("anthropic-claude-fable-5.1");
     let (mock, _) = MockTransport::fixed_sse(
@@ -774,7 +777,8 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
     let client = compiler();
     let r = client
         .compile_request(&Request::prompt(
-            cloudflare_ai_gateway::model_for(cf_gateway_cfg(), "openai/gpt-5.4"),
+            cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+                .model("openai/gpt-5.4"),
             "Say hello.",
         ))
         .unwrap();
@@ -787,7 +791,8 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
 
     let m = client
         .compile_request(&Request::prompt(
-            cloudflare_ai_gateway::model_for(cf_gateway_cfg(), "anthropic/claude-haiku-4.5"),
+            cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+                .model("anthropic/claude-haiku-4.5"),
             "Say hello.",
         ))
         .unwrap();
@@ -800,7 +805,8 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
 
     let c = client
         .compile_request(&Request::prompt(
-            cloudflare_ai_gateway::model_for(cf_gateway_cfg(), "xai/grok-4.6"),
+            cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+                .model("xai/grok-4.6"),
             "Say hello.",
         ))
         .unwrap();
@@ -813,10 +819,8 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
 
     let w = client
         .compile_request(&Request::prompt(
-            cloudflare_ai_gateway::model_for(
-                cf_gateway_cfg(),
-                "workers-ai/@cf/meta/llama-3.3-70b-instruct",
-            ),
+            cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+                .model("workers-ai/@cf/meta/llama-3.3-70b-instruct"),
             "Say hello.",
         ))
         .unwrap();
@@ -834,7 +838,7 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
         .skip_cache(true);
     let compiled = client
         .compile_request(&Request::prompt(
-            cloudflare_ai_gateway::model_for(full_cfg, "xai/grok-4.6"),
+            cloudflare_ai_gateway::CloudflareAiGateway::from_config(full_cfg).model("xai/grok-4.6"),
             "Say hello.",
         ))
         .unwrap();
@@ -877,7 +881,8 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
     ] {
         let comp = client
             .compile_request(&Request::prompt(
-                cloudflare_ai_gateway::model_for(native_cfg.clone(), id),
+                cloudflare_ai_gateway::CloudflareAiGateway::from_config(native_cfg.clone())
+                    .model(id),
                 "Hi",
             ))
             .unwrap();
@@ -893,7 +898,7 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
         assert!(!comp.http_request.headers.contains_key("cf-aig-gateway-id"));
     }
 
-    let gw_prov = cloudflare_ai_gateway::provider(
+    let gw_prov = cloudflare_ai_gateway::CloudflareAiGateway::from_config(
         cloudflare_ai_gateway::CloudflareAiGatewayConfig::account("test-account")
             .gateway_api_key("k1"),
     );
@@ -917,7 +922,8 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
 
 #[tokio::test]
 async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() {
-    let model = cloudflare_ai_gateway::model_for(cf_gateway_cfg(), "xai/grok-4.6");
+    let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .model("xai/grok-4.6");
     let (mock, _) = MockTransport::fixed_sse(
         vec![
             chat_frame(
@@ -964,11 +970,11 @@ async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() 
         }])
     );
 
-    let proxy = cloudflare_ai_gateway::model_for(
+    let proxy = cloudflare_ai_gateway::CloudflareAiGateway::from_config(
         cloudflare_ai_gateway::CloudflareAiGatewayConfig::base_url("https://gateway.proxy.test/v1")
             .gateway_api_key("test-token"),
-        "anthropic/claude-sonnet-4.6",
-    );
+    )
+    .model("anthropic/claude-sonnet-4.6");
     let comp = compiler()
         .compile_request(&Request::prompt(proxy, "Hi"))
         .unwrap();
@@ -982,12 +988,12 @@ async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() 
 #[test]
 fn cloudflare_workers_ai_replays_empty_content_and_ignores_gateway_id() {
     let client = compiler();
-    let workers = cloudflare_workers_ai::provider(
+    let workers = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
         cloudflare_workers_ai::CloudflareWorkersAiConfig::account("test-account")
             .gateway_id("ignored-gateway"),
     )
     .api_key("test-token");
-    let gw_prov = cloudflare_ai_gateway::provider(cf_gateway_cfg());
+    let gw_prov = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg());
     let tool_hist = [
         Message::user("Weather?"),
         Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
@@ -1034,7 +1040,7 @@ fn cloudflare_workers_ai_replays_empty_content_and_ignores_gateway_id() {
 #[test]
 fn openrouter_places_cache_breakpoints_by_upstream_family() {
     let client = compiler();
-    let prov = openrouter::provider().api_key("fixture");
+    let prov = openrouter::OpenRouter::from_env().api_key("fixture");
 
     for id in [
         "anthropic/claude-sonnet-4.6",
@@ -1122,7 +1128,7 @@ fn openrouter_places_cache_breakpoints_by_upstream_family() {
 #[test]
 fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_reasoning() {
     let client = compiler();
-    let prov = openrouter::provider().api_key("fixture");
+    let prov = openrouter::OpenRouter::from_env().api_key("fixture");
 
     let om = client
         .compile_request(&Request::messages(
@@ -1199,7 +1205,7 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
 
 #[tokio::test]
 async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error() {
-    let prov = openrouter::provider().api_key("fixture");
+    let prov = openrouter::OpenRouter::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(
         vec![json!({
             "choices": [{
@@ -1241,7 +1247,7 @@ async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error()
 #[test]
 fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
     let client = compiler();
-    let gw = vercel_ai_gateway::provider().api_key("fixture");
+    let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
 
     for (id, expected_api) in [
         ("openai/gpt-6.1", "responses"),
@@ -1254,7 +1260,7 @@ fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
         ("moonshotai/kimi-k3", "messages"),
         ("deepseek/deepseek-v4.1-flash", "messages"),
     ] {
-        let m = vercel_ai_gateway::model_for(&gw, id);
+        let m = gw.model(id);
         assert_eq!(m.id(), id);
         assert_eq!(m.provider(), "vercel-ai-gateway");
         assert_eq!(m.api().name(), expected_api);
@@ -1326,7 +1332,7 @@ fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
 #[test]
 fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header() {
     let client = compiler();
-    let gw = vercel_ai_gateway::provider().api_key("fixture");
+    let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
 
     let opts_comp = client
         .compile_request(
@@ -1405,7 +1411,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
     );
 
     // Explicit provider header takes precedence over computed per-request affinity header (TS parity).
-    let gw_override = vercel_ai_gateway::provider()
+    let gw_override = vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("fixture")
         .header("x-session-affinity", "explicit-affinity");
     let overridden = client
@@ -1443,7 +1449,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
 
 #[tokio::test]
 async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() {
-    let gw = vercel_ai_gateway::provider().api_key("fixture");
+    let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
     let model = gw
         .model_with(
             "anthropic/claude-sonnet-5.5",
@@ -1546,7 +1552,7 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
 #[test]
 fn venice_lowers_defaults_query_params_and_typed_options() {
     let client = compiler();
-    let custom = venice::provider()
+    let custom = venice::Venice::from_env()
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
         .model_with(
@@ -1568,7 +1574,9 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
     );
     assert_eq!(comp.body["prompt_cache_key"], json!("session-123"));
 
-    let model = venice::provider().api_key("fixture").model("fixture-model");
+    let model = venice::Venice::from_env()
+        .api_key("fixture")
+        .model("fixture-model");
     let opts_comp = client
         .compile_request(
             &Request::prompt(model, "Hello")
@@ -1620,7 +1628,9 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
 
 #[tokio::test]
 async fn venice_hides_encrypted_trailer_across_every_marker_split() {
-    let model = venice::provider().api_key("fixture").model("fixture-model");
+    let model = venice::Venice::from_env()
+        .api_key("fixture")
+        .model("fixture-model");
     let marker = "__ENCRYPTED_REASONING__";
     for split in 0..=marker.len() {
         let raw = format!("Visible summary\n{marker}id=rs_123\nopaque-payload");
@@ -1668,7 +1678,9 @@ async fn venice_hides_encrypted_trailer_across_every_marker_split() {
 
 #[tokio::test]
 async fn venice_preserves_opaque_reasoning_incomplete_prefix_errors_and_cache_usage() {
-    let model = venice::provider().api_key("fixture").model("fixture-model");
+    let model = venice::Venice::from_env()
+        .api_key("fixture")
+        .model("fixture-model");
     let marker = "__ENCRYPTED_REASONING__";
     for scalar in [
         "__ENCRYPTED_REASONING__opaque",
@@ -1758,7 +1770,7 @@ async fn venice_preserves_opaque_reasoning_incomplete_prefix_errors_and_cache_us
 #[test]
 fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     let client = compiler();
-    let model = xai::provider().api_key("test").model("grok-4.6");
+    let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
 
     let comp = client
         .compile_request(&Request::prompt(model.clone(), "Hello"))
@@ -1800,7 +1812,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
         AiErrorReason::Unsupported { operation, .. } if operation == "in-band-compaction"
     ));
 
-    let xai_chat = xai::provider()
+    let xai_chat = xai::Xai::from_env()
         .api_key("test")
         .model_with("grok-4.6", ModelDefinition::api("chat-completions"))
         .unwrap();
@@ -1820,7 +1832,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
 
 #[tokio::test]
 async fn xai_responses_routes_reasoning_and_handles_hosted_tools() {
-    let model = xai::provider().api_key("test").model("grok-4.6");
+    let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
 
     let (mock, _) = MockTransport::fixed_sse(
         vec![
@@ -1915,7 +1927,7 @@ async fn xai_responses_routes_reasoning_and_handles_hosted_tools() {
 #[test]
 fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
     let client = compiler();
-    let model = mistral::provider()
+    let model = mistral::Mistral::from_env()
         .api_key("fixture")
         .model("mistral-small-latest");
 
@@ -1966,7 +1978,7 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
 
 #[tokio::test]
 async fn mistral_streams_indexed_tools_clamps_cache_and_rejects_bad_endings() {
-    let model = mistral::provider()
+    let model = mistral::Mistral::from_env()
         .api_key("fixture")
         .model("mistral-small-latest");
     let (mock, _) = MockTransport::fixed_sse(
@@ -2040,7 +2052,8 @@ async fn mistral_streams_indexed_tools_clamps_cache_and_rejects_bad_endings() {
 #[test]
 fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
     let client = compiler();
-    let prov = openai_compatible::provider("https://responses.example.test/v1").api_key("test-key");
+    let prov = openai_compatible::OpenAiCompatible::new("https://responses.example.test/v1")
+        .api_key("test-key");
     assert_eq!(prov.model("m").api().name(), "chat-completions");
 
     let model = prov
@@ -2092,7 +2105,7 @@ fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
 
 #[tokio::test]
 async fn openai_compatible_responses_handles_copilot_null_frames_filters_and_completion_recovery() {
-    let model = openai_compatible::provider("https://responses.example.test/v1")
+    let model = openai_compatible::OpenAiCompatible::new("https://responses.example.test/v1")
         .api_key("test-key")
         .model_with("example-model", ModelDefinition::api("responses"))
         .unwrap();
@@ -2190,17 +2203,17 @@ fn simple_tier1_providers_config_and_unknown_native_passthrough() {
     let client = compiler();
     let models = [
         (
-            cerebras::provider().api_key("k").model("m"),
+            cerebras::Cerebras::from_env().api_key("k").model("m"),
             "https://api.cerebras.ai/v1/chat/completions",
             "max_tokens",
         ),
         (
-            deepinfra::provider().api_key("k").model("m"),
+            deepinfra::DeepInfra::from_env().api_key("k").model("m"),
             "https://api.deepinfra.com/v1/openai/chat/completions",
             "max_tokens",
         ),
         (
-            deepinfra::provider()
+            deepinfra::DeepInfra::from_env()
                 .base_url("https://proxy.deepinfra.test/v1")
                 .api_key("k")
                 .model("m"),
@@ -2208,17 +2221,17 @@ fn simple_tier1_providers_config_and_unknown_native_passthrough() {
             "max_tokens",
         ),
         (
-            deepseek::provider().api_key("k").model("m"),
+            deepseek::DeepSeek::from_env().api_key("k").model("m"),
             "https://api.deepseek.com/v1/chat/completions",
             "max_tokens",
         ),
         (
-            togetherai::provider().api_key("k").model("m"),
+            togetherai::TogetherAi::from_env().api_key("k").model("m"),
             "https://api.together.xyz/v1/chat/completions",
             "max_tokens",
         ),
         (
-            fireworks::provider().api_key("k").model("m"),
+            fireworks::Fireworks::from_env().api_key("k").model("m"),
             "https://api.fireworks.ai/inference/v1/chat/completions",
             "max_completion_tokens",
         ),
@@ -2262,7 +2275,9 @@ async fn tier1_headers_timeout_and_stream_drop() {
         .transport(Arc::new(HangingTransport))
         .build()
         .unwrap();
-    let model = deepseek::provider().api_key("k").model("deepseek-chat");
+    let model = deepseek::DeepSeek::from_env()
+        .api_key("k")
+        .model("deepseek-chat");
     let req = Request::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
         headers: Some(Duration::from_millis(5).into()),
         ..TimeoutConfig::default()
@@ -2280,7 +2295,7 @@ async fn tier1_headers_timeout_and_stream_drop() {
     );
     let mut stream = mock
         .stream(Request::prompt(
-            fireworks::provider().api_key("k").model("m"),
+            fireworks::Fireworks::from_env().api_key("k").model("m"),
             "Hi",
         ))
         .await

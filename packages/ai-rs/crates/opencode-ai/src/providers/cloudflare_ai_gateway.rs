@@ -83,8 +83,186 @@ impl CloudflareAiGatewayConfig {
     }
 }
 
-/// Build the Cloudflare AI Gateway provider from [`CloudflareAiGatewayConfig`].
-pub fn provider(config: CloudflareAiGatewayConfig) -> Provider {
+/// Typed Cloudflare AI Gateway provider handle serving Chat Completions, Open Responses,
+/// Anthropic Messages, and decisions.
+#[derive(Debug, Clone)]
+pub struct CloudflareAiGateway {
+    inner: Provider,
+    native_passthrough: bool,
+}
+
+impl CloudflareAiGateway {
+    /// Start configuring a Cloudflare AI Gateway provider.
+    pub fn builder() -> CloudflareAiGatewayConfig {
+        CloudflareAiGatewayConfig::default()
+    }
+
+    /// Start configuring a Cloudflare AI Gateway provider for a Cloudflare account ID.
+    pub fn account(account_id: impl Into<String>) -> CloudflareAiGatewayConfig {
+        CloudflareAiGatewayConfig::account(account_id)
+    }
+
+    /// Start configuring a Cloudflare AI Gateway provider targeting an explicit base URL.
+    pub fn from_base_url(base_url: impl Into<String>) -> CloudflareAiGatewayConfig {
+        CloudflareAiGatewayConfig::base_url(base_url)
+    }
+
+    /// Build a Cloudflare AI Gateway provider from [`CloudflareAiGatewayConfig`].
+    pub fn from_config(config: CloudflareAiGatewayConfig) -> Self {
+        let native_passthrough = config.base_url.is_none();
+        Self {
+            inner: build_gateway_provider(config),
+            native_passthrough,
+        }
+    }
+
+    pub fn id(&self) -> &crate::schema::ids::ProviderId {
+        self.inner.id()
+    }
+
+    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+        self.inner = self.inner.api_key(key);
+        self
+    }
+
+    pub fn no_auth(mut self) -> Self {
+        self.inner = self.inner.no_auth();
+        self
+    }
+
+    pub fn auth(mut self, auth: AuthSource) -> Self {
+        self.inner = self.inner.auth(auth);
+        self
+    }
+
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.inner = self.inner.base_url(base_url);
+        self.native_passthrough = false;
+        self
+    }
+
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.inner = self.inner.header(name, value);
+        self
+    }
+
+    pub fn as_provider(&self) -> &Provider {
+        &self.inner
+    }
+
+    pub fn into_provider(self) -> Provider {
+        self.inner
+    }
+
+    /// Build a language [`Model`], routing `openai/*` -> Responses, `anthropic/*` -> Messages,
+    /// and all others -> Chat (stripping upstream prefixes on native passthrough endpoints).
+    pub fn model(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+        let raw = model_id.into();
+        let id_str = raw.as_str();
+        if let Some(rest) = id_str.strip_prefix("openai/") {
+            let id = if self.native_passthrough {
+                rest
+            } else {
+                id_str
+            };
+            return self.inner.expect_model_for_kind(
+                crate::api::ApiKind::Language,
+                id,
+                ModelDefinition::api("responses"),
+                "cloudflare-ai-gateway serves responses",
+            );
+        }
+        if let Some(rest) = id_str.strip_prefix("anthropic/") {
+            let id = if self.native_passthrough {
+                rest.replace('.', "-")
+            } else {
+                id_str.to_owned()
+            };
+            return self.inner.expect_model_for_kind(
+                crate::api::ApiKind::Language,
+                id,
+                ModelDefinition::api("messages"),
+                "cloudflare-ai-gateway serves messages",
+            );
+        }
+        let (id, def) = match id_str.strip_prefix("workers-ai/") {
+            Some(rest) => (
+                rest,
+                ModelDefinition::api("chat-completions")
+                    .compatibility(crate::providers::cloudflare_shared::workers_ai_compatibility()),
+            ),
+            None => (id_str, ModelDefinition::api("chat-completions")),
+        };
+        self.inner.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            id,
+            def,
+            "cloudflare-ai-gateway serves chat-completions",
+        )
+    }
+
+    /// Build a language [`Model`] with explicit API selection and/or overrides.
+    pub fn model_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> crate::error::Result<Model> {
+        self.inner.try_model_with(model_id, definition)
+    }
+
+    /// Build a Cloudflare AI Gateway Chat Completions model.
+    pub fn chat(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+        self.inner.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            model_id,
+            ModelDefinition::api("chat-completions"),
+            "cloudflare-ai-gateway serves chat-completions",
+        )
+    }
+
+    /// Build a Cloudflare AI Gateway Open Responses model.
+    pub fn responses(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+        self.inner.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            model_id,
+            ModelDefinition::api("responses"),
+            "cloudflare-ai-gateway serves responses",
+        )
+    }
+
+    /// Build a Cloudflare AI Gateway Anthropic Messages model.
+    pub fn messages(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+        self.inner.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            model_id,
+            ModelDefinition::api("messages"),
+            "cloudflare-ai-gateway serves messages",
+        )
+    }
+}
+
+impl_provider_decision!(CloudflareAiGateway);
+
+impl AsRef<Provider> for CloudflareAiGateway {
+    fn as_ref(&self) -> &Provider {
+        &self.inner
+    }
+}
+
+impl From<CloudflareAiGateway> for Provider {
+    fn from(provider: CloudflareAiGateway) -> Self {
+        provider.inner
+    }
+}
+
+impl CloudflareAiGatewayConfig {
+    /// Finalize this configuration into a [`CloudflareAiGateway`] provider handle.
+    pub fn build(self) -> CloudflareAiGateway {
+        CloudflareAiGateway::from_config(self)
+    }
+}
+
+fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
     let gateway = config
         .gateway_id
         .as_deref()
@@ -191,40 +369,4 @@ pub fn provider(config: CloudflareAiGatewayConfig) -> Provider {
         Some(key) => built.api_key(key),
         None => built,
     }
-}
-
-/// Build a model routing `openai/*` -> Responses, `anthropic/*` -> Messages, and all others -> Chat
-/// (stripping upstream prefixes on native passthrough endpoints, matching `CloudflareAIGateway.model`).
-pub fn model_for(config: CloudflareAiGatewayConfig, model_id: &str) -> Model {
-    let native = config.base_url.is_none();
-    let prov = provider(config);
-    if let Some(rest) = model_id.strip_prefix("openai/") {
-        let id = if native { rest } else { model_id };
-        return prov.expect_model_for_kind(
-            crate::api::ApiKind::Language,
-            id,
-            ModelDefinition::api("responses"),
-            "cloudflare-ai-gateway serves responses",
-        );
-    }
-    if let Some(rest) = model_id.strip_prefix("anthropic/") {
-        let id = if native {
-            rest.replace('.', "-")
-        } else {
-            model_id.to_owned()
-        };
-        return prov.expect_model_for_kind(
-            crate::api::ApiKind::Language,
-            id,
-            ModelDefinition::api("messages"),
-            "cloudflare-ai-gateway serves messages",
-        );
-    }
-    let id = model_id.strip_prefix("workers-ai/").unwrap_or(model_id);
-    prov.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        id,
-        ModelDefinition::api("chat-completions"),
-        "cloudflare-ai-gateway serves chat-completions",
-    )
 }

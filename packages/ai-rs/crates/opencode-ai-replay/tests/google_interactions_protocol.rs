@@ -27,7 +27,7 @@ fn schema_map(value: Value) -> Map<String, Value> {
 }
 
 fn interactions_model() -> Model {
-    google::provider()
+    google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta")
         .api_key("test")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
@@ -35,7 +35,7 @@ fn interactions_model() -> Model {
 }
 
 fn updating_model() -> Model {
-    google::provider()
+    google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta")
         .api_key("test")
         .model_with(
@@ -278,7 +278,7 @@ async fn sends_safety_settings_and_unknown_native_passthrough() {
         ])
         .extra("future_option", true)
         .into();
-    let model = google::provider()
+    let model = google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta")
         .api_key("test")
         .model_with("gemini-3.8-flash", def)
@@ -776,7 +776,7 @@ fn readds_removed_tool_without_removing_it_again() {
 fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
     let read = define_tool("read", "read tool");
     let write = define_tool("write", "write tool");
-    let tools_only = google::provider()
+    let tools_only = google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta")
         .api_key("test")
         .model_with(

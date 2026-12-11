@@ -8,7 +8,7 @@ mod example {
     use opencode_ai::{AiErrorReason, Client, JobStatus, Result, TranscriptionRequest};
 
     pub async fn run(client: &Client, audio_path: &Path, api_key: Option<&str>) -> Result<String> {
-        let base = assemblyai::provider().base_url("https://api.eu.assemblyai.com");
+        let base = assemblyai::AssemblyAi::from_env().base_url("https://api.eu.assemblyai.com");
         let provider = match api_key {
             Some(key) => base.api_key(key),
             None => base,

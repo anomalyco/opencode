@@ -78,7 +78,9 @@ const PDF_BASE64: &str = "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZX
 #[tokio::test]
 async fn replays_openai_responses_gpt_5_5_reasoning() {
     let (client, transport) = client_for("openai-responses/openai-responses-gpt-5-5-reasoning");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
 
     let req = Request::prompt(model, "Think briefly, then reply exactly with: Hello!")
         .system("Show concise reasoning when the provider supports visible reasoning summaries.")
@@ -108,7 +110,9 @@ async fn replays_openai_responses_gpt_5_5_reasoning() {
 async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     let (client, transport) =
         client_for("openai-responses/openai-responses-gpt-5-5-reasoning-continuation");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
 
     let first_req = Request::prompt(
         model.clone(),
@@ -189,7 +193,9 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
 #[tokio::test]
 async fn replays_openai_responses_gpt_5_5_tool_loop() {
     let (client, transport) = client_for("openai-responses/openai-responses-gpt-5-5-tool-loop");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.";
 
     let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
@@ -236,7 +242,9 @@ async fn replays_openai_responses_gpt_5_5_tool_loop() {
 async fn replays_openai_responses_gpt_5_5_image_tool_result() {
     let (client, transport) =
         client_for("openai-responses/openai-responses-gpt-5-5-image-tool-result");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let image = restroom_png_base64();
     let schema: Map<String, Value> = serde_json::from_value(json!({
         "type": "object",
@@ -298,7 +306,9 @@ async fn replays_openai_responses_gpt_5_5_image_tool_result() {
 async fn replays_openai_responses_cache_reports_cached_tokens() {
     let (client, transport) =
         client_for("openai-responses-cache/reports-cached-tokens-on-identical-second-call");
-    let model = openai::provider().api_key("fixture").model("gpt-4.1-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4.1-mini");
 
     let req = Request::prompt(model, "Say hi.")
         .system(large_cacheable_system())
@@ -325,7 +335,9 @@ async fn replays_openai_responses_cache_reports_cached_tokens() {
 async fn replays_openai_responses_cache_gpt_6_2_sol() {
     let (client, transport) =
         client_for("openai-responses-cache/caches-the-system-prompt-on-gpt-6-2-sol");
-    let model = openai::provider().api_key("fixture").model("gpt-6.2-sol");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.2-sol");
 
     let req = Request::prompt(model, "Say hi.")
         .system(large_cacheable_system())
@@ -392,7 +404,9 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
     let (client, transport) = client_for(
         "openai-responses-async-tools/continues-past-a-running-call-and-uses-its-late-result",
     );
-    let model = openai::provider().api_key("fixture").model("gpt-6-luna");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6-luna");
     assert!(model.capabilities().async_tools());
 
     let first = client
@@ -449,7 +463,9 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
 async fn replays_async_tools_history_with_running_call() {
     let (client, transport) =
         client_for("openai-responses-async-tools/replays-a-history-with-a-running-call");
-    let model = openai::provider().api_key("fixture").model("gpt-6-luna");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6-luna");
 
     let first = client
         .generate(async_request(
@@ -499,7 +515,7 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
     let (client, transport) = client_for(
         "openai-responses-async-tools/switches-mid-session-to-a-model-without-async-tools",
     );
-    let provider = openai::provider().api_key("fixture");
+    let provider = openai::OpenAi::from_env().api_key("fixture");
     let async_model = provider.model("gpt-6-luna");
     let ordinary = provider.model("gpt-5.6");
     assert!(!ordinary.capabilities().async_tools());
@@ -549,7 +565,9 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
 async fn replays_async_tools_awaits_in_loop_like_any_tool() {
     let (client, transport) =
         client_for("openai-responses-async-tools/awaits-an-async-tool-in-ai-loop-like-any-tool");
-    let model = openai::provider().api_key("fixture").model("gpt-6-luna");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6-luna");
 
     let first_req = Request::prompt(model.clone(), "What's the weather in Paris? Use the tool.")
         .tools([async_weather_tool()])
@@ -594,7 +612,9 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
 async fn replays_openai_responses_hosted_image_generation_and_edit() {
     let (client, transport) =
         client_for("openai-responses-images/generates-and-edits-an-image-with-the-hosted-tool");
-    let model = openai::provider().api_key("fixture").model("gpt-5-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5-mini");
     let tools = [openai::image_generation(
         ImageGenerationOptions::new()
             .action("auto")
@@ -691,7 +711,9 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Call get_weather once, then reply exactly: Paris is sunny.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-1"));
 
@@ -701,7 +723,8 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
         .max_tokens(50)
         .cache(CachePolicy::None);
     let first = client
-        .generate_with(first_req, ws_opts.clone())
+        .generate(first_req)
+        .run_options(ws_opts.clone())
         .await
         .unwrap();
     let call = first.message.tool_calls()[0].clone();
@@ -723,7 +746,11 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
     .max_tokens(50)
     .cache(CachePolicy::None);
 
-    let second = client.generate_with(second_req, ws_opts).await.unwrap();
+    let second = client
+        .generate(second_req)
+        .run_options(ws_opts)
+        .await
+        .unwrap();
     assert_eq!(second.message.text(), "Paris is sunny.");
     pool.close_all().await;
     ws.assert_exhausted();
@@ -747,18 +774,20 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Follow the user's exact reply instruction.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-2"));
 
     let first = client
-        .generate_with(
+        .generate(
             Request::prompt(model.clone(), "Reply exactly: Alpha.")
                 .system(system)
                 .max_tokens(30)
                 .cache(CachePolicy::None),
-            ws_opts.clone(),
         )
+        .run_options(ws_opts.clone())
         .await
         .unwrap();
     assert_eq!(first.message.text(), "Alpha.");
@@ -766,7 +795,7 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
     pool.close("ws-2").await;
 
     let second = client
-        .generate_with(
+        .generate(
             Request::messages(
                 model,
                 [
@@ -778,8 +807,8 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
             .system(system)
             .max_tokens(30)
             .cache(CachePolicy::None),
-            ws_opts,
         )
+        .run_options(ws_opts)
         .await
         .unwrap();
     assert_eq!(second.message.text(), "Beta.");
@@ -888,7 +917,9 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
         .websocket_pool_arc(pool.clone())
         .build()
         .unwrap();
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Follow the user's exact reply instruction.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-3"));
 
@@ -896,7 +927,11 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
         .system(system)
         .max_tokens(30)
         .cache(CachePolicy::None);
-    let first = client.generate_with(req1, ws_opts.clone()).await.unwrap();
+    let first = client
+        .generate(req1)
+        .run_options(ws_opts.clone())
+        .await
+        .unwrap();
     assert_eq!(first.message.text(), "Ready.");
 
     // Simulate a server-side reconnect with a stale continuation checkpoint (same as TS `channel.reconnect(true)`).
@@ -914,7 +949,8 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
     .max_tokens(30)
     .cache(CachePolicy::None);
     let rejected = client
-        .generate_with(req2.clone(), ws_opts.clone())
+        .generate(req2.clone())
+        .run_options(ws_opts.clone())
         .await
         .unwrap_err();
     assert!(matches!(
@@ -926,7 +962,7 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
         }
     ));
 
-    let res2 = client.generate_with(req2, ws_opts).await.unwrap();
+    let res2 = client.generate(req2).run_options(ws_opts).await.unwrap();
     assert_eq!(res2.message.text(), "Recovered.");
     pool.close_all().await;
     ws.assert_exhausted();
@@ -939,7 +975,9 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
 #[tokio::test]
 async fn replays_pdf_openai_user_input() {
     let (client, transport) = client_for("pdf/openai-user-input");
-    let model = openai::provider().api_key("fixture").model("gpt-4o-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4o-mini");
 
     let req = Request::prompt_parts(
         model,
@@ -966,7 +1004,9 @@ async fn replays_pdf_openai_user_input() {
 #[tokio::test]
 async fn replays_pdf_openai_tool_result() {
     let (client, transport) = client_for("pdf/openai-tool-result");
-    let model = openai::provider().api_key("fixture").model("gpt-4o-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4o-mini");
 
     let schema: Map<String, Value> = serde_json::from_value(json!({
         "type": "object",
@@ -1021,7 +1061,7 @@ async fn replays_pdf_openai_tool_result() {
 #[tokio::test]
 async fn replays_opencode_answers_over_responses() {
     let (client, transport) = client_for("opencode/answers-over-responses");
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with("gpt-5-nano", ModelDefinition::api("responses"))
         .unwrap();

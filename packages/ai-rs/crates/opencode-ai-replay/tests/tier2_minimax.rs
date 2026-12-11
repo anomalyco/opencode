@@ -72,7 +72,7 @@ fn assert_usage(res: &TextResponse) {
 #[test]
 fn minimax_composes_messages_chat_and_responses_with_owned_endpoints() {
     let client = offline_client();
-    let provider = minimax::provider().api_key("fixture-key");
+    let provider = minimax::MiniMax::from_env().api_key("fixture-key");
     assert_eq!(provider.model("MiniMax-M3").api().name(), "messages");
 
     for (model, expected_url, expect_version_header) in [
@@ -82,12 +82,12 @@ fn minimax_composes_messages_chat_and_responses_with_owned_endpoints() {
             true,
         ),
         (
-            minimax::chat_model(&provider, "MiniMax-M3"),
+            provider.chat("MiniMax-M3"),
             "https://api.minimax.io/v1/chat/completions",
             false,
         ),
         (
-            minimax::responses_model(&provider, "MiniMax-M3"),
+            provider.responses("MiniMax-M3"),
             "https://api.minimax.io/v1/responses",
             false,
         ),
@@ -123,7 +123,7 @@ fn minimax_composes_messages_chat_and_responses_with_owned_endpoints() {
 #[test]
 fn minimax_honors_explicit_auth_and_custom_api_bases() {
     let client = offline_client();
-    let model = minimax::provider()
+    let model = minimax::MiniMax::from_env()
         .base_url("https://gateway.example/anthropic/v1")
         .auth(AuthSource::header("x-api-key", "gateway-key"))
         .model("custom-model");
@@ -160,7 +160,7 @@ fn minimax_honors_explicit_auth_and_custom_api_bases() {
 #[test]
 fn minimax_keeps_thinking_controls_native_to_selected_api() {
     let client = offline_client();
-    let provider = minimax::provider().api_key("fixture");
+    let provider = minimax::MiniMax::from_env().api_key("fixture");
 
     let messages = client
         .compile_request(
@@ -173,7 +173,7 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let chat = client
         .compile_request(
-            &Request::prompt(minimax::chat_model(&provider, "MiniMax-M3"), "Hello")
+            &Request::prompt(provider.chat("MiniMax-M3"), "Hello")
                 .max_tokens(128)
                 .native_entry("thinking", json!({ "type": "disabled" }))
                 .native_entry("reasoningSplit", false),
@@ -190,7 +190,7 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let responses = client
         .compile_request(
-            &Request::prompt(minimax::responses_model(&provider, "MiniMax-M3"), "Hello")
+            &Request::prompt(provider.responses("MiniMax-M3"), "Hello")
                 .native_entry("reasoningEffort", "minimal"),
         )
         .unwrap();
@@ -245,7 +245,7 @@ async fn replays_all_minimax_text_cassettes() {
 
     for (slug, api, model_id, opt, expect_reasoning) in cases {
         let (client, transport) = client_for(slug);
-        let provider = minimax::provider().api_key("fixture");
+        let provider = minimax::MiniMax::from_env().api_key("fixture");
         let mut def = ModelDefinition::api(*api);
         if let Some((k, v)) = opt {
             def = def.native_default(*k, v.clone());
@@ -292,7 +292,9 @@ async fn replays_all_minimax_text_cassettes() {
 async fn replays_minimax_messages_named_tool_call() {
     let (client, transport) =
         client_for("minimax-messages/m3-generates-a-named-tool-call-with-default-thinking-off");
-    let model = minimax::provider().api_key("fixture").model("MiniMax-M3");
+    let model = minimax::MiniMax::from_env()
+        .api_key("fixture")
+        .model("MiniMax-M3");
     let (res, events) = collect_events(
         &client,
         Request::prompt(
@@ -343,7 +345,7 @@ async fn replays_all_minimax_tool_loop_cassettes() {
 
     for (slug, api, opt) in cases {
         let (client, transport) = client_for(slug);
-        let provider = minimax::provider().api_key("fixture");
+        let provider = minimax::MiniMax::from_env().api_key("fixture");
         let mut def = ModelDefinition::api(*api);
         if let Some((k, v)) = opt {
             def = def.native_default(*k, v.clone());

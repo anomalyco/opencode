@@ -16,6 +16,16 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Mistral provider handle serving Mistral Chat.
+    pub struct Mistral;
+}
+impl_provider_default_from_env!(Mistral);
+impl_provider_language!(Mistral);
+
+impl Mistral {
+    /// Build the Mistral provider reading `MISTRAL_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

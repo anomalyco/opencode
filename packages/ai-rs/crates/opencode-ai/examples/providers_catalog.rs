@@ -6,16 +6,17 @@ fn run() -> Result<Vec<String>> {
     // #region catalog
     // Built-in providers with bundled models.dev catalogs and wire APIs. Building a model sends nothing.
     let models = vec![
-        openai::provider().model("gpt-5.4"),
-        openai::provider().model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))?,
-        openai_compatible::provider_with_id("local", "http://localhost:8080/v1")
+        openai::OpenAi::from_env().model("gpt-5.4"),
+        openai::OpenAi::from_env()
+            .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))?,
+        openai_compatible::OpenAiCompatible::with_id("local", "http://localhost:8080/v1")
             .no_auth()
             .model("llama-3.3-70b"),
-        openai_compatible::provider_with_id("local", "http://localhost:8080/v1")
+        openai_compatible::OpenAiCompatible::with_id("local", "http://localhost:8080/v1")
             .no_auth()
             .model_with("gpt-oss-120b", ModelDefinition::api("responses"))?,
-        opencode::provider().model("gpt-5-nano"),
-        opencode::provider().model("deepseek-v4.1-flash"),
+        opencode::OpenCode::from_env().model("gpt-5-nano"),
+        opencode::OpenCode::from_env().model("deepseek-v4.1-flash"),
     ];
 
     // The built-in wire APIs, to serve from a provider of your own. The first API of each kind is its default.
@@ -26,8 +27,8 @@ fn run() -> Result<Vec<String>> {
         .api(apis::chat_completions())
         .build()?;
     let served = vec![
-        host.model("default"),
-        host.model_with("chat", ModelDefinition::api("chat-completions"))?,
+        host.try_model("default")?,
+        host.try_model_with("chat", ModelDefinition::api("chat-completions"))?,
     ];
     // #endregion
 

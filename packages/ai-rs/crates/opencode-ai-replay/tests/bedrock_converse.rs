@@ -208,7 +208,7 @@ fn weather_tool() -> ToolDefinition {
 }
 
 fn recorded_sigv4_model() -> opencode_ai::Model {
-    amazon_bedrock::builder()
+    amazon_bedrock::AmazonBedrock::builder()
         .credentials(AwsCredentials::new("us-east-1", "fixture", "fixture"))
         .build()
         .unwrap()
@@ -216,7 +216,7 @@ fn recorded_sigv4_model() -> opencode_ai::Model {
 }
 
 fn bearer_model(model_id: &str) -> opencode_ai::Model {
-    amazon_bedrock::builder()
+    amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
         .build()
@@ -229,7 +229,7 @@ fn test_model(model_id: &str) -> opencode_ai::Model {
 }
 
 fn test_model_with(model_id: &str, def: ModelDefinition) -> opencode_ai::Model {
-    amazon_bedrock::builder()
+    amazon_bedrock::AmazonBedrock::builder()
         .base_url("https://bedrock-runtime.test")
         .api_key("test-bearer")
         .build()
@@ -462,7 +462,7 @@ async fn replays_bedrock_converse_options_claude_effort_adaptive_thinking_tier_m
     );
     let mut meta = BTreeMap::new();
     meta.insert("suite".into(), "opencode-ai".into());
-    let model = amazon_bedrock::builder()
+    let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
         .native_defaults(
@@ -501,7 +501,7 @@ async fn replays_bedrock_converse_options_gpt_oss_reasoning_effort_priority_tier
     );
     let mut meta = BTreeMap::new();
     meta.insert("suite".into(), "opencode-ai".into());
-    let model = amazon_bedrock::builder()
+    let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
         .native_defaults(
@@ -534,7 +534,7 @@ async fn replays_bedrock_converse_options_nova_2_reasoning_effort() {
         "bedrock-converse-options/sends-nova-2-reasoning-effort",
         ReplayOptions::default(),
     );
-    let model = amazon_bedrock::builder()
+    let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
         .native_defaults(BedrockConverseOptions::new().effort(ReasoningEffort::Low))
@@ -569,7 +569,7 @@ async fn replays_bedrock_converse_options_claude_json_schema() {
         "additionalProperties": false
     }))
     .unwrap();
-    let model = amazon_bedrock::builder()
+    let model = amazon_bedrock::AmazonBedrock::builder()
         .api_key("fixture")
         .region("us-east-1")
         .native_defaults(
@@ -641,7 +641,7 @@ async fn replays_bedrock_converse_thinking_binding_after_system_prompt_change() 
             }
         }))
         .unwrap();
-        amazon_bedrock::builder()
+        amazon_bedrock::AmazonBedrock::builder()
             .api_key("fixture")
             .region("us-east-1")
             .http(HttpOptions::default().body(body))
@@ -1900,7 +1900,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
 #[tokio::test]
 async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes() {
     // 1. Auth mode validation
-    let sigv4_with_key = amazon_bedrock::builder()
+    let sigv4_with_key = amazon_bedrock::AmazonBedrock::builder()
         .auth_mode(AwsAuthMode::SigV4)
         .api_key("k")
         .build()
@@ -1913,7 +1913,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     // 2. Dynamic credential provider re-resolves on every request without rebuilding model
     let counter = Arc::new(AtomicUsize::new(0));
     let counter_cl = counter.clone();
-    let provider = amazon_bedrock::builder()
+    let provider = amazon_bedrock::AmazonBedrock::builder()
         .region("eu-central-1")
         .auth_mode(AwsAuthMode::SigV4)
         .credentials(AwsCredentialSource::provider(move || {
@@ -1953,7 +1953,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     assert!(reqs[1].headers["authorization"].contains("/eu-central-1/bedrock/aws4_request"));
 
     // 3. Missing profile fails with Authentication
-    let missing_profile = amazon_bedrock::builder()
+    let missing_profile = amazon_bedrock::AmazonBedrock::builder()
         .base_url("https://bedrock-runtime.test")
         .auth_mode(AwsAuthMode::SigV4)
         .profile("opencode-test-missing-profile-never-exists")
@@ -1966,7 +1966,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
 
     // 4. Mantle Chat uses bedrock-mantle signing service, metadata_key="mantle", topP default, GPT-5 defaults
-    let mantle_provider = amazon_bedrock::builder()
+    let mantle_provider = amazon_bedrock::AmazonBedrock::builder()
         .credentials(AwsCredentials::new("us-west-1", "AKIAEXAMPLE", "secret"))
         .auth_mode(AwsAuthMode::SigV4)
         .top_p(0.8)
@@ -1995,13 +1995,12 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     assert!(compiled.body.get("store").is_none());
 
     // Mantle Chat bearer + custom base URL
-    let mantle_bearer = amazon_bedrock::mantle::chat_model(
-        amazon_bedrock::builder()
-            .api_key("test-key")
-            .base_url("https://mantle.test/v1"),
-        "openai.gpt-oss-safeguard-20b",
-    )
-    .unwrap();
+    let mantle_bearer = amazon_bedrock::AmazonBedrock::builder()
+        .api_key("test-key")
+        .base_url("https://mantle.test/v1")
+        .build()
+        .unwrap()
+        .chat("openai.gpt-oss-safeguard-20b");
     let compiled_bearer = compile_client()
         .compile_request(&Request::prompt(mantle_bearer, "Hi"))
         .unwrap();
@@ -2070,13 +2069,12 @@ fn mantle_messages_replay(cassette: &str) -> (Client, CassetteTransport) {
 }
 
 fn mantle_messages_model(model_id: &str) -> opencode_ai::Model {
-    amazon_bedrock::mantle::messages_model(
-        amazon_bedrock::builder()
-            .api_key("fixture")
-            .region("us-east-1"),
-        model_id,
-    )
-    .unwrap()
+    amazon_bedrock::AmazonBedrock::builder()
+        .api_key("fixture")
+        .region("us-east-1")
+        .build()
+        .unwrap()
+        .messages(model_id)
 }
 
 fn paris_weather_tool() -> ToolDefinition {
@@ -2292,7 +2290,7 @@ async fn replays_bedrock_mantle_messages_strips_unsupported_effort_updates_on_op
 #[test]
 fn mantle_messages_signs_with_mantle_service_applies_top_p_cache_and_provider_api_key() {
     let client = compile_client();
-    let provider = amazon_bedrock::builder()
+    let provider = amazon_bedrock::AmazonBedrock::builder()
         .credentials(AwsCredentials::new("us-west-1", "AKIAEXAMPLE", "secret"))
         .auth_mode(AwsAuthMode::SigV4)
         .top_p(0.8)
@@ -2328,7 +2326,7 @@ fn mantle_messages_signs_with_mantle_service_applies_top_p_cache_and_provider_ap
     );
 
     // Calling Provider::api_key(...) on a built Bedrock provider forwards the key as bearer auth.
-    let keyed = amazon_bedrock::builder()
+    let keyed = amazon_bedrock::AmazonBedrock::builder()
         .region("us-east-1")
         .build()
         .unwrap()
@@ -2357,13 +2355,12 @@ async fn replays_bedrock_mantle_responses_streams_text() {
         .transport(Arc::new(transport.clone()))
         .build()
         .unwrap();
-    let model = amazon_bedrock::mantle::responses_model(
-        amazon_bedrock::builder()
-            .region("us-east-1")
-            .api_key("fixture"),
-        "openai.gpt-oss-120b",
-    )
-    .unwrap();
+    let model = amazon_bedrock::AmazonBedrock::builder()
+        .region("us-east-1")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .responses("openai.gpt-oss-120b");
     assert_eq!(model.metadata_key(), "mantle");
 
     let res = client

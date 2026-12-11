@@ -1,6 +1,178 @@
 //! Shared media route plumbing: multipart uploads, queued job polling, NDJSON/document framing,
 //! speech, and transcription.
 
+/// Define an `IntoFuture` call builder carrying `AwaitOptions` (poll config + run options).
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+macro_rules! define_media_await_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Client:ident, $Req:ty) -> $Out:ty {
+            run = $run_method:ident;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: $Client<'a>,
+            request: $Req,
+            options: crate::media::job::AwaitOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Configure queued-job polling interval and deadline.
+            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+                self.options.poll = poll;
+                self
+            }
+
+            /// Attach a per-call HTTP middleware to every request made by this operation.
+            pub fn middleware(
+                mut self,
+                middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
+            ) -> Self {
+                self.options.run = self.options.run.middleware(middleware);
+                self
+            }
+
+            /// Merge per-call [`crate::RunOptions`] into this call.
+            pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
+                self.options.run = self.options.run.merge(options);
+                self
+            }
+
+            /// Apply a pre-built [`crate::AwaitOptions`] value.
+            pub fn await_options(mut self, options: crate::media::job::AwaitOptions) -> Self {
+                self.options.poll = options.poll;
+                self.options.run = self.options.run.merge(options.run);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = crate::error::Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(async move { self.client.$run_method(self.request, self.options).await })
+            }
+        }
+    };
+}
+
+/// Define an `IntoFuture` call builder carrying `RunOptions` (middleware).
+#[cfg(any(
+    feature = "image",
+    feature = "video",
+    feature = "speech",
+    feature = "transcription"
+))]
+macro_rules! define_media_run_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Client:ident, $Req:ty) -> $Out:ty {
+            run = $run_method:ident;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: $Client<'a>,
+            request: $Req,
+            options: crate::client::RunOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Attach a per-call HTTP middleware to every request made by this operation.
+            pub fn middleware(
+                mut self,
+                middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
+            ) -> Self {
+                self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Merge per-call [`crate::RunOptions`] into this call.
+            pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
+                self.options = self.options.merge(options);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = crate::error::Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(async move { self.client.$run_method(self.request, self.options).await })
+            }
+        }
+    };
+}
+
+/// Define an `IntoFuture` call builder for job-by-ID calls (`status`, `result`, `cancel`).
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+macro_rules! define_media_job_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Client:ident) -> $Out:ty {
+            run = $run_method:ident;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: $Client<'a>,
+            model: crate::provider::Model,
+            id: String,
+            options: crate::media::job::JobOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Override the credential used for this job request.
+            pub fn api_key(mut self, key: impl Into<crate::secret::Secret>) -> Self {
+                self.options.api_key = Some(key.into());
+                self
+            }
+
+            /// Attach a per-call HTTP middleware to this job request.
+            pub fn middleware(
+                mut self,
+                middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
+            ) -> Self {
+                self.options.run = self.options.run.middleware(middleware);
+                self
+            }
+
+            /// Merge per-call [`crate::RunOptions`] into this job request.
+            pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
+                self.options.run = self.options.run.merge(options);
+                self
+            }
+
+            /// Apply a pre-built [`crate::JobOptions`] value.
+            pub fn job_options(mut self, options: crate::media::job::JobOptions) -> Self {
+                if options.api_key.is_some() {
+                    self.options.api_key = options.api_key;
+                }
+                self.options.run = self.options.run.merge(options.run);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = crate::error::Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(async move {
+                    self.client
+                        .$run_method(&self.model, &self.id, self.options)
+                        .await
+                })
+            }
+        }
+    };
+}
 #[cfg(feature = "decision")]
 pub mod decision;
 #[cfg(feature = "embedding")]

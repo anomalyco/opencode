@@ -34,7 +34,7 @@ pub struct LoopState<'a> {
 
 type UntilPredicate = Arc<dyn Fn(&LoopState<'_>) -> bool + Send + Sync>;
 
-/// Options controlling [`Client::loop_stream`].
+/// Options controlling [`Client::agent_loop`].
 #[derive(Clone, Default)]
 pub struct LoopOptions {
     pub(crate) until: Option<UntilPredicate>,

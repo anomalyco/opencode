@@ -49,6 +49,32 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed xAI provider handle serving xAI Responses, Chat Completions, images, and videos.
+    pub struct Xai;
+}
+impl_provider_default_from_env!(Xai);
+impl_provider_language!(Xai);
+impl_provider_named_api!(
+    Xai,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build an xAI Responses model."
+);
+impl_provider_named_api!(
+    Xai,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build an xAI Chat Completions model."
+);
+impl_provider_image!(Xai);
+impl_provider_video!(Xai);
+
+impl Xai {
+    /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

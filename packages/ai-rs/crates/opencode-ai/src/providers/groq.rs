@@ -173,6 +173,16 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Groq provider handle serving Chat Completions.
+    pub struct Groq;
+}
+impl_provider_default_from_env!(Groq);
+impl_provider_language!(Groq);
+
+impl Groq {
+    /// Build the Groq provider reading `GROQ_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

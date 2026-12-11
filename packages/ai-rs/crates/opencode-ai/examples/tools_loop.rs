@@ -2,7 +2,7 @@
 
 use futures_util::StreamExt;
 use opencode_ai::providers::openai_compatible;
-use opencode_ai::{Client, JsonSchema, LoopOptions, Model, Request, Result, StreamEvent, Tool};
+use opencode_ai::{Client, JsonSchema, Model, Request, Result, StreamEvent, Tool};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, JsonSchema)]
@@ -29,14 +29,14 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
     );
 
     let mut events = client
-        .loop_stream(
+        .agent_loop(
             Request::prompt(
                 model.clone(),
                 "Is it warmer in Paris or in Lisbon right now?",
             )
             .tools([weather.clone()]),
-            LoopOptions::new().until(|state| state.steps.len() >= 4),
         )
+        .until(|state| state.steps.len() >= 4)
         .await?;
     while let Some(event) = events.next().await {
         match event? {
@@ -49,14 +49,8 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
     // #region loop-collect
     let result = client
-        .collect(
-            client
-                .loop_stream(
-                    Request::prompt(model, "How warm is Paris?").tools([weather]),
-                    LoopOptions::new(),
-                )
-                .await?,
-        )
+        .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
+        .collect()
         .await?;
     let _history = &result.messages; // each step's assistant message and tool results
     // #endregion
@@ -65,7 +59,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
         .model("gpt-4.1-mini");
     let answer = run(&Client::default_http(), model).await?;
@@ -78,7 +72,7 @@ mod tests {
     use std::sync::Arc;
 
     use opencode_ai::providers::openai_compatible;
-    use opencode_ai::{Client, FinishReason, JsonSchema, LoopOptions, Request, Tool};
+    use opencode_ai::{Client, FinishReason, JsonSchema, Request, Tool};
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
     use serde::{Deserialize, Serialize};
 
@@ -108,9 +102,10 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let model = openai_compatible::provider_with_id("cerebras", "https://api.cerebras.ai/v1")
-            .api_key("fixture")
-            .model("gpt-oss-120b");
+        let model =
+            openai_compatible::OpenAiCompatible::with_id("cerebras", "https://api.cerebras.ai/v1")
+                .api_key("fixture")
+                .model("gpt-oss-120b");
 
         let weather = Tool::typed(
             "get_weather",
@@ -124,18 +119,14 @@ mod tests {
         );
 
         let collected = client
-            .collect(
-                client
-                    .loop_stream(
-                        Request::prompt(model, "What is the weather in Paris?")
-                            .system("Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.")
-                            .tools([weather])
-                            .max_tokens(512),
-                        LoopOptions::new().until(|s| s.steps.len() >= 4),
-                    )
-                    .await
-                    .unwrap(),
+            .agent_loop(
+                Request::prompt(model, "What is the weather in Paris?")
+                    .system("Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.")
+                    .tools([weather])
+                    .max_tokens(512),
             )
+            .until(|s| s.steps.len() >= 4)
+            .collect()
             .await
             .unwrap();
         assert_eq!(collected.finish.reason, FinishReason::Stop);

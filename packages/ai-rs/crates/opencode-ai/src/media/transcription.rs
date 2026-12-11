@@ -437,16 +437,63 @@ pub struct TranscriptionClient<'a> {
     client: &'a Client,
 }
 
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::generate`].
+    pub struct TranscriptionGenerateCall<'a>(TranscriptionClient, TranscriptionRequest) -> TranscriptionResponse {
+        run = run_generate;
+    }
+}
+
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::stream`].
+    pub struct TranscriptionStreamCall<'a>(TranscriptionClient, TranscriptionRequest) -> TranscriptionEventStream {
+        run = run_stream;
+    }
+}
+
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::start`].
+    pub struct TranscriptionStartCall<'a>(TranscriptionClient, TranscriptionRequest) -> Job {
+        run = run_start;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::status`].
+    pub struct TranscriptionStatusCall<'a>(TranscriptionClient) -> JobStatus {
+        run = run_status;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::result`].
+    pub struct TranscriptionResultCall<'a>(TranscriptionClient) -> TranscriptionResponse {
+        run = run_result;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`TranscriptionClient::cancel`].
+    pub struct TranscriptionCancelCall<'a>(TranscriptionClient) -> () {
+        run = run_cancel;
+    }
+}
+
 impl<'a> TranscriptionClient<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
     }
 
-    pub async fn generate(&self, request: TranscriptionRequest) -> Result<TranscriptionResponse> {
-        self.generate_with(request, AwaitOptions::default()).await
+    /// Transcribe audio and return the completed [`TranscriptionResponse`].
+    pub fn generate(&self, request: TranscriptionRequest) -> TranscriptionGenerateCall<'a> {
+        TranscriptionGenerateCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn generate_with(
+    async fn run_generate(
         &self,
         request: TranscriptionRequest,
         options: AwaitOptions,
@@ -554,11 +601,16 @@ impl<'a> TranscriptionClient<'a> {
         }
     }
 
-    pub async fn stream(&self, request: TranscriptionRequest) -> Result<TranscriptionEventStream> {
-        self.stream_with(request, AwaitOptions::default()).await
+    /// Stream transcription text deltas, progress events, and terminal metadata.
+    pub fn stream(&self, request: TranscriptionRequest) -> TranscriptionStreamCall<'a> {
+        TranscriptionStreamCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn stream_with(
+    async fn run_stream(
         &self,
         request: TranscriptionRequest,
         options: AwaitOptions,
@@ -575,7 +627,7 @@ impl<'a> TranscriptionClient<'a> {
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
-                let response = self.generate_with(request, options).await?;
+                let response = self.run_generate(request, options).await?;
                 let event = TranscriptionEvent::from_response(response);
                 Ok(TranscriptionEventStream::new(futures_util::stream::iter([
                     Ok(event),
@@ -653,15 +705,16 @@ impl<'a> TranscriptionClient<'a> {
         }
     }
 
-    pub async fn start(&self, request: TranscriptionRequest) -> Result<Job> {
-        self.start_with(request, RunOptions::default()).await
+    /// Submit a queued transcription job and return its [`Job`] handle without polling.
+    pub fn start(&self, request: TranscriptionRequest) -> TranscriptionStartCall<'a> {
+        TranscriptionStartCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn start_with(
-        &self,
-        request: TranscriptionRequest,
-        options: RunOptions,
-    ) -> Result<Job> {
+    async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.start else {
@@ -679,16 +732,17 @@ impl<'a> TranscriptionClient<'a> {
         Ok(Job { id: started.id })
     }
 
-    pub async fn status(&self, model: &Model, id: &str) -> Result<JobStatus> {
-        self.status_with(model, id, JobOptions::default()).await
+    /// Read one status snapshot for a queued transcription job ID.
+    pub fn status(&self, model: &Model, id: impl Into<String>) -> TranscriptionStatusCall<'a> {
+        TranscriptionStatusCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn status_with(
-        &self,
-        model: &Model,
-        id: &str,
-        options: JobOptions,
-    ) -> Result<JobStatus> {
+    async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.status else {
@@ -714,11 +768,17 @@ impl<'a> TranscriptionClient<'a> {
         .await
     }
 
-    pub async fn result(&self, model: &Model, id: &str) -> Result<TranscriptionResponse> {
-        self.result_with(model, id, JobOptions::default()).await
+    /// Read the finished result for a queued transcription job ID.
+    pub fn result(&self, model: &Model, id: impl Into<String>) -> TranscriptionResultCall<'a> {
+        TranscriptionResultCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn result_with(
+    async fn run_result(
         &self,
         model: &Model,
         id: &str,
@@ -749,11 +809,17 @@ impl<'a> TranscriptionClient<'a> {
         .await
     }
 
-    pub async fn cancel(&self, model: &Model, id: &str) -> Result<()> {
-        self.cancel_with(model, id, JobOptions::default()).await
+    /// Ask the provider to cancel a queued transcription job.
+    pub fn cancel(&self, model: &Model, id: impl Into<String>) -> TranscriptionCancelCall<'a> {
+        TranscriptionCancelCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn cancel_with(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
+    async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.cancel else {

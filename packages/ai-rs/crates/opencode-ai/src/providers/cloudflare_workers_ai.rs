@@ -42,12 +42,82 @@ impl CloudflareWorkersAiConfig {
     }
 }
 
-/// Build the Cloudflare Workers AI provider reading `CLOUDFLARE_API_KEY`,
-/// `CLOUDFLARE_WORKERS_AI_TOKEN`, or `CLOUDFLARE_API_TOKEN` lazily.
-///
-/// Serves `chat-completions` on `/ai/v1`, plus `cloudflare-workers-ai-images` (with feature
-/// `image`) and `cloudflare-run-decisions` (with feature `decision`) on `/ai/run`.
-pub fn provider(config: CloudflareWorkersAiConfig) -> Provider {
+define_provider_handle! {
+    /// Typed Cloudflare Workers AI provider handle serving Chat Completions, images, and decisions.
+    pub struct CloudflareWorkersAi;
+}
+impl_provider_language!(CloudflareWorkersAi);
+
+impl CloudflareWorkersAi {
+    /// Start configuring a Cloudflare Workers AI provider.
+    pub fn builder() -> CloudflareWorkersAiConfig {
+        CloudflareWorkersAiConfig::default()
+    }
+
+    /// Start configuring a Cloudflare Workers AI provider for a Cloudflare account ID.
+    pub fn account(account_id: impl Into<String>) -> CloudflareWorkersAiConfig {
+        CloudflareWorkersAiConfig::account(account_id)
+    }
+
+    /// Start configuring a Cloudflare Workers AI provider targeting an explicit base URL.
+    pub fn from_base_url(base_url: impl Into<String>) -> CloudflareWorkersAiConfig {
+        CloudflareWorkersAiConfig::base_url(base_url)
+    }
+
+    /// Build a Cloudflare Workers AI provider from [`CloudflareWorkersAiConfig`].
+    pub fn from_config(config: CloudflareWorkersAiConfig) -> Self {
+        Self::from_provider(build_workers_ai_provider(config))
+    }
+
+    /// Build a Cloudflare Workers AI image model (fails with `ProviderConfiguration` when
+    /// neither `account_id` nor a compatible `base_url` was configured).
+    #[cfg(feature = "image")]
+    pub fn image(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> crate::error::Result<crate::provider::Model> {
+        self.inner.try_image(model_id)
+    }
+
+    /// Build a Cloudflare Workers AI image model with explicit overrides.
+    #[cfg(feature = "image")]
+    pub fn image_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: crate::provider::ModelDefinition,
+    ) -> crate::error::Result<crate::provider::Model> {
+        self.inner.try_image_with(model_id, definition)
+    }
+
+    /// Build a Cloudflare Workers AI decision model (fails with `ProviderConfiguration` when
+    /// neither `account_id` nor a compatible `base_url` was configured).
+    #[cfg(feature = "decision")]
+    pub fn decision(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> crate::error::Result<crate::provider::Model> {
+        self.inner.try_decision(model_id)
+    }
+
+    /// Build a Cloudflare Workers AI decision model with explicit overrides.
+    #[cfg(feature = "decision")]
+    pub fn decision_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: crate::provider::ModelDefinition,
+    ) -> crate::error::Result<crate::provider::Model> {
+        self.inner.try_decision_with(model_id, definition)
+    }
+}
+
+impl CloudflareWorkersAiConfig {
+    /// Finalize this configuration into a [`CloudflareWorkersAi`] provider handle.
+    pub fn build(self) -> CloudflareWorkersAi {
+        CloudflareWorkersAi::from_config(self)
+    }
+}
+
+fn build_workers_ai_provider(config: CloudflareWorkersAiConfig) -> Provider {
     #[cfg(any(feature = "image", feature = "decision"))]
     let run_base = crate::providers::cloudflare_shared::run_base_url(
         config.account_id.as_deref(),

@@ -272,23 +272,68 @@ pub struct VideoClient<'a> {
     client: &'a Client,
 }
 
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`VideoClient::generate`].
+    pub struct VideoGenerateCall<'a>(VideoClient, VideoRequest) -> VideoResponse {
+        run = run_generate;
+    }
+}
+
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`VideoClient::stream`].
+    pub struct VideoStreamCall<'a>(VideoClient, VideoRequest) -> VideoEventStream {
+        run = run_stream;
+    }
+}
+
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`VideoClient::start`].
+    pub struct VideoStartCall<'a>(VideoClient, VideoRequest) -> GenerationJob {
+        run = run_start;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`VideoClient::status`].
+    pub struct VideoStatusCall<'a>(VideoClient) -> GenerationStatus {
+        run = run_status;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`VideoClient::result`].
+    pub struct VideoResultCall<'a>(VideoClient) -> VideoResponse {
+        run = run_result;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`VideoClient::cancel`].
+    pub struct VideoCancelCall<'a>(VideoClient) -> () {
+        run = run_cancel;
+    }
+}
+
 impl<'a> VideoClient<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
     }
 
     /// Submit a generation, poll it until it finishes, and return the videos.
-    pub async fn generate(&self, request: VideoRequest) -> Result<VideoResponse> {
-        self.generate_with(request, AwaitOptions::default(), RunOptions::default())
-            .await
+    pub fn generate(&self, request: VideoRequest) -> VideoGenerateCall<'a> {
+        VideoGenerateCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn generate_with(
+    async fn run_generate(
         &self,
         request: VideoRequest,
         await_options: AwaitOptions,
-        run_options: RunOptions,
     ) -> Result<VideoResponse> {
+        let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.generate else {
@@ -306,17 +351,20 @@ impl<'a> VideoClient<'a> {
     }
 
     /// Submit a generation and stream progress events, then each video and `finish`.
-    pub async fn stream(&self, request: VideoRequest) -> Result<VideoEventStream> {
-        self.stream_with(request, AwaitOptions::default(), RunOptions::default())
-            .await
+    pub fn stream(&self, request: VideoRequest) -> VideoStreamCall<'a> {
+        VideoStreamCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn stream_with(
+    async fn run_stream(
         &self,
         request: VideoRequest,
         await_options: AwaitOptions,
-        run_options: RunOptions,
     ) -> Result<VideoEventStream> {
+        let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.stream else {
@@ -339,11 +387,15 @@ impl<'a> VideoClient<'a> {
     }
 
     /// Submit a generation and return its job ID at once without polling.
-    pub async fn start(&self, request: VideoRequest) -> Result<GenerationJob> {
-        self.start_with(request, RunOptions::default()).await
+    pub fn start(&self, request: VideoRequest) -> VideoStartCall<'a> {
+        VideoStartCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn start_with(
+    async fn run_start(
         &self,
         request: VideoRequest,
         run_options: RunOptions,
@@ -365,17 +417,20 @@ impl<'a> VideoClient<'a> {
     }
 
     /// Read one status snapshot for a job ID.
-    pub async fn status(&self, model: &Model, id: &str) -> Result<GenerationStatus> {
-        self.status_with(model, id, JobOptions::default(), RunOptions::default())
-            .await
+    pub fn status(&self, model: &Model, id: impl Into<String>) -> VideoStatusCall<'a> {
+        VideoStatusCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn status_with(
+    async fn run_status(
         &self,
         model: &Model,
         id: &str,
         job_options: JobOptions,
-        run_options: RunOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
@@ -384,22 +439,26 @@ impl<'a> VideoClient<'a> {
             };
             return handler(model.clone(), id.to_owned()).await;
         }
+        let run_options = job_options.run.clone();
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
     }
 
     /// Read the finished result for a job ID.
-    pub async fn result(&self, model: &Model, id: &str) -> Result<VideoResponse> {
-        self.result_with(model, id, JobOptions::default(), RunOptions::default())
-            .await
+    pub fn result(&self, model: &Model, id: impl Into<String>) -> VideoResultCall<'a> {
+        VideoResultCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn result_with(
+    async fn run_result(
         &self,
         model: &Model,
         id: &str,
         job_options: JobOptions,
-        run_options: RunOptions,
     ) -> Result<VideoResponse> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
@@ -408,23 +467,22 @@ impl<'a> VideoClient<'a> {
             };
             return handler(model.clone(), id.to_owned()).await;
         }
+        let run_options = job_options.run.clone();
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
     }
 
     /// Ask the provider to stop a job; fails with `Unsupported` when the provider has no cancel call.
-    pub async fn cancel(&self, model: &Model, id: &str) -> Result<()> {
-        self.cancel_with(model, id, JobOptions::default(), RunOptions::default())
-            .await
+    pub fn cancel(&self, model: &Model, id: impl Into<String>) -> VideoCancelCall<'a> {
+        VideoCancelCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn cancel_with(
-        &self,
-        model: &Model,
-        id: &str,
-        job_options: JobOptions,
-        run_options: RunOptions,
-    ) -> Result<()> {
+    async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.cancel else {
@@ -432,6 +490,7 @@ impl<'a> VideoClient<'a> {
             };
             return handler(model.clone(), id.to_owned()).await;
         }
+        let run_options = job_options.run.clone();
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,

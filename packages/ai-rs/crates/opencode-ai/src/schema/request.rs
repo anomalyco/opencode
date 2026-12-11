@@ -17,7 +17,7 @@ pub struct Request {
     pub system: Vec<SystemPart>,
     pub messages: Vec<Message>,
     /// Wire tool declarations sent to the model. Prefer [`Request::tools`] / [`Request::tool`]
-    /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::loop_stream`].
+    /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::agent_loop`].
     pub tools: Vec<ToolEntry>,
     pub tool_choice: Option<ToolChoice>,
     pub max_tokens: Option<u64>,

@@ -1,7 +1,7 @@
 //! Typed (`schemars::JsonSchema`) and raw JSON Schema tools — mirrors `packages/ai/examples/tools/schemas.ts`.
 
 use opencode_ai::providers::openai_compatible;
-use opencode_ai::{Client, FinishDetails, JsonSchema, LoopOptions, Model, Request, Result, Tool};
+use opencode_ai::{Client, FinishDetails, JsonSchema, Model, Request, Result, Tool};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -50,15 +50,10 @@ pub async fn run(client: &Client, model: Model) -> Result<FinishDetails> {
     .with_execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
 
     let answer = client
-        .collect(
-            client
-                .loop_stream(
-                    Request::prompt(model, "Convert 100 USD to EUR.")
-                        .tools([convert, rate, holidays]),
-                    LoopOptions::new(),
-                )
-                .await?,
+        .agent_loop(
+            Request::prompt(model, "Convert 100 USD to EUR.").tools([convert, rate, holidays]),
         )
+        .collect()
         .await?;
     // #endregion
     Ok(answer.finish)
@@ -66,7 +61,7 @@ pub async fn run(client: &Client, model: Model) -> Result<FinishDetails> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
         .model("gpt-4.1-mini");
     let finish = run(&Client::default_http(), model).await?;
@@ -145,7 +140,8 @@ mod tests {
             .api(api)
             .build()
             .unwrap()
-            .model("gpt-4.1-mini");
+            .try_model("gpt-4.1-mini")
+            .unwrap();
 
         let finish = run(&Client::default_http(), model).await.unwrap();
         assert_eq!(finish.reason, FinishReason::Stop);

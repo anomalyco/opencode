@@ -44,7 +44,7 @@ pub async fn run(client: &Client, model: Model) -> Result<Vec<Value>> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
         .model_with(
             "gpt-5.4-mini",
@@ -121,23 +121,24 @@ mod tests {
             .transport(Arc::new(MockFreeform(seen_clone)))
             .build()
             .unwrap();
-        let model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
-            .api_key("fixture")
-            .model_with(
-                "gpt-5.4-mini",
-                ModelDefinition::default().capabilities(Capabilities {
-                    tools: Some(ToolCapabilities {
-                        freeform: Some(vec![
-                            FreeformFormat::Text,
-                            FreeformFormat::Lark,
-                            FreeformFormat::Regex,
-                        ]),
+        let model =
+            openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.test/v1")
+                .api_key("fixture")
+                .model_with(
+                    "gpt-5.4-mini",
+                    ModelDefinition::default().capabilities(Capabilities {
+                        tools: Some(ToolCapabilities {
+                            freeform: Some(vec![
+                                FreeformFormat::Text,
+                                FreeformFormat::Lark,
+                                FreeformFormat::Regex,
+                            ]),
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     }),
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
+                )
+                .unwrap();
 
         let inputs = run(&client, model).await.unwrap();
         assert_eq!(inputs, vec![json!({ "expression": "12*7" })]);

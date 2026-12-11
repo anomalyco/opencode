@@ -2,7 +2,7 @@ use futures_util::StreamExt;
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, FinishReason, Request, Result, StreamEvent};
 
-async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(String, FinishReason)> {
+async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, FinishReason)> {
     // #region stream
     // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
     let request =
@@ -35,7 +35,7 @@ async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(String
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let (text, reason) = run(&client, openai::provider()).await?;
+    let (text, reason) = run(&client, openai::OpenAi::from_env()).await?;
     println!("text={text} reason={reason:?}");
     Ok(())
 }
@@ -56,7 +56,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (text, reason) = super::run(&client, openai::provider().api_key("fixture"))
+        let (text, reason) = super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
             .await
             .unwrap();
         assert!(text.contains('1') && text.contains('5'), "got {text:?}");

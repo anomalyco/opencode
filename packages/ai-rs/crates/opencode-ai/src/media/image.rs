@@ -254,22 +254,68 @@ pub struct ImageClient<'a> {
     client: &'a Client,
 }
 
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`ImageClient::generate`].
+    pub struct ImageGenerateCall<'a>(ImageClient, ImageRequest) -> ImageResponse {
+        run = run_generate;
+    }
+}
+
+define_media_await_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`ImageClient::stream`].
+    pub struct ImageStreamCall<'a>(ImageClient, ImageRequest) -> ImageEventStream {
+        run = run_stream;
+    }
+}
+
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`ImageClient::start`].
+    pub struct ImageStartCall<'a>(ImageClient, ImageRequest) -> GenerationJob {
+        run = run_start;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`ImageClient::status`].
+    pub struct ImageStatusCall<'a>(ImageClient) -> GenerationStatus {
+        run = run_status;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`ImageClient::result`].
+    pub struct ImageResultCall<'a>(ImageClient) -> ImageResponse {
+        run = run_result;
+    }
+}
+
+define_media_job_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`ImageClient::cancel`].
+    pub struct ImageCancelCall<'a>(ImageClient) -> () {
+        run = run_cancel;
+    }
+}
+
 impl<'a> ImageClient<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
     }
 
-    pub async fn generate(&self, request: ImageRequest) -> Result<ImageResponse> {
-        self.generate_with(request, AwaitOptions::default(), RunOptions::default())
-            .await
+    /// Generate or edit images, awaiting queued jobs automatically when the route is queued.
+    pub fn generate(&self, request: ImageRequest) -> ImageGenerateCall<'a> {
+        ImageGenerateCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn generate_with(
+    async fn run_generate(
         &self,
         request: ImageRequest,
         await_options: AwaitOptions,
-        run_options: RunOptions,
     ) -> Result<ImageResponse> {
+        let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.generate else {
@@ -321,17 +367,21 @@ impl<'a> ImageClient<'a> {
         }
     }
 
-    pub async fn stream(&self, request: ImageRequest) -> Result<ImageEventStream> {
-        self.stream_with(request, AwaitOptions::default(), RunOptions::default())
-            .await
+    /// Stream partial images, progress updates, final images, and terminal metadata.
+    pub fn stream(&self, request: ImageRequest) -> ImageStreamCall<'a> {
+        ImageStreamCall {
+            client: *self,
+            request,
+            options: AwaitOptions::default(),
+        }
     }
 
-    pub async fn stream_with(
+    async fn run_stream(
         &self,
         request: ImageRequest,
         await_options: AwaitOptions,
-        run_options: RunOptions,
     ) -> Result<ImageEventStream> {
+        let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.stream else {
@@ -356,9 +406,7 @@ impl<'a> ImageClient<'a> {
                 ))
             }
             MediaProtocolKind::Inline => {
-                let response = self
-                    .generate_with(request, await_options, run_options)
-                    .await?;
+                let response = self.run_generate(request, await_options).await?;
                 let events = expand_image_response(response).into_iter().map(Ok);
                 Ok(ImageEventStream::new(futures_util::stream::iter(events)))
             }
@@ -380,11 +428,15 @@ impl<'a> ImageClient<'a> {
     /// Submit a queued image generation and return at once without polling.
     ///
     /// Inline and streaming image routes fail with `Unsupported("image.start")` before sending anything.
-    pub async fn start(&self, request: ImageRequest) -> Result<GenerationJob> {
-        self.start_with(request, RunOptions::default()).await
+    pub fn start(&self, request: ImageRequest) -> ImageStartCall<'a> {
+        ImageStartCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn start_with(
+    async fn run_start(
         &self,
         request: ImageRequest,
         run_options: RunOptions,
@@ -406,17 +458,20 @@ impl<'a> ImageClient<'a> {
     }
 
     /// Read one status snapshot for a queued image job ID.
-    pub async fn status(&self, model: &Model, id: &str) -> Result<GenerationStatus> {
-        self.status_with(model, id, JobOptions::default(), RunOptions::default())
-            .await
+    pub fn status(&self, model: &Model, id: impl Into<String>) -> ImageStatusCall<'a> {
+        ImageStatusCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn status_with(
+    async fn run_status(
         &self,
         model: &Model,
         id: &str,
         job_options: JobOptions,
-        run_options: RunOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
@@ -425,22 +480,26 @@ impl<'a> ImageClient<'a> {
             };
             return handler(model.clone(), id.to_owned()).await;
         }
+        let run_options = job_options.run.clone();
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
     }
 
     /// Read the finished result for a queued image job ID.
-    pub async fn result(&self, model: &Model, id: &str) -> Result<ImageResponse> {
-        self.result_with(model, id, JobOptions::default(), RunOptions::default())
-            .await
+    pub fn result(&self, model: &Model, id: impl Into<String>) -> ImageResultCall<'a> {
+        ImageResultCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn result_with(
+    async fn run_result(
         &self,
         model: &Model,
         id: &str,
         job_options: JobOptions,
-        run_options: RunOptions,
     ) -> Result<ImageResponse> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
@@ -449,23 +508,22 @@ impl<'a> ImageClient<'a> {
             };
             return handler(model.clone(), id.to_owned()).await;
         }
+        let run_options = job_options.run.clone();
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
     }
 
     /// Ask the provider to cancel a queued image job.
-    pub async fn cancel(&self, model: &Model, id: &str) -> Result<()> {
-        self.cancel_with(model, id, JobOptions::default(), RunOptions::default())
-            .await
+    pub fn cancel(&self, model: &Model, id: impl Into<String>) -> ImageCancelCall<'a> {
+        ImageCancelCall {
+            client: *self,
+            model: model.clone(),
+            id: id.into(),
+            options: JobOptions::default(),
+        }
     }
 
-    pub async fn cancel_with(
-        &self,
-        model: &Model,
-        id: &str,
-        job_options: JobOptions,
-        run_options: RunOptions,
-    ) -> Result<()> {
+    async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.cancel else {
@@ -473,6 +531,7 @@ impl<'a> ImageClient<'a> {
             };
             return handler(model.clone(), id.to_owned()).await;
         }
+        let run_options = job_options.run.clone();
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,

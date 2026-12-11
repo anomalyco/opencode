@@ -17,7 +17,7 @@ pub async fn run(
     if let Some(key) = api_key {
         local = local.api_key(key);
     }
-    let model = local.model("gpt-4.1-mini");
+    let model = local.try_model("gpt-4.1-mini")?;
     let native_keys = model.api().native_keys(); // typed `native` keys; any other key passes through
 
     // `api.with` copies an API with what one host changes.
@@ -37,7 +37,7 @@ pub async fn run(
             .await?,
         client
             .text(Request::prompt(
-                proxied.model("gpt-4.1-mini"),
+                proxied.try_model("gpt-4.1-mini")?,
                 "Reply with the single word: two.",
             ))
             .await?,

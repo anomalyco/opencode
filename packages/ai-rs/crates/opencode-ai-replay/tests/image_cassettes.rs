@@ -98,7 +98,7 @@ fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 async fn replays_openai_images_generates_an_image() {
     let (client, transport) =
         client_for("openai-images/generates-an-image", ReplayOptions::default());
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .image("gpt-image-1-mini");
 
@@ -141,7 +141,7 @@ async fn replays_openai_images_edits_an_image() {
         ..ReplayOptions::default()
     };
     let (client, transport) = client_for("openai-images/edits-an-image", opts);
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .image("gpt-image-1-mini");
 
@@ -176,7 +176,7 @@ async fn replays_openai_images_streams_a_partial_image_before_the_final_image() 
             ..ReplayOptions::default()
         },
     );
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .image("gpt-image-1-mini");
 
@@ -251,7 +251,7 @@ async fn replays_openai_images_streams_a_partial_image_before_the_final_image() 
 async fn replays_google_images_generates_an_image() {
     let (client, transport) =
         client_for("google-images/generates-an-image", ReplayOptions::default());
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image("gemini-3.1-flash-image");
 
@@ -286,7 +286,7 @@ async fn replays_google_images_generates_an_image() {
 #[tokio::test]
 async fn replays_google_images_edits_an_image() {
     let (client, transport) = client_for("google-images/edits-an-image", ReplayOptions::default());
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image("gemini-3.1-flash-image");
 
@@ -319,7 +319,7 @@ async fn replays_alibaba_images_qwen_image() {
         "alibaba-images/generates-qwen-image-images",
         ReplayOptions::default(),
     );
-    let model = alibaba::provider("ap-southeast-1")
+    let model = alibaba::Alibaba::region("ap-southeast-1")
         .unwrap()
         .api_key("fixture")
         .image("qwen-image-2.0");
@@ -368,7 +368,7 @@ async fn replays_alibaba_images_wan() {
         "alibaba-images/generates-wan-images",
         ReplayOptions::default(),
     );
-    let model = alibaba::provider("ap-southeast-1")
+    let model = alibaba::Alibaba::region("ap-southeast-1")
         .unwrap()
         .api_key("fixture")
         .image("wan2.7-image");
@@ -406,7 +406,7 @@ async fn replays_alibaba_images_wan() {
 #[tokio::test]
 async fn replays_alibaba_images_edits_an_image() {
     let (client, transport) = client_for("alibaba-images/edits-an-image", ReplayOptions::default());
-    let model = alibaba::provider("ap-southeast-1")
+    let model = alibaba::Alibaba::region("ap-southeast-1")
         .unwrap()
         .api_key("fixture")
         .image("qwen-image-2.0");
@@ -462,10 +462,12 @@ async fn replays_cloudflare_workers_ai_raw_binary_image() {
             ..ReplayOptions::default()
         },
     );
-    let model =
-        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("fixture-account"))
-            .api_key("fixture")
-            .image("@cf/bytedance/stable-diffusion-xl-lightning");
+    let model = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+        CloudflareWorkersAiConfig::account("fixture-account"),
+    )
+    .api_key("fixture")
+    .image("@cf/bytedance/stable-diffusion-xl-lightning")
+    .unwrap();
 
     let response = client
         .image()
@@ -491,10 +493,12 @@ async fn replays_cloudflare_workers_ai_flux_2_multipart() {
         "cloudflare-workers-ai-images/generates-a-flux-2-image-from-multipart-fields",
         cf_replay_options(),
     );
-    let model =
-        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("fixture-account"))
-            .api_key("fixture")
-            .image("@cf/black-forest-labs/flux-2-klein-4b");
+    let model = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+        CloudflareWorkersAiConfig::account("fixture-account"),
+    )
+    .api_key("fixture")
+    .image("@cf/black-forest-labs/flux-2-klein-4b")
+    .unwrap();
 
     let response = client
         .image()
@@ -524,7 +528,9 @@ async fn replays_meta_images_generates_default_webp() {
         "meta-images/generates-default-webp-bytes",
         ReplayOptions::default(),
     );
-    let model = meta::provider().api_key("fixture").image("muse-image-1.0");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .image("muse-image-1.0");
 
     let response = client
         .image()
@@ -570,7 +576,9 @@ async fn replays_meta_images_edits_and_returns_png() {
         "meta-images/edits-image-bytes-and-returns-png",
         ReplayOptions::default(),
     );
-    let model = meta::provider().api_key("fixture").image("muse-image-1.0");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .image("muse-image-1.0");
 
     let response = client
         .image()
@@ -612,7 +620,9 @@ async fn replays_minimax_images_generates_an_image() {
         "minimax-images/generates-an-image",
         ReplayOptions::default(),
     );
-    let model = minimax::provider().api_key("fixture").image("image-01");
+    let model = minimax::MiniMax::from_env()
+        .api_key("fixture")
+        .image("image-01");
 
     let response = client
         .image()
@@ -644,7 +654,9 @@ async fn replays_minimax_images_subject_reference() {
         "minimax-images/generates-from-a-subject-reference",
         ReplayOptions::default(),
     );
-    let model = minimax::provider().api_key("fixture").image("image-01");
+    let model = minimax::MiniMax::from_env()
+        .api_key("fixture")
+        .image("image-01");
 
     let response = client
         .image()
@@ -677,7 +689,7 @@ async fn replays_openrouter_images_gemini_2k() {
         "openrouter-images/renders-gemini-at-the-requested-2k-tier",
         ReplayOptions::default(),
     );
-    let model = openrouter::provider()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .image("google/gemini-3.1-flash-image");
 
@@ -705,7 +717,7 @@ async fn replays_openrouter_images_flux_3() {
         "openrouter-images/renders-flux-3-from-an-aspect-ratio-and-tier",
         ReplayOptions::default(),
     );
-    let model = openrouter::provider()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .image("black-forest-labs/flux-3-image-klein");
 
@@ -733,7 +745,7 @@ async fn replays_openrouter_images_edits_via_input_references() {
         "openrouter-images/edits-an-image-through-input-references",
         ReplayOptions::default(),
     );
-    let model = openrouter::provider()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .image("openai/gpt-image-1-mini");
 
@@ -770,7 +782,7 @@ async fn replays_vercel_ai_gateway_generates_an_image() {
         "vercel-ai-gateway-images/generates-an-image",
         ReplayOptions::default(),
     );
-    let model = vercel_ai_gateway::provider()
+    let model = vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("fixture")
         .image("meta/muse-image-1.0");
 
@@ -813,7 +825,7 @@ async fn replays_vercel_ai_gateway_sizes_grok_via_xai_provider_options() {
         "vercel-ai-gateway-images/sizes-grok-through-xai-provider-options",
         ReplayOptions::default(),
     );
-    let model = vercel_ai_gateway::provider()
+    let model = vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("fixture")
         .image("spacexai/grok-imagine-image");
 
@@ -842,7 +854,7 @@ async fn replays_vercel_ai_gateway_sizes_grok_via_xai_provider_options() {
 #[tokio::test]
 async fn replays_xai_images_generates_an_image() {
     let (client, transport) = client_for("xai-images/generates-an-image", ReplayOptions::default());
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("fixture")
         .image("grok-imagine-image");
 
@@ -874,7 +886,7 @@ async fn replays_xai_images_generates_an_image() {
 #[tokio::test]
 async fn replays_xai_images_edits_an_image() {
     let (client, transport) = client_for("xai-images/edits-an-image", ReplayOptions::default());
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("fixture")
         .image("grok-imagine-image");
 
@@ -914,7 +926,9 @@ async fn replays_xai_images_edits_an_image() {
 #[tokio::test]
 async fn replays_zai_images_generates_an_image() {
     let (client, transport) = client_for("zai-images/generates-an-image", ReplayOptions::default());
-    let model = zai::provider().api_key("fixture").image("cogview-4-250304");
+    let model = zai::Zai::from_env()
+        .api_key("fixture")
+        .image("cogview-4-250304");
 
     let response = client
         .image()
@@ -959,7 +973,7 @@ fn interactions_image_client(cassette: &str) -> (Client, CassetteTransport) {
 async fn replays_google_interactions_images_generates_an_image() {
     let (client, transport) =
         interactions_image_client("google-interactions-images/generates-an-image");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
@@ -1021,7 +1035,7 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
     let (client, transport) = interactions_image_client(
         "google-interactions-images/chains-a-stateful-edit-with-previous-interaction-id",
     );
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
@@ -1079,7 +1093,7 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
 async fn replays_google_interactions_images_edits_an_input_image() {
     let (client, transport) =
         interactions_image_client("google-interactions-images/edits-an-input-image");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",
@@ -1125,7 +1139,7 @@ async fn replays_google_interactions_images_edits_an_input_image() {
 async fn replays_google_interactions_images_cancels_a_background_generation() {
     let (client, transport) =
         interactions_image_client("google-interactions-images/cancels-a-background-generation");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .image_with(
             "gemini-nano-banana-3",

@@ -23,7 +23,7 @@ fn client_for(cassette: &str) -> (Client, CassetteTransport) {
 #[tokio::test]
 async fn replays_google_interactions_video_generates_a_video() {
     let (client, transport) = client_for("google-interactions-video/generates-a-video");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .video("gemini-omni-1.2-flash");
 
@@ -62,7 +62,7 @@ async fn replays_google_interactions_video_generates_a_video() {
 #[tokio::test]
 async fn replays_minimax_video_generates_an_h3_video() {
     let (client, transport) = client_for("minimax-video/generates-an-h3-video");
-    let model = minimax::provider()
+    let model = minimax::MiniMax::from_env()
         .api_key("fixture")
         .video("MiniMax-H3-Lite");
 
@@ -117,7 +117,7 @@ async fn replays_minimax_video_generates_an_h3_video() {
 #[tokio::test]
 async fn replays_openrouter_video_generates_a_video() {
     let (client, transport) = client_for("openrouter-video/generates-a-video");
-    let model = openrouter::provider()
+    let model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .video("x-ai/grok-imagine-video-1.5-lite");
 
@@ -168,7 +168,7 @@ async fn replays_openrouter_video_generates_a_video() {
 #[tokio::test]
 async fn replays_xai_video_generates_a_video() {
     let (client, transport) = client_for("xai-video/generates-a-video");
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("fixture")
         .video("grok-imagine-video-1.5");
 
