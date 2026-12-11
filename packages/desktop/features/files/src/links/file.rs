@@ -1,0 +1,102 @@
+//! Opening a file link in the viewer once the file is known to exist, at its lines or heading.
+
+use rune::Tx;
+
+use super::is_bare_word;
+use crate::{FilesHost, LinkOpen, markdown, ops};
+
+/// Opens `path` (in session `sid`'s folder) in the viewer once it's known to exist, at
+/// `lines` or `heading`; says so when it doesn't.
+pub(super) fn open_file_link(
+    host: &mut dyn FilesHost,
+    sid: &str,
+    path: &str,
+    lines: Option<(u32, u32)>,
+    heading: Option<String>,
+    tx: &mut Tx,
+) {
+    // No `tx.instant()` here: the side region this opens flies on `SIDE_SPRING`, and a tab
+    // switch in an open one lands at once (`show_pane_tab`).
+    host.ensure_session_review(sid);
+    let close_pdf = {
+        let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
+        // Ask again for a file that wasn't there, or whose answer was lost.
+        ws.docs.get(path).is_some_and(|d| !d.content().has_content())
+            && ws.invalidate_document(path)
+    };
+    if close_pdf {
+        host.close_pdf_preview(sid, path);
+    }
+    ops::ensure_file_loaded(host, sid, path);
+    let pending = {
+        let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
+        let link = LinkOpen { lines, heading };
+        match ws.docs.get(path) {
+            Some(d) if d.content().is_loading() => {
+                ws.link_opens.insert(path.to_owned(), link);
+                None
+            }
+            _ => Some(link),
+        }
+    };
+    if let Some(link) = pending {
+        finish_file_link(host, sid, path, link, tx);
+    }
+}
+
+/// The file a link asked for has loaded: opens its tab, or says it isn't there.
+pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, link: LinkOpen, tx: &mut Tx) {
+    let (missing, close_pdf) = {
+        let pane = host.files_mut();
+        if !pane.sessions.contains_key(sid) {
+            return;
+        }
+        let is_missing = pane
+            .sessions
+            .get(sid)
+            .is_none_or(|ws| ws.docs.get(path).is_none_or(|d| d.content().is_missing()));
+        if is_missing {
+            let close_pdf = pane
+                .sessions
+                .get_mut(sid)
+                .is_some_and(|ws| ws.invalidate_document(path));
+            pane.remove_known_file(sid, path);
+            if let Some(ws) = pane.sessions.get_mut(sid) {
+                ws.rebuild_tree();
+            }
+            (true, close_pdf)
+        } else {
+            // A line is in the source: a rendered file shows it there.
+            if let Some(ws) = pane.sessions.get_mut(sid)
+                && link.lines.is_some()
+                && (markdown::is_markdown(path)
+                    || ws.html.contains_key(path)
+                    || ws.tables.contains_key(path)
+                    || ws.evicted_previews.contains_key(path))
+            {
+                ws.close_preview(path);
+                ws.md.entry(path.to_owned()).or_default().mode.step(markdown::PreviewModeEvent::ShowSource);
+            }
+            (false, false)
+        }
+    };
+    if close_pdf {
+        host.close_pdf_preview(sid, path);
+    }
+    if missing {
+        tx.instant();
+        let title = if is_bare_word(path) {
+            opencode_i18n::t!("rune.files.link.nowhere")
+        } else {
+            opencode_i18n::t!("rune.files.link.notFound")
+        };
+        host.toast_say(title.to_owned(), path.to_owned());
+        return;
+    }
+    // Before the tab opens: a scroll to a source line asks for `tx.instant()`, which would land
+    // the side region's flight. The scroll applies to the view this commit mounts either way.
+    if let Some(h) = link.heading {
+        markdown::scroll_to_heading(host, sid, path, &h, tx);
+    }
+    ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
+}
