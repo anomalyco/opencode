@@ -1,4 +1,4 @@
-import { Clock, Context, Duration, Effect, Layer, Stream } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Stream } from "effect"
 import {
   FetchHttpClient,
   Headers,
@@ -8,7 +8,7 @@ import {
   HttpClientResponse,
 } from "effect/http"
 import { AIError, HttpContext, HttpRateLimitDetails } from "../schema/errors.js"
-import { decodeTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
+import { parseTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import {
   BodyTimeoutError,
@@ -47,10 +47,13 @@ const normalizedHeaders = (headers: Headers.Headers) =>
 const clampRetryAfterMs = (millis: number) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.ceil(millis)))
 
 const retryAfterMs = (headers: Record<string, string>) => {
-  const millis = Number(headers["retry-after-ms"])
-  if (Number.isFinite(millis)) return clampRetryAfterMs(millis)
+  const rawMillis = headers["retry-after-ms"]?.trim()
+  if (rawMillis) {
+    const millis = Number(rawMillis)
+    if (Number.isFinite(millis)) return clampRetryAfterMs(millis)
+  }
 
-  const value = headers["retry-after"]
+  const value = headers["retry-after"]?.trim()
   if (!value) return undefined
 
   const seconds = Number(value)
@@ -165,20 +168,28 @@ export const httpFailure = (input: {
   })
 }
 
+const toTimeoutMs = (duration: Duration.Duration) =>
+  Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.ceil(Duration.toMillis(duration))))
+
 const timeoutError = (
   url: string,
   operation: HttpOperation,
   message: string,
   scope: AIError.Timeout["scope"],
+  timeoutMs?: number,
   http?: HttpContext,
-) => new AIError({ reason: new AIError.Timeout({ message, operation, scope, url, http }) })
+) => new AIError({ reason: new AIError.Timeout({ message, operation, scope, timeoutMs, url, http }) })
 
-const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, scope: BodyTimeoutError["scope"]) =>
+const bodyTimeoutError = (
+  response: HttpClientResponse.HttpClientResponse,
+  scope: BodyTimeoutError["scope"],
+  timeoutMs: number,
+) =>
   new HttpClientError.HttpClientError({
     reason: new HttpClientError.DecodeError({
       request: response.request,
       response,
-      cause: new BodyTimeoutError(scope),
+      cause: new BodyTimeoutError(scope, timeoutMs),
     }),
   })
 
@@ -191,7 +202,11 @@ const NO_BODY = new Set([101, 204, 205, 304])
  */
 const withBodyTimeouts = (
   raw: HttpClientResponse.HttpClientResponse,
-  limits: { readonly chunk: Duration.Duration; readonly deadline: number | undefined },
+  limits: {
+    readonly chunk: Duration.Duration
+    readonly total: Duration.Duration
+    readonly deadline: number | undefined
+  },
 ): Effect.Effect<HttpClientResponse.HttpClientResponse> => {
   if (NO_BODY.has(raw.status) || (!Duration.isFinite(limits.chunk) && limits.deadline === undefined))
     return Effect.succeed(raw)
@@ -202,7 +217,7 @@ const withBodyTimeouts = (
     ),
     Stream.timeoutOrElse({
       duration: limits.chunk,
-      orElse: () => Stream.fail(bodyTimeoutError(raw, "chunk")),
+      orElse: () => Stream.fail(bodyTimeoutError(raw, "chunk", toTimeoutMs(limits.chunk))),
     }),
   )
   const deadline = limits.deadline
@@ -214,7 +229,7 @@ const withBodyTimeouts = (
             chunked.pipe(
               Stream.interruptWhen(
                 Effect.sleep(Duration.millis(Math.max(0, deadline - now))).pipe(
-                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "total"))),
+                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "total", toTimeoutMs(limits.total)))),
                 ),
               ),
             ),
@@ -256,12 +271,21 @@ export const make = (http: HttpClient.HttpClient): Interface => {
         Effect.timeoutOrElse({
           duration: headersLimit,
           orElse: () =>
-            Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers", headersScope)),
+            Effect.fail(
+              timeoutError(
+                request.url,
+                "request",
+                "Timed out waiting for response headers",
+                headersScope,
+                toTimeoutMs(headersLimit),
+              ),
+            ),
         }),
       )
       const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined
       const response = yield* withBodyTimeouts(raw, {
         chunk: timeouts.chunk,
+        total,
         deadline,
       })
       return yield* statusError(response)
@@ -359,8 +383,16 @@ export const withTimeout = (
   timeout: RequestTimeout | undefined,
 ): Interface["execute"] => {
   if (timeout === undefined) return execute
-  const timeouts = decodeTimeouts(timeout)
-  return (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTimeout, timeouts))
+  return (request, middleware) =>
+    Option.match(parseTimeouts(timeout), {
+      onNone: () =>
+        Effect.fail(
+          new AIError({
+            reason: new AIError.InvalidRequest({ message: "http.timeout is not a valid timeout" }),
+          }),
+        ),
+      onSome: (timeouts) => execute(request, middleware).pipe(Effect.provideService(CurrentTimeout, timeouts)),
+    })
 }
 
 /**

@@ -74,7 +74,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("5 minutes")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers", timeoutMs: 300_000 })
     }),
   )
 
@@ -91,7 +91,7 @@ describe("HTTP transport timeouts", () => {
 
       expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read" })
       expect(error.reason.http).toMatchObject({ status: 200 })
-      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "chunk" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "chunk", timeoutMs: 900_000 })
     }),
   )
 
@@ -103,7 +103,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers", timeoutMs: 1_000 })
     }),
   )
 
@@ -184,8 +184,7 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 minute")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read" })
-      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "read", scope: "total", timeoutMs: 60_000 })
     }),
   )
 
@@ -197,8 +196,111 @@ describe("HTTP transport timeouts", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request" })
-      expect(error.reason).toMatchObject({ _tag: "Timeout", scope: "total" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "total", timeoutMs: 1_000 })
+    }),
+  )
+
+  it.effect("applies Effect Duration.Input and zero timeouts on media, decision, and embedding calls", () =>
+    Effect.gen(function* () {
+      const embeddingModel = openai.embedding("text-embedding-3-small")
+
+      const stringFiber = yield* ai.embedding
+        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: "30 seconds" } })
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("30 seconds")
+      expect((yield* Fiber.join(stringFiber)).reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "total",
+        timeoutMs: 30_000,
+      })
+
+      const durationFiber = yield* ai.embedding
+        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: Duration.millis(20) } })
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("20 millis")
+      expect((yield* Fiber.join(durationFiber)).reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "total",
+        timeoutMs: 20,
+      })
+
+      const objectFiber = yield* ai.embedding
+        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: { seconds: 10 } } })
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("10 seconds")
+      expect((yield* Fiber.join(objectFiber)).reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "total",
+        timeoutMs: 10_000,
+      })
+
+      const configFiber = yield* ai.embedding
+        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: { headers: Duration.seconds(5) } } })
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("5 seconds")
+      expect((yield* Fiber.join(configFiber)).reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "headers",
+        timeoutMs: 5_000,
+      })
+
+      const imageFiber = yield* ai.image
+        .generate({ model: openai.image("gpt-image-2"), prompt: "cat", http: { timeout: "30 seconds" } })
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("30 seconds")
+      expect((yield* Fiber.join(imageFiber)).reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "total",
+        timeoutMs: 30_000,
+      })
+
+      const zeroFiber = yield* ai.embedding
+        .generate({ model: embeddingModel, values: ["hi"], http: { timeout: 0 } })
+        .pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("5 minutes")
+      expect((yield* Fiber.join(zeroFiber)).reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "headers",
+        timeoutMs: 300_000,
+      })
+    }),
+  )
+
+  it.effect("rejects invalid, negative, and non-finite http.timeout values as InvalidRequest", () =>
+    Effect.gen(function* () {
+      const invalid: ReadonlyArray<unknown> = [
+        "not-a-duration",
+        -100,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        { headers: -1 },
+        { chunk: Number.NaN },
+        { total: "bad" },
+        { unknown: 100 },
+        null,
+      ]
+      for (const timeout of invalid) {
+        const textError = yield* ai
+          .generate(ai.request({ model, prompt: "Hello", http: { timeout: timeout as never } }))
+          .pipe(Effect.provide(silentServer), Effect.flip)
+        expect(textError.reason._tag).toBe("InvalidRequest")
+
+        const mediaError = yield* ai.embedding
+          .generate({
+            model: openai.embedding("text-embedding-3-small"),
+            values: ["hi"],
+            http: { timeout: timeout as never },
+          })
+          .pipe(Effect.provide(silentServer), Effect.flip)
+        expect(mediaError.reason._tag).toBe("InvalidRequest")
+      }
     }),
   )
 

@@ -500,6 +500,48 @@ for (const model of [
 }
 
 testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      expect(JSON.parse(text)).toMatchObject({
+        model: "gpt-5",
+        prompt_cache_options: { ttl: "1h" },
+        my_custom_overlay: true,
+      })
+      return respond(JSON.stringify({ object: "response.compaction", output: [checkpoint] }))
+    }),
+  ),
+).effect("compact forwards cache.ttl and preserves custom http.body overlays", () =>
+  ai.compact(
+    ai.request({
+      model: OpenAI.openai({ apiKey: "test" }).model("gpt-5"),
+      prompt: "hello",
+      cache: { ttl: "1h" },
+      http: { body: { my_custom_overlay: true } },
+    }),
+  ),
+)
+
+testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      expect(JSON.parse(text)).toMatchObject({
+        model: "gpt-5",
+        prompt_cache_retention: "24h",
+      })
+      return respond(JSON.stringify({ object: "response.compaction", output: [checkpoint] }))
+    }),
+  ),
+).effect("compact maps 24h cache.ttl to prompt_cache_retention", () =>
+  ai.compact(
+    ai.request({
+      model: OpenAI.openai({ apiKey: "test" }).model("gpt-5"),
+      prompt: "hello",
+      cache: { ttl: "24h" },
+    }),
+  ),
+)
+
+testEffect(
   fixedResponse(JSON.stringify({ object: "response.compaction", output: [retained], debug: "original payload" })),
 ).effect("invalid explicit compaction preserves the original response and HTTP context", () =>
   Effect.gen(function* () {
