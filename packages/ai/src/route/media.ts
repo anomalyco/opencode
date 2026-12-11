@@ -4,6 +4,7 @@ import { Auth, type AuthInput } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import type { Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
+import { Send } from "./send.js"
 import { MediaProtocol } from "./media-protocol.js"
 import type { Route as GenerationRoute, Started } from "../generation.js"
 import {
@@ -16,7 +17,7 @@ import {
   type ModelOptions,
   type RequestTimeout,
 } from "../schema/index.js"
-import { compressBodyAsync } from "../protocols/shared.js"
+import { jsonPostEffect } from "../protocols/shared.js"
 import { encodeJson } from "../utils/json.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 
@@ -293,10 +294,7 @@ const makeTransport = <Request extends MediaRequest>(
   const authorize = Auth.toEffect(input.auth)
   // The base URL is read when a request is sent, so settings errors and the environment surface then.
   const endpoint = Endpoint.resolve(input.endpoint)
-  const baseURL = (path: string) =>
-    endpoint.pipe(
-      Effect.flatMap((resolved) => Endpoint.parse(`${Endpoint.trimBaseUrl(resolved.baseURL ?? "")}${path}`)),
-    )
+  const baseURL = (path: string) => endpoint.pipe(Effect.flatMap((resolved) => Endpoint.join(resolved.baseURL, path)))
   const send = Effect.fn("MediaRoute.send")(function* (
     call: {
       readonly method: AuthInput["method"]
@@ -318,18 +316,15 @@ const makeTransport = <Request extends MediaRequest>(
       body: encoded.text,
       headers: encoded.headers,
     })
-    const compressed =
-      call.body?.type === "json" ? yield* compressBodyAsync(encoded.text, call.request.http?.encoding) : undefined
-    const httpRequest = compressed
-      ? HttpClientRequest.make(call.method)(url).pipe(
-          HttpClientRequest.setHeaders(Headers.set(headers, "content-encoding", compressed.encoding)),
-          HttpClientRequest.bodyUint8Array(compressed.body, "application/json"),
-        )
-      : encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers)))
-    const response = yield* RequestExecutor.withTimeout(
-      RequestExecutor.withTls(execute, call.request.http?.tls),
-      call.timeout,
-    )(httpRequest, RequestExecutor.withFetch(fetch))
+    const httpRequest =
+      call.body?.type === "json" && call.method === "POST"
+        ? yield* jsonPostEffect({ url, body: encoded.text, headers, encoding: call.request.http?.encoding })
+        : encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers)))
+    const response = yield* Send.run(execute, httpRequest, {
+      tls: call.request.http?.tls,
+      timeout: call.timeout,
+      fetch,
+    })
     return { response }
   })
   return {
@@ -377,8 +372,8 @@ const makeTransport = <Request extends MediaRequest>(
         model: request.model,
       }
       const body = yield* protocol.from(resolved)
-      const url = withQuery(
-        withQuery(
+      const url = Endpoint.applyQuery(
+        Endpoint.applyQuery(
           yield* Endpoint.render(yield* endpoint, { request: resolved, body }),
           body.type === "multipart" ? undefined : body.query,
         ),
@@ -414,8 +409,7 @@ const makeTransport = <Request extends MediaRequest>(
       // Provider-issued absolute URLs are used as-is; everything else resolves against the base.
       (/^https?:\/\//.test(path) ? providerURL(path) : baseURL(path)).pipe(
         Effect.flatMap((base) => {
-          const url = withQuery(base, exchange.http?.query)
-          for (const [key, value] of Object.entries(input.endpoint.query ?? {})) url.searchParams.set(key, value)
+          const url = Endpoint.applyQuery(Endpoint.applyQuery(base, input.endpoint.query), exchange.http?.query)
           const headers = Headers.fromInput(exchange.http?.headers)
           return send(
             { method, url, headers, request: { http: exchange.http }, timeout: exchange.http?.timeout },
@@ -436,14 +430,6 @@ const providerURL = (path: string) => {
         }),
       )
     : Effect.succeed(url)
-}
-
-const withQuery = (url: URL, query: MediaProtocol.Query | undefined) => {
-  for (const [key, value] of Object.entries(query ?? {})) {
-    url.searchParams.delete(key)
-    for (const item of typeof value === "string" ? [value] : value) url.searchParams.append(key, item)
-  }
-  return url
 }
 
 const encode = (body: MediaProtocol.Body | undefined, headers: Headers.Headers) => {
