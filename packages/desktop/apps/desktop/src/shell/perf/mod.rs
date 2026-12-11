@@ -197,8 +197,6 @@ pub struct WindowPerf {
     right_region: RetainedRegion,
     /// Forces one full root rebuild on the next tick when a root-overlay toast was pushed.
     needs_root_rebuild: Cell<bool>,
-    /// Live host sub-spans cached per `win_rev` (or `pub_rev` when frozen) for `RightFull`.
-    cached_spans: RefCell<panel::SpanCache>,
     /// Live per-window residency snapshot cached per `proc_rev` (`1 Hz`, or `pub_rev` during warmup/freeze).
     cached_residency: RefCell<residency::ResidencyCache>,
     /// Live per-window allocator stats cached per shared process-feed revision `(feed_rev, stats)`.
@@ -247,7 +245,6 @@ impl Default for WindowPerf {
             bottom_region: RetainedRegion::default(),
             right_region: RetainedRegion::default(),
             needs_root_rebuild: Cell::new(false),
-            cached_spans: RefCell::new(panel::SpanCache::default()),
             cached_residency: RefCell::new(residency::ResidencyCache::default()),
             cached_allocator: Cell::new(None),
             poll_clock: Cell::new(PerfPollClock::Unpolled),
@@ -335,12 +332,11 @@ impl WindowPerf {
         self.timeline_veto.freeze_if_unset();
     }
 
-    pub(super) fn reset_live_caches(&mut self, clear_spans: bool) {
+    pub(super) fn reset_live_caches(&mut self) {
         self.cache_baseline = CacheBaseline::Unset;
         self.self_draw_filter.set(SelfDrawFilter::Normal);
         self.cached_residency.borrow_mut().clear();
         self.cached_allocator.set(None);
-        if clear_spans { self.cached_spans.borrow_mut().clear(); }
     }
 
     fn sync_plugin_live(&self, force: bool) {
@@ -413,7 +409,7 @@ impl WindowPerf {
             out
         });
         if !self.state.is_frozen() { self.clear_frozen(); }
-        self.reset_live_caches(false);
+        self.reset_live_caches();
         self.reset_poll_clock(Some(tx));
         let _ = self.apply_outcome(outcome, tx);
         self.cancel_wake_now(Some(tx));
@@ -451,7 +447,7 @@ impl WindowPerf {
             shared.sync_lease_state();
         });
         *self.plugin_live.borrow_mut() = None;
-        self.reset_live_caches(true);
+        self.reset_live_caches();
         self.cancel_wake_now(tx);
     }
 

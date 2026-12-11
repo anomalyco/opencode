@@ -46,7 +46,7 @@ fn install_seeded(
         shared.sync_lease_state();
     });
     *slot.plugin_live.borrow_mut() = None;
-    slot.reset_live_caches(true);
+    slot.reset_live_caches();
 }
 
 /// Returns the deterministic headless `--snap` view override, or `Data::Nil` during live runs
@@ -458,7 +458,7 @@ fn perf_scene_with(
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // 1. Inline Settings page with bottom Full deck (1440x900 dark).
     ("perf-global-settings-bottom-full", |s| perf_scene(s, Preset::Breach, PerfLayout::BottomFull, StageMode::Avg, App::open_settings)),
-    // 2. Home screen with sidebar + default 46 pt chromeless bottom Tape (1440x900 dark).
+    // 2. Home screen with sidebar + default 36 pt chromeless bottom Tape (1440x900 dark).
     ("perf-global-home-bottom-tape", |s| perf_scene(s, Preset::Breach, PerfLayout::BottomTape, StageMode::Avg, |s| {
         crate::scenes::side_tabs(s);
         *s.sidebar_open = true;
@@ -477,7 +477,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     })),
     // 7. Calm rest reference scene (-34 MB reclaim drop).
     ("perf-global-bottom-full-rest", |s| perf_scene(s, Preset::Rest, PerfLayout::BottomFull, StageMode::Avg, |_| {})),
-    // 8. Full-height 340 pt right Full with the GPU fast-path strip (remount + upload).
+    // 8. Full-height 340 pt right Full with seeded GPU fast-path counters (remount + upload).
     ("perf-global-right-full-fast-paths", |s| perf_scene_with(s, Preset::Breach, FastPathsSeed::Gpu, PerfLayout::RightFull, StageMode::Avg, |_| {})),
     // 9. No-GPU right Full: remount readout only, `upload` omitted rather than zeroed.
     ("perf-global-right-full-no-gpu", |s| perf_scene_with(s, Preset::Rest, FastPathsSeed::CpuOnly, PerfLayout::RightFull, StageMode::Avg, |_| {})),

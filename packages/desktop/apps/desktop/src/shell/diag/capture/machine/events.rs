@@ -20,6 +20,7 @@ pub(in super::super) enum Event {
     },
     InspectCaptureArmed {
         fence: CaptureFence,
+        waiting_toast: u64,
     },
     WaitingToastUpdated {
         fence: CaptureFence,
@@ -99,6 +100,7 @@ pub(in super::super) enum Effect {
     },
     OpenViewer {
         frozen: Box<FrozenCapture>,
+        waiting_toast: u64,
         return_focus: Option<String>,
     },
     BeginWrite {

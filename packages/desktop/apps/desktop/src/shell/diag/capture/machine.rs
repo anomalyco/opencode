@@ -12,7 +12,6 @@ mod types;
 
 pub(super) use events::*;
 pub(super) use types::*;
-pub(crate) use types::LiveInspectStatus;
 
 #[derive(Default)]
 pub(super) struct CaptureMachine {
@@ -68,6 +67,7 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
             state.phase = Phase::Closed;
             match ev {
                 Event::SaveCaptureArmed { waiting_toast: id, .. }
+                | Event::InspectCaptureArmed { waiting_toast: id, .. }
                 | Event::WriteStarted { waiting_toast: id, .. }
                 | Event::WaitingToastUpdated { toast_id: id, .. }
                 | Event::PickingToastUpdated { toast_id: id, .. } => Effect::DismissToast(id),
@@ -100,14 +100,14 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
         }
         (
             Phase::StartingCapture { fence, destination },
-            Event::InspectCaptureArmed { fence: f },
+            Event::InspectCaptureArmed { fence: f, waiting_toast },
         ) if f == fence && matches!(&*destination, CaptureDestination::Inspect { .. }) => {
             let CaptureDestination::Inspect { return_focus } = *destination else {
-                return Effect::None;
+                return Effect::DismissToast(waiting_toast);
             };
             state.phase = Phase::Capturing {
                 fence,
-                target: Box::new(ActiveTarget::Inspect { return_focus }),
+                target: Box::new(ActiveTarget::Inspect { waiting_toast, return_focus }),
             };
             Effect::ArmFramePrepare { fence }
         }
@@ -162,9 +162,9 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
                         }));
                         Effect::OpenSaveDialog { fence, waiting_toast }
                     }
-                    ActiveTarget::Inspect { return_focus } => {
+                    ActiveTarget::Inspect { waiting_toast, return_focus } => {
                         state.phase = Phase::Idle;
-                        Effect::OpenViewer { frozen, return_focus }
+                        Effect::OpenViewer { frozen, waiting_toast, return_focus }
                     }
                 },
                 Err(why) => fail_target(&mut state.phase, &target, FailDetail::Plain(why)),
@@ -220,9 +220,10 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
             }
         }
         (phase, Event::CancelInspect) if phase.has_active_inspect() => {
+            let dismiss_toast = phase.active_toast();
             state.bump_attempt();
             state.phase = Phase::Idle;
-            Effect::AbortCapture { dismiss_toast: None }
+            Effect::AbortCapture { dismiss_toast }
         }
         (phase, Event::Close) => {
             let dismiss_toast = phase.active_toast();
@@ -233,6 +234,7 @@ pub(super) fn step(state: &mut CaptureMachine, event: Event) -> Effect {
         (
             phase,
             Event::SaveCaptureArmed { waiting_toast: id, .. }
+            | Event::InspectCaptureArmed { waiting_toast: id, .. }
             | Event::WriteStarted { waiting_toast: id, .. }
             | Event::PickingToastUpdated { toast_id: id, .. },
         ) => {

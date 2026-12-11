@@ -127,7 +127,6 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
         slot.cached_allocator.set(None);
     }
     if matches!(control, Control::Clear) {
-        slot.cached_spans.borrow_mut().clear();
         slot.timeline_veto.reset_live();
         crate::plugin_host::ui::dep_stamps::reset();
     }
