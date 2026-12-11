@@ -1207,7 +1207,10 @@ describe("CodeModeRepl", () => {
     return {
       entered: Effect.promise(() => entered.promise),
       release: () => release.resolve(),
-      restore: Effect.sync(() => spy.mockRestore()),
+      restore: Effect.sync(() => {
+        release.resolve()
+        spy.mockRestore()
+      }),
     }
   }
 
@@ -1283,6 +1286,65 @@ describe("CodeModeRepl", () => {
         "was reset while its saved state was loading",
       )
       expect(yield* fx.prog(sid, "after", "typeof x").run()).toMatchObject({ ok: true, value: "undefined" })
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("doesn't revive a REPL released while a runtime swap was unloading it", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_release_swap")
+      yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "seed", 'const s = "x".repeat(4096); s.length', { runtime: CodeMode.make({}) }).run()
+      const held = holdZstd("zstdCompress")
+      const result = yield* Effect.gen(function* () {
+        const running = yield* fx
+          .prog(sid, "swap", "s.length", { runtime: CodeMode.make({}) })
+          .run()
+          .pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
+        yield* held.entered
+        yield* fx.repl.releaseFrom(fx.db, sid, 0)
+        held.release()
+        return yield* Fiber.join(running)
+      }).pipe(Effect.ensuring(held.restore))
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "was reset while its saved state was loading",
+      )
+      expect(yield* fx.prog(sid, "after", "typeof s").run()).toMatchObject({ ok: true, value: "undefined" })
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("keeps a REPL row that replaced an unreadable one while it was decompressing", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_replace_restore")
+      const source = Session.ID.make("ses_repl_replace_source")
+      yield* fx.insertSession(sid)
+      yield* fx.insertSession(source)
+      yield* fx.prog(sid, "seed", "const x = 1; x").run()
+      yield* fx.prog(source, "seed", "const x = 2; x").run()
+      fx.repl.forget(sid)
+      fx.repl.forget(source)
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ root_blob: Buffer.from("not zstd") })
+        .where(eq(CodeModeReplSessionTable.session_id, sid))
+        .run()
+        .pipe(Effect.orDie)
+      const held = holdZstd("zstdDecompress")
+      const result = yield* Effect.gen(function* () {
+        const running = yield* fx
+          .prog(sid, "cold", "x")
+          .run()
+          .pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
+        yield* held.entered
+        yield* fx.repl.fork(fx.db, source, sid, Number.MAX_SAFE_INTEGER)
+        held.release()
+        return yield* Fiber.join(running)
+      }).pipe(Effect.ensuring(held.restore))
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "was reset while its saved state was loading",
+      )
+      expect(yield* fx.prog(sid, "after", "x").run()).toMatchObject({ ok: true, value: 2 })
     }).pipe(Effect.scoped),
   )
 

@@ -1279,6 +1279,11 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           let epoch = initialEpoch
           const loc = input.location === undefined ? undefined : locationKey(input.location)
+          // Restoring yields, so a revert or forget can land meanwhile; don't revive what it dropped.
+          const reset = () =>
+            Effect.fail(
+              new CodeMode.SnapshotError("The REPL was reset while its saved state was loading. Run the cell again."),
+            )
           const acquire = Effect.gen(function* () {
             let replaced = false
             const cached = warm.get(input.sessionID)
@@ -1300,6 +1305,7 @@ export const make = Effect.gen(function* () {
                     .restore(saved.value, { extensions: input.extensions, store: cached.store.store })
                     .pipe(Effect.result)
                   if (restored._tag === "Success") {
+                    if (lock.epoch !== epoch) return yield* reset()
                     const next = makeWarmEntry({
                       session: restored.success as unknown as CodeMode.Session<never>,
                       runtime: input.runtime,
@@ -1358,14 +1364,8 @@ export const make = Effect.gen(function* () {
                         .restore(raw.value, { extensions: input.extensions, store: tracked.store })
                         .pipe(Effect.result)
                     : undefined
-                // Decompressing and restoring yield, so a revert or forget can land meanwhile; don't revive what it dropped.
-                if (restored !== undefined && lock.epoch !== epoch) {
-                  return yield* Effect.fail(
-                    new CodeMode.SnapshotError(
-                      "The REPL was reset while its saved state was loading. Run the cell again.",
-                    ),
-                  )
-                }
+                // Even a row that failed to load must not be cleared below once a reset may have replaced it.
+                if (lock.epoch !== epoch) return yield* reset()
                 if (restored !== undefined && restored._tag === "Success") {
                   const session = restored.success as unknown as CodeMode.Session<never>
                   yield* seedGlobalThis(session)
