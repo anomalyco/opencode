@@ -12,8 +12,11 @@ use crate::handlers::{CdpPending, FrameRing, PendingClear, ViewRectState};
 use crate::preview::{PreviewGrant, PreviewRegistry};
 use crate::wire::{EngineMsg, HostMsg, PreviewSpec, RemoteProxyConfig, TabSnapshot};
 
-/// Opaque page background (ARGB) for pages that specify none. macOS uses Rune's dark base.
-const BASE_COLOR: u32 = if cfg!(target_os = "macos") { 0xFF11_1318 } else { 0xFFFF_FFFF };
+/// Opaque page canvas background (ARGB) for pages that specify no CSS background color.
+/// Matches Chromium's standard opaque white canvas on all platforms so default dark page text
+/// remains readable when a page does not declare `background-color` or `color-scheme: dark`
+/// (before first paint, the Rune viewport paints `p.bg_base`).
+const BASE_COLOR: u32 = 0xFFFF_FFFF;
 
 pub(crate) struct ManagedTab {
     pub(crate) browser: Browser,
