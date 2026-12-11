@@ -56,9 +56,45 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bundle="$work/OpenCode Office Engine"
 mkdir -p "$bundle"
+check_elf_glibc() {
+  local elf=$1
+  local max_glibc=$2
+  command -v readelf >/dev/null 2>&1 || {
+    echo "package-linux: readelf not found (install binutils) while OPENCODE_RUNE_MAX_GLIBC=$max_glibc is set" >&2
+    return 1
+  }
+  local elf_info
+  elf_info=$(readelf -dV "$elf")
+  if grep -E '\(NEEDED\).*\[libstdc\+\+\.so\.6\]' <<< "$elf_info" >/dev/null; then
+    echo "package-linux: $elf dynamically links libstdc++.so.6 (DT_NEEDED):" >&2
+    grep -E '\(NEEDED\)' <<< "$elf_info" >&2 || true
+    return 1
+  fi
+  local versions ver highest max_found=""
+  local -a bad=()
+  versions=$(grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' <<< "$elf_info" | sed 's/^GLIBC_//' | sort -uV || true)
+  while IFS= read -r ver; do
+    [ -n "$ver" ] || continue
+    max_found="$ver"
+    highest=$(printf '%s\n%s\n' "$max_glibc" "$ver" | sort -V | tail -n1)
+    if [ "$highest" != "$max_glibc" ]; then
+      bad+=("GLIBC_$ver")
+    fi
+  done <<< "$versions"
+  if [ "${#bad[@]}" -gt 0 ]; then
+    echo "package-linux: $elf requires glibc above $max_glibc: ${bad[*]}" >&2
+    grep -E 'Name: GLIBC_|File: libc\.so' <<< "$elf_info" >&2 || true
+    return 1
+  fi
+  echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc, no libstdc++.so.6)" >&2
+}
+
 install -Dm755 "$bin" "$bundle/opencode-office-engine"
 if command -v strip >/dev/null 2>&1; then
   strip --strip-unneeded "$bundle/opencode-office-engine"
+fi
+if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
+  check_elf_glibc "$bundle/opencode-office-engine" "$OPENCODE_RUNE_MAX_GLIBC"
 fi
 "$bundle/opencode-office-engine" --self-check
 

@@ -1,9 +1,9 @@
-# OFFICE_ENGINE_REVISION: 7
+# OFFICE_ENGINE_REVISION: 8
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
 
 a636fd393d36e0d1415273c641696a56df0564c5 apps/office-engine/Cargo.lock
 471896b7b1478542ffad81418ae54f0f598be844 apps/office-engine/Cargo.toml
-8b6896ce94f3900b5b88eb14083cdc7c3d78d4d0 apps/office-engine/scripts/package-linux.sh
+1152e1908cd379381eb22eb29bdf8757a4ee9ae7 apps/office-engine/scripts/package-linux.sh
 a5fa130ea2ecbab9a786780dba631ff15c3b2f41 apps/office-engine/scripts/package-macos.sh
 827df3223276ae1ccfa81a294e774884d7e4251f apps/office-engine/scripts/package-windows.ps1
 facc3a61d3d7bc2978a332d519028b9fe79e44da apps/office-engine/scripts/serve.ts

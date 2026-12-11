@@ -16,6 +16,8 @@
 # OPENCODE_RUNE_LINK_ORDER=0 links without it. Beside the exe it writes <exe>.link-order.txt.
 set -uo pipefail
 
+cc_bin=${OPENCODE_RUNE_CC:-cc}
+
 # The output's name, from the arguments as given or from rustc's @file (one argument a line, in
 # double quotes). Anything this script does not order is handed on at once.
 out=
@@ -35,15 +37,21 @@ if [ -z "$out" ]; then
 fi
 case "$(basename "${out:-none}")" in
   opencode-desktop | opencode_desktop-*) ;;
-  *) exec cc "$@" ;;
+  *) exec "$cc_bin" "$@" ;;
 esac
-[ "${OPENCODE_RUNE_LINK_ORDER:-1}" = 1 ] || exec cc "$@"
+[ "${OPENCODE_RUNE_LINK_ORDER:-1}" = 1 ] || exec "$cc_bin" "$@"
 
 note() {
   echo "link order: $1" >&2
   echo "link order: $1" >> "$out.link-order.txt" 2>/dev/null || true
 }
 rm -f "$out.link-order.txt"
+case "$cc_bin" in
+  zig-cc | */zig-cc)
+    note "zig cc does not support --symbol-ordering-file; linked without the order"
+    exec "$cc_bin" "$@"
+    ;;
+esac
 pgo_dir=$(CDPATH= cd -- "$(dirname "$0")" >/dev/null && pwd)/../pgo
 if [ -n "${OPENCODE_RUNE_ORDER_LIST:-}" ]; then
   list=$OPENCODE_RUNE_ORDER_LIST
@@ -77,18 +85,18 @@ for arg in "${args[@]}"; do
 done
 if [ ! -s "$list" ]; then
   note "no list at $list; linked without the order"
-  exec cc "$@"
+  exec "$cc_bin" "$@"
 fi
 if [ "$lld" != 1 ]; then
   note "this link does not go through lld (only it takes an order); linked without the order"
-  exec cc "$@"
+  exec "$cc_bin" "$@"
 fi
 if ! command -v nm >/dev/null 2>&1 || [ "${#objects[@]}" -eq 0 ]; then
   note "no nm, or no objects to read; linked without the order"
-  exec cc "$@"
+  exec "$cc_bin" "$@"
 fi
 
-order=$(mktemp "${TMPDIR:-/tmp}/opencode-order.XXXXXX") || exec cc "$@"
+order=$(mktemp "${TMPDIR:-/tmp}/opencode-order.XXXXXX") || exec "$cc_bin" "$@"
 trap 'rm -f "$order" "$order.ranked"' EXIT
 # nm prints archive member headers (ending in ':') and complaints about non-object members: skip
 # headers and whitespace, and match any listed symbol (Rust, C, or main). The two regexes in plain()
@@ -110,10 +118,10 @@ found=$(cut -f1 "$order.ranked" | uniq | wc -l | tr -d ' ')
 listed=$(grep -c -v -e '^#' -e '^$' "$list")
 if [ ! -s "$order" ]; then
   note "none of the $listed listed functions are in this build; linked without the order"
-  exec cc "$@"
+  exec "$cc_bin" "$@"
 fi
 note "$found of $listed listed functions are in this build ($(wc -l < "$order" | tr -d ' ') symbols)"
 # A link that fails with the order is made again without it, with the arguments as they came.
-cc "$@" -Wl,--symbol-ordering-file="$order" -Wl,--no-warn-symbol-ordering && exit 0
+"$cc_bin" "$@" -Wl,--symbol-ordering-file="$order" -Wl,--no-warn-symbol-ordering && exit 0
 note "THE LINK FAILED WITH THE ORDER FILE; linking without it"
-exec cc "$@"
+exec "$cc_bin" "$@"

@@ -171,14 +171,59 @@ bundle='OpenCode Browser Engine'
 app="$work/$bundle"
 mkdir -p "$app"
 
+check_elf_glibc() {
+  local elf=$1
+  local max_glibc=$2
+  local forbid_libstdcxx=${3:-1}
+  command -v readelf >/dev/null 2>&1 || {
+    echo "package-linux: readelf not found (install binutils) while OPENCODE_RUNE_MAX_GLIBC=$max_glibc is set" >&2
+    return 1
+  }
+  local elf_info
+  elf_info=$(readelf -dV "$elf")
+  if [ "$forbid_libstdcxx" = "1" ] && grep -E '\(NEEDED\).*\[libstdc\+\+\.so\.6\]' <<< "$elf_info" >/dev/null; then
+    echo "package-linux: $elf dynamically links libstdc++.so.6 (DT_NEEDED):" >&2
+    grep -E '\(NEEDED\)' <<< "$elf_info" >&2 || true
+    return 1
+  fi
+  local versions ver highest max_found=""
+  local -a bad=()
+  versions=$(grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' <<< "$elf_info" | sed 's/^GLIBC_//' | sort -uV || true)
+  while IFS= read -r ver; do
+    [ -n "$ver" ] || continue
+    max_found="$ver"
+    highest=$(printf '%s\n%s\n' "$max_glibc" "$ver" | sort -V | tail -n1)
+    if [ "$highest" != "$max_glibc" ]; then
+      bad+=("GLIBC_$ver")
+    fi
+  done <<< "$versions"
+  if [ "${#bad[@]}" -gt 0 ]; then
+    echo "package-linux: $elf requires glibc above $max_glibc: ${bad[*]}" >&2
+    grep -E 'Name: GLIBC_|File: libc\.so' <<< "$elf_info" >&2 || true
+    return 1
+  fi
+  if [ "$forbid_libstdcxx" = "1" ]; then
+    echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc, no libstdc++.so.6)" >&2
+  else
+    echo "package-linux: $elf glibc ok (max GLIBC_${max_found:-none} <= GLIBC_$max_glibc)" >&2
+  fi
+}
+
 if [ "$component" != "cef" ]; then
   install -m755 "$bin/opencode-browser-engine" "$bin/opencode-browser-engine-helper" "$app/"
+  if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
+    check_elf_glibc "$app/opencode-browser-engine" "$OPENCODE_RUNE_MAX_GLIBC"
+    check_elf_glibc "$app/opencode-browser-engine-helper" "$OPENCODE_RUNE_MAX_GLIBC"
+  fi
 fi
 
 if [ "$component" != "wrapper" ]; then
   mkdir -p "$app/locales"
   # The distribution carries debug symbols in libcef.so. Only its dynamic symbols ship.
   strip --strip-unneeded -o "$app/libcef.so" "$cef/libcef.so"
+  if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
+    check_elf_glibc "$app/libcef.so" "$OPENCODE_RUNE_MAX_GLIBC" 0
+  fi
   install -m644 "$cef"/{chrome_100_percent.pak,chrome_200_percent.pak,icudtl.dat,resources.pak,v8_context_snapshot.bin,CREDITS.html} "$app/"
   install -m644 "$cef/libvulkan.so.1" "$app/"
   if [[ -f "$cef/LICENSE.txt" ]]; then
