@@ -34,3 +34,4 @@ export {
 } from "./codemode/codemode.js"
 export { ToolError, toolError } from "./codemode/tool-error.js"
 export { jsonSchemaToTypeScript } from "./codemode/tool-schema.js"
+export { toJsonValue } from "./codemode/json-value.js"

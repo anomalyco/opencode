@@ -12,6 +12,7 @@ import {
   outputTypeScript,
   stringParameter,
 } from "./tool-schema.js"
+import { toJsonValue } from "./json-value.js"
 import { isNamespace, type Namespace } from "./namespace.js"
 import { type Durable, type ExecuteFn, isTool, type Tool, type ToolContext } from "./tool.js"
 import type { Tools } from "./tools.js"
@@ -824,13 +825,10 @@ export const globals = <R>(
       }),
     )
 
-  // The same round trip a tool result would take through text: exact JSON.stringify semantics.
+  // The value a tool result would become through text, with exact JSON.stringify semantics, built without the text.
   const output = (name: string, tool: Tool<R>, raw: unknown) =>
     Effect.try({
-      try: (): Json | undefined => {
-        const text = JSON.stringify(decodeToolOutput(tool, raw))
-        return text === undefined ? undefined : JSON.parse(text)
-      },
+      try: (): Json | undefined => toJsonValue(decodeToolOutput(tool, raw)),
       catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
     })
 
@@ -899,8 +897,7 @@ export const globals = <R>(
               Effect.flatMap((raw) =>
                 Effect.try({
                   try: (): Json => {
-                    const text = JSON.stringify(raw)
-                    const normalized: Json = text === undefined ? null : JSON.parse(text)
+                    const normalized: Json = toJsonValue(raw) ?? null
                     data = normalized
                     return normalized
                   },

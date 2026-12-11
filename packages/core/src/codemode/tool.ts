@@ -2,7 +2,7 @@ export * as CodeModeTool from "./tool.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
-import { CodeMode, Namespace, Tool } from "@opencode/codemode"
+import { CodeMode, Namespace, Tool, toJsonValue } from "@opencode/codemode"
 import type {
   Content,
   Context as ToolContext,
@@ -1107,8 +1107,7 @@ export const create = (options: {
 /** A value as JSON, or undefined when JSON cannot hold it. */
 export function jsonValue(value: unknown): Schema.Json | undefined {
   try {
-    const text = JSON.stringify(value)
-    return text === undefined ? undefined : JSON.parse(text)
+    return toJsonValue(value) as Schema.Json | undefined
   } catch {
     return undefined
   }
