@@ -14,14 +14,13 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { Context, DateTime, Effect } from "effect"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 import { languageModel } from "../../ai/test/lib/model"
 
-// As the CLI does at startup, so plugins' imports resolve the way they do in the app.
-ensurePluginRuntime()
+// Plugins load the way an embedder such as the SDK loads them: through `PluginModule`, without installing the plugin
+// runtime first.
 
 const it = testEffect(PluginTestLayer)
 

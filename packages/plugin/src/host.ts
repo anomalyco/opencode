@@ -64,7 +64,9 @@ export function resolve(input: Target): Entrypoints {
   }
 }
 
-export function load(entrypoint: string): Promise<unknown> {
+export async function load(entrypoint: string): Promise<unknown> {
+  // Under Bun this installs the plugin runtime first, for hosts that don't install it themselves.
+  await import("#plugin-source")
   return importModule(entrypoint)
 }
 
