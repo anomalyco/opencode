@@ -250,6 +250,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     currentModel: model,
     credentialID: undefined as Credential.ID | undefined,
     compaction,
+    experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
     systemRemoved: false,
@@ -448,18 +449,23 @@ const layer = Layer.unwrap(
       load: () => Effect.succeed(Instructions.empty),
     })
     const mcpInstructions = Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(Instructions.empty) })
-    const config = Config.testLayer([
-      new Document({
-        type: "document",
-        info: new Info({
-          compaction: new ConfigCompaction.Info({
-            buffer: 3_000,
-            keep: new ConfigCompaction.Keep({ tokens: 1_000 }),
+    const config = Layer.mock(Config.Service, {
+      entries: () =>
+        Effect.sync(() => [
+          new Document({
+            type: "document",
+            info: new Info({
+              compaction: new ConfigCompaction.Info({
+                buffer: 3_000,
+                keep: new ConfigCompaction.Keep({ tokens: 1_000 }),
+              }),
+              ...(state.experimental === undefined ? {} : { experimental: state.experimental }),
+            }),
           }),
-          experimental: new ConfigExperimental.Info({ codemode_agents: true }),
-        }),
-      }),
-    ])
+        ]),
+      compatibility: () => Effect.succeed({ claude: [], agents: [] }),
+      changes: () => Stream.never,
+    })
     const promptModels = Layer.mock(Model.Service, {
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
@@ -6634,6 +6640,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("allows structured_output on an agent's configured final step while refusing other tools", function* (s) {
+    s.experimental = new ConfigExperimental.Info({ codemode_agents: true })
     const agents = yield* Agent.Service
     yield* agents.transform((editor) =>
       editor.update(Agent.ID.make("build"), (agent) => {
