@@ -202,8 +202,7 @@ export const AssetSchema = AssetEncoded.pipe(
  * An image, or a URL or provider file reference whose type it doesn't state, which the provider checks itself. Build one with
  * `Media.image`; an asset known to be a video, audio or document is rejected.
  */
-declare const ImageAssetSymbol: unique symbol
-export type ImageAsset = Asset & { readonly [ImageAssetSymbol]: "Media.ImageAsset" }
+export type ImageAsset = Asset & { readonly "~brand": "Media.ImageAsset" }
 export const ImageAssetSchema: Schema.Codec<ImageAsset, Asset> = AssetInstance.check(
   Schema.makeFilter(
     (asset) =>

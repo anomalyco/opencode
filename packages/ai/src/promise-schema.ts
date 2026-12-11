@@ -81,7 +81,7 @@ export interface ToolDefinitionConstructor {
   readonly make: (input: ToolDefinition.Input) => ToolDefinition
   readonly freeformField: (schema: JsonSchema, freeform?: ToolDefinition["freeform"]) => string | undefined
 }
-export const PromiseToolDefinition: ToolDefinitionConstructor = ToolDefinition as unknown as ToolDefinitionConstructor
+export const PromiseToolDefinition: ToolDefinitionConstructor = ToolDefinition
 
 export const PromiseToolNamespace: {
   readonly make: (input: ToolNamespace | ToolNamespaceInput) => ToolNamespace
@@ -116,7 +116,7 @@ export interface MessageConstructors {
   }
   readonly tool: (result: ToolResultPart | Parameters<typeof ToolResultPart.make>[0]) => ToolMessage
 }
-export const PromiseMessage: MessageConstructors = Message as unknown as MessageConstructors
+export const PromiseMessage: MessageConstructors = Message
 
 export interface StreamEventConstructors {
   readonly compaction: (input: CompactionPartInput) => CompactionPart
@@ -145,4 +145,4 @@ export interface StreamEventConstructors {
     input: Omit<Extract<StreamEvent, { readonly type: "raw" }>, "type">,
   ) => Extract<StreamEvent, { readonly type: "raw" }>
 }
-export const PromiseStreamEvent: StreamEventConstructors = StreamEvent as unknown as StreamEventConstructors
+export const PromiseStreamEvent: StreamEventConstructors = StreamEvent

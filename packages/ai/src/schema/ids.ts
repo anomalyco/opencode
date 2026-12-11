@@ -9,19 +9,32 @@ export type ProtocolID = string
 export const RouteID = Schema.String
 export type RouteID = string
 
-declare const ModelIDSymbol: unique symbol
-export type ModelID = string & { readonly [ModelIDSymbol]: "AI.ModelID" }
-export const ModelID: Schema.Codec<ModelID, string> & { readonly make: (value: string) => ModelID } = withStatics(
-  Schema.String as unknown as Schema.Codec<ModelID, string>,
+type BrandedStringSchema<B extends string> = Schema.Codec<B, string> & {
+  readonly "~type.make.in": B
+  readonly "~type.make": B
+  readonly Iso: B
+  readonly make: (value: string) => B
+}
+
+export type ModelID = string & { readonly "~brand": "AI.ModelID" }
+export const ModelID: BrandedStringSchema<ModelID> = withStatics(
+  Schema.String as unknown as Schema.Codec<ModelID, string> & {
+    readonly "~type.make.in": ModelID
+    readonly "~type.make": ModelID
+    readonly Iso: ModelID
+  },
   { make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ModelID },
 )
 
-declare const ProviderIDSymbol: unique symbol
-export type ProviderID = string & { readonly [ProviderIDSymbol]: "AI.ProviderID" }
-export const ProviderID: Schema.Codec<ProviderID, string> & { readonly make: (value: string) => ProviderID } =
-  withStatics(Schema.String as unknown as Schema.Codec<ProviderID, string>, {
-    make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ProviderID,
-  })
+export type ProviderID = string & { readonly "~brand": "AI.ProviderID" }
+export const ProviderID: BrandedStringSchema<ProviderID> = withStatics(
+  Schema.String as unknown as Schema.Codec<ProviderID, string> & {
+    readonly "~type.make.in": ProviderID
+    readonly "~type.make": ProviderID
+    readonly Iso: ProviderID
+  },
+  { make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ProviderID },
+)
 
 export const ResponseID = Schema.String
 export type ResponseID = string

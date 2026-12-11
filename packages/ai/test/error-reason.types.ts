@@ -3,12 +3,27 @@ import { AIError, type AIErrorReason } from "../src/index.js"
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends Record<string, true>> = T
+type Tag = AIErrorReason["_tag"]
 
-// The Effect entry's `AIError` has the same reasons the Promise entry exports (with Effect's YieldableError
-// properties stripped on the Promise side).
+type ReasonConstructorsChecked = {
+  readonly [K in Tag]: (typeof AIError)[K] extends new (input: infer PInput) => infer PInstance
+    ? (typeof EffectAIError)[K] extends new (input: infer EInput, ...rest: never[]) => infer EInstance
+      ? Equal<PInput, EInput> extends true
+        ? EInstance extends PInstance
+          ? true
+          : false
+        : false
+      : false
+    : false
+}
+
+// The Effect entry's `AIError` has the same reasons and constructor inputs the Promise entry exports (with Effect's
+// YieldableError properties stripped on the Promise side).
 export type Checks = [
   Assert<{ sameTags: Equal<EffectAIError["reason"]["_tag"], AIErrorReason["_tag"]> }>,
-  Assert<{ assignable: EffectAIError["reason"] extends AIErrorReason ? true : false }>,
+  Assert<{ errorAssignable: EffectAIError extends AIError ? true : false }>,
+  Assert<{ reasonAssignable: EffectAIError["reason"] extends AIErrorReason ? true : false }>,
+  Assert<ReasonConstructorsChecked>,
   Assert<{
     tags: Equal<
       AIErrorReason["_tag"],
