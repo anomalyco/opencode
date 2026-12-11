@@ -378,14 +378,15 @@ wrap_app! {
             // The rest: services the full Chrome runtime brings that official's Electron does not
             // contain at all (READER-7's non-extension audit, `notes/review-rd274.md`), so ours is
             // off as theirs is: Safe Browsing lookups (N1), FedCM's delegation and multi-IdP
-            // extras (N2), password manager and account storage (N3), the Privacy Sandbox APIs and
-            // fenced frames (N6a), payments (N7), Translate and on-device language/model services
-            // (N11). FedCM itself stays: with its content setting blocked
-            // (`permissions::CHROME_SERVICE_SETTINGS`) a page gets `NetworkError` before any
-            // identity-provider fetch, as on official, where Electron has no FedCM delegate. The
-            // built-in AI APIs (`LanguageModel`, `Summarizer`, `Writer`, `Rewriter`, `Proofreader`):
-            // a page saw the first two; official has none.
-            const DISABLED_NET_FEATURES: [&str; 35] = [
+            // extras (N2), password manager and account storage (N3), the ad Privacy Sandbox APIs
+            // and fenced frames (N6a), payments (N7), Translate and on-device language/model
+            // services (N11). `PrivateStateTokens` stays enabled so anti-bot attestation
+            // (Cloudflare Turnstile / Privacy Pass) works in the in-app browser (#2430). FedCM
+            // itself stays: with its content setting blocked (`permissions::CHROME_SERVICE_SETTINGS`)
+            // a page gets `NetworkError` before any identity-provider fetch, as on official, where
+            // Electron has no FedCM delegate. The built-in AI APIs (`LanguageModel`, `Summarizer`,
+            // `Writer`, `Rewriter`, `Proofreader`): a page saw the first two; official has none.
+            const DISABLED_NET_FEATURES: [&str; 34] = [
                 "MediaRouter",
                 "DialMediaRouteProvider",
                 "CastMediaRouteProvider",
@@ -403,7 +404,6 @@ wrap_app! {
                 "AdInterestGroupAPI",
                 "ConversionMeasurement",
                 "SharedStorageAPI",
-                "PrivateStateTokens",
                 "WebPayments",
                 "ServiceWorkerPaymentApps",
                 "TranslationAPI",

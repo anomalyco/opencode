@@ -445,11 +445,23 @@ pub(crate) fn start_copy_image(
     frame_id: Option<String>,
     out_tx: &Output,
 ) {
-    // The menu's own frame when the engine knows it on the tab's session,
-    // else the main frame (an image in an out-of-process frame falls back via `download_image`).
+    // The menu's own frame when the engine knows it on the tab's session (or CEF's reported
+    // frame/main frame on unarmed human tabs), else the main frame (an image in an out-of-process
+    // frame falls back via `download_image`).
     let frame = {
         let ledger = t.cdp_ledger.lock().unwrap();
-        frame_id.filter(|f| ledger.is_root_session_frame(f)).or_else(|| ledger.main_frame_id())
+        frame_id
+            .as_ref()
+            .filter(|f| ledger.is_root_session_frame(f))
+            .cloned()
+            .or_else(|| ledger.main_frame_id())
+            .or(frame_id)
+            .or_else(|| {
+                t.browser
+                    .main_frame()
+                    .map(|f| CefString::from(&f.identifier()).to_string())
+                    .filter(|s| !s.is_empty())
+            })
     };
     if let Some(frame) = frame {
         let msg_id = next_cdp_id.fetch_add(1, Ordering::Relaxed);
@@ -571,8 +583,10 @@ pub(crate) fn start_copy_selection(t: &crate::engine::ManagedTab, next_cdp_id: &
                 (Some(fid), Some(sid))
             } else if ledger.is_root_session_frame(&fid) {
                 (Some(fid), None)
+            } else if let Some(main) = ledger.main_frame_id() {
+                (Some(main), None)
             } else {
-                (ledger.main_frame_id(), None)
+                (Some(fid), None)
             }
         } else {
             (ledger.main_frame_id(), None)

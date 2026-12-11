@@ -3,9 +3,10 @@
 //!
 //! CEF OSR draws no WebAuthn request UI:
 //! - On macOS and Linux, Chromium's WebAuthn request would hang waiting for a missing UI dialog;
-//!   every tab therefore starts with `enforced = true` (`WebAuthn.enable { enableUI: false }` with
-//!   no virtual authenticator, plus the page-side fast-path wrapper rejecting immediately with
-//!   `NotAllowedError` so sites fall back to password / magic-link / OTP sign-in).
+//!   every tab starts with `enforced = true`. The page-side fast-path refusal runs natively in
+//!   CEF's renderer (`helper.rs`) so ordinary human tabs reject immediately with `NotAllowedError`
+//!   and emit `PasskeyRefused` without arming CDP, while `WebAuthn.enable { enableUI: false }`
+//!   enforces browser-process refusal whenever CDP/agent tools attach.
 //! - On Windows, Chromium delegates WebAuthn to the system Windows Security dialog on human tabs
 //!   (`native = true`, `enforced = false`), and permanently switches to `enforced = true` as soon
 //!   as the tab becomes agent-driven (`OpenTab.agent_driven`, `SetAgentDriven(true)`, or agent CDP).
@@ -30,6 +31,11 @@ use crate::wire::{EngineMsg, TabSnapshot};
 /// disjoint below `TabMediaGate` `1_550M..1_575M`, `TabClipboardGate` `1_575M..1_590M`,
 /// `SW_WAKE_ID_BASE = 1_590M`, and `frame_authority::INTERNAL_ID_BASE = 1_600M`).
 pub const PASSKEY_ID_BASE: i32 = 1_500_000_000;
+
+/// Native CEF renderer-to-browser process message for macOS/Linux passkey refusal notices.
+pub(crate) const MSG_PASSKEY_REFUSED: &str = "opencode.passkey_refused";
+pub(crate) const PASSKEY_KIND_GET: i32 = 0;
+pub(crate) const PASSKEY_KIND_CREATE: i32 = 1;
 
 /// Exact user- and agent-facing refusal message (`webauthn-gate.ts:17-18`).
 pub const PASSKEY_REFUSAL: &str = "Passkeys and security keys are not supported in this browser yet. Use another sign-in method, or sign in with your own browser and import the sign-in.";
@@ -216,10 +222,6 @@ impl<V> ExecutionContextMap<V> {
         self.0.get(&(sid.to_owned(), ctx_id))
     }
 
-    pub(crate) fn contains(&self, sid: &str, ctx_id: i64) -> bool {
-        self.get(sid, ctx_id).is_some()
-    }
-
     pub(crate) fn non_opaque_origin(&self, sid: &str, ctx_id: i64) -> Option<String> {
         self.get(sid, ctx_id).map(|(o, _)| o.as_str()).filter(|o| !o.is_empty() && *o != "null").map(str::to_owned)
     }
@@ -372,11 +374,17 @@ impl TabPasskeyGate {
     pub fn native(&self) -> bool { self.native }
 
     pub fn attach_messages(&self, session_id: Option<&str>) -> Vec<String> {
+        // On macOS/Linux (`!self.native`), `helper.rs` installs the fast-path refusal natively
+        // in `on_context_created` so ordinary human tabs work without CDP and armed tabs avoid
+        // double-wrapping `CredentialsContainer`.
+        if !self.native {
+            return Vec::new();
+        }
         self.cdp.attach_pair(&self.report, webauthn_gate_script(&self.report, &self.answer, self.native), session_id)
     }
 
-    pub fn binding_msg(&self, session_id: Option<&str>) -> String {
-        self.cdp.add_binding(&self.report, session_id)
+    pub fn binding_msg(&self, session_id: Option<&str>) -> Option<String> {
+        self.native.then(|| self.cdp.add_binding(&self.report, session_id))
     }
 
     pub fn file_chooser_intercept_msg(&self, enabled: bool, session_id: Option<&str>) -> String {

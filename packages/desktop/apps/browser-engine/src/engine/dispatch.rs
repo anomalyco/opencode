@@ -174,8 +174,18 @@ impl EngineManager {
                     }
                 }
             }
-            HostMsg::SetInspect { tab_id, enabled } => self.handle_set_inspect(tab_id, enabled),
-            HostMsg::HighlightNode { tab_id, backend_node_id } => self.handle_highlight_node(tab_id, backend_node_id),
+            HostMsg::SetInspect { tab_id, enabled } => {
+                if enabled || self.is_tab_cdp_armed(tab_id) {
+                    self.handle_set_inspect(tab_id, enabled);
+                } else {
+                    let _ = self.out_tx.send(EngineMsg::InspectState { tab_id, active: false, picked: None });
+                }
+            }
+            HostMsg::HighlightNode { tab_id, backend_node_id } => {
+                if backend_node_id.is_some() || self.is_tab_cdp_armed(tab_id) {
+                    self.handle_highlight_node(tab_id, backend_node_id);
+                }
+            }
             HostMsg::CdpCall { tab_id, request_id, method, params, session_id } => {
                 self.ensure_tab_unfrozen(tab_id);
                 self.set_user_reclaimed(tab_id, false);
@@ -258,7 +268,18 @@ impl EngineManager {
                     let _ = self.out_tx.send(EngineMsg::DownloadOnlyTab { tab_id });
                 }
             }
-            HostMsg::SetAgentDriven { tab_id, agent_driven } => self.handle_set_agent_driven(tab_id, agent_driven),
+            HostMsg::SetAgentDriven { tab_id, agent_driven } => {
+                if agent_driven || self.is_tab_cdp_armed(tab_id) {
+                    self.handle_set_agent_driven(tab_id, agent_driven);
+                } else if let Some(t) = self.tabs.get(&tab_id) {
+                    t.prompts.agent_driven.store(false, Ordering::Release);
+                    t.prompts.user_reclaimed.store(false, Ordering::Release);
+                    t.snap.lock().unwrap().agent_driven = false;
+                    if let Some(ext) = &mut self.extensions {
+                        ext.set_tab_agent_driven(tab_id, false);
+                    }
+                }
+            }
             HostMsg::TypedCdpCall { tab_id, request_id, method, params, session_id, frame_id } => {
                 self.ensure_tab_unfrozen(tab_id);
                 self.set_user_reclaimed(tab_id, false);

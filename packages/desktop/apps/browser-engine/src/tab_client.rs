@@ -1,14 +1,75 @@
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cef::rc::Rc as _;
 use cef::{
-    Browser, CefString, Client, CommandHandler, ContextMenuHandler, DictionaryValue, ImplDictionaryValue, DialogHandler, DisplayHandler, DownloadHandler,
-    FindHandler, Frame, FrameHandler, ImplBrowser, ImplClient, ImplFrame, ImplFrameHandler,
-    ImplCommandHandler, ImplListValue, ImplProcessMessage, JsdialogHandler, LifeSpanHandler, LoadHandler,
-    PermissionHandler, ProcessId, ProcessMessage, RenderHandler, RequestHandler, WrapClient,
-    WindowOpenDisposition, WrapCommandHandler, WrapFrameHandler, sys, wrap_client, wrap_command_handler,
-    wrap_frame_handler,
+    Browser, CefString, Client, CommandHandler, ContextMenuHandler, DialogHandler, DictionaryValue,
+    DisplayHandler, DownloadHandler, FindHandler, Frame, FrameHandler, ImplBinaryValue,
+    ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandHandler, ImplDictionaryValue, ImplFrame,
+    ImplFrameHandler, ImplListValue, ImplProcessMessage, JsdialogHandler, LifeSpanHandler,
+    ListValue, LoadHandler, PermissionHandler, ProcessId, ProcessMessage, RenderHandler,
+    RequestHandler, ValueType, WindowOpenDisposition, WrapClient, WrapCommandHandler,
+    WrapFrameHandler, sys, wrap_client, wrap_command_handler, wrap_frame_handler,
 };
+
+#[derive(Clone)]
+pub struct TabNativeBridge {
+    pub tab_id: u64,
+    pub is_preview: bool,
+    pub context_ready: Arc<AtomicBool>,
+    pub snap: Arc<Mutex<crate::wire::TabSnapshot>>,
+    pub passkeys: Arc<crate::passkeys::TabPasskeyGate>,
+    pub notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
+    pub permissions: Arc<crate::permissions::PermissionTracker>,
+    pub scope_id: Option<String>,
+    pub out_tx: crate::output::Output,
+}
+
+/// Reads a UTF-8 string passed as a `CefBinaryValue` (or `NULL` when empty), enforcing the
+/// pre-allocation O(1) byte ceiling (`max_chars * 4`) via `CefBinaryValue::size()` BEFORE
+/// allocating any buffer or copying bytes out of CEF.
+fn read_bounded_ipc_utf8(list: &ListValue, idx: usize, max_chars: usize) -> Option<String> {
+    if idx >= list.size() {
+        return None;
+    }
+    let ty = list.get_type(idx);
+    if ty == ValueType::NULL {
+        return Some(String::new());
+    }
+    if ty != ValueType::BINARY {
+        return None;
+    }
+    let bin = list.binary(idx)?;
+    let size = bin.size();
+    if size == 0 {
+        return Some(String::new());
+    }
+    if size > max_chars.saturating_mul(4) {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    let read = bin.data(Some(&mut buf), 0);
+    buf.truncate(read.min(size));
+    let text = String::from_utf8(buf).ok()?;
+    (text.chars().count() <= max_chars).then_some(text)
+}
+
+fn frame_origin(frame: &Frame) -> Option<String> {
+    let mut cur = Some(frame.clone());
+    for _ in 0..16 {
+        let Some(f) = cur else { break };
+        let url = CefString::from(&f.url()).to_string();
+        if let Some(origin) = crate::prompts::origin_of(&url) {
+            return Some(origin);
+        }
+        let lower = url.trim().to_ascii_lowercase();
+        if lower != "about:blank" && lower != "about:srcdoc" && !lower.is_empty() {
+            return None;
+        }
+        cur = f.parent();
+    }
+    None
+}
 
 pub(crate) fn ping_renderer_pid(frame: &Frame) {
     if frame.is_main() == 0 {
@@ -23,6 +84,7 @@ wrap_frame_handler! {
     pub struct TabFrameHandler {
         tab_id: u64,
         prompts: Arc<crate::prompts::TabPrompts>,
+        notification_gate: Option<Arc<crate::notification_gate::TabNotificationGate>>,
         events: std::sync::mpsc::Sender<crate::Event>,
     }
 
@@ -46,13 +108,20 @@ wrap_frame_handler! {
         fn on_main_frame_changed(
             &self,
             _browser: Option<&mut Browser>,
-            _old_frame: Option<&mut Frame>,
+            old_frame: Option<&mut Frame>,
             new_frame: Option<&mut Frame>,
         ) {
+            let old_fid = old_frame
+                .as_deref()
+                .map(|f| CefString::from(&f.identifier()).to_string())
+                .filter(|id| !id.is_empty());
             let fid = new_frame
                 .as_deref()
                 .map(|f| CefString::from(&f.identifier()).to_string())
                 .filter(|id| !id.is_empty());
+            if let Some(gate) = &self.notification_gate {
+                gate.on_main_frame_changed(old_fid.as_deref(), fid.as_deref());
+            }
             if self.prompts.on_main_frame_changed(fid)
                 && let Some(frame) = new_frame
             {
@@ -64,6 +133,9 @@ wrap_frame_handler! {
             let Some(frame) = frame else { return };
             let fid = CefString::from(&frame.identifier()).to_string();
             self.prompts.on_frame_destroyed(&fid);
+            if let Some(gate) = &self.notification_gate {
+                gate.on_frame_destroyed(&fid);
+            }
             if frame.is_main() == 0 {
                 let _ = self.events.send(crate::Event::WebNav(crate::extensions::web_nav::WebNavSignal {
                     tab_id: self.tab_id,
@@ -136,6 +208,7 @@ wrap_client! {
         context_menu: ContextMenuHandler,
         frame_handler: FrameHandler,
         prompts: Arc<crate::prompts::TabPrompts>,
+        native_bridge: Option<TabNativeBridge>,
     }
 
     impl Client {
@@ -189,25 +262,148 @@ wrap_client! {
                 return 0;
             }
             let Some(frame) = frame else { return 0 };
-            if frame.is_main() == 0 {
-                return 0;
-            }
             let Some(msg) = message else { return 0 };
-            let name = CefString::from(&msg.name()).to_string();
-            if name != "opencode.renderer_pid" {
-                return 0;
-            }
-            if let Some(args) = msg.argument_list() {
-                let pid = args.int(0);
-                if pid > 0 {
-                    let fid = CefString::from(&frame.identifier()).to_string();
-                    let main_id = browser
-                        .and_then(|b| b.main_frame())
-                        .map(|m| CefString::from(&m.identifier()).to_string());
-                    self.prompts.record_frame_pid(fid, pid as u32, main_id.as_deref());
+            let msg_name = msg.name();
+            if crate::notification_gate::cef_string_eq_ascii(&msg_name, "opencode.renderer_pid") {
+                if frame.is_main() == 0 {
+                    return 0;
                 }
+                if let Some(args) = msg.argument_list()
+                    && args.size() > 0
+                    && args.get_type(0) == ValueType::INT
+                {
+                    let pid = args.int(0);
+                    if pid > 0 {
+                        let fid = CefString::from(&frame.identifier()).to_string();
+                        let main_id = browser
+                            .and_then(|b| b.main_frame())
+                            .map(|m| CefString::from(&m.identifier()).to_string());
+                        self.prompts.record_frame_pid(fid, pid as u32, main_id.as_deref());
+                    }
+                }
+                return 1;
             }
-            1
+            let Some(bridge) = self.native_bridge.as_ref() else {
+                return 0;
+            };
+            if crate::notification_gate::cef_string_eq_ascii(&msg_name, crate::notification_gate::MSG_NOTIF) {
+                // Fail closed on all iframes/subframes so a sandboxed iframe with an `https://`
+                // URL can never spoof the top-level origin.
+                if frame.is_main() == 0
+                    || bridge.is_preview
+                    || !bridge.context_ready.load(Ordering::Acquire)
+                {
+                    return 1;
+                }
+                let Some(args) = msg.argument_list() else { return 1 };
+                if args.size() < 3
+                    || args.get_type(0) != ValueType::INT
+                    || args.get_type(1) != ValueType::INT
+                    || args.get_type(2) != ValueType::INT
+                {
+                    return 1;
+                }
+                let op = args.int(0);
+                if op != crate::notification_gate::NOTIF_OP_SHOW
+                    && op != crate::notification_gate::NOTIF_OP_CLOSE
+                {
+                    return 1;
+                }
+                let ctx_gen = args.int(1);
+                let page_id = args.int(2);
+                if ctx_gen <= 0 || page_id <= 0 {
+                    return 1;
+                }
+                let Some(b) = browser.as_deref() else { return 1 };
+                let Some(main_frame) = b.main_frame() else { return 1 };
+                let fid = CefString::from(&frame.identifier()).to_string();
+                if fid.is_empty() || CefString::from(&main_frame.identifier()).to_string() != fid {
+                    return 1;
+                }
+                let main_url = CefString::from(&frame.url()).to_string();
+                let Some(origin) = browser_policy::destination_origin(&main_url)
+                    .filter(|o| crate::prompts::is_secure_origin(o))
+                else {
+                    return 1;
+                };
+                if !bridge.notification_gate.is_committed_unsandboxed(&fid, &main_url, &origin) {
+                    return 1;
+                }
+                let (permission_granted, title, body) = if op == crate::notification_gate::NOTIF_OP_SHOW {
+                    if args.size() < 5 {
+                        return 1;
+                    }
+                    let Some(ctx) = b
+                        .host()
+                        .and_then(|h| h.request_context())
+                        .or_else(|| {
+                            bridge.scope_id.is_none().then(cef::request_context_get_global_context).flatten()
+                        })
+                    else {
+                        return 1;
+                    };
+                    let granted = bridge
+                        .permissions
+                        .has_notification_grant(bridge.scope_id.as_deref(), &origin)
+                        && crate::permissions::is_content_setting_allowed(
+                            &ctx,
+                            &origin,
+                            &origin,
+                            crate::wire::PermissionKind::Notifications,
+                        );
+                    if !granted {
+                        return 1;
+                    }
+                    let Some(title) = read_bounded_ipc_utf8(&args, 3, crate::notification_gate::MAX_TITLE) else {
+                        return 1;
+                    };
+                    let Some(body) = read_bounded_ipc_utf8(&args, 4, crate::notification_gate::MAX_BODY) else {
+                        return 1;
+                    };
+                    (true, title, body)
+                } else {
+                    (false, String::new(), String::new())
+                };
+                bridge.notification_gate.handle_renderer_msg(
+                    bridge.tab_id,
+                    fid,
+                    origin,
+                    op,
+                    permission_granted,
+                    ctx_gen,
+                    page_id,
+                    title,
+                    body,
+                    &bridge.out_tx,
+                );
+                return 1;
+            }
+            if crate::notification_gate::cef_string_eq_ascii(&msg_name, crate::passkeys::MSG_PASSKEY_REFUSED)
+                && !bridge.passkeys.native()
+            {
+                let Some(args) = msg.argument_list() else { return 1 };
+                if args.size() == 0 || args.get_type(0) != ValueType::INT {
+                    return 1;
+                }
+                let kind = match args.int(0) {
+                    crate::passkeys::PASSKEY_KIND_GET => "get".to_owned(),
+                    crate::passkeys::PASSKEY_KIND_CREATE => "create".to_owned(),
+                    _ => return 1,
+                };
+                let origin = frame_origin(frame);
+                let main_frame = frame.is_main() != 0;
+                let main_origin = browser_policy::destination_origin(&bridge.snap.lock().unwrap().url);
+                if main_frame || (origin.is_some() && origin == main_origin) {
+                    let _ = bridge.out_tx.send(crate::wire::EngineMsg::PasskeyRefused {
+                        tab_id: bridge.tab_id,
+                        origin,
+                        main_frame,
+                        kind,
+                    });
+                }
+                return 1;
+            }
+            0
         }
     }
 }

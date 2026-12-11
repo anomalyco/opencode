@@ -155,9 +155,8 @@ pub(crate) fn handle_typed_cdp_call(
             let disable = t.cdp_ledger.lock().unwrap().runtime_disable(session_id.as_deref());
             t.host.send_dev_tools_message(Some(disable.as_bytes()));
             for binding in [
-                Some(t.passkeys.binding_msg(session_id.as_deref())),
+                t.passkeys.binding_msg(session_id.as_deref()),
                 Some(t.media_gate.binding_msg(session_id.as_deref())),
-                Some(t.notification_gate.binding_msg(session_id.as_deref())),
                 t.clipboard_gate.binding_msg(session_id.as_deref()),
             ]
             .into_iter()

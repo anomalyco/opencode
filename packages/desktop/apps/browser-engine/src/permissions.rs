@@ -128,6 +128,25 @@ pub fn set_content_setting(ctx: &RequestContext, origin: &str, kind: PermissionK
     }
 }
 
+/// Queries Chromium's live `HostContentSettingsMap` on `ctx` to verify that `kind` is
+/// explicitly `ALLOW` for `(origin, top_origin)`.
+pub fn is_content_setting_allowed(
+    ctx: &RequestContext,
+    origin: &str,
+    top_origin: &str,
+    kind: PermissionKind,
+) -> bool {
+    let (Some(req_orig), Some(top_orig)) = (origin_of(origin), origin_of(top_origin)) else {
+        return false;
+    };
+    let req_url = CefString::from(req_orig.as_str());
+    let top_url = CefString::from(top_orig.as_str());
+    content_types(kind).iter().all(|&ct| {
+        ctx.content_setting(Some(&req_url), Some(&top_url), ct.into())
+            == cef::ContentSettingValues::ALLOW
+    })
+}
+
 /// Resets Chromium's `HostContentSettingsMap` entry for exact `(origin, origin, kind)` to `DEFAULT`.
 pub fn reset_content_setting(ctx: &RequestContext, origin: &str, kind: PermissionKind) {
     let Some(orig) = origin_of(origin) else { return };
@@ -157,12 +176,13 @@ pub fn block_device_permission_guards(ctx: &RequestContext) {
 }
 
 /// Content settings for Chrome services official's Electron does not contain (READER-7's audit,
-/// `notes/review-rd274.md`): FedCM (N2), the anti-abuse Privacy Sandbox setting (N6a), payment
-/// handlers (N7), and the minor locks (window management, idle detection, local fonts). Then what
-/// official's permission check handler denies that Chrome allows without asking (N12: sensors,
-/// background sync, keyboard and pointer lock, fullscreen without a gesture), and the device kinds
-/// the guards above leave out (N9/N10). Default-scope prefs so isolated contexts, where a `None`
-/// origin is a no-op, get them too (`context::lock_chrome_services`).
+/// `notes/review-rd274.md`): FedCM (N2), payment handlers (N7), and the minor locks (window
+/// management, idle detection, local fonts). `ANTI_ABUSE` (Private State Tokens / Auto-verify)
+/// stays at Chromium's default so anti-bot challenges such as Cloudflare Turnstile work (#2430).
+/// Then what official's permission check handler denies that Chrome allows without asking (N12:
+/// sensors, background sync, keyboard and pointer lock, fullscreen without a gesture), and the
+/// device kinds the guards above leave out (N9/N10). Default-scope prefs so isolated contexts,
+/// where a `None` origin is a no-op, get them too (`context::lock_chrome_services`).
 /// Not here, each found by halving the list:
 /// - `PROTOCOL_HANDLERS`: set to `BLOCK`, on `Default` as a content setting or on an isolated
 ///   context as its pref, it leaves every isolated tab never loading in CEF 156;
@@ -170,13 +190,12 @@ pub fn block_device_permission_guards(ctx: &RequestContext) {
 /// - `BACKGROUND_FETCH` and `PERIODIC_BACKGROUND_SYNC`: set to `BLOCK` at the default scope, each
 ///   crashes CEF 156 before `Ready` (access violation in `libcef.dll`, offset `0xa99a84b`); their
 ///   Blink features are off in `cef_runtime.rs` instead.
-const CHROME_SERVICE_SETTINGS: [(sys::cef_content_setting_types_t, &str); 15] = [
+const CHROME_SERVICE_SETTINGS: [(sys::cef_content_setting_types_t, &str); 14] = [
     (sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_API, "webid_api"),
     (
         sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_FEDERATED_IDENTITY_AUTO_REAUTHN_PERMISSION,
         "webid_auto_reauthn",
     ),
-    (sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_ANTI_ABUSE, "anti_abuse"),
     (sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_PAYMENT_HANDLER, "payment_handler"),
     (sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_WINDOW_MANAGEMENT, "window_placement"),
     (sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_IDLE_DETECTION, "idle_detection"),
@@ -205,6 +224,14 @@ fn block_chrome_service_settings(ctx: &RequestContext) {
     for (ct, _) in CHROME_SERVICE_SETTINGS {
         ctx.set_content_setting(None, None, ct.into(), block.into());
     }
+    // Restore default Private State Tokens / Auto-verify on existing profiles written by
+    // engine revisions <= 46, which persisted `anti_abuse = BLOCK` (#2430).
+    ctx.set_content_setting(
+        None,
+        None,
+        sys::cef_content_setting_types_t::CEF_CONTENT_SETTING_TYPE_ANTI_ABUSE.into(),
+        sys::cef_content_setting_values_t::CEF_CONTENT_SETTING_VALUE_DEFAULT.into(),
+    );
 }
 
 /// Locks all 7 hardware-device and File System Access guards to `BLOCK` for an explicit `origin`
@@ -432,6 +459,22 @@ impl PermissionTracker {
             all_actions
         };
         apply_reset_actions(actions);
+    }
+
+    /// Returns `true` only when `origin` holds a live `ALLOW` grant for `Notifications` in the
+    /// given request-context scope (persistent `Default` allow or active `"Allow this time"` visit).
+    pub fn has_notification_grant(&self, ctx_scope: Option<&str>, origin: &str) -> bool {
+        let Some(orig) = origin_of(origin) else { return false };
+        let Ok(st) = self.state.lock() else { return false };
+        let key = (orig, PermissionKind::Notifications);
+        if ctx_scope.is_none()
+            && let Some(&allow) = st.persistent.get(&key)
+        {
+            return allow;
+        }
+        st.visits
+            .iter()
+            .any(|((scope, _), map)| scope.as_deref() == ctx_scope && map.contains_key(&key))
     }
 
     pub fn has_any_default_inherited_grant(&self) -> bool {

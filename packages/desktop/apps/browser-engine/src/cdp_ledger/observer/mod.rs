@@ -41,7 +41,6 @@ wrap_dev_tools_message_observer! {
         cdp_ledger: Arc<Mutex<EngineCdpLedger>>,
         passkeys: Arc<crate::passkeys::TabPasskeyGate>,
         media_gate: Arc<crate::media_gate::TabMediaGate>,
-        notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
         clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
         allowed_ext_ids: Arc<Mutex<Vec<String>>>,
         context_ready: Arc<std::sync::atomic::AtomicBool>,

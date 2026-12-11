@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use cef::rc::Rc as _;
 use cef::{
-    AuthCallback, Browser, Callback, CefString, Frame, ImplAuthCallback, ImplBrowser,
-    ImplBrowserHost, ImplFrame, ImplRequest, ImplRequestHandler, ImplResourceRequestHandler,
-    ImplSelectClientCertificateCallback, Request, RequestHandler, ResourceRequestHandler, Response,
-    ReturnValue, SelectClientCertificateCallback, TerminationStatus, WindowOpenDisposition,
-    WrapRequestHandler, WrapResourceRequestHandler, X509Certificate, sys, wrap_request_handler,
-    wrap_resource_request_handler,
+    AuthCallback, Browser, Callback, CefString, CefStringMultimap, Frame, ImplAuthCallback,
+    ImplBrowser, ImplBrowserHost, ImplFrame, ImplRequest, ImplRequestHandler,
+    ImplResourceRequestHandler, ImplResponse, ImplSelectClientCertificateCallback, Request,
+    RequestHandler, ResourceRequestHandler, ResourceType, Response, ReturnValue,
+    SelectClientCertificateCallback,
+    TerminationStatus, WindowOpenDisposition, WrapRequestHandler, WrapResourceRequestHandler,
+    X509Certificate, sys, wrap_request_handler, wrap_resource_request_handler,
 };
 
 use super::{
@@ -26,6 +27,7 @@ wrap_resource_request_handler! {
         file_roots: Arc<Mutex<Vec<String>>>,
         context_ready: Arc<AtomicBool>,
         prompts: Arc<crate::prompts::TabPrompts>,
+        notification_gate: Option<(Arc<crate::notification_gate::TabNotificationGate>, u64)>,
         is_main_navigation: bool,
         is_subframe_navigation: bool,
         isolated: bool,
@@ -93,6 +95,60 @@ wrap_resource_request_handler! {
             }
         }
 
+        // Track `Content-Security-Policy: sandbox` (without `allow-same-origin`) on main-frame
+        // document responses so sandboxed main documents fail closed for notifications even when
+        // their URL is `https://...`.
+        fn on_resource_response(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> ::std::os::raw::c_int {
+            if let Some((gate, nav_gen)) = &self.notification_gate
+                && let Some(frame) = frame.as_deref()
+                && frame.is_main() == 1
+                && let Some(request) = request.as_deref()
+                && request.resource_type() == ResourceType::MAIN_FRAME
+                && let Some(response) = response
+            {
+                let status = response.status();
+                if status > 0 && status != 204 && status != 205 && !(300..400).contains(&status) {
+                    let mut headers = CefStringMultimap::new();
+                    response.header_map(Some(&mut headers));
+                    let mut sandboxed = false;
+                    let mut is_attachment = false;
+                    for (name, values) in headers {
+                        if name.eq_ignore_ascii_case("content-security-policy")
+                            && values.iter().any(|v| crate::notification_gate::csp_sandboxes_origin(v))
+                        {
+                            sandboxed = true;
+                        } else if name.eq_ignore_ascii_case("content-disposition")
+                            && values.iter().any(|v| {
+                                v.trim_start()
+                                    .split(';')
+                                    .next()
+                                    .is_some_and(|d| d.trim().eq_ignore_ascii_case("attachment"))
+                            })
+                        {
+                            is_attachment = true;
+                        }
+                    }
+                    if !is_attachment {
+                        let frame_id = cef_frame_id(frame);
+                        let req_url = CefString::from(&request.url()).to_string();
+                        let url = if req_url.is_empty() {
+                            CefString::from(&response.url()).to_string()
+                        } else {
+                            req_url
+                        };
+                        gate.record_main_response(*nav_gen, request.identifier(), &frame_id, &url, !sandboxed);
+                    }
+                }
+            }
+            0
+        }
+
         // Never launch external OS protocol handlers (`mailto:`, `ms-calculator:`, ...) from CEF.
         fn on_protocol_execution(
             &self,
@@ -147,6 +203,7 @@ wrap_request_handler! {
         permissions: Arc<crate::permissions::PermissionTracker>,
         context_scope_id: Option<String>,
         diagnostics: Arc<crate::diagnostics::TabDiagnostics>,
+        notification_gate: Option<Arc<crate::notification_gate::TabNotificationGate>>,
         out_tx: Output,
         events: Sender<crate::Event>,
     }
@@ -165,12 +222,15 @@ wrap_request_handler! {
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             user_gesture: ::std::os::raw::c_int,
-            _is_redirect: ::std::os::raw::c_int,
+            is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             let (is_main, sub_frame_id) = match frame.as_deref() {
                 Some(f) if f.is_main() != 1 => (false, Some(cef_frame_id(f))),
                 _ => (true, None),
             };
+            if is_main && let Some(gate) = &self.notification_gate {
+                gate.on_main_before_browse(is_redirect != 0);
+            }
             let (url, referrer) = request
                 .map(|r| (CefString::from(&r.url()).to_string(), CefString::from(&r.referrer_url()).to_string()))
                 .unwrap_or_default();
@@ -413,7 +473,7 @@ wrap_request_handler! {
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             is_navigation: ::std::os::raw::c_int,
-            _is_download: ::std::os::raw::c_int,
+            is_download: ::std::os::raw::c_int,
             request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
@@ -421,10 +481,26 @@ wrap_request_handler! {
                 return crate::preview::context::handle_resource_request(grant, frame, request, is_navigation, request_initiator);
             }
             let is_main = frame.is_none_or(|f| f.is_main() == 1);
+            let main_doc_req_id = request
+                .as_deref()
+                .filter(|r| r.resource_type() == ResourceType::MAIN_FRAME)
+                .map(ImplRequest::identifier);
+            let notification_gate = if is_navigation != 0
+                && is_download == 0
+                && is_main
+                && let Some(req_id) = main_doc_req_id
+            {
+                self.notification_gate
+                    .as_ref()
+                    .map(|gate| (gate.clone(), gate.on_main_resource_request(req_id)))
+            } else {
+                None
+            };
             Some(TabResourceRequestHandler::new(
                 self.file_roots.clone(),
                 self.context_ready.clone(),
                 self.prompts.clone(),
+                notification_gate,
                 is_navigation != 0 && is_main,
                 is_navigation != 0 && !is_main,
                 self.context_scope_id.is_some(),
@@ -441,6 +517,9 @@ wrap_request_handler! {
             error_string: Option<&CefString>,
         ) {
             self.prompts.reset_on_crash(self.tab_id, &self.out_tx);
+            if let Some(gate) = &self.notification_gate {
+                gate.clear_committed();
+            }
             if self.prompt_shared.release_trace(self.tab_id)
                 && let Some(host) = browser.and_then(|b| b.host())
             {

@@ -51,8 +51,10 @@ pub(crate) struct ManagedTab {
     /// Last seen `loading`, so a finished load marks its side of the cookie mirror dirty.
     last_loading: bool,
     generation: u64,
+    context_ready: Arc<AtomicBool>,
     deferred_initial: Arc<AtomicBool>,
     _cdp_reg: Option<Registration>,
+    cdp_armed: bool,
     held_buttons: u32,
     pub(crate) render_mode: lifecycle::TabRenderMode,
     pub(crate) awake: Arc<AtomicBool>,
@@ -205,6 +207,7 @@ impl EngineManager {
         if self.refuse_if_controlled_tab_blocked(&msg) {
             return true;
         }
+        self.prepare_cdp_for_msg(&msg);
         let Some(msg) = self.wait_for_passkey_refusal(msg) else {
             return true;
         };
