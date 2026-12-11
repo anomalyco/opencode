@@ -25,14 +25,14 @@ export const pendingCalls = (
 ): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
   const calls = Message.toolCalls(response.message).filter((call) => call.providerExecuted !== true)
-  return [
-    ...calls.map((call) => ({ call })),
-    ...invalid.map((event) => ({
-      call: invalidCall(event),
-      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-    })),
-  ]
+  return [...calls.map((call) => ({ call })), ...invalid.map(invalidPending)]
 }
+
+/** Pending call carrying the invalid-JSON error fed back to the model so it can retry. */
+export const invalidPending = (event: ToolInputError): PendingCall => ({
+  call: invalidCall(event),
+  error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+})
 
 /** The call to replay for input that was not valid JSON. Providers require an object input, so it is empty. */
 const invalidCall = (event: ToolInputError) =>

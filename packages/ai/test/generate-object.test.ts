@@ -574,6 +574,44 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
+  scripted.effect("loop retries when the hidden fallback tool receives invalid JSON without leaking hidden tool events", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(
+        TestLLM.toolCalls(
+          StreamEvent.toolInputStart({ id: "call-1", name: "generate_object" }),
+          StreamEvent.toolInputDelta({ id: "call-1", name: "generate_object", text: '{"city": "Par' }),
+          StreamEvent.toolInputError({ id: "call-1", name: "generate_object", raw: '{"city": "Par' }),
+        ),
+        TestLLM.toolCall("call-2", "generate_object", { city: "Paris" }),
+      )
+
+      const events = Array.from(
+        yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
+      )
+
+      const requests = yield* client.requests()
+      expect(requests).toHaveLength(2)
+      expect(requests[1].messages.at(-1)).toMatchObject({
+        role: "tool",
+        content: [
+          expect.objectContaining({
+            id: "call-1",
+            name: "generate_object",
+            result: {
+              type: "error",
+              value: 'Invalid tool arguments: the input is not valid JSON. Received: {"city": "Par',
+            },
+          }),
+        ],
+      })
+      expect(events.some((event) => "name" in event && event.name === "generate_object")).toBe(false)
+      expect(events.some((event) => event.type === "tool-input-error" || event.type === "tool-result")).toBe(false)
+      const finish = events.at(-1)
+      expect(finish?.type === "finish" && finish.object).toEqual({ city: "Paris" })
+    }),
+  )
+
   scripted.effect("rejects conflicting toolChoice options with InvalidRequest instead of silently overwriting", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

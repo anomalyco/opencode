@@ -55,7 +55,7 @@ import {
   type ToolSchema,
 } from "./tool.js"
 import { runTools } from "./tool-runtime.js"
-import { addUsage, nextRequest, pendingCalls, stepAssistant } from "./loop.js"
+import { addUsage, invalidPending, nextRequest, pendingCalls, stepAssistant } from "./loop.js"
 import { addsTools, foldTools } from "./tool-updates.js"
 
 /** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. An `LLMRequest` is also a valid input. */
@@ -550,28 +550,42 @@ const driveLoop = (
         ),
       )
     }
-    if (calls.length === 0 || context.until?.({ steps: done }))
-      return Stream.fromEffect(finishStep(step, total, calls.length === 0 ? output : undefined))
+    const answerRetry =
+      output?.mode === "tool" &&
+      step.answerCall === undefined &&
+      step.answerError !== undefined &&
+      step.response.finish.reason !== "length" &&
+      step.response.finish.reason !== "content-filter"
+        ? invalidPending(step.answerError)
+        : undefined
+    const hasPending = calls.length > 0 || answerRetry !== undefined
+    if (!hasPending || context.until?.({ steps: done }))
+      return Stream.fromEffect(finishStep(step, total, !hasPending ? output : undefined))
     return Stream.unwrap(
       runTools(context.tools, calls).pipe(
-        Effect.map((results) =>
-          Stream.fromIterable(results.flatMap((result) => result.events)).pipe(
+        Effect.map((results) => {
+          const wireCalls = answerRetry === undefined ? calls : [...calls, answerRetry]
+          const wireResults =
+            answerRetry === undefined
+              ? results
+              : [...results, { result: { type: "error" as const, value: answerRetry.error ?? "" }, events: [] }]
+          return Stream.fromIterable(results.flatMap((result) => result.events)).pipe(
             Stream.concat(
               driveLoop(
                 context,
                 nextRequest(
                   request,
                   step.response,
-                  calls,
-                  results,
+                  wireCalls,
+                  wireResults,
                   output?.mode === "tool" ? output.toolName : undefined,
                 ),
                 done,
                 total,
               ),
             ),
-          ),
-        ),
+          )
+        }),
       ),
     )
   })
