@@ -545,36 +545,40 @@ Image generation, embeddings, and client-side E2EE are not implemented by this p
 Decision models answer typed questions about an input: a yes/no `predicate` (a probability), a `choice` from listed
 values, or a `score` on ordered levels, each with the probability of every option.
 
+<!-- example: media/decisions.effect#decisions -->
+
 ```ts
+import { NodeFileSystem } from "@effect/platform-node"
 import { Effect } from "effect"
-import { ai, AI, Media } from "@opencode/ai/effect"
+import { fileURLToPath } from "node:url"
+import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
-const program = ai.decision.generate({
-  model: openai().decision("gpt-6-luna"),
-  input: [
-    { type: "text", text: "I was charged twice. Please refund the duplicate payment." },
-    { type: "media", media: Media.url("https://example.com/receipt.png", { mediaType: "image/png" }) },
-  ],
-  questions: [
-    { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
-    {
-      name: "department",
-      type: "choice",
-      instructions: "Which team should handle this?",
-      choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }],
-    },
-    {
-      name: "urgency",
-      type: "score",
-      instructions: "How urgent is this?",
-      levels: [{ label: "Can wait" }, { label: "Needs prompt attention" }, { label: "Blocking revenue" }],
-    },
-  ],
-})
-
-const response = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
-const [refund, department] = response.answers
+const program = Effect.gen(function* () {
+  const photo = yield* ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+  return yield* ai.decision.generate({
+    model: openai().decision("gpt-6-luna"),
+    input: [
+      { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
+      { type: "media", media: photo },
+    ],
+    questions: [
+      { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
+      {
+        name: "department",
+        type: "choice",
+        instructions: "Which team should handle this?",
+        choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }],
+      },
+      {
+        name: "urgency",
+        type: "score",
+        instructions: "How urgent is this?",
+        levels: [{ label: "Can wait" }, { label: "Needs prompt attention" }, { label: "Blocking revenue" }],
+      },
+    ],
+  })
+}).pipe(Effect.provide(NodeFileSystem.layer))
 ```
 
 `input` is a JSON object or an ordered list of `text`, `json` and `media` parts. Answers come back in question order.
@@ -617,17 +621,19 @@ DigitalOcean use System One (`/systemone`), and Cloudflare sends the System One 
 
 Embedding models turn each value into a vector, returned in value order.
 
+<!-- example: media/embeddings#embeddings -->
+
 ```ts
-import { ai } from "@opencode/ai"
+// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 import { openai } from "@opencode/ai/providers"
 
 const response = await ai.embedding.generate({
   model: openai().embedding("text-embedding-3-small"),
   values: ["I was charged twice.", "How do I reset my password?"],
   dimensions: 256,
-  inputType: "document",
+  inputType: "document", // ignored by hosts without such a field, like OpenAI
 })
-const [charge, password] = response.embeddings
+const [charge, password] = response.embeddings // one vector per value, in order
 ```
 
 A string value is text; media values are an `Asset` (or bytes or a URL) for hosts that embed images or documents.
@@ -1660,16 +1666,30 @@ not supported yet.
 Use the deterministic test client from `@opencode/ai/testing` to script provider-neutral responses and inspect
 the requests sent by code under test:
 
+<!-- example: testing/test-llm.effect#test-llm -->
+
 ```ts
 import { Effect } from "effect"
+import { ai, Message } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
 import { TestLLM } from "@opencode/ai/testing"
 
-const programWithTestClient = Effect.gen(function* () {
+const model = openai().model("gpt-4.1-mini")
+
+// Code under test: it only needs `AI`.
+const greet = (name: string) =>
+  ai.generate({ model, prompt: `Greet ${name}.` }).pipe(Effect.map((response) => Message.text(response.message)))
+
+// A scripted `AI` for tests: queue responses, then inspect the requests the code sent.
+const greetings = Effect.gen(function* () {
   const test = yield* TestLLM.Test
-  yield* test.push(TestLLM.text("Hello from the test model", "text-1"))
-  const result = yield* program
-  console.log(yield* test.requests())
-  return result
+  yield* test.push(TestLLM.text("Hello, Ada!", "text-1"))
+  yield* test.always(TestLLM.textWithUsage("Hello again!", "text-2", 12)) // after the queue runs out
+
+  const first = yield* greet("Ada")
+  const second = yield* greet("Grace")
+  const requests = yield* test.requests()
+  return { first, second, prompts: requests.map((request) => Message.text(request.messages[0])) }
 }).pipe(Effect.provide(TestLLM.layer()))
 ```
 
@@ -2237,10 +2257,11 @@ asset.
 
 ## Effect
 
-This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.layerFetch` (or `AI.layerWith(http)`) for every modality, and build models with the providers from `@opencode/ai/providers`. The example at `example/tutorial.ts` is a runnable walkthrough.
+This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.layerFetch` (or `AI.layerWith(http)`) for every modality, and build models with the providers from `@opencode/ai/providers`. Runnable examples of every API, Promise and Effect side by side, are in [`examples/`](examples/README.md); `examples/tutorial.ts` is a longer walkthrough.
 
 ## See also
 
 - `AGENTS.md` — contributor guide: package principles, code style and tests
-- `example/tutorial.ts` — runnable end-to-end walkthrough (`bun example/tutorial.ts <example>`)
+- `examples/` — runnable examples of every API, run offline in `test/examples.test.ts`; blocks marked `<!-- example: ... -->` in this README come from their regions (`bun script/examples.ts readme`)
+- `examples/tutorial.ts` — runnable end-to-end walkthrough (`bun examples/tutorial.ts <example>`)
 - `test/provider/*.test.ts` — fixture-first protocol tests; `*.recorded.test.ts` files cover live cassettes

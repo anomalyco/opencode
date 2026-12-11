@@ -14,7 +14,7 @@ import { openai } from "@opencode/ai/providers"
  *
  * Run from `packages/ai` with an OpenAI key in the environment:
  *
- *   OPENAI_API_KEY=... bun example/tutorial.ts [example]
+ *   OPENAI_API_KEY=... bun examples/tutorial.ts [example]
  *
  * where `example` is one of the keys of `examples` at the bottom (default
  * `tools`). The `fake` example runs offline and needs no key.
