@@ -435,6 +435,49 @@ describe("SubagentTool", () => {
     ),
   )
 
+  productionIt.live("lets a general subagent start one more level of subagents", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const agent = Agent.ID.make("general")
+          const root = yield* sessions.create({ location, model: parentModel })
+          const child = yield* sessions.create({ parentID: root.id, agent, model: parentModel })
+          const grandchild = yield* sessions.create({ parentID: child.id, agent, model: parentModel })
+          yield* withSubagent(root.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(root.location)))
+          const launch = (sessionID: Session.ID) =>
+            executeTool(registry, {
+              sessionID,
+              ...toolIdentity,
+              agent,
+              call: {
+                type: "tool-call",
+                id: `call-general-subagent-${sessionID}`,
+                name: SubagentTool.name,
+                input: { agent: "general", description: "nested", prompt: "nested work" },
+              },
+            })
+
+          const settled = yield* launch(child.id)
+          expect(settled).toMatchObject({ status: "completed", metadata: { status: "running" } })
+          expect((yield* sessions.get(outputSessionID(settled.metadata))).parentID).toBe(child.id)
+
+          expect(yield* launch(grandchild.id)).toEqual({
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: expect.stringContaining("Subagent depth limit reached (2)"),
+            },
+          })
+          expect((yield* sessions.list({ parentID: grandchild.id })).data).toHaveLength(0)
+        }),
+      ),
+    ),
+  )
+
   it.live("starts a child session and returns the running handle", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>

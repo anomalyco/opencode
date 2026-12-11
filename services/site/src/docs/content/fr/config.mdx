@@ -585,7 +585,7 @@ Définissez `todo` sur `true` pour donner aux agents un outil `todowrite` de sui
 
 ### Profondeur des subagents
 
-`subagent_depth` définit la profondeur à laquelle les subagents peuvent lancer leurs propres subagents. Vaut `2` par défaut, si bien qu’un subagent peut lancer ses propres subagents, mais ceux-ci ne peuvent pas en lancer d’autres. Les subagents intégrés `general` et `explore` ne peuvent pas lancer de subagents.
+`subagent_depth` définit la profondeur à laquelle les subagents peuvent lancer leurs propres subagents. Vaut `2` par défaut, si bien qu’un subagent peut lancer ses propres subagents, mais ceux-ci ne peuvent pas en lancer d’autres. Le subagent intégré `general` peut lancer des subagents jusqu’à cette limite, mais pas `explore`.
 
 ### Génération d’images
 

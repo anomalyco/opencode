@@ -584,7 +584,7 @@ Git 是内置的默认策略。注册了策略的[插件](/build/plugins/server#
 
 ### subagent 深度
 
-`subagent_depth` 设置 subagent 可以再启动 subagent 的层数。默认为 `2`，因此 subagent 可以启动自己的 subagent，但这些 subagent 不能再继续启动。内置的 `general` 和 `explore` subagent 不能启动 subagent。
+`subagent_depth` 设置 subagent 可以再启动 subagent 的层数。默认为 `2`，因此 subagent 可以启动自己的 subagent，但这些 subagent 不能再继续启动。内置的 `general` subagent 可以在此限制内启动 subagent，但 `explore` 不能。
 
 ### 图片生成
 
