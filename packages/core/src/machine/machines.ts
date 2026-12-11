@@ -408,7 +408,17 @@ const layer = Layer.effect(
           if (!machine) return yield* new NotFound({ machine: to.machine })
           yield* machine.forwardable
           const own = yield* Scope.fork(scope)
-          yield* restore(LocalForward.listen(port, () => machine.forward(to.port))).pipe(
+          const open = () =>
+            machine
+              .forward(to.port)
+              .pipe(
+                Effect.tapError((error) =>
+                  Effect.logWarning(
+                    `Forward from local:${port} to ${to.machine}:${to.port} could not open a connection: ${error.message}`,
+                  ),
+                ),
+              )
+          yield* restore(LocalForward.listen(port, open)).pipe(
             Scope.provide(own),
             Effect.onError(() => Scope.close(own, Exit.void)),
           )

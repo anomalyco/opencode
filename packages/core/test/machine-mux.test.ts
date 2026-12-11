@@ -758,11 +758,6 @@ const receive = (socket: Socket) =>
       }),
   )
 
-const closedSocket = (socket: Socket) =>
-  Effect.promise(() =>
-    socket.destroyed ? Promise.resolve() : new Promise<void>((r) => socket.once("close", () => r())),
-  )
-
 /** A worker's side of `forward`: connects to the port and pipes it, refusing it as the Rust worker does when it cannot. */
 const forwardHandler = (incoming: Mux.IncomingChannel) =>
   Effect.gen(function* () {
@@ -874,12 +869,20 @@ it.live("closes a forwarded connection the machine cannot open, and listens on 1
   ),
 )
 
-it.live("ends a forward on unforward or when the machine disconnects, closing its connections", () =>
+it.live("ends a forward on unforward or when the machine disconnects, resetting connections cut mid-transfer", () =>
   home(
     Effect.gen(function* () {
       const gpu = yield* forwardMachine("end-box")
-      // Holds every connection open, so only the forward ending closes it.
-      const target = yield* tcpServer(() => {})
+      // Sends for as long as the connection is open, so only the forward ending stops it.
+      const chunk = Buffer.alloc(64 * 1024, 0x42)
+      const target = yield* tcpServer((socket) => {
+        socket.on("error", () => {})
+        const pump = () => {
+          while (!socket.destroyed && socket.write(chunk));
+          if (!socket.destroyed) socket.once("drain", pump)
+        }
+        pump()
+      })
       const forwardTo = Effect.gen(function* () {
         const port = yield* freePort
         const id = yield* gpu.machines.forward(
@@ -887,20 +890,27 @@ it.live("ends a forward on unforward or when the machine disconnects, closing it
           { machine: gpu.id, port: target },
         )
         const client = yield* dial(port)
-        client.on("error", () => {})
-        client.write("hello")
-        return { port, id, client }
+        const flowing = Promise.withResolvers<void>()
+        const ended = Promise.withResolvers<{ readonly ended: boolean; readonly error?: string }>()
+        let error: string | undefined
+        client.on("data", () => flowing.resolve())
+        // The client allows half-open, so a FIN alone never closes it: settle on whichever comes first.
+        client.once("end", () => ended.resolve({ ended: true }))
+        client.once("error", (cause: NodeJS.ErrnoException) => (error = cause.code))
+        client.once("close", () => ended.resolve({ ended: false, ...(error === undefined ? {} : { error }) }))
+        yield* Effect.promise(() => flowing.promise)
+        return { port, id, outcome: Effect.promise(() => ended.promise) }
       })
 
       const first = yield* forwardTo
       expect(yield* gpu.machines.unforward(first.id)).toBe(true)
-      yield* closedSocket(first.client)
+      expect(yield* first.outcome).toEqual({ ended: false, error: "ECONNRESET" })
       expect(Exit.isFailure(yield* Effect.exit(dial(first.port)))).toBe(true)
       expect(yield* gpu.machines.unforward(first.id)).toBe(false)
 
       const second = yield* forwardTo
       yield* gpu.carrier.close
-      yield* closedSocket(second.client)
+      expect(yield* second.outcome).toEqual({ ended: false, error: "ECONNRESET" })
       // The listener closes with the scope the machine's going offline closes.
       yield* Effect.gen(function* () {
         while (

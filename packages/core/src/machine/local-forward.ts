@@ -122,8 +122,8 @@ export const pipe = (socket: Socket, channel: Mux.Channel) =>
 
 /**
  * Listens on `127.0.0.1:<port>` for the life of the current scope, opening one channel per accepted connection with
- * `open`. A connection whose channel cannot be opened, such as one the worker refuses, is closed at once. Closing the
- * scope stops listening and destroys every connection, resetting its channel.
+ * `open`, which reports its own failures. A connection whose channel cannot be opened, such as one the worker refuses,
+ * is reset at once. Closing the scope stops listening and resets every connection and its channel.
  */
 export const listen = Effect.fn("LocalForward.listen")(function* <E>(
   port: number,
@@ -150,7 +150,8 @@ export const listen = Effect.fn("LocalForward.listen")(function* <E>(
     () =>
       Effect.callback<void>((resume) => {
         server.close(() => resume(Effect.void))
-        for (const socket of sockets) socket.destroy()
+        // Reset, not closed: a FIN would tell a client cut off mid-transfer that it got everything.
+        for (const socket of sockets) socket.resetAndDestroy()
       }),
   )
   server.on("connection", (socket: Socket) => {
@@ -160,13 +161,16 @@ export const listen = Effect.fn("LocalForward.listen")(function* <E>(
     socket.on("error", () => {})
     fork(
       open().pipe(
-        Effect.flatMap((channel) => pipe(socket, channel)),
-        // A connection that failed, or whose channel could not open, is reset, so its client sees an error rather than
-        // an empty reply.
+        Effect.flatMap((channel) =>
+          pipe(socket, channel).pipe(
+            Effect.tapCause((cause) => Effect.logDebug(`Forwarded connection on port ${port} ended`, cause)),
+          ),
+        ),
+        // Only a connection both sides finished closes cleanly. One that failed, was cut, or whose channel could not
+        // open is reset, so its client sees an error rather than a complete reply.
         Effect.onExit((exit) =>
           Effect.sync(() => (Exit.isSuccess(exit) ? socket.destroy() : socket.resetAndDestroy())),
         ),
-        Effect.tapCause((cause) => Effect.logDebug(`Forwarded connection on port ${port} ended`, cause)),
         Effect.ignore,
       ),
     )
