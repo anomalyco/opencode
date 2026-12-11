@@ -1,5 +1,6 @@
 import type { JSX } from "solid-js"
 import type { CliRenderer, MouseEvent, RGBA } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { openUrl } from "@opencode/util/open"
 
 export interface LinkProps {
@@ -12,10 +13,28 @@ export interface LinkProps {
 }
 
 /**
+ * JetBrains IDEs 2026.3+ (libghostty-backed reworked terminal) install `Osc8HyperlinksRenderer`
+ * unconditionally and open clicked OSC 8 hyperlinks in the browser even while forwarding the plain
+ * left-click to the TUI. Skip OpenCode's own `openUrl` call so one click opens a single tab.
+ */
+export function terminalOpensOsc8Links(
+  renderer: Pick<CliRenderer, "capabilities">,
+  env: Record<string, string | undefined> = process.env,
+) {
+  return (
+    env.TERMINAL_EMULATOR === "JetBrains-JediTerm" &&
+    renderer.capabilities?.hyperlinks === true &&
+    renderer.capabilities.multiplexer === "none" &&
+    renderer.capabilities.terminal.name.toLowerCase() === "ghostty"
+  )
+}
+
+/**
  * Link component that renders clickable hyperlinks.
  * Clicking anywhere on the link text opens the URL in the default browser.
  */
 export function Link(props: LinkProps) {
+  const renderer = useRenderer()
   const displayText = props.children ?? props.href
 
   return (
@@ -25,6 +44,7 @@ export function Link(props: LinkProps) {
       width={props.width}
       wrapMode={props.wrapMode}
       onMouseUp={() => {
+        if (terminalOpensOsc8Links(renderer)) return
         openUrl(props.href).catch(() => {})
       }}
     >
