@@ -3394,6 +3394,132 @@ pub struct SessionContextUsageRawInfo {
 /// Output of `Client::experimental_session_context_raw`.
 pub type ExperimentalSessionContextRawOutput = SessionContextUsageRawInfo;
 
+literal_enum! {
+/// `SessionAsset.Type`
+SessionAssetType {
+    Image => "image",
+    Video => "video",
+    Audio => "audio",
+}
+}
+
+literal_enum! {
+/// `SessionAsset.Order`
+SessionAssetOrder {
+    Asc => "asc",
+    Desc => "desc",
+}
+}
+
+literal_enum! {
+/// `SessionAsset.Source`
+SessionAssetSource {
+    User => "user",
+    Tool => "tool",
+    Generated => "generated",
+    Reply => "reply",
+    Written => "written",
+}
+}
+
+string_type!(SessionAssetListCursor, "`SessionAsset.ListCursor`");
+
+/// Input of `Client::experimental_session_asset`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionAssetInput {
+    pub session_id: SessionID,
+    pub r#type: Option<Vec<SessionAssetType>>,
+    pub order: Option<SessionAssetOrder>,
+    pub counts: Option<bool>,
+    pub source: Option<SessionAssetSource>,
+    pub message_id: Option<SessionMessageID>,
+    pub distinct: Option<bool>,
+    pub limit: Option<i64>,
+    pub cursor: Option<SessionAssetListCursor>,
+}
+
+string_type!(BlobID, "`Blob.ID`");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BlobSize {
+    #[serde(serialize_with = "crate::ser::number")]
+    pub width: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetTime {
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub updated: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionAssetInfo {
+    pub id: String,
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    #[serde(rename = "callID", default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    pub source: SessionAssetSource,
+    pub r#type: SessionAssetType,
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub key: String,
+    #[serde(rename = "blobID", default, skip_serializing_if = "Option::is_none")]
+    pub blob_id: Option<BlobID>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(rename = "environmentID", default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<BlobSize>,
+    #[serde(
+        rename = "durationMs",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub duration_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub time: SessionAssetTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetListResponseCursor {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub next: Option<Option<SessionAssetListCursor>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetCounts {
+    #[serde(serialize_with = "crate::ser::number")]
+    pub image: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub video: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub audio: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetListResponse {
+    pub data: Vec<SessionAssetInfo>,
+    pub cursor: SessionAssetListResponseCursor,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Option<SessionAssetCounts>>,
+}
+
+/// Output of `Client::experimental_session_asset`.
+pub type ExperimentalSessionAssetOutput = SessionAssetListResponse;
+
 /// Input of `Client::experimental_session_instructions_entry_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionInstructionsEntryListInput {
@@ -5930,8 +6056,6 @@ pub struct ExperimentalGenerateVideoGetInput {
     pub id: GenerateVideoID,
 }
 
-string_type!(BlobID, "`Blob.ID`");
-
 /// `Blob.Metadata`
 pub type BlobMetadata = IndexMap<String, serde_json::Value>;
 
@@ -5941,14 +6065,6 @@ pub struct BlobImageTime {
     pub created: f64,
     #[serde(serialize_with = "crate::ser::number")]
     pub updated: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct BlobSize {
-    #[serde(serialize_with = "crate::ser::number")]
-    pub width: f64,
-    #[serde(serialize_with = "crate::ser::number")]
-    pub height: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -9519,6 +9635,60 @@ pub struct ArtifactUpdated {
     pub data: ArtifactUpdatedData,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionAssetAddedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    pub asset: SessionAssetInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionAssetAdded {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionAssetAdded,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionAssetAddedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionAssetUpdated {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionAssetUpdated,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionAssetAddedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetRemovedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "assetID")]
+    pub asset_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionAssetRemoved {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionAssetRemoved,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionAssetRemovedData,
+}
+
 string_type!(EnvSecretName, "`EnvSecret.Name`");
 
 literal_enum! {
@@ -10034,6 +10204,9 @@ pub enum V2Event {
     WebsearchUpdated(WebsearchUpdated),
     ExperimentalPushUpdated(ExperimentalPushUpdated),
     ArtifactUpdated(ArtifactUpdated),
+    SessionAssetAdded(SessionAssetAdded),
+    SessionAssetUpdated(SessionAssetUpdated),
+    SessionAssetRemoved(SessionAssetRemoved),
     EnvSecretUpdated(EnvSecretUpdated),
     SessionStatus(SessionStatusUpdated),
     SessionIdle(SessionIdle),
@@ -10154,6 +10327,9 @@ impl V2Event {
             Some("websearch.updated") => raw.variant().map(Self::WebsearchUpdated),
             Some("experimental.push.updated") => raw.variant().map(Self::ExperimentalPushUpdated),
             Some("artifact.updated") => raw.variant().map(Self::ArtifactUpdated),
+            Some("session.asset.added") => raw.variant().map(Self::SessionAssetAdded),
+            Some("session.asset.updated") => raw.variant().map(Self::SessionAssetUpdated),
+            Some("session.asset.removed") => raw.variant().map(Self::SessionAssetRemoved),
             Some("env_secret.updated") => raw.variant().map(Self::EnvSecretUpdated),
             Some("session.status") => raw.variant().map(Self::SessionStatus),
             Some("session.idle") => raw.variant().map(Self::SessionIdle),
@@ -10270,6 +10446,9 @@ impl V2Event {
             Self::WebsearchUpdated(value) => value.r#type.as_str(),
             Self::ExperimentalPushUpdated(value) => value.r#type.as_str(),
             Self::ArtifactUpdated(value) => value.r#type.as_str(),
+            Self::SessionAssetAdded(value) => value.r#type.as_str(),
+            Self::SessionAssetUpdated(value) => value.r#type.as_str(),
+            Self::SessionAssetRemoved(value) => value.r#type.as_str(),
             Self::EnvSecretUpdated(value) => value.r#type.as_str(),
             Self::SessionStatus(value) => value.r#type.as_str(),
             Self::SessionIdle(value) => value.r#type.as_str(),
@@ -10384,6 +10563,9 @@ impl V2Event {
             Self::WebsearchUpdated(value) => value.id.as_str(),
             Self::ExperimentalPushUpdated(value) => value.id.as_str(),
             Self::ArtifactUpdated(value) => value.id.as_str(),
+            Self::SessionAssetAdded(value) => value.id.as_str(),
+            Self::SessionAssetUpdated(value) => value.id.as_str(),
+            Self::SessionAssetRemoved(value) => value.id.as_str(),
             Self::EnvSecretUpdated(value) => value.id.as_str(),
             Self::SessionStatus(value) => value.id.as_str(),
             Self::SessionIdle(value) => value.id.as_str(),
@@ -10498,6 +10680,9 @@ impl V2Event {
             Self::WebsearchUpdated(value) => Some(value.created),
             Self::ExperimentalPushUpdated(value) => Some(value.created),
             Self::ArtifactUpdated(value) => Some(value.created),
+            Self::SessionAssetAdded(value) => Some(value.created),
+            Self::SessionAssetUpdated(value) => Some(value.created),
+            Self::SessionAssetRemoved(value) => Some(value.created),
             Self::EnvSecretUpdated(value) => Some(value.created),
             Self::SessionStatus(value) => Some(value.created),
             Self::SessionIdle(value) => Some(value.created),
@@ -10611,6 +10796,9 @@ impl V2Event {
             Self::WebsearchUpdated(value) => value.metadata.as_ref(),
             Self::ExperimentalPushUpdated(value) => value.metadata.as_ref(),
             Self::ArtifactUpdated(value) => value.metadata.as_ref(),
+            Self::SessionAssetAdded(value) => value.metadata.as_ref(),
+            Self::SessionAssetUpdated(value) => value.metadata.as_ref(),
+            Self::SessionAssetRemoved(value) => value.metadata.as_ref(),
             Self::EnvSecretUpdated(value) => value.metadata.as_ref(),
             Self::SessionStatus(value) => value.metadata.as_ref(),
             Self::SessionIdle(value) => value.metadata.as_ref(),
@@ -10725,6 +10913,9 @@ impl V2Event {
             | Self::WebsearchUpdated(_)
             | Self::ExperimentalPushUpdated(_)
             | Self::ArtifactUpdated(_)
+            | Self::SessionAssetAdded(_)
+            | Self::SessionAssetUpdated(_)
+            | Self::SessionAssetRemoved(_)
             | Self::EnvSecretUpdated(_)
             | Self::SessionStatus(_)
             | Self::SessionIdle(_)
@@ -10839,6 +11030,9 @@ impl V2Event {
             | Self::WebsearchUpdated(_)
             | Self::ExperimentalPushUpdated(_)
             | Self::ArtifactUpdated(_)
+            | Self::SessionAssetAdded(_)
+            | Self::SessionAssetUpdated(_)
+            | Self::SessionAssetRemoved(_)
             | Self::EnvSecretUpdated(_)
             | Self::SessionStatus(_)
             | Self::SessionIdle(_)
@@ -10953,6 +11147,9 @@ impl V2Event {
             | Self::WebsearchUpdated(_)
             | Self::ExperimentalPushUpdated(_)
             | Self::ArtifactUpdated(_)
+            | Self::SessionAssetAdded(_)
+            | Self::SessionAssetUpdated(_)
+            | Self::SessionAssetRemoved(_)
             | Self::EnvSecretUpdated(_)
             | Self::SessionStatus(_)
             | Self::SessionIdle(_)
@@ -11069,6 +11266,9 @@ pub enum EventKind {
     WebsearchUpdated,
     ExperimentalPushUpdated,
     ArtifactUpdated,
+    SessionAssetAdded,
+    SessionAssetUpdated,
+    SessionAssetRemoved,
     EnvSecretUpdated,
     SessionStatus,
     SessionIdle,
@@ -11092,7 +11292,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 108;
+    pub const COUNT: usize = 111;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11186,6 +11386,9 @@ impl EventKind {
             "websearch.updated" => Self::WebsearchUpdated,
             "experimental.push.updated" => Self::ExperimentalPushUpdated,
             "artifact.updated" => Self::ArtifactUpdated,
+            "session.asset.added" => Self::SessionAssetAdded,
+            "session.asset.updated" => Self::SessionAssetUpdated,
+            "session.asset.removed" => Self::SessionAssetRemoved,
             "env_secret.updated" => Self::EnvSecretUpdated,
             "session.status" => Self::SessionStatus,
             "session.idle" => Self::SessionIdle,
@@ -11307,6 +11510,9 @@ impl V2Event {
             Self::WebsearchUpdated(_) => EventKind::WebsearchUpdated,
             Self::ExperimentalPushUpdated(_) => EventKind::ExperimentalPushUpdated,
             Self::ArtifactUpdated(_) => EventKind::ArtifactUpdated,
+            Self::SessionAssetAdded(_) => EventKind::SessionAssetAdded,
+            Self::SessionAssetUpdated(_) => EventKind::SessionAssetUpdated,
+            Self::SessionAssetRemoved(_) => EventKind::SessionAssetRemoved,
             Self::EnvSecretUpdated(_) => EventKind::EnvSecretUpdated,
             Self::SessionStatus(_) => EventKind::SessionStatus,
             Self::SessionIdle(_) => EventKind::SessionIdle,
@@ -14529,6 +14735,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_blob: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_asset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_watches: Option<bool>,
@@ -15577,10 +15785,11 @@ pub mod tag {
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
         Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
-        SessionCompactionDelta = "session.compaction.delta", SessionCompactionEnded = "session.compaction.ended",
-        SessionCompactionFailed = "session.compaction.failed", SessionCompactionStarted = "session.compaction.started",
-        SessionCreated = "session.created", SessionDeleted = "session.deleted",
-        SessionExecutionFailed = "session.execution.failed",
+        SessionAssetAdded = "session.asset.added", SessionAssetRemoved = "session.asset.removed",
+        SessionAssetUpdated = "session.asset.updated", SessionCompactionDelta = "session.compaction.delta",
+        SessionCompactionEnded = "session.compaction.ended", SessionCompactionFailed = "session.compaction.failed",
+        SessionCompactionStarted = "session.compaction.started", SessionCreated = "session.created",
+        SessionDeleted = "session.deleted", SessionExecutionFailed = "session.execution.failed",
         SessionExecutionInterrupted = "session.execution.interrupted",
         SessionExecutionStarted = "session.execution.started",
         SessionExecutionSucceeded = "session.execution.succeeded", SessionForked = "session.forked",

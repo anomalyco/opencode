@@ -1,0 +1,910 @@
+export * as SessionAsset from "./asset.js"
+
+import { createHash } from "node:crypto"
+import { and, asc, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm"
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core"
+import { Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import {
+  ASSET_EXTENSIONS,
+  assetMime,
+  assetType,
+  fileURLPath,
+  mentionedAssets,
+  networkPath,
+  pathFlavor,
+} from "@opencode/util/media"
+import { SessionAsset } from "@opencode/schema/session-asset"
+import type { Session } from "@opencode/schema/session"
+import { BlobV2Table } from "../blob-store/sql.js"
+import { Bus } from "../bus.js"
+import { Database } from "../database/database.js"
+import { Environment } from "../environment/index.js"
+import { Environments } from "../environments.js"
+import { DatabaseBatch } from "../database/batch.js"
+import { SessionEvent } from "./event.js"
+import { SessionHistory } from "./history.js"
+import type { SessionMessage } from "./message.js"
+import type { SessionSchema } from "./schema.js"
+import { SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
+import { SessionStored } from "./stored.js"
+
+type DatabaseService = Database.Interface["db"]
+type Row = typeof SessionAssetTable.$inferSelect
+type Insert = typeof SessionAssetTable.$inferInsert
+
+export interface ListResult {
+  readonly data: ReadonlyArray<SessionAsset.Info>
+  readonly cursor: { readonly next?: SessionAsset.ListCursor }
+  readonly counts?: SessionAsset.Counts
+}
+
+export interface Interface {
+  /**
+   * A session's assets, oldest first. Brings the index up to date with the session's events first, so it is correct
+   * for sessions from before the index and after a restart; from then on, events keep it current.
+   */
+  readonly list: (session: Session.Info, input?: SessionAsset.ListInput) => Effect.Effect<ListResult>
+  /** One asset the session shows now: nothing for an unknown ID or one a staged revert hides. */
+  readonly get: (session: Session.Info, assetID: string) => Effect.Effect<SessionAsset.Info | undefined>
+}
+
+export class Service extends Context.Service<Service, Interface>()("@opencode/SessionAsset") {}
+
+const DEFAULT_LIMIT = 100
+
+const SESSION_EVENTS: ReadonlySet<string> = new Set(
+  SessionEvent.DurableDefinitions.map((definition) => definition.type),
+)
+
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const db = (yield* Database.Service).db
+    const environments = yield* Environments.Service
+    const scope = yield* Effect.scope
+    // The sessions a client listed since this process started, which events keep current; any other catches up when
+    // it is listed. Each has its own writer and its own events, so a slow machine or sandbox holds up only its own.
+    const followed = new Map<SessionSchema.ID, Follow>()
+    const follow = (sessionID: SessionSchema.ID) => {
+      const existing = followed.get(sessionID)
+      if (existing) return existing
+      const created: Follow = { lock: Semaphore.makeUnsafe(1), pending: [], draining: false, checked: false }
+      followed.set(sessionID, created)
+      return created
+    }
+
+    /**
+     * Where a session's files are. Its environment is left out while it can't answer without being woken, as a cold
+     * sandbox: then files are not checked, and the rows they have stay.
+     */
+    const placement = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const row = yield* db
+        .select({ directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      if (!row) return undefined
+      const environmentID = row.workspaceID === null ? Environment.localID : Environment.ID.make(row.workspaceID)
+      if ((yield* environments.availability(environmentID))._tag !== "Ready")
+        return { directory: row.directory, environmentID } satisfies Placement
+      const environment = yield* environments.get(environmentID)
+      const home = environment.home
+        ? yield* environment.home.pipe(
+            Effect.timeout(CHECK_TIMEOUT),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined
+      return { directory: row.directory, environmentID, environment, home } satisfies Placement
+    })
+
+    const publish = (sessionID: SessionSchema.ID, diff: Diff) =>
+      Effect.gen(function* () {
+        for (const row of diff.added) yield* bus.publish(SessionAsset.Event.Added, { sessionID, asset: toInfo(row) })
+        for (const row of diff.updated)
+          yield* bus.publish(SessionAsset.Event.Updated, { sessionID, asset: toInfo(row) })
+        for (const assetID of diff.removed) yield* bus.publish(SessionAsset.Event.Removed, { sessionID, assetID })
+      })
+
+    const catchUp = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow, known?: Placement) {
+      // Read first: an event after it is applied again by `handle`, which changes nothing.
+      const latest = yield* Bus.latestSequence(db, sessionID)
+      if (state.seq === latest && state.checked) return
+      const place = known ?? (yield* placement(sessionID))
+      if (!place) return
+      // Nothing happened since files could last not be checked, and they still can't be.
+      if (state.seq === latest && !place.environment) return
+      const indexed = yield* indexSession(db, sessionID, place)
+      // A staged revert hides its message and what follows, so a client learns of those rows only once it is cleared.
+      const hidden = yield* revertSeq(db, sessionID)
+      const shown = (row: Row) => hidden === undefined || row.seq < hidden
+      yield* publish(sessionID, {
+        added: indexed.diff.added.filter(shown),
+        updated: indexed.diff.updated.filter(shown),
+        removed: indexed.diff.removed,
+      })
+      state.seq = latest
+      state.checked = indexed.checked
+    })
+
+    const handle = Effect.fnUntraced(function* (state: Follow, event: SessionEvent.DurableEvent) {
+      const sessionID = event.data.sessionID
+      if (event.type === SessionEvent.Deleted.type) {
+        followed.delete(sessionID)
+        state.pending.length = 0
+        return
+      }
+      const cursor = state.seq
+      if (cursor !== undefined && event.durable.seq <= cursor) return
+      // A gap means an event this process never saw, as one published elsewhere, or an index that failed: index the
+      // whole session again. So does a move, as paths resolve against the session's directory.
+      if (cursor === undefined || event.durable.seq !== cursor + 1 || event.type === SessionEvent.Moved.type)
+        return yield* catchUp(sessionID, state)
+      // A run that ends settles the reply it was writing, which no step ended: its text is read now.
+      const messageID = SETTLING.has(event.type) ? yield* lastAssistant(db, sessionID) : changedMessage(event)
+      // Files that could not be checked are checked once the environment answers again, on the next event.
+      const place = messageID || !state.checked ? yield* placement(sessionID) : undefined
+      if (place?.environment && !state.checked) return yield* catchUp(sessionID, state, place)
+      if (messageID && place) {
+        const indexed = yield* indexMessage(db, sessionID, place, messageID)
+        yield* publish(sessionID, indexed.diff)
+        if (!indexed.checked) state.checked = false
+      }
+      if (event.type === SessionEvent.RevertEvent.Committed.type) yield* publish(sessionID, yield* sweep(db, sessionID))
+      state.seq = event.durable.seq
+    })
+
+    // Each session's events in order, one session at a time, so a slow check holds up only its own session.
+    const drain = (sessionID: SessionSchema.ID, state: Follow): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const event = state.pending.shift()
+        if (!event) {
+          state.draining = false
+          return Effect.void
+        }
+        return state.lock
+          .withPermits(1)(handle(state, event))
+          .pipe(
+            // What failed is indexed again on the session's next event or list.
+            Effect.catchCause((cause) => Effect.logWarning("could not index session assets", { sessionID, cause })),
+            Effect.andThen(drain(sessionID, state)),
+          )
+      })
+
+    yield* bus.subscribe().pipe(
+      // Every durable session event, so a gap in a session's sequence is seen.
+      Stream.filter((event) => SESSION_EVENTS.has(event.type)),
+      // The inventory doesn't keep its members' types; these are SessionEvent.Durable's.
+      Stream.map((event) => event as SessionEvent.DurableEvent),
+      Stream.runForEach((event) => {
+        // A session no client listed changes nothing here.
+        const state = followed.get(event.data.sessionID)
+        if (!state) return Effect.void
+        state.pending.push(event)
+        if (state.draining) return Effect.void
+        state.draining = true
+        return drain(event.data.sessionID, state).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
+      }),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
+    /** The rows a session shows now, oldest first: a staged revert hides its message and everything after it. */
+    const visible = Effect.fnUntraced(function* (session: Session.Info, where?: SQL) {
+      const state = follow(session.id)
+      yield* state.lock.withPermits(1)(catchUp(session.id, state))
+      const boundary = session.revert ? yield* messageSeq(db, session.id, session.revert.messageID) : undefined
+      return yield* db
+        .select()
+        .from(SessionAssetTable)
+        .where(
+          and(
+            eq(SessionAssetTable.session_id, session.id),
+            boundary === undefined ? undefined : lt(SessionAssetTable.seq, boundary),
+            where,
+          ),
+        )
+        .orderBy(asc(SessionAssetTable.seq), asc(SessionAssetTable.position))
+        .all()
+        .pipe(Effect.orDie)
+    })
+
+    const list = Effect.fn("SessionAsset.list")(function* (session: Session.Info, input?: SessionAsset.ListInput) {
+      const rows = yield* visible(
+        session,
+        and(
+          input?.source ? eq(SessionAssetTable.source, input.source) : undefined,
+          input?.messageID ? eq(SessionAssetTable.message_id, input.messageID) : undefined,
+        ),
+      )
+      // A session holds a few hundred at most, so filters, the first appearance of each file and the page are picked
+      // here. The first appearance wins whatever the order.
+      const seen = new Set<string>()
+      const distinct = input?.distinct ? rows.filter((row) => !seen.has(row.key) && seen.add(row.key)) : rows
+      const types = input?.type?.length ? new Set(input.type) : undefined
+      const typed = types ? distinct.filter((row) => types.has(row.type)) : distinct
+      const ordered = input?.order === "desc" ? typed.toReversed() : typed
+      // A keyset cursor, so rows added while a client pages neither repeat nor go missing.
+      const after = input?.cursor?.split(".").map(Number)
+      const start = after
+        ? ordered.findIndex((row) => {
+            const sign = Math.sign(row.seq - after[0]!) || Math.sign(row.position - after[1]!)
+            return input?.order === "desc" ? sign < 0 : sign > 0
+          })
+        : 0
+      const page = start === -1 ? [] : ordered.slice(start, start + (input?.limit ?? DEFAULT_LIMIT))
+      const last = page.at(-1)
+      const more = start !== -1 && start + page.length < ordered.length
+      return {
+        data: page.map(toInfo),
+        cursor: more && last ? { next: SessionAsset.ListCursor.make(`${last.seq}.${last.position}`) } : {},
+        counts: input?.counts
+          ? {
+              image: distinct.filter((row) => row.type === "image").length,
+              video: distinct.filter((row) => row.type === "video").length,
+              audio: distinct.filter((row) => row.type === "audio").length,
+            }
+          : undefined,
+      } satisfies ListResult
+    })
+
+    const get = Effect.fn("SessionAsset.get")(function* (session: Session.Info, assetID: string) {
+      const [row] = yield* visible(session, eq(SessionAssetTable.id, assetID))
+      return row ? toInfo(row) : undefined
+    })
+
+    return Service.of({ list, get })
+  }),
+)
+
+export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node, Database.node, Environments.node] })
+
+/** How long one file check may take before its environment counts as not answering. */
+const CHECK_TIMEOUT = "10 seconds"
+
+/** A session a client listed. */
+interface Follow {
+  /** One writer per session, so a catch-up and an event never index it at once. */
+  readonly lock: Semaphore.Semaphore
+  /** Its events not handled yet, in order, and whether a fiber is handling them. */
+  readonly pending: SessionEvent.DurableEvent[]
+  draining: boolean
+  /** The last session event its index reflects. */
+  seq?: number
+  /** Whether every file it names was checked; if not, they are checked again once its environment answers. */
+  checked: boolean
+}
+
+/** The seq of a message, as the one a staged revert hides from. */
+const messageSeq = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+) {
+  const row = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID)))
+    .get()
+    .pipe(Effect.orDie)
+  return row?.seq
+})
+
+/** The seq a session's staged revert hides from, if it has one. */
+const revertSeq = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const row = yield* db
+    .select({ revert: SessionTable.revert })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  return row?.revert ? yield* messageSeq(db, sessionID, row.revert.messageID) : undefined
+})
+
+const SETTLING: ReadonlySet<string> = new Set([
+  SessionEvent.Execution.Succeeded.type,
+  SessionEvent.Execution.Failed.type,
+  SessionEvent.Execution.Interrupted.type,
+])
+
+const lastAssistant = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const row = yield* db
+    .select({ id: SessionMessageTable.id })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return row?.id
+})
+
+/** The message an event may have added media to, or taken it from. */
+function changedMessage(event: SessionEvent.DurableEvent) {
+  switch (event.type) {
+    case SessionEvent.InboxDelivered.type:
+      return event.data.inboxID
+    case SessionEvent.MessageContentUpdated.type:
+      return event.data.messageID
+    case SessionEvent.Tool.Success.type:
+    case SessionEvent.Tool.Failed.type:
+    case SessionEvent.Step.Ended.type:
+    case SessionEvent.Step.Failed.type:
+      return event.data.assistantMessageID
+  }
+}
+
+interface Diff {
+  readonly added: ReadonlyArray<Row>
+  readonly updated: ReadonlyArray<Row>
+  readonly removed: ReadonlyArray<string>
+}
+
+/** Indexes every message of a session that can hold media, and drops the rows of every other. */
+const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, place: Placement) {
+  const parts = db
+    .select({ id: SessionPartTable.message_id })
+    .from(SessionPartTable)
+    .where(
+      and(
+        eq(SessionPartTable.session_id, sessionID),
+        or(
+          and(
+            eq(SessionPartTable.type, "tool"),
+            or(fileContent(SessionPartTable.data), writeCall(SessionPartTable.data)),
+          ),
+          and(eq(SessionPartTable.type, "text"), namesMedia(SessionPartTable.data)),
+        ),
+      ),
+    )
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        or(
+          and(
+            eq(SessionMessageTable.type, "user"),
+            or(
+              sql`instr(${SessionMessageTable.data}, '"files":[{')`,
+              sql`instr(${SessionMessageTable.data}, '"attachments":[')`,
+            ),
+          ),
+          and(
+            eq(SessionMessageTable.type, "synthetic"),
+            or(...GENERATORS.map((name) => sql`instr(${SessionMessageTable.data}, ${`"${name}"`})`)),
+          ),
+          and(
+            eq(SessionMessageTable.type, "assistant"),
+            // Rows written before parts were split keep their content inline.
+            or(
+              fileContent(SessionMessageTable.data),
+              writeCall(SessionMessageTable.data),
+              namesMedia(SessionMessageTable.data),
+              inArray(SessionMessageTable.id, parts),
+            ),
+          ),
+        ),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  const next = yield* Effect.forEach(rows, (row) => assetRows(db, sessionID, place, row), { concurrency: 4 })
+  const unchecked = new Set(rows.filter((_, index) => !next[index]!.checked).map((row) => row.id))
+  return {
+    diff: yield* write(
+      db,
+      sessionID,
+      undefined,
+      next.flatMap((message) => message.rows),
+      unchecked,
+    ),
+    checked: unchecked.size === 0,
+  }
+})
+
+/** Indexes one message again; a message that is gone loses its rows. */
+const indexMessage = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  place: Placement,
+  messageID: SessionMessage.ID,
+) {
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID)))
+    .get()
+    .pipe(Effect.orDie)
+  const next = row ? yield* assetRows(db, sessionID, place, row) : { rows: [], checked: true }
+  return {
+    diff: yield* write(db, sessionID, [messageID], next.rows, next.checked ? undefined : new Set([messageID])),
+    checked: next.checked,
+  }
+})
+
+/** Drops the rows of messages a committed revert deleted. */
+const sweep = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const gone = yield* db
+    .selectDistinct({ id: SessionAssetTable.message_id })
+    .from(SessionAssetTable)
+    .where(
+      and(
+        eq(SessionAssetTable.session_id, sessionID),
+        sql`not exists (select 1 from ${SessionMessageTable} where ${SessionMessageTable.id} = ${SessionAssetTable.message_id})`,
+      ),
+    )
+    .all()
+    .pipe(Effect.orDie)
+  if (gone.length === 0) return { added: [], updated: [], removed: [] } satisfies Diff
+  return yield* write(
+    db,
+    sessionID,
+    gone.map((row) => row.id),
+    [],
+  )
+})
+
+interface Placement {
+  readonly directory: string
+  readonly environmentID: Environment.ID
+  /** Where the session's files are checked: the server's own disk, or its workspace sandbox. Missing while cold. */
+  readonly environment?: Environment.Interface
+  readonly home?: string
+}
+
+/**
+ * Replaces the rows of `messages` (every message when undefined) with `next` in one transaction, and returns what
+ * changed. Rows that are the same are left alone, so indexing again changes nothing.
+ */
+const write = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messages: ReadonlyArray<SessionMessage.ID> | undefined,
+  next: ReadonlyArray<Insert>,
+  /** Messages whose files could not be checked: their rows that name a file keep it. A message that is gone has none. */
+  unchecked?: ReadonlySet<string>,
+) {
+  return yield* db
+    .transaction(() =>
+      Effect.gen(function* () {
+        const existing = yield* Effect.forEach(
+          messages ? DatabaseBatch.batches(messages, 1, 1) : [undefined],
+          (batch) =>
+            db
+              .select()
+              .from(SessionAssetTable)
+              .where(
+                and(
+                  eq(SessionAssetTable.session_id, sessionID),
+                  batch ? inArray(SessionAssetTable.message_id, batch) : undefined,
+                ),
+              )
+              .all()
+              .pipe(Effect.orDie),
+        ).pipe(Effect.map((pages) => new Map(pages.flat().map((row) => [row.id, row]))))
+        const wanted = new Set(next.map((row) => row.id))
+        const removed = [...existing.values()]
+          .filter((row) => !wanted.has(row.id) && !(row.path !== null && unchecked?.has(row.message_id)))
+          .map((row) => row.id)
+        const added: Row[] = []
+        const updated: Row[] = []
+        for (const row of next) {
+          const current = existing.get(row.id)
+          if (!current) {
+            added.push(yield* db.insert(SessionAssetTable).values(row).returning().get().pipe(Effect.orDie))
+            continue
+          }
+          // Unchecked, a row its file keyed doesn't fall back to the bytes it showed.
+          if (same(current, row) || (current.path !== null && !row.path && unchecked?.has(row.message_id))) continue
+          const changed = yield* db
+            .update(SessionAssetTable)
+            .set(row)
+            .where(eq(SessionAssetTable.id, row.id))
+            .returning()
+            .get()
+            .pipe(Effect.orDie)
+          if (changed) updated.push(changed)
+        }
+        for (const batch of DatabaseBatch.batches(removed, 1))
+          yield* db.delete(SessionAssetTable).where(inArray(SessionAssetTable.id, batch)).run().pipe(Effect.orDie)
+        return { added, updated, removed } satisfies Diff
+      }),
+    )
+    .pipe(Effect.orDie)
+})
+
+const COMPARED = [
+  "seq",
+  "position",
+  "call_id",
+  "source",
+  "type",
+  "mime",
+  "name",
+  "key",
+  "blob_id",
+  "path",
+  "bytes",
+  "width",
+  "height",
+  "duration_ms",
+  "text",
+  "environment_id",
+  "time_created",
+] as const satisfies ReadonlyArray<keyof Row & keyof Insert>
+
+const same = (current: Row, next: Insert) =>
+  COMPARED.every((column) => (current[column] ?? null) === (next[column] ?? null))
+
+/**
+ * What one message shows, as rows, and whether every file it names was checked. Corrupt messages show nothing rather
+ * than stopping the index.
+ */
+const assetRows = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  place: Placement,
+  row: typeof SessionMessageTable.$inferSelect,
+) {
+  const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
+    Effect.catchTag("Session.MessageDecodeError", () => Effect.succeed([])),
+  )
+  if (!message) return { rows: [], checked: true }
+  const drafts = extract(message, place.directory, place.home)
+  const hashes = [...new Set(drafts.flatMap((draft) => (draft.hash ? [draft.hash] : [])))]
+  const blobs = hashes.length === 0 ? new Map<string, Blob>() : yield* blobsOf(db, sessionID, hashes)
+  const environment = place.environment
+  // None for a draft whose file could not be checked, as in a cold sandbox or one that stopped answering.
+  const resolved = yield* Effect.forEach(
+    drafts,
+    (draft) =>
+      !draft.candidates
+        ? Effect.succeed(Option.some(undefined))
+        : environment
+          ? findFile(environment, draft.candidates)
+          : Effect.succeed(Option.none()),
+    { concurrency: 8 },
+  )
+  const keys = new Set<string>()
+  const rows = drafts.flatMap((draft, index): Insert[] => {
+    const found = resolved[index]!
+    // Unchecked, a row that names a file keeps what it had, and one with bytes of its own shows them meanwhile.
+    if (Option.isNone(found) && !draft.hash) return []
+    const file = Option.getOrUndefined(found)
+    const blob = draft.hash ? blobs.get(draft.hash) : undefined
+    // A file's appearances share its path, whatever bytes each showed.
+    const key = file ? `file:${place.environmentID}:${file.path}` : draft.hash ? `sha256:${draft.hash}` : undefined
+    // A file that is not there shows nothing, and a file the message shows twice shows once.
+    if (!key || keys.has(key)) return []
+    keys.add(key)
+    return [
+      {
+        id: `${message.id}:${draft.slot}`,
+        session_id: sessionID,
+        message_id: message.id,
+        seq: row.seq,
+        position: draft.position,
+        call_id: draft.callID ?? null,
+        source: draft.source,
+        type: draft.type,
+        mime: draft.mime,
+        name: draft.name ?? (file ? pathFlavor(file.path).basename(file.path) : null),
+        key,
+        blob_id: blob?.id ?? null,
+        path: file?.path ?? null,
+        environment_id: file ? place.environmentID : null,
+        // The bytes it showed when the message holds them, whether or not they are stored as a blob; else the file's.
+        bytes: blob?.bytes ?? draft.bytes ?? file?.bytes ?? null,
+        width: blob?.width ?? null,
+        height: blob?.height ?? null,
+        duration_ms: blob?.duration_ms ?? null,
+        text: draft.text ?? null,
+        time_created: row.time_created,
+      },
+    ]
+  })
+  return { rows, checked: resolved.every(Option.isSome) }
+})
+
+type Blob = Pick<
+  typeof BlobV2Table.$inferSelect,
+  "id" | "hash" | "bytes" | "width" | "height" | "duration_ms" | "session_id"
+>
+
+/** The blob holding each hash's bytes, the session's own first. */
+const blobsOf = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, hashes: string[]) {
+  const pages = yield* Effect.forEach(DatabaseBatch.batches(hashes, 1), (batch) =>
+    db
+      .select({
+        id: BlobV2Table.id,
+        hash: BlobV2Table.hash,
+        bytes: BlobV2Table.bytes,
+        width: BlobV2Table.width,
+        height: BlobV2Table.height,
+        duration_ms: BlobV2Table.duration_ms,
+        session_id: BlobV2Table.session_id,
+      })
+      .from(BlobV2Table)
+      .where(inArray(BlobV2Table.hash, batch as Array<typeof BlobV2Table.$inferSelect.hash>))
+      .orderBy(asc(BlobV2Table.time_created))
+      .all()
+      .pipe(Effect.orDie),
+  )
+  const found = new Map<string, Blob>()
+  for (const row of pages.flat()) {
+    const current = found.get(row.hash)
+    if (!current || (current.session_id !== sessionID && row.session_id === sessionID)) found.set(row.hash, row)
+  }
+  return found
+})
+
+/**
+ * The first candidate that is a file in the session's environment, with its size, or none when the environment could
+ * not say: it failed, or took longer than {@link CHECK_TIMEOUT}.
+ */
+const findFile = (environment: Environment.Interface, candidates: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    for (const candidate of candidates) {
+      const info = yield* fileInfo(environment.files, candidate)
+      if (info?.type === "file") return { path: candidate, bytes: info.size }
+    }
+    return undefined
+  }).pipe(
+    Effect.timeout(CHECK_TIMEOUT),
+    Effect.map(Option.some),
+    // The server's own disk has no link to drop, so a path it rejects, as one too long or unreadable, names no file.
+    Effect.catchTag("Environment.Failed", (error) =>
+      Effect.succeed(environment.local && error.transient !== true ? Option.some(undefined) : Option.none()),
+    ),
+    Effect.catchTag("TimeoutError", () => Effect.succeed(Option.none())),
+  )
+
+// Follows a final symlink. Only a missing path or one that is not a file names no file.
+const fileInfo = (files: Environment.Interface["files"], path: string) =>
+  files.stat(path).pipe(
+    Effect.flatMap((info) =>
+      info.type === "symlink"
+        ? files.read(path, { offset: 0, length: 0 }).pipe(Effect.map((read) => read.info))
+        : Effect.succeed(info),
+    ),
+    Effect.catchTags({
+      "Environment.NotFound": () => Effect.succeed(undefined),
+      "Environment.WrongKind": () => Effect.succeed(undefined),
+    }),
+  )
+
+/** One asset a message shows, before its bytes or file are looked up. */
+interface Draft {
+  readonly slot: string
+  /** Where it is in its message, from its part's index and its own within the part, so it never moves. */
+  readonly position: number
+  readonly source: SessionAsset.Source
+  readonly type: SessionAsset.Type
+  readonly mime: string
+  readonly name?: string
+  readonly callID?: string
+  /** The SHA-256 of its bytes, stored or inline. */
+  readonly hash?: string
+  readonly bytes?: number
+  /** The paths it may be at, most likely first. */
+  readonly candidates?: ReadonlyArray<string>
+  /** How a reply named it, as written. */
+  readonly text?: string
+}
+
+// A part holds fewer items than this.
+const SLOTS = 1_000_000
+const ordinal = (part: number, item: number) => part * SLOTS + item
+
+const GENERATORS = ["generate_image", "experimental_image_generate", "generate_video", "experimental_video_generate"]
+
+/** The assets a message shows, in order. Reads nothing: bytes, blobs and files are looked up afterwards. */
+export function extract(message: SessionMessage.Info | SessionStored.User, directory: string, home?: string): Draft[] {
+  const flavor = pathFlavor(directory)
+  // A UNC path, a device path or a protocol-relative URL names another host, which a check would contact, whatever
+  // named it: only the session's own folder may be on one. What is left with no path and no bytes shows nothing.
+  const reachable = (file: string) => {
+    const relative = flavor.relative(directory, file)
+    return !networkPath(file) || (!relative.startsWith("..") && !flavor.isAbsolute(relative))
+  }
+  return draftsOf(message, directory, home).flatMap((draft): Draft[] => {
+    const candidates = draft.candidates?.filter(reachable)
+    if (candidates?.length === 0 && !draft.hash) return []
+    return [candidates ? { ...draft, candidates } : draft]
+  })
+}
+
+function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: string, home?: string): Draft[] {
+  if (message.type === "user")
+    return [
+      ...(message.files ?? []).flatMap((file, index): Draft[] => {
+        const type = assetType(file.mime, file.name)
+        if (!type) return []
+        const bytes = "uri" in file ? undefined : Buffer.from(file.data, "base64")
+        // The file it was read from, while it is still there, gives it the file's key, as a reply naming it later has.
+        const from = file.source.type === "uri" ? localFile(file.source.uri, directory) : undefined
+        return [
+          {
+            slot: `file:${index}`,
+            position: ordinal(0, index),
+            source: "user",
+            type,
+            mime: file.mime,
+            name: file.name,
+            hash: "uri" in file ? SessionStored.refHash(file.uri) : sha256(bytes!),
+            bytes: bytes?.length,
+            ...(from ? { candidates: [from] } : {}),
+          },
+        ]
+      }),
+      ...attachments(message.metadata, directory),
+    ]
+  if (message.type === "synthetic") return generated(message.text, message.metadata)
+  if (message.type !== "assistant") return []
+  const flavor = pathFlavor(directory)
+  const tools = message.content.flatMap((part, at): Draft[] => {
+    // A failed call's output isn't something the session made.
+    if (part.type !== "tool" || part.state.status !== "completed") return []
+    const input = part.state.input
+    const named = [input.path, input.filePath, input.file_path].find(
+      (value): value is string => typeof value === "string",
+    )
+    const source: SessionAsset.Source = GENERATORS.includes(part.name) ? "generated" : "tool"
+    const content = part.state.content ?? []
+    const files = content.flatMap((item, index): Draft[] => {
+      if (item.type !== "file") return []
+      const type = assetType(item.mime, item.name)
+      if (!type) return []
+      const common = {
+        slot: `tool:${part.id}:${index}`,
+        position: ordinal(at, index),
+        source,
+        type,
+        mime: item.mime,
+        name: item.name,
+        callID: part.id,
+      }
+      // What `read` shows is a file: its appearances share the file's key, and it stays current.
+      const read = part.name === "read" && named !== undefined ? { candidates: [flavor.resolve(directory, named)] } : {}
+      // Any tool may return a URI, so a malformed `media:` one falls through to name nothing.
+      if (Schema.is(SessionStored.Ref)(item.uri)) return [{ ...common, ...read, hash: SessionStored.refHash(item.uri) }]
+      const data = /^data:[^,]*;base64,(.+)$/s.exec(item.uri)?.[1]
+      if (data) {
+        const bytes = Buffer.from(data, "base64")
+        return [{ ...common, ...read, hash: sha256(bytes), bytes: bytes.length }]
+      }
+      const file = localFile(item.uri, directory)
+      return file ? [{ ...common, candidates: [file] }] : []
+    })
+    const written = part.name === "write" ? named : undefined
+    const mime = written !== undefined ? assetMime(written, flavor) : undefined
+    return mime && written !== undefined
+      ? [
+          ...files,
+          {
+            slot: `written:${part.id}`,
+            position: ordinal(at, content.length),
+            source: "written",
+            type: assetType(mime)!,
+            mime,
+            callID: part.id,
+            candidates: [flavor.resolve(directory, written)],
+          },
+        ]
+      : files
+  })
+  // A reply is read once it is finished, not while it streams.
+  if (message.time.completed === undefined) return tools
+  const texts = message.content.flatMap((part, at) => (part.type === "text" ? [{ text: part.text, at }] : []))
+  const replies = mentionedAssets(
+    texts.map((part) => part.text),
+    directory,
+    home,
+  ).flatMap((mentions, part) =>
+    mentions.map(
+      (mention, index): Draft => ({
+        slot: `text:${part}:${index}`,
+        position: ordinal(texts[part]!.at, index),
+        source: "reply",
+        type: assetType(mention.mime)!,
+        mime: mention.mime,
+        candidates: mention.candidates,
+        text: mention.text,
+      }),
+    ),
+  )
+  return [...tools, ...replies]
+}
+
+// Desktop sends a file the model can't take inline, as a video or one over 20 MB, as a path on the server, listed in
+// the message's metadata. A malformed entry is skipped rather than the rest.
+const decodeAttachments = Schema.decodeUnknownOption(Schema.Struct({ attachments: Schema.Array(Schema.Unknown) }))
+const decodeAttachment = Schema.decodeUnknownOption(
+  Schema.Struct({ name: Schema.String, mime: Schema.String, path: Schema.String }),
+)
+
+function attachments(metadata: unknown, directory: string): Draft[] {
+  const listed = Option.getOrUndefined(decodeAttachments(metadata))?.attachments ?? []
+  return listed.flatMap((entry, index): Draft[] => {
+    const attachment = Option.getOrUndefined(decodeAttachment(entry))
+    const type = attachment && assetType(attachment.mime, attachment.name)
+    if (!attachment || !type) return []
+    return [
+      {
+        slot: `attachment:${index}`,
+        position: ordinal(1, index),
+        source: "user",
+        type,
+        mime: attachment.mime,
+        name: attachment.name,
+        candidates: [pathFlavor(directory).resolve(directory, attachment.path)],
+      },
+    ]
+  })
+}
+
+// A notice names the saved files, server paths: `Saved image: <path> (<model>).`, `Saved 2 images: <path>, <path>
+// (<model>).`, `Saved 1 of 2 images: <path> (<model>); stopped at …`, `Saved video: <path>.` or `Saved 2 videos: <path>,
+// <path>.`
+function generated(text: string, metadata: Readonly<Record<string, unknown>> | undefined): Draft[] {
+  if (!GENERATORS.includes(String(metadata?.source)) || metadata?.state !== "completed") return []
+  const images = /Saved (?:image|\d+(?: of \d+)? images): (.+?) \([^()\r\n]+\)(?:\.$|; stopped at )/m
+    .exec(text)?.[1]
+    ?.split(", ")
+  const videos = /Saved (?:video|\d+ videos): (.+)\.$/m.exec(text)?.[1]?.split(", ")
+  return (images ?? videos ?? [])
+    .filter((file) => /^(?:\/|[a-z]:[\\/])/i.test(file))
+    .flatMap((file, index): Draft[] => {
+      const mime = assetMime(file, pathFlavor(file)) ?? (images ? "image/png" : "video/mp4")
+      return [
+        {
+          slot: `generated:${index}`,
+          position: ordinal(0, index),
+          source: "generated",
+          type: assetType(mime)!,
+          mime,
+          candidates: [file],
+        },
+      ]
+    })
+}
+
+// A `file:` URL's path in the server's own flavor, so it keys the same file as a path written out does.
+function localFile(uri: string, directory: string) {
+  const file = /^file:/i.test(uri) ? fileURLPath(uri) : undefined
+  return file === undefined ? undefined : pathFlavor(directory).resolve(directory, file)
+}
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+
+const fileContent = (data: SQLiteColumn) => sql`instr(${data}, '"type":"file"')`
+const writeCall = (data: SQLiteColumn) => sql`instr(${data}, '"name":"write"')`
+// LIKE folds ASCII case, as `.PNG` counts too.
+const namesMedia = (data: SQLiteColumn): SQL =>
+  or(...Object.keys(ASSET_EXTENSIONS).map((extension) => sql`${data} like ${`%${extension}%`}`))!
+
+function toInfo(row: Row): SessionAsset.Info {
+  return {
+    id: row.id,
+    sessionID: row.session_id,
+    messageID: row.message_id,
+    callID: row.call_id ?? undefined,
+    source: row.source,
+    type: row.type,
+    mime: row.mime,
+    name: row.name ?? undefined,
+    key: row.key,
+    blobID: row.blob_id ?? undefined,
+    path: row.path ?? undefined,
+    environmentID: row.environment_id ?? undefined,
+    bytes: row.bytes ?? undefined,
+    size: row.width !== null && row.height !== null ? { width: row.width, height: row.height } : undefined,
+    durationMs: row.duration_ms ?? undefined,
+    text: row.text ?? undefined,
+    time: { created: row.time_created, updated: row.time_updated },
+  }
+}

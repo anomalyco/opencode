@@ -194,6 +194,20 @@ export type SessionContextUsageRawSlot = "system" | "tools" | "messages"
 
 export type SessionContextUsageRawRole = "system" | "tools" | "user" | "assistant" | "tool"
 
+export type SessionAssetSource = "user" | "tool" | "generated" | "reply" | "written"
+
+export type SessionAssetType = "image" | "video" | "audio"
+
+export type BlobID = string
+
+export type BlobSize = { width: number; height: number }
+
+export type SessionAssetTime = { created: number; updated: number }
+
+export type SessionAssetListCursor = string
+
+export type SessionAssetCounts = { image: number; video: number; audio: number }
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -253,11 +267,7 @@ export type GenerateNative = { [x: string]: JsonValue }
 
 export type GenerateVideoID = string
 
-export type BlobID = string
-
 export type BlobMetadata = { [x: string]: JsonValue }
-
-export type BlobSize = { width: number; height: number }
 
 export type GenerateVideoErrorReason = "failed" | "cancelled" | "expired" | "unknown"
 
@@ -844,6 +854,26 @@ export type SessionContextUsageItemRef = {
   toolName?: string
 }
 
+export type SessionAssetInfo = {
+  id: string
+  sessionID: SessionID
+  messageID: SessionMessageID
+  callID?: string
+  source: SessionAssetSource
+  type: SessionAssetType
+  mime: string
+  name?: string
+  key: string
+  blobID?: BlobID
+  path?: string
+  environmentID?: string
+  bytes?: number
+  size?: BlobSize
+  durationMs?: number
+  text?: string
+  time: SessionAssetTime
+}
+
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
 export type InstructionEntrySnapshot = Array<{ key: InstructionEntryKey; value: JsonValue; removed: boolean }>
@@ -909,29 +939,6 @@ export type ModelCost = {
 
 export type GenerateVideoRunning = { id: GenerateVideoID; status: "running" }
 
-export type BlobAudio = {
-  type: "audio"
-  id: BlobID
-  sessionID?: SessionID | undefined
-  mime: string
-  bytes: number
-  name?: string | undefined
-  metadata?: BlobMetadata | undefined
-  time: { created: number; updated: number }
-  durationMs?: number | undefined
-}
-
-export type BlobFile = {
-  type: "file"
-  id: BlobID
-  sessionID?: SessionID | undefined
-  mime: string
-  bytes: number
-  name?: string | undefined
-  metadata?: BlobMetadata | undefined
-  time: { created: number; updated: number }
-}
-
 export type BlobImage = {
   type: "image"
   id: BlobID
@@ -955,6 +962,29 @@ export type BlobVideo = {
   time: { created: number; updated: number }
   size?: BlobSize | undefined
   durationMs?: number | undefined
+}
+
+export type BlobAudio = {
+  type: "audio"
+  id: BlobID
+  sessionID?: SessionID | undefined
+  mime: string
+  bytes: number
+  name?: string | undefined
+  metadata?: BlobMetadata | undefined
+  time: { created: number; updated: number }
+  durationMs?: number | undefined
+}
+
+export type BlobFile = {
+  type: "file"
+  id: BlobID
+  sessionID?: SessionID | undefined
+  mime: string
+  bytes: number
+  name?: string | undefined
+  metadata?: BlobMetadata | undefined
+  time: { created: number; updated: number }
 }
 
 export type GenerateVideoError = {
@@ -1516,6 +1546,12 @@ export type SessionContextUsageRawPart = {
   meta?: string
   ref?: SessionContextUsageItemRef
   text?: string
+}
+
+export type SessionAssetListResponse = {
+  data: Array<SessionAssetInfo>
+  cursor: { next?: SessionAssetListCursor | null }
+  counts?: SessionAssetCounts | null
 }
 
 export type SessionAgentSelected = {
@@ -2364,6 +2400,33 @@ export type ArtifactUpdated = {
   data: {}
 }
 
+export type SessionAssetAdded = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.asset.added"
+  location?: LocationRef
+  data: { sessionID: SessionID; asset: SessionAssetInfo }
+}
+
+export type SessionAssetUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.asset.updated"
+  location?: LocationRef
+  data: { sessionID: SessionID; asset: SessionAssetInfo }
+}
+
+export type SessionAssetRemoved = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.asset.removed"
+  location?: LocationRef
+  data: { sessionID: SessionID; assetID: string }
+}
+
 export type EnvSecretUpdated = {
   id: EventID
   created: number
@@ -3063,6 +3126,7 @@ export type ConfigEntry =
           all_flags?: boolean
           todo?: boolean
           media_blob?: boolean
+          session_asset?: boolean
           artifacts?: boolean
           console_watches?: boolean
           model_promotions?: boolean
@@ -3540,6 +3604,9 @@ export type V2Event =
   | WebsearchUpdated
   | ExperimentalPushUpdated
   | ArtifactUpdated
+  | SessionAssetAdded
+  | SessionAssetUpdated
+  | SessionAssetRemoved
   | EnvSecretUpdated
   | SessionStatusUpdated
   | SessionIdle
@@ -4538,6 +4605,20 @@ export type ExperimentalSessionContextRawInput = {
 
 export type ExperimentalSessionContextRawOutput = { data: SessionContextUsageRawInfo }["data"]
 
+export type ExperimentalSessionAssetInput = {
+  readonly sessionID: string
+  readonly type?: ReadonlyArray<"image" | "video" | "audio"> | undefined
+  readonly order?: ("asc" | "desc") | undefined
+  readonly counts?: boolean | undefined
+  readonly source?: ("user" | "tool" | "generated" | "reply" | "written") | undefined
+  readonly messageID?: string | undefined
+  readonly distinct?: boolean | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: string | undefined
+}
+
+export type ExperimentalSessionAssetOutput = SessionAssetListResponse
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]
@@ -5149,6 +5230,9 @@ export type EventSubscribeInput = {
         | "websearch.updated"
         | "experimental.push.updated"
         | "artifact.updated"
+        | "session.asset.added"
+        | "session.asset.updated"
+        | "session.asset.removed"
         | "env_secret.updated"
         | "session.status"
         | "session.idle"
