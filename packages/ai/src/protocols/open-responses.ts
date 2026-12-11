@@ -58,6 +58,8 @@ export type MediaInput =
   | typeof OpenResponsesInputImage.Type
   | typeof OpenResponsesInputFile.Type
   | { readonly type: "input_video"; readonly video_url: string }
+  // OpenAI's `video_read` tool reads a video uploaded through the Files API.
+  | { readonly type: "input_video_reference"; readonly execution: "server"; readonly file_id: string }
   | {
       readonly type: "input_audio"
       readonly audio_url: string

@@ -16,6 +16,7 @@ import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { ResponsesCompaction } from "./utils/responses-compaction.js"
 import { ResponsesCheckpoint } from "./utils/responses-checkpoint.js"
 import * as Cache from "./utils/cache.js"
+import { MediaInput } from "./utils/media-input.js"
 import { OpenAIFreeform } from "./openai-freeform.js"
 
 const ADAPTER = "openai-responses"
@@ -64,7 +65,21 @@ const OpenAIResponsesImageGenerationTool = Schema.Struct({
   ),
 })
 
+const OpenAIResponsesVideoReadTool = Schema.Struct({
+  type: Schema.tag("video_read"),
+  execution: Schema.Literal("server"),
+})
+
+const videoReadItem = <Type extends string>(type: Type) =>
+  Schema.StructWithRest(Schema.Struct({ type: Schema.tag(type), id: Schema.String, call_id: Schema.String }), [
+    JsonObject,
+  ])
+
 const OpenAIResponsesHostedToolItem = Schema.Union([
+  videoReadItem("video_metadata_call"),
+  videoReadItem("video_metadata_call_output"),
+  videoReadItem("video_read_call"),
+  videoReadItem("video_read_call_output"),
   Schema.StructWithRest(
     Schema.Struct({
       type: Schema.tag("computer_call"),
@@ -108,6 +123,7 @@ type OpenAIResponsesTool =
       readonly tools: ReadonlyArray<OpenResponses.Tool>
     }
   | typeof OpenAIResponsesImageGenerationTool.Type
+  | typeof OpenAIResponsesVideoReadTool.Type
 
 export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" | "tool_choice" | "reasoning"> & {
   readonly prompt_cache_retention?: string
@@ -124,8 +140,11 @@ export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" 
 const adapter = {
   id: ADAPTER,
   name: NAME,
-  // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
-  lowerMedia: ({ part, media }) => {
+  // A video uploaded through the Files API goes as a reference the `video_read` tool reads. Inline audio goes as an
+  // `input_audio` data URL; headerless PCM also needs its sample rate.
+  lowerMedia: ({ part, media, request }) => {
+    const fileID = part.media.kind === "video" ? MediaInput.refID(part.media, request.model.provider) : undefined
+    if (fileID !== undefined) return { type: "input_video_reference", execution: "server", file_id: fileID }
     if (part.media.kind !== "audio" || !media) return undefined
     if (media.mediaType !== "audio/pcm") return { type: "input_audio", audio_url: media.dataUrl }
     return {
@@ -182,6 +201,11 @@ const lowerTool = Effect.fnUntraced(function* (
   tool: ToolDefinition,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) {
+  const video = tool.native?.openai
+  if (ProviderShared.isRecord(video) && video.type === "video_read") {
+    if (Schema.is(OpenAIResponsesVideoReadTool)(video)) return video
+    return yield* ProviderShared.invalidRequest("OpenAI Responses video_read tool supports only server execution")
+  }
   const native = nativeImageToolInput(tool)
   if (native !== undefined) {
     if (Schema.is(OpenAIResponsesImageGenerationTool)(native)) return native
@@ -378,11 +402,20 @@ const hostedToolResult = Effect.fnUntraced(function* (raw: ResponsesHostedTools.
   return isError ? { type: "error" as const, value: item.error } : { type: "json" as const, value: raw }
 })
 
+// The call's request: its call_id, source and, for reads, the interval, modalities and frame options.
+const videoReadCallInput = ({ id: _id, type: _type, ...input }: ResponsesHostedTools.Item) => input
+
 const HOSTED_TOOLS = {
   ...ResponsesHostedTools.common,
   web_search_preview_call: { name: "web_search_preview", input: (item) => item.action ?? {} },
   computer_call: { name: "computer_use", input: (item) => item.action ?? {} },
   image_generation_call: { name: "image_generation", input: () => ({}), result: hostedToolResult },
+  // Each `video_read` call and its output arrive as separate items. They're kept whole, frames and audio included,
+  // because a stateless follow-up must replay them unchanged after the video reference.
+  video_metadata_call: { name: "video_read", input: videoReadCallInput },
+  video_metadata_call_output: { name: "video_read", input: (item) => ({ call_id: item.call_id }) },
+  video_read_call: { name: "video_read", input: videoReadCallInput },
+  video_read_call_output: { name: "video_read", input: (item) => ({ call_id: item.call_id }) },
 } as const satisfies ResponsesHostedTools.Definitions
 
 export const protocol = Protocol.make({

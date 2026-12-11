@@ -162,6 +162,173 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("lowers the hosted OpenAI video_read tool and an uploaded video reference", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user([
+              { type: "media", media: Media.ref("openai", "file-abc123", "video/mp4") },
+              { type: "text", text: "When does the color change?" },
+            ]),
+          ],
+          tools: [OpenAI.videoRead()],
+        }),
+      )
+
+      expect(prepared.body.tools).toEqual([{ type: "video_read", execution: "server" }])
+      expect(prepared.body.input).toEqual([
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_video_reference", execution: "server", file_id: "file-abc123" },
+            { type: "input_text", text: "When does the color change?" },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("rejects client execution for the hosted video_read tool", () =>
+    Effect.gen(function* () {
+      const error = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Watch this.",
+          tools: [
+            ToolDefinition.make({
+              name: "video_read",
+              description: "Read videos.",
+              inputSchema: { type: "object" },
+              native: { openai: { type: "video_read", execution: "client" } },
+            }),
+          ],
+        }),
+      ).pipe(Effect.flip)
+
+      expect(error.message).toContain("video_read tool supports only server execution")
+    }),
+  )
+
+  it.effect("keeps hosted video_read items and replays them unchanged", () =>
+    Effect.gen(function* () {
+      const items = [
+        {
+          type: "video_metadata_call",
+          id: "vmc_1",
+          call_id: "call_meta",
+          execution: "server",
+          file_id: "file-abc123",
+        },
+        {
+          type: "video_metadata_call_output",
+          id: "vmco_1",
+          call_id: "call_meta",
+          execution: "server",
+          output: { duration_seconds: 3, has_audio: true, height: 120, source_fps: 10, width: 160 },
+        },
+        {
+          type: "video_read_call",
+          id: "vrc_1",
+          call_id: "call_read",
+          execution: "server",
+          file_id: "file-abc123",
+          status: "completed",
+          start_seconds: 0,
+          end_seconds: 3,
+          modalities: ["frames", "audio"],
+          frames: { fps: 2, size: { width: 48, height: 36 } },
+          compression: 0.05,
+        },
+        {
+          type: "video_read_call_output",
+          id: "vrco_1",
+          call_id: "call_read",
+          execution: "server",
+          status: "completed",
+          output: {
+            frames: [{ timestamp_seconds: 0, image_url: "data:image/png;base64,AQID" }],
+            audio: { start_seconds: 0, audio_url: "data:audio/pcm;base64,AAAA" },
+          },
+        },
+      ]
+      const video = Message.user([
+        { type: "media", media: Media.ref("openai", "file-abc123", "video/mp4") },
+        { type: "text", text: "When does the color change?" },
+      ])
+      const response = yield* generateResponse(
+        ai.request({ model, messages: [video], tools: [OpenAI.videoRead()] }),
+      ).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              ...items.map((item) => ({ type: "response.output_item.done", item })),
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "message",
+                  id: "msg_1",
+                  role: "assistant",
+                  status: "completed",
+                  content: [{ type: "output_text", text: "Red, then blue at 1.5s." }],
+                },
+              },
+              { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.events.filter((event) => event.type === "tool-call")).toMatchObject([
+        {
+          id: "vmc_1",
+          name: "video_read",
+          providerExecuted: true,
+          input: { call_id: "call_meta", file_id: "file-abc123" },
+        },
+        { id: "vmco_1", name: "video_read", providerExecuted: true, input: { call_id: "call_meta" } },
+        {
+          id: "vrc_1",
+          name: "video_read",
+          providerExecuted: true,
+          input: { call_id: "call_read", start_seconds: 0, end_seconds: 3, modalities: ["frames", "audio"] },
+        },
+        { id: "vrco_1", name: "video_read", providerExecuted: true, input: { call_id: "call_read" } },
+      ])
+      expect(response.events.filter((event) => event.type === "tool-result").map((event) => event.result)).toEqual(
+        items.map((value) => ({ type: "json", value })),
+      )
+
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [video, response.message, Message.user("And the sound?")],
+          tools: [OpenAI.videoRead()],
+        }),
+      )
+      expect(prepared.body.input).toEqual([
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_video_reference", execution: "server", file_id: "file-abc123" },
+            { type: "input_text", text: "When does the color change?" },
+          ],
+        },
+        ...items,
+        {
+          type: "message",
+          id: "msg_1",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "Red, then blue at 1.5s." }],
+        },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "And the sound?" }] },
+      ])
+    }),
+  )
   it.effect("lowers tool namespaces without flattening leaf names", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
