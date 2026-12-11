@@ -102,8 +102,7 @@ pub struct GoogleInteractionsImageResponseFormat {
     pub gcs_uri: Option<String>,
 }
 
-/// Typed provider-native options for Google Interactions Images. Unknown keys pass through at
-/// the top level of the Interactions body.
+/// Typed provider-native options for Google Interactions Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageOptions {
     /// Mask.

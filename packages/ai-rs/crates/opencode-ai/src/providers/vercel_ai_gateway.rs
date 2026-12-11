@@ -1,4 +1,4 @@
-//! Vercel AI Gateway provider (`vercel_ai_gateway::provider()`).
+//! Vercel AI Gateway provider ([`VercelAiGateway`]).
 //!
 //! Port of `packages/ai/src/providers/vercel-ai-gateway.ts`:
 //! - Serves `"messages"` (default), `"responses"` (stateless), and `"chat-completions"`

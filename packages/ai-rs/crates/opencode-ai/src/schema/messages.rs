@@ -74,7 +74,7 @@ pub struct TextPart {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -114,7 +114,7 @@ pub struct ReasoningPart {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -155,7 +155,7 @@ pub struct MediaPart {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -209,7 +209,7 @@ pub struct ToolCallPart {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -269,7 +269,7 @@ pub struct ToolResultPart {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -555,7 +555,7 @@ pub struct SystemMessage {
 pub struct UserMessage {
     /// Content.
     pub content: Vec<UserContentPart>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -581,7 +581,7 @@ impl UserMessage {
 pub struct AssistantMessage {
     /// Content.
     pub content: Vec<AssistantContentPart>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }

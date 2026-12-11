@@ -1,4 +1,4 @@
-//! Moonshot Open Platform provider (`moonshot::provider()`).
+//! Moonshot Open Platform provider ([`Moonshot`]).
 //!
 //! Port of `packages/ai/src/providers/moonshot.ts`.
 

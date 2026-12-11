@@ -146,8 +146,7 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         self.path_for(request).into_owned()
     }
 
-    /// Typed `native` keys this protocol maps or consumes; every other key in `request.native`
-    /// is merged unchanged into the wire JSON body (`with_native`).
+    /// Internal keys this protocol maps or consumes when lowering typed `ProviderOptions`.
     fn native_keys(&self) -> &'static [&'static str];
 
     #[allow(dead_code)]

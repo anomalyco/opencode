@@ -27,7 +27,7 @@ pub const PATH: &str = "/audio/speech";
 const PCM_SAMPLE_RATE: u32 = 24000;
 const FORMATS: &[&str] = &["mp3", "opus", "aac", "flac", "wav", "pcm"];
 
-/// Typed provider-native options for OpenAI Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for OpenAI Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiSpeechOptions {
     /// Stream format.

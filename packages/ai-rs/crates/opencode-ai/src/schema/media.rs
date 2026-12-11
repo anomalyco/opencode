@@ -179,7 +179,7 @@ pub struct MediaAsset {
     /// Optional media metadata such as dimensions or audio encoding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub info: Option<Box<MediaInfo>>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
     #[serde(skip)]

@@ -1,4 +1,4 @@
-//! DigitalOcean Gradient AI inference provider (`digitalocean::provider()`).
+//! DigitalOcean Gradient AI inference provider ([`DigitalOcean`]).
 //!
 //! Serves DigitalOcean Chat Completions (`"chat-completions"` with explicit cache markers and
 //! affinity) as default and stateless Open Responses (`"responses"`) via `api: "responses"`.

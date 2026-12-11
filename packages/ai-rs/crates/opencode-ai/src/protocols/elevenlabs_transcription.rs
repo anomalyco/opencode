@@ -33,7 +33,7 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
     "num_speakers",
 ];
 
-/// Typed provider-native options for ElevenLabs Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsTranscriptionOptions {
     /// Tag audio events.

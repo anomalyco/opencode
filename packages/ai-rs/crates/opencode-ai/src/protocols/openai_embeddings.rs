@@ -23,7 +23,7 @@ const ID: &str = "openai-embeddings";
 const NAME: &str = "OpenAI Embeddings";
 pub const PATH: &str = "/embeddings";
 
-/// Typed native options for OpenAI `/embeddings`; unknown keys pass through unchanged.
+/// Typed options for OpenAI `/embeddings`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiEmbeddingOptions {
     /// User.

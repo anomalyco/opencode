@@ -5,7 +5,7 @@ Supports text generation, streaming, tool loops, prompt caching, WebSocket mode,
 
 ## Quick start
 
-Add `opencode-ai` to `Cargo.toml` (default features enable `rustls-ring`, all core modalities, and built-in providers; pass `default-features = false` to pick only the providers and modalities you need):
+Add `opencode-ai` to `Cargo.toml` (lean default features enable only `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`; opt into `all-providers`, `all-media`, `full`, or individual provider/modality features as needed, or pass `default-features = false` for minimal builds):
 
 ```toml
 [dependencies]
@@ -258,7 +258,7 @@ let _history = &result.messages; // each step's assistant message and tool resul
 
 ### Typed & raw JSON Schema tools
 
-`Tool::typed` derives JSON Schema from any `serde::Deserialize + schemars::JsonSchema` type. `Tool::raw` accepts a raw JSON Schema map (such as an MCP tool's) and hands arguments to your handler as `serde_json::Value`:
+`Tool::typed::<I>(name, desc)` returns one unified builder (with optional `.output_schema::<O>()`, `.execute(...)`, `.execute_with(...)`, or `.build()`) that derives JSON Schema from any `serde::Deserialize + schemars::JsonSchema` type. `Tool::raw` accepts a `serde_json::Value` JSON Schema (such as an MCP tool's) and hands arguments to your handler as `serde_json::Value`; stateful tools can also implement `ToolHandler` via `Tool::from_handler`:
 
 <!-- example: tools_schemas#schemas -->
 ```rust
@@ -296,7 +296,7 @@ let answer = client
 
 ### Manual tool calls
 
-A tool constructed with `Tool::typed_decl` has no `execute` handler: the SDK declares it to the model and you handle tool calls yourself.
+A tool built with `Tool::typed::<T>(name, desc).build()` has no `execute` handler: the SDK declares it to the model and you handle tool calls yourself.
 
 <!-- example: tools_tool_calls#tool-calls -->
 ```rust
@@ -331,7 +331,7 @@ let answer = second.message.text();
 
 ### Freeform tools
 
-A tool with one required string field can set `with_freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
+A tool with one required string field can set `.freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
 
 <!-- example: tools_freeform#freeform -->
 ```rust
@@ -361,7 +361,7 @@ let inputs: Vec<Value> = response
 
 ### Async tools
 
-Tools marked `.with_async(true)` can reply with `.running(true)` while the model continues working, then deliver the final result later under the same call ID:
+Tools marked `.is_async(true)` can reply with `.running(true)` while the model continues working, then deliver the final result later under the same call ID:
 
 <!-- example: tools_async_tools#async-tools -->
 ```rust
@@ -411,7 +411,7 @@ let answer = client.generate(build_req(messages)).await?.message.text();
 
 <!-- example: basics_outcomes#outcomes -->
 ```rust
-// `generate`, `stream` and `loop_stream` report how the model stopped as data.
+// `generate`, `stream` and `agent_loop` report how the model stopped as data.
 // This answer runs out of tokens.
 let response = client
     .generate(
@@ -530,7 +530,7 @@ while let Some(event) = stream.next().await {
 
 ## Media assets & inputs
 
-`MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. `client.bytes`, `base64`, `data_url`, `chunks`, `materialize`, `file`, and `write` read, stream, and persist assets lazily.
+`MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. Build assets with `MediaAsset::{from_bytes, from_base64, from_url, from_provider_ref, from_data_url, from_file, from_file_sync}` (or `ai::file`), and read, stream, or persist them lazily via `MediaAsset::{bytes, base64, data_url, chunks, materialize, write}` or `client.media()` / `ai::media()`.
 
 <!-- example: media_inputs#assets -->
 ```rust
@@ -595,7 +595,7 @@ let response = client
     )
     .await?;
 let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
-let bytes = client.media().bytes(image).await?; // also client.write, base64, data_url, chunks
+let bytes = client.media().bytes(image).await?; // also client.media().write, base64, data_url, chunks (or image.write(client, ...))
 ```
 
 ### Partial image previews
@@ -629,8 +629,8 @@ while let Some(event) = stream.next().await {
 
 <!-- example: media_image_jobs#image-jobs -->
 ```rust
-// Queued image routes take the same job calls as video. No shipped image route is queued yet,
-// so each one fails with an `Unsupported` reason before sending anything.
+// Queued image routes (such as Google Interactions images) take the same job calls as video.
+// Inline and streamed image routes fail with an `Unsupported` reason before sending anything.
 let model = provider.image("gpt-image-2");
 let outcome = match client
     .image()
@@ -652,6 +652,8 @@ let outcome = match client
     },
 };
 ```
+
+Google Interactions images (`provider.interactions_image(id)`, API name `"interactions-images"`) runs in background mode (`background: true`, `store: true`) by default and supports all four job operations (`start`, `status`, `result`, `cancel`); `generate` and `stream` poll automatically:
 
 <!-- example: media_google_interactions_image#google-interactions-image -->
 ```rust
@@ -1047,7 +1049,7 @@ let cache_read = second
 
 ## Providers & Cargo features
 
-Models come only from providers. Built-in providers expose typed handles (such as `OpenAi::from_env()`, `Anthropic::from_env()`, `Google::from_env()`) whose modality accessors only exist for the kinds that provider serves, gated behind per-provider Cargo features:
+Models come only from providers. Built-in providers expose typed handles (such as `OpenAi::from_env()`, `Anthropic::from_env()`, `Google::from_env()`) whose modality accessors only exist for the kinds that provider serves, gated behind per-provider Cargo features. Public event, response, and options enums as well as open config structs are marked `#[non_exhaustive]` so new variants and fields can be added without breaking callers:
 
 <!-- example: providers_built_in#providers -->
 ```rust
@@ -1127,11 +1129,15 @@ let answers = vec![
 
 ### Feature flags
 
+`default` enables a lean core: `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`.
+
 | Category | Features |
 | --- | --- |
-| **Transport & TLS** | `reqwest-transport`, `rustls-ring` *(default)*, `native-tls`, `websocket` *(default)*, `catalog` *(default)* |
-| **Modalities** | `image`, `video`, `speech`, `transcription`, `embedding`, `decision`, `experimental` *(all default; `experimental` enables Cloudflare Clairic extraction)* |
-| **Built-in providers** | `alibaba`, `amazon-bedrock`, `anthropic`, `anthropic-compatible`, `assemblyai`, `azure`, `baseten`, `byteplus`, `cartesia`, `cerebras`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `cohere`, `deepgram`, `deepinfra`, `deepseek`, `digitalocean`, `elevenlabs`, `fireworks`, `google`, `google-vertex`, `groq`, `meta`, `minimax`, `mistral`, `moonshot`, `openai`, `openai-compatible`, `openai-responses`, `opencode`, `openrouter`, `togetherai`, `typesafe-ai`, `venice`, `vercel-ai-gateway`, `volcengine`, `xai`, `zai`, `zai-coding-plan` |
+| **Bundles** | `all-providers`, `all-media`, `full` (`rustls-ring` + `catalog` + `all-providers` + `all-media` + `websocket` + `experimental`) |
+| **Opt-in capabilities** | `testing` (enables `opencode_ai::testing`: `TestLlm`, `TestClient`, `compile_request`) |
+| **Transport & TLS** | `reqwest-transport`, `rustls-ring` *(default)*, `native-tls`, `websocket`, `catalog` *(default)* |
+| **Modalities** | `image`, `video`, `speech`, `transcription`, `embedding`, `decision`, `experimental` *(Cloudflare Clairic extraction)* |
+| **Built-in providers** | `openai` *(default)*, `anthropic` *(default)*, `google` *(default)*, `openai-compatible` *(default)*, `alibaba`, `amazon-bedrock`, `anthropic-compatible`, `assemblyai`, `azure`, `baseten`, `byteplus`, `cartesia`, `cerebras`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `cohere`, `deepgram`, `deepinfra`, `deepseek`, `digitalocean`, `elevenlabs`, `fireworks`, `google-vertex`, `groq`, `meta`, `minimax`, `mistral`, `moonshot`, `openai-responses`, `opencode`, `openrouter`, `togetherai`, `typesafe-ai`, `venice`, `vercel-ai-gateway`, `volcengine`, `xai`, `zai`, `zai-coding-plan` |
 
 ## Provider options & HTTP overlays
 
@@ -1180,7 +1186,7 @@ Enable the opt-in `experimental` Cargo feature for `opencode_ai::experimental` (
 
 ## Testing
 
-Use `opencode_ai::testing` (`TestLLM` for scripted language/compaction flows, `TestAI` for partial `Client` stubs, and `compile_request` to inspect wire payloads without sending), or plug a custom `Transport` into `Client::builder().transport(...)`:
+Enable the opt-in `testing` Cargo feature (`features = ["testing"]`) to use `opencode_ai::testing` (`TestLlm` for scripted language/compaction flows, `TestClient` for partial `Client` stubs, and `compile_request` to inspect wire payloads without sending), or plug a custom `Transport` into `Client::builder().transport(...)`:
 
 <!-- example: testing_fake_fetch#fake-fetch -->
 ```rust
@@ -1245,11 +1251,11 @@ let answer = client
 
 ## Running examples & tests
 
-All 55 examples in `crates/opencode-ai/examples/` carry `#[cfg(test)]` tests that replay the shared cassettes in `packages/ai/test/fixtures/recordings/` offline with no API keys required:
+All 54 examples in `crates/opencode-ai/examples/` carry `#[cfg(test)]` tests that replay the shared cassettes in `packages/ai/test/fixtures/recordings/` offline with no API keys required. The workspace test suite also includes `tear-pbt` property tests (`src/property_tests.rs` and `tests/protocol_properties.rs`) verifying decoder invariance across arbitrary chunk boundaries:
 
 ```bash
 cargo test --locked --workspace --all-features --examples
 cargo test --locked --workspace --all-features
 ```
 
-Every `<!-- example: <name>#<region> -->` block in this README is verified against `crates/opencode-ai/examples/<name>.rs` by `crates/opencode-ai-replay/tests/readme_snippets.rs`.
+Every `<!-- example: <name>#<region> -->` block in this README is verified against `crates/opencode-ai/examples/<name>.rs` by `crates/opencode-ai-replay/tests/readme_snippets.rs`. See `packages/ai-rs/AGENTS.md` for fuzzing (`packages/ai-rs/fuzz/`) and the crates.io trusted-publishing release workflow (`.github/workflows/release-ai-rs.yml`).

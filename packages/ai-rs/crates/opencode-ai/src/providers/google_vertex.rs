@@ -1,4 +1,4 @@
-//! Google Vertex AI provider (`google_vertex::provider()`).
+//! Google Vertex AI provider ([`GoogleVertex`]).
 //!
 //! Port of `packages/ai/src/providers/google-vertex.ts` supporting all six Vertex language APIs:
 //! - `"generate-content"` (default): Gemini on Vertex (publisher models, tuned `endpoints/{id}`,

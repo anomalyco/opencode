@@ -27,7 +27,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
 pub const PATH: &str = "/v2/transcript";
 pub const UPLOAD_PATH: &str = "/v2/upload";
 
-/// Typed provider-native options for AssemblyAI Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for AssemblyAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AssemblyAiTranscriptionOptions {
     /// Keyterms prompt.

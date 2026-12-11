@@ -158,8 +158,7 @@ impl GeminiThinkingConfig {
     }
 }
 
-/// Typed provider-native options for Gemini GenerateContent; unknown keys pass through into
-/// `generationConfig`.
+/// Typed provider-native options for Gemini GenerateContent. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GeminiOptions {

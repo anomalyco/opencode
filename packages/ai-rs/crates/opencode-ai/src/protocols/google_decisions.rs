@@ -21,7 +21,7 @@ const ID: &str = "google-decisions";
 const NAME: &str = "Google Decisions";
 pub const PATH: &str = "/decisions";
 
-/// Typed native options for Google `/decisions`; unknown keys pass through unchanged.
+/// Typed options for Google `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleDecisionOptions {
     /// Token budget for image and video inputs (`"low"`, `"medium"`, `"high"`, `"ultra_high"`).

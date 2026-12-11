@@ -22,7 +22,7 @@ use crate::transport::ExecutedResponse;
 pub const DEFAULT_BASE_URL: &str = "https://api.deepgram.com";
 pub const PATH: &str = "/v1/speak";
 
-/// Typed provider-native options for Deepgram Speech; unknown keys pass through as query parameters.
+/// Typed provider-native options for Deepgram Speech. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeepgramSpeechOptions {
     /// Encoding.

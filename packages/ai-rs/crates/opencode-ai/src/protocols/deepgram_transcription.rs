@@ -21,7 +21,7 @@ use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/v1/listen";
 
-/// Typed provider-native options for Deepgram Transcription; unknown keys pass through as query params.
+/// Typed provider-native options for Deepgram Transcription. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeepgramTranscriptionOptions {
     /// Smart format.

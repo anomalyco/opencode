@@ -297,7 +297,7 @@ impl ContextManagementEntry {
     }
 }
 
-/// Typed OpenAI Responses native options with unknown pass-through via `extra`.
+/// Typed OpenAI Responses options. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpenAiResponsesOptions {

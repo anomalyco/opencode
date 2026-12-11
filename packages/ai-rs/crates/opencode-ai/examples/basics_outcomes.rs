@@ -5,7 +5,7 @@ use opencode_ai::{Client, FinishDetails, FinishReason, Request, Result};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<FinishDetails> {
     // #region outcomes
-    // `generate`, `stream` and `loop_stream` report how the model stopped as data.
+    // `generate`, `stream` and `agent_loop` report how the model stopped as data.
     // This answer runs out of tokens.
     let response = client
         .generate(

@@ -22,8 +22,7 @@ const NAME: &str = "Google Vertex text embeddings";
 /// `text-embedding-005` and `text-multilingual-embedding-002` take up to 250 instances per call.
 pub const MAX_INSTANCES: usize = 250;
 
-/// Typed native options for Vertex `:predict` text embeddings; unknown keys pass through under
-/// `parameters`.
+/// Typed options for Vertex `:predict` text embeddings. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVertexPredictEmbeddingOptions {
     /// Task type.
