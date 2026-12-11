@@ -9,8 +9,10 @@ import { Locale } from "../src/util/locale"
 // local time rather than a date.
 const sentAt = Date.now() - 120_000
 const completedAt = Date.now() - 60_000
+const thoughtAt = sentAt + 20_000
+const thoughtDoneAt = sentAt + 50_000
 
-async function render(transcript: boolean) {
+async function render(options: { timestamps: boolean; verbosity?: "low" | "medium" | "high"; thinking?: "show" | "hide" }) {
   await using state = await tmpdir()
   const session = {
     id: "ses_timestamps",
@@ -30,7 +32,12 @@ async function render(transcript: boolean) {
     config: {
       animations: false,
       tabs: { mode: "off" },
-      session: { sidebar: "hide", timestamps: transcript },
+      session: {
+        sidebar: "hide",
+        timestamps: options.timestamps,
+        ...(options.verbosity === undefined ? {} : { verbosity: options.verbosity }),
+        ...(options.thinking === undefined ? {} : { thinking: options.thinking }),
+      },
     },
     args: { sessionID: session.id },
     fetch: (url) => {
@@ -47,7 +54,10 @@ async function render(transcript: boolean) {
               finish: "stop",
               cost: 0,
               tokens: { ...session.tokens, output: 20 },
-              content: [{ type: "text", text: "Answer text" }],
+              content: [
+                { type: "reasoning", text: "pondering", time: { created: thoughtAt, completed: thoughtDoneAt } },
+                { type: "text", text: "Answer text" },
+              ],
             },
             { id: "msg_0002", type: "user", text: "Question text", time: { created: sentAt } },
           ],
@@ -74,15 +84,45 @@ async function render(transcript: boolean) {
 }
 
 test("shows the sent time on user messages and the finish time on the assistant footer", async () => {
-  const frame = await render(true)
+  const frame = await render({ timestamps: true })
   const sent = Locale.todayTimeOrDateTime(sentAt)
   const done = Locale.todayTimeOrDateTime(completedAt)
   expect(frame).toContain(sent)
   expect(frame.split("\n").some((line) => line.includes("done") && line.includes(done))).toBe(true)
 })
 
+test("shows the start time on the low-verbosity activity summary", async () => {
+  const frame = await render({ timestamps: true })
+  expect(frame).toContain("1 thought")
+  expect(frame).toContain(`started ${Locale.todayTimeOrDateTime(thoughtAt)}`)
+})
+
+test("shows started and done times on the grouped thought row", async () => {
+  const frame = await render({ timestamps: true, verbosity: "medium" })
+  const started = Locale.todayTimeOrDateTime(thoughtAt)
+  const done = Locale.todayTimeOrDateTime(thoughtDoneAt)
+  const line = frame.split("\n").find((entry) => entry.includes("Thought"))
+  expect(line).toBeDefined()
+  expect(line).toContain(`started ${started}`)
+  expect(line).toContain(`done ${done}`)
+})
+
+test("shows started and done times on per-thought rows when thinking is shown", async () => {
+  const frame = await render({ timestamps: true, verbosity: "medium", thinking: "show" })
+  const started = Locale.todayTimeOrDateTime(thoughtAt)
+  const done = Locale.todayTimeOrDateTime(thoughtDoneAt)
+  const line = frame.split("\n").find((entry) => entry.includes("Thought"))
+  expect(line).toBeDefined()
+  expect(line).toContain(`started ${started}`)
+  expect(line).toContain(`done ${done}`)
+})
+
 test("hides timestamps unless session.timestamps is on", async () => {
-  const frame = await render(false)
+  const frame = await render({ timestamps: false })
   expect(frame).not.toContain(Locale.todayTimeOrDateTime(sentAt))
   expect(frame).not.toContain("done ")
+  expect(frame).not.toContain("started ")
+  const medium = await render({ timestamps: false, verbosity: "medium" })
+  expect(medium).not.toContain("started ")
+  expect(medium).not.toContain("done ")
 })
