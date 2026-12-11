@@ -34,21 +34,18 @@ const ChatOptions = Schema.Struct({
 
 export type ChatOptionsInput = typeof ChatOptions.Encoded
 
-const chatProtocol = Protocol.make({
+const chatProtocol = Protocol.extend(OpenAIChat.protocol, {
   id: "minimax-chat",
-  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(ChatOptions.fields)],
-  body: {
-    from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
-      return {
-        ...(yield* OpenAIChat.protocol.body.from(request)),
-        thinking: options.thinking,
-        // MiniMax otherwise embeds <think> tags in ordinary assistant text.
-        reasoning_split: options.reasoningSplit ?? true,
-      }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(ChatOptions.fields),
+  from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
+    return {
+      ...(yield* base(request)),
+      thinking: options.thinking,
+      // MiniMax otherwise embeds <think> tags in ordinary assistant text.
+      reasoning_split: options.reasoningSplit ?? true,
+    }
+  }),
 })
 
 /** `baseURL` replaces every API's; video paths carry their own `/v2`, so video drops the version it carries. */

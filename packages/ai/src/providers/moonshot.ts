@@ -34,16 +34,13 @@ const ChatOptions = Schema.Struct({
 
 export type ChatOptionsInput = typeof ChatOptions.Encoded
 
-const chatProtocol = Protocol.make({
+const chatProtocol = Protocol.extend(OpenAIChat.protocol, {
   id: "moonshot-chat",
-  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(ChatOptions.fields)],
-  body: {
-    from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
-      return { ...(yield* OpenAIChat.protocol.body.from(request)), thinking: options.thinking }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(ChatOptions.fields),
+  from: Effect.fn("Moonshot.chatFromRequest")(function* (request: LLMRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
+    return { ...(yield* base(request)), thinking: options.thinking }
+  }),
 })
 
 export const moonshot = Provider.make({

@@ -12,23 +12,15 @@ const Options = Schema.Struct({
 })
 export type OptionsInput = typeof Options.Type
 
-const fromRequest = Effect.fn("ZAIMessages.fromRequest")(function* (request: LLMRequest) {
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
-  // Z.AI accepts enabled thinking without Anthropic's mandatory token budget.
-  const body = yield* AnthropicMessages.protocol.body.from({
-    ...request,
-    native: { ...request.native, thinking: undefined },
-  })
-  return { ...body, thinking: options.thinking }
-})
-
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(AnthropicMessages.protocol, {
   id: "zai-messages",
-  body: { from: fromRequest },
-  nativeKeys: [...AnthropicMessages.nativeKeys, ...Object.keys(Options.fields)],
-  stream: AnthropicMessages.protocol.stream,
-  supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
-  toolUpdates: AnthropicMessages.protocol.toolUpdates,
+  nativeKeys: Object.keys(Options.fields),
+  from: Effect.fn("ZAIMessages.fromRequest")(function* (request: LLMRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
+    // Z.AI accepts enabled thinking without Anthropic's mandatory token budget.
+    const body = yield* base({ ...request, native: { ...request.native, thinking: undefined } })
+    return { ...body, thinking: options.thinking }
+  }),
 })
 
 /** Anthropic Messages with Z.AI's thinking options. */

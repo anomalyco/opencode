@@ -31,9 +31,12 @@ const supportsToolStreaming = (modelID: string) => {
   return match !== null && (Number(match[1]) > 4 || (Number(match[1]) === 4 && Number(match[2] ?? 0) >= 6))
 }
 
-const fromRequest = Effect.fn("ZAIChat.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("ZAIChat.fromRequest")(function* (
+  request: LLMRequest,
+  base: typeof OpenAIChat.protocol.body.from,
+) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
-  const body = yield* OpenAIChat.protocol.body.from(request)
+  const body = yield* base(request)
   return {
     ...body,
     thinking: options.thinking,
@@ -54,11 +57,10 @@ export const compatibility = {
 
 export const capabilities = { tools: { strict: false } } satisfies Capabilities
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "zai-chat",
-  body: { from: fromRequest },
-  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(Options.fields),
+  from: fromRequest,
 })
 
 /** Z.AI's Chat Completions dialect. */
