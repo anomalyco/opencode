@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::transport::websocket::{
-    ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
-    WebSocketChannelExchange, to_websocket_url,
+    ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, EXCHANGE_FRAME_BUFFER,
+    WebSocketChannelDriver, WebSocketChannelExchange, to_websocket_url,
 };
 use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
@@ -41,6 +41,7 @@ struct RecordedSocket {
     headers: BTreeMap<String, String>,
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
+    read: Arc<AtomicUsize>,
     inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
 }
 
@@ -147,13 +148,17 @@ impl WebSocketSink for MockSink {
 
 struct MockStream {
     rx: mpsc::UnboundedReceiver<crate::Result<Option<WebSocketFrame>>>,
+    read: Arc<AtomicUsize>,
 }
 
 impl WebSocketStream for MockStream {
     fn recv(&mut self) -> WsBoxFuture<'_, crate::Result<Option<WebSocketFrame>>> {
         Box::pin(async move {
             match self.rx.recv().await {
-                Some(item) => item,
+                Some(item) => {
+                    self.read.fetch_add(1, Ordering::SeqCst);
+                    item
+                }
                 None => Ok(None),
             }
         })
@@ -184,12 +189,14 @@ impl WebSocketConnector for DuplexMockConnector {
             let (tx, rx) = mpsc::unbounded_channel();
             let sent = Arc::new(Mutex::new(Vec::new()));
             let closed = Arc::new(AtomicUsize::new(0));
+            let read = Arc::new(AtomicUsize::new(0));
             opened.lock().unwrap().push(RecordedSocket {
                 session,
                 url: handshake.url,
                 headers: handshake.headers,
                 sent: sent.clone(),
                 closed: closed.clone(),
+                read: read.clone(),
                 inbound_tx: tx.clone(),
             });
             let split = SplitWebSocketChannel {
@@ -200,7 +207,7 @@ impl WebSocketConnector for DuplexMockConnector {
                     auto_reply,
                     send_error,
                 }),
-                stream: Box::new(MockStream { rx }),
+                stream: Box::new(MockStream { rx, read }),
                 http: http.clone(),
             };
             Ok(Box::new(DuplexChannel {
@@ -1205,6 +1212,55 @@ async fn serializes_concurrent_calls_commits_only_on_outer_completion_and_expose
     pool2.close_all().await;
     pool3.close_all().await;
     pool4.close_all().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_consumer_pauses_socket_reads_at_the_frame_buffer() {
+    let conn = DuplexMockConnector::manual();
+    let pool = WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+    let mut exec = pool
+        .execute(
+            &WebSocketOptions::session("slow").no_idle_timeout(),
+            make_exchange("slow", None, None, None),
+        )
+        .await
+        .unwrap();
+    let socket = conn.opened.lock().unwrap()[0].clone();
+    let total = EXCHANGE_FRAME_BUFFER * 4;
+    (0..total).for_each(|i| socket.push_text(format!("frame:{i}")));
+    socket.push_text("completed:slow");
+
+    // The paused clock only advances once every task is blocked, so the reader has gone as far as it can.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The reader holds at most one frame beyond the buffer while it waits for a credit.
+    assert_eq!(
+        socket.read.load(Ordering::SeqCst),
+        EXCHANGE_FRAME_BUFFER + 1
+    );
+
+    for i in 0..10 {
+        assert_eq!(
+            exec.frames.next().await.unwrap().unwrap(),
+            format!("frame:{i}")
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        socket.read.load(Ordering::SeqCst),
+        EXCHANGE_FRAME_BUFFER + 11
+    );
+
+    let mut rest = Vec::new();
+    while let Some(frame) = exec.frames.next().await {
+        rest.push(frame.unwrap());
+    }
+    let expected: Vec<String> = (10..total)
+        .map(|i| format!("frame:{i}"))
+        .chain(["completed:slow".to_owned()])
+        .collect();
+    assert_eq!(rest, expected);
+    exec.commit();
+    pool.close_all().await;
 }
 
 #[tokio::test(start_paused = true)]

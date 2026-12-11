@@ -31,6 +31,8 @@ use crate::transport::ws_trait::{
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_ROTATE_AFTER: Duration = Duration::from_secs(55 * 60);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Frames a pooled duplex socket reads ahead of a slow consumer before it stops reading.
+pub(crate) const EXCHANGE_FRAME_BUFFER: usize = 128;
 /// Consecutive exchanges lost to the socket before a sticky session stays on HTTP.
 pub const MAX_STREAM_FAILURES: usize = 5;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -621,6 +623,8 @@ enum ActiveDelivery {
 
 struct ActiveExchange {
     tx: mpsc::UnboundedSender<Result<String>>,
+    /// Frames the reader may queue ahead of the consumer. Failures skip it, so a full buffer never blocks them.
+    credits: Arc<Semaphore>,
     delivery: ActiveDelivery,
 }
 
@@ -765,11 +769,16 @@ impl ConnectionLifecycle {
         }
     }
 
-    fn begin_exchange(&mut self, tx: mpsc::UnboundedSender<Result<String>>) {
+    fn begin_exchange(
+        &mut self,
+        tx: mpsc::UnboundedSender<Result<String>>,
+        credits: Arc<Semaphore>,
+    ) {
         if !matches!(self, Self::Closing) {
             *self = Self::Active {
                 exchange: ActiveExchange {
                     tx,
+                    credits,
                     delivery: ActiveDelivery::SendAttempted,
                 },
                 pending: None,
@@ -796,10 +805,10 @@ impl ConnectionLifecycle {
         }
     }
 
-    fn send_to_active(&self, frame: String) -> bool {
+    fn active_sender(&self) -> Option<(mpsc::UnboundedSender<Result<String>>, Arc<Semaphore>)> {
         match self {
-            Self::Active { exchange, .. } => exchange.tx.send(Ok(frame)).is_ok(),
-            Self::Idle { .. } | Self::Closing => false,
+            Self::Active { exchange, .. } => Some((exchange.tx.clone(), exchange.credits.clone())),
+            Self::Idle { .. } | Self::Closing => None,
         }
     }
 
@@ -1420,12 +1429,21 @@ impl WebSocketPool {
                             }
                             match decode_ws_frame(frame, &reader_url) {
                                 Ok(text) => {
-                                    let sent = sock_clone
+                                    let active = sock_clone
                                         .lifecycle
                                         .lock()
                                         .unwrap_or_else(PoisonError::into_inner)
-                                        .send_to_active(text);
-                                    if !sent {
+                                        .active_sender();
+                                    let Some((tx, credits)) = active else {
+                                        break;
+                                    };
+                                    // Wait outside the lifecycle lock: a slow consumer pauses reads
+                                    // instead of buffering every frame.
+                                    let Ok(credit) = credits.acquire_owned().await else {
+                                        break;
+                                    };
+                                    credit.forget();
+                                    if tx.send(Ok(text)).is_err() {
                                         break;
                                     }
                                 }
@@ -1718,11 +1736,12 @@ impl WebSocketPool {
         };
 
         let (tx, rx) = mpsc::unbounded_channel::<Result<String>>();
+        let credits = Arc::new(Semaphore::new(EXCHANGE_FRAME_BUFFER));
         socket
             .lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .begin_exchange(tx);
+            .begin_exchange(tx, credits.clone());
 
         let send_res = match &socket.transport {
             ConnectionTransport::Duplex { sink, .. } => match TransportSlot::checkout(sink) {
@@ -1834,6 +1853,7 @@ impl WebSocketPool {
             socket,
             permit: Some(permit),
             rx,
+            credits,
             close_rx,
             driver: exchange.driver,
             create,
@@ -1921,6 +1941,7 @@ struct PooledExchangeState {
     socket: Arc<PooledConnection>,
     permit: Option<OwnedSemaphorePermit>,
     rx: mpsc::UnboundedReceiver<Result<String>>,
+    credits: Arc<Semaphore>,
     close_rx: watch::Receiver<bool>,
     driver: Box<dyn WebSocketChannelDriver>,
     create: ChannelCreate,
@@ -1967,6 +1988,7 @@ impl PooledExchangeState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .finish_exchange();
+        self.credits.close();
 
         let mut has_trailing = false;
         while self.rx.try_recv().is_ok() {
@@ -2047,6 +2069,7 @@ impl PooledExchangeState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .finish_exchange();
+        self.credits.close();
 
         let mut has_trailing = false;
         while self.rx.try_recv().is_ok() {
@@ -2216,6 +2239,7 @@ impl Stream for PooledExchangeStream {
                         match state.rx.poll_recv(cx) {
                             Poll::Ready(Some(Ok(frame))) => {
                                 this.idle_armed = false;
+                                state.credits.add_permits(1);
                                 match Self::process_duplex_frame(&mut state, frame) {
                                     Ok(out_frame) => {
                                         this.phase = if state.done {
@@ -2594,7 +2618,10 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
             None => fut.await,
         };
         match recv_opt {
-            Some(Ok(frame)) => Ok(frame),
+            Some(Ok(frame)) => {
+                state.credits.add_permits(1);
+                Ok(frame)
+            }
             Some(Err(err)) => Err(err),
             None => Err(ws_transport_error(
                 "Session WebSocket closed",
