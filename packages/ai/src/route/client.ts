@@ -1,7 +1,7 @@
 import { httpApi, internal, isCustom } from "../api-internal.js"
 import { Cause, Effect, Exit, Option, Pull, Schema, Stream } from "effect"
 import type { NonEmptyReadonlyArray } from "effect/Array"
-import { asNonEmpty, isNonEmpty, lookupFastDecoder, lookupFastStep } from "./fast-stream.js"
+import { asNonEmpty, compileSchemaFast, isNonEmpty } from "./fast-stream.js"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
@@ -274,8 +274,7 @@ export const streamPrepared = (
 ): Stream.Stream<StreamEvent, AIError> => {
   const protocol = api.protocol
   const route = label(request.model)
-  const fastDecode = lookupFastDecoder(protocol.stream.event)
-  const fastStep = lookupFastStep(protocol.stream)
+  const fastDecode = compileSchemaFast(protocol.stream.event)
   const decodeEvent = Schema.decodeUnknownEffect(protocol.stream.event)
   return Stream.unwrap(
     api.transport.execute(prepared, request, runtime, options).pipe(
@@ -385,12 +384,49 @@ export const streamPrepared = (
                 )
               }
 
+              interface PendingStep {
+                readonly frame: unknown
+                readonly event: unknown
+                readonly isTerminal: boolean
+                readonly effect: Effect.Effect<StepTuple, AIError>
+              }
+
               const processAsync = (
                 frames: NonEmptyReadonlyArray<unknown>,
                 startIndex: number,
                 out: StreamEvent[],
+                pending?: PendingStep,
               ): EventPull =>
                 Effect.gen(function* () {
+                  if (pending !== undefined) {
+                    const exit = yield* Effect.exit(pending.effect)
+                    if (Exit.isFailure(exit)) {
+                      const squashed = Cause.squash(exit.cause)
+                      if (squashed instanceof AIError) {
+                        const err = frameError(pending.frame, pending.event, squashed)
+                        if (isNonEmpty(out)) {
+                          pendingError = err
+                          return out
+                        }
+                        return yield* Effect.fail(err)
+                      }
+                      return yield* Effect.failCause(exit.cause)
+                    }
+                    state = exit.value[0]
+                    const err = appendOutput(out, pending.frame, exit.value[1])
+                    if (err !== undefined) {
+                      if (isNonEmpty(out)) {
+                        pendingError = err
+                        return out
+                      }
+                      return yield* Effect.fail(err)
+                    }
+                    if (pending.isTerminal) {
+                      upstreamDone = true
+                      if (isNonEmpty(out)) return out
+                      return yield* next
+                    }
+                  }
                   for (let i = startIndex; i < frames.length; i++) {
                     const frame = frames[i]
                     const fastDecoded = fastDecode ? fastDecode(frame) : undefined
@@ -410,39 +446,24 @@ export const streamPrepared = (
                       event = exit.value
                     }
                     const isTerminal = terminal !== undefined && terminal(event)
-                    const rawStep = fastStep ? fastStep(state, event) : protocol.stream.step(state, event)
-                    let nextState: unknown
-                    let stepEvents: ReadonlyArray<StreamEvent>
-                    if (Array.isArray(rawStep)) {
-                      nextState = rawStep[0]
-                      stepEvents = rawStep[1]
-                    } else if (rawStep instanceof AIError) {
-                      const err = frameError(frame, event, rawStep)
-                      if (isNonEmpty(out)) {
-                        pendingError = err
-                        return out
-                      }
-                      return yield* Effect.fail(err)
-                    } else {
-                      const stepEffect = rawStep as Effect.Effect<StepTuple, AIError>
-                      const exit: Exit.Exit<StepTuple, AIError> = Exit.isExit(stepEffect)
-                        ? (stepEffect as Exit.Exit<StepTuple, AIError>)
-                        : yield* Effect.exit(stepEffect)
-                      if (Exit.isFailure(exit)) {
-                        const squashed = Cause.squash(exit.cause)
-                        if (squashed instanceof AIError) {
-                          const err = frameError(frame, event, squashed)
-                          if (isNonEmpty(out)) {
-                            pendingError = err
-                            return out
-                          }
-                          return yield* Effect.fail(err)
+                    const stepEffect = protocol.stream.step(state, event) as Effect.Effect<StepTuple, AIError>
+                    const exit: Exit.Exit<StepTuple, AIError> = Exit.isExit(stepEffect)
+                      ? (stepEffect as Exit.Exit<StepTuple, AIError>)
+                      : yield* Effect.exit(stepEffect)
+                    if (Exit.isFailure(exit)) {
+                      const squashed = Cause.squash(exit.cause)
+                      if (squashed instanceof AIError) {
+                        const err = frameError(frame, event, squashed)
+                        if (isNonEmpty(out)) {
+                          pendingError = err
+                          return out
                         }
-                        return yield* Effect.failCause(exit.cause)
+                        return yield* Effect.fail(err)
                       }
-                      nextState = exit.value[0]
-                      stepEvents = exit.value[1]
+                      return yield* Effect.failCause(exit.cause)
                     }
+                    const nextState = exit.value[0]
+                    const stepEvents = exit.value[1]
                     state = nextState
                     const err = appendOutput(out, frame, stepEvents)
                     if (err !== undefined) {
@@ -472,39 +493,26 @@ export const streamPrepared = (
                     }
                     const event = fastDecoded.value
                     const isTerminal = terminal !== undefined && terminal(event)
-                    const rawStep = fastStep ? fastStep(state, event) : protocol.stream.step(state, event)
-                    let nextState: unknown
-                    let stepEvents: ReadonlyArray<StreamEvent>
-                    if (Array.isArray(rawStep)) {
-                      nextState = rawStep[0]
-                      stepEvents = rawStep[1]
-                    } else if (rawStep instanceof AIError) {
-                      const err = frameError(frame, event, rawStep)
-                      if (isNonEmpty(out)) {
-                        pendingError = err
-                        return Effect.succeed(out)
-                      }
-                      return Effect.fail(err)
-                    } else if (Exit.isExit(rawStep)) {
-                      const exit = rawStep as Exit.Exit<StepTuple, AIError>
-                      if (Exit.isFailure(exit)) {
-                        const squashed = Cause.squash(exit.cause)
-                        if (squashed instanceof AIError) {
-                          const err = frameError(frame, event, squashed)
-                          if (isNonEmpty(out)) {
-                            pendingError = err
-                            return Effect.succeed(out)
-                          }
-                          return Effect.fail(err)
-                        }
-                        return Effect.failCause(exit.cause)
-                      }
-                      nextState = exit.value[0]
-                      stepEvents = exit.value[1]
-                    } else {
-                      // Asynchronous/generator step: handle remaining frames from index i asynchronously.
-                      return processAsync(frames, i, out)
+                    const rawStep = protocol.stream.step(state, event) as Effect.Effect<StepTuple, AIError>
+                    if (!Exit.isExit(rawStep)) {
+                      // Asynchronous/generator step: await this already-started step, then continue at i + 1.
+                      return processAsync(frames, i + 1, out, { frame, event, isTerminal, effect: rawStep })
                     }
+                    const exit = rawStep as Exit.Exit<StepTuple, AIError>
+                    if (Exit.isFailure(exit)) {
+                      const squashed = Cause.squash(exit.cause)
+                      if (squashed instanceof AIError) {
+                        const err = frameError(frame, event, squashed)
+                        if (isNonEmpty(out)) {
+                          pendingError = err
+                          return Effect.succeed(out)
+                        }
+                        return Effect.fail(err)
+                      }
+                      return Effect.failCause(exit.cause)
+                    }
+                    const nextState = exit.value[0]
+                    const stepEvents = exit.value[1]
                     state = nextState
                     const err = appendOutput(out, frame, stepEvents)
                     if (err !== undefined) {

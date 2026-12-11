@@ -5,14 +5,7 @@ import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  isOptionalNullString,
-  isOptionalNumber,
-  isOptionalString,
-  isPlainObject,
-  parseJsonObject,
-  registerFastDecoder,
-} from "../route/fast-stream.js"
+import { compileSchemaFast } from "../route/fast-stream.js"
 import { Headers } from "effect/http"
 import { HttpTransport } from "../route/transport/http.js"
 import {
@@ -422,6 +415,7 @@ const AnthropicStreamDelta = Schema.StructWithRest(
 )
 type AnthropicStreamDelta = Schema.Schema.Type<typeof AnthropicStreamDelta>
 const decodeAnthropicStreamDelta = Schema.decodeUnknownOption(AnthropicStreamDelta)
+const decodeAnthropicStreamDeltaFast = compileSchemaFast(AnthropicStreamDelta)
 
 const TypedAnthropicEvent = Schema.StructWithRest(
   Schema.Struct({
@@ -1222,21 +1216,6 @@ const onContentBlockStart = (
   return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, [...events, result]]
 }
 
-const isFastStreamDelta = (value: unknown): value is AnthropicStreamDelta => {
-  if (!isPlainObject(value)) return false
-  return (
-    isOptionalNullString(value.content) &&
-    isOptionalString(value.type) &&
-    isOptionalString(value.text) &&
-    isOptionalString(value.thinking) &&
-    isOptionalString(value.partial_json) &&
-    isOptionalString(value.signature) &&
-    isOptionalNullString(value.stop_reason) &&
-    isOptionalNullString(value.stop_sequence) &&
-    (value.stop_details === undefined || value.stop_details === null)
-  )
-}
-
 const onContentBlockDelta = (
   state: ParserState,
   event: AnthropicEvent & { readonly delta: AnthropicStreamDelta },
@@ -1479,8 +1458,14 @@ const step = (state: ParserState, event: AnthropicEvent) => {
     if (!ProviderShared.isRecord(event.delta)) return invalidStreamEvent(event)
     if (typeof event.delta.type === "string" && !STREAM_DELTA_TYPES.has(event.delta.type))
       return Effect.succeed<StepResult>([state, NO_EVENTS])
-    if (isFastStreamDelta(event.delta))
-      return onContentBlockDelta(state, event as AnthropicEvent & { readonly delta: AnthropicStreamDelta })
+    const fast = decodeAnthropicStreamDeltaFast?.(event.delta)
+    if (fast !== undefined)
+      return onContentBlockDelta(
+        state,
+        fast.value === event.delta
+          ? (event as AnthropicEvent & { readonly delta: AnthropicStreamDelta })
+          : { ...event, delta: fast.value },
+      )
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
     return onContentBlockDelta(state, { ...event, delta: decoded.value })
@@ -1506,26 +1491,6 @@ const step = (state: ParserState, event: AnthropicEvent) => {
  */
 export const nativeKeys = Object.keys(Options.fields)
 
-const AnthropicWireEvent = Protocol.jsonEvent(AnthropicEvent)
-
-registerFastDecoder(AnthropicWireEvent, (frame) => {
-  const parsed = parseJsonObject(frame)
-  if (parsed === undefined || typeof parsed.type !== "string") return undefined
-  if (
-    !isOptionalNumber(parsed.index) ||
-    parsed.message !== undefined ||
-    parsed.usage !== undefined ||
-    parsed.error !== undefined ||
-    parsed.content_block !== undefined
-  )
-    return undefined
-  const type = parsed.type
-  if (type === "content_block_delta") return { value: parsed as AnthropicEvent }
-  if ((type === "ping" || type === "content_block_stop" || type === "message_stop") && parsed.delta === undefined)
-    return { value: parsed as AnthropicEvent }
-  return undefined
-})
-
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
@@ -1533,7 +1498,7 @@ export const protocol = Protocol.make({
   },
   nativeKeys,
   stream: {
-    event: AnthropicWireEvent,
+    event: Protocol.jsonEvent(AnthropicEvent),
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},

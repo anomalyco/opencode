@@ -3,7 +3,7 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { AI, ai, type StreamEvent } from "../src/effect.js"
 import { Framing } from "../src/route/framing.js"
-import { lookupFastDecoder } from "../src/route/fast-stream.js"
+import { compileSchemaFast } from "../src/route/fast-stream.js"
 import * as Anthropic from "../src/providers/anthropic.js"
 import * as OpenAICompatible from "../src/providers/openai-compatible.js"
 import * as OpenAI from "../src/providers/openai.js"
@@ -19,11 +19,18 @@ import { it } from "./lib/effect.js"
 const encoder = new TextEncoder()
 
 interface CassetteFile {
+  readonly metadata?: { readonly tags?: ReadonlyArray<string> }
   readonly interactions: ReadonlyArray<{
     readonly transport?: string
-    readonly response?: { readonly body?: string }
+    readonly response?: {
+      readonly status?: number
+      readonly headers?: Readonly<Record<string, string>>
+      readonly body?: string
+    }
   }>
 }
+
+const recordingsDir = new URL("./fixtures/recordings/", import.meta.url).pathname
 
 const loadCassetteBody = async (name: string): Promise<Uint8Array> => {
   const json = (await Bun.file(new URL(`./fixtures/recordings/${name}.json`, import.meta.url)).json()) as CassetteFile
@@ -128,6 +135,39 @@ const cases = [
   },
 ] as const
 
+const protocolTargets = [
+  {
+    tagPrefix: ["protocol:anthropic-messages", "protocol:alibaba-messages", "protocol:meta-messages", "protocol:zai-messages"],
+    framing: AnthropicMessages.framing,
+    schema: AnthropicMessages.protocol.stream.event as Schema.Codec<unknown, unknown>,
+    preParseJson: false,
+  },
+  {
+    tagPrefix: ["protocol:openai-chat", "protocol:openai-compatible-chat", "protocol:alibaba-chat", "protocol:venice-chat", "protocol:zai-chat"],
+    framing: Framing.sseWithDone,
+    schema: OpenAIChat.protocol.stream.event as Schema.Codec<unknown, unknown>,
+    preParseJson: false,
+  },
+  {
+    tagPrefix: ["protocol:open-responses", "protocol:openai-responses", "protocol:alibaba-responses", "protocol:meta-responses", "protocol:xai-responses"],
+    framing: Framing.sse,
+    schema: OpenResponses.protocol.stream.event as Schema.Codec<unknown, unknown>,
+    preParseJson: false,
+  },
+  {
+    tagPrefix: ["protocol:google-interactions"],
+    framing: Framing.sse,
+    schema: GoogleInteractionsProtocol.protocol.stream.event as Schema.Codec<unknown, unknown>,
+    preParseJson: false,
+  },
+  {
+    tagPrefix: ["protocol:gemini"],
+    framing: Framing.sse,
+    schema: Gemini.protocol.stream.event as Schema.Codec<unknown, unknown>,
+    preParseJson: true,
+  },
+] as const
+
 describe("stream event sequence equivalence", () => {
   for (const item of cases) {
     it.effect(`produces identical event sequences and folded responses across chunk boundaries: ${item.name}`, () =>
@@ -162,64 +202,75 @@ describe("stream event sequence equivalence", () => {
     )
   }
 
-  it.effect("fast decoders match canonical Effect Schema decoding on every cassette frame", () =>
+  it.effect("SchemaAST-compiled decoder matches canonical Effect Schema across every recorded SSE cassette", () =>
     Effect.gen(function* () {
-      const checks = [
-        {
-          cassette: "alibaba-messages/qwen-3-7-plus-streams-thinking-enabled",
-          framing: AnthropicMessages.framing,
-          schema: AnthropicMessages.protocol.stream.event,
-        },
-        {
-          cassette: "groq-chat/streams-qwen-parsed-reasoning",
-          framing: Framing.sseWithDone,
-          schema: OpenAIChat.protocol.stream.event,
-        },
-        {
-          cassette: "openai-responses/openai-responses-gpt-5-5-tool-loop",
-          framing: Framing.sse,
-          schema: OpenResponses.protocol.stream.event,
-        },
-        {
-          cassette: "google-interactions/streams-reasoning-and-retains-thought-signatures",
-          framing: Framing.sse,
-          schema: GoogleInteractionsProtocol.protocol.stream.event,
-        },
-      ] as const
+      const glob = new Bun.Glob("**/*.json")
+      const files = Array.from(glob.scanSync({ cwd: recordingsDir })).sort()
+      const decoders = protocolTargets.map((target) => ({
+        ...target,
+        fast: compileSchemaFast(target.schema),
+        canonical: Schema.decodeUnknownSync(target.schema),
+        hits: 0,
+        frames: 0,
+      }))
 
-      for (const check of checks) {
-        const bytes = yield* Effect.promise(() => loadCassetteBody(check.cassette))
-        const frames = yield* check.framing.frame(Stream.fromArray([bytes])).pipe(Stream.runCollect)
-        const fast = lookupFastDecoder(check.schema as Schema.Codec<unknown, unknown>)
-        const canonical = Schema.decodeUnknownSync(check.schema as Schema.Codec<unknown, unknown>)
-        expect(fast).toBeDefined()
-        let fastHits = 0
-        for (const frame of frames) {
-          const fastResult = fast!(frame)
-          if (fastResult !== undefined) {
-            fastHits += 1
-            expect(fastResult.value).toEqual(canonical(frame))
+      for (const rel of files) {
+        const cassette = (yield* Effect.promise(() => Bun.file(`${recordingsDir}${rel}`).json())) as CassetteFile
+        const tags = cassette.metadata?.tags ?? []
+        const target = decoders.find((entry) => entry.tagPrefix.some((tag) => tags.includes(tag)))
+        if (!target) continue
+        expect(target.fast).toBeDefined()
+
+        for (const ix of cassette.interactions) {
+          if (ix.transport !== "http" || ix.response?.status !== 200 || typeof ix.response.body !== "string") continue
+          const contentType = Object.entries(ix.response.headers ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? ""
+          if (!contentType.includes("text/event-stream")) continue
+
+          const rawFrames = yield* target.framing
+            .frame(Stream.fromArray([encoder.encode(ix.response.body)]))
+            .pipe(Stream.runCollect)
+          for (const rawFrame of rawFrames) {
+            let input: unknown = rawFrame
+            if (target.preParseJson) {
+              try {
+                input = JSON.parse(rawFrame)
+              } catch {
+                continue
+              }
+            }
+            target.frames += 1
+            const fastResult = target.fast!(input)
+            if (fastResult !== undefined) {
+              target.hits += 1
+              expect(fastResult.value).toEqual(target.canonical(input))
+            }
           }
         }
-        expect(fastHits).toBeGreaterThan(0)
       }
 
-      // Gemini frames are pre-parsed JSON objects before reaching protocol.stream.event.
-      const geminiBytes = yield* Effect.promise(() => loadCassetteBody("google-vertex/streams-text"))
-      const geminiFrames = yield* Framing.sse.frame(Stream.fromArray([geminiBytes])).pipe(Stream.runCollect)
-      const geminiFast = lookupFastDecoder(Gemini.protocol.stream.event as Schema.Codec<unknown, unknown>)
-      const geminiCanonical = Schema.decodeUnknownSync(Gemini.protocol.stream.event as Schema.Codec<unknown, unknown>)
-      expect(geminiFast).toBeDefined()
-      let geminiHits = 0
-      for (const frame of geminiFrames) {
-        const parsed = JSON.parse(frame)
-        const fastResult = geminiFast!(parsed)
-        if (fastResult !== undefined) {
-          geminiHits += 1
-          expect(fastResult.value).toEqual(geminiCanonical(parsed))
-        }
+      for (const entry of decoders) {
+        expect(entry.frames).toBeGreaterThan(0)
+        expect(entry.hits).toBeGreaterThan(0)
       }
-      expect(geminiHits).toBeGreaterThan(0)
+    }),
+  )
+
+  it.effect("SchemaAST-compiled decoder bails out on strict/malformed inputs so canonical Schema rejects them", () =>
+    Effect.sync(() => {
+      const geminiFast = compileSchemaFast(Gemini.protocol.stream.event as Schema.Codec<unknown, unknown>)
+      expect(geminiFast).toBeDefined()
+      // Intentionally strict role literal and explicit null error must bail out to canonical Schema.
+      expect(geminiFast!({ candidates: [{ content: { role: "assistant", parts: [] } }] })).toBeUndefined()
+      expect(geminiFast!({ error: null })).toBeUndefined()
+
+      const anthropicFast = compileSchemaFast(AnthropicMessages.protocol.stream.event as Schema.Codec<unknown, unknown>)
+      expect(anthropicFast).toBeDefined()
+      expect(anthropicFast!("not json")).toBeUndefined()
+      expect(anthropicFast!('{"type":"content_block_delta","index":"bad"}')).toBeUndefined()
+
+      const responsesFast = compileSchemaFast(OpenResponses.protocol.stream.event as Schema.Codec<unknown, unknown>)
+      expect(responsesFast).toBeDefined()
+      expect(responsesFast!('{"type":"response.output_text.delta","item_id":null}')).toBeUndefined()
     }),
   )
 })

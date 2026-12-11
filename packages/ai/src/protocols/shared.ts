@@ -23,6 +23,7 @@ import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
 import { flattenTools, foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
 import { reportedCode } from "../utils/provider-codes.js"
+import { registerNullishTransformation } from "../route/fast-stream.js"
 export { Json, decodeJson, encodeJson, isRecord }
 export { flattenTools }
 
@@ -32,8 +33,8 @@ export type JsonObject = typeof JsonObject.Type
 export const optionalArray = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.Array(schema))
 export const optionalNull = <const S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
 /** Optional provider field where an explicit `null` means absent, so decoding never yields `null`. */
-export const optionalNullish = <const S extends Schema.Top>(schema: S) =>
-  Schema.optional(Schema.NullOr(schema)).pipe(
+export const optionalNullish = <const S extends Schema.Top>(schema: S) => {
+  const result = Schema.optional(Schema.NullOr(schema)).pipe(
     Schema.decodeTo(
       Schema.optional(Schema.toType(schema)),
       SchemaTransformation.transformOptional({
@@ -42,6 +43,10 @@ export const optionalNullish = <const S extends Schema.Top>(schema: S) =>
       }),
     ),
   )
+  const encoding = (result.ast as { readonly encoding?: ReadonlyArray<{ readonly transformation?: object }> }).encoding
+  if (encoding?.[0]?.transformation !== undefined) registerNullishTransformation(encoding[0].transformation)
+  return result
+}
 /** Optional field whose malformed value decodes to `undefined` instead of failing the enclosing struct. */
 export const lenient = <const S extends Schema.Top>(schema: S) =>
   Schema.optionalKey(

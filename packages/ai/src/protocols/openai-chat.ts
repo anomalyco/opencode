@@ -5,13 +5,6 @@ import { Framing } from "../route/framing.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
-  isOptionalNullNumber,
-  isOptionalNullString,
-  isPlainObject,
-  parseJsonObject,
-  registerFastDecoder,
-} from "../route/fast-stream.js"
-import {
   AIError,
   StreamEvent,
   withContext,
@@ -299,57 +292,6 @@ export const OpenAIChatEvent = Schema.StructWithRest(
 export type OpenAIChatEvent = Schema.Schema.Type<typeof OpenAIChatEvent>
 const DONE = "[DONE]" as const
 const OpenAIChatStreamEvent = Schema.Union([Schema.Literal(DONE), Protocol.jsonEvent(OpenAIChatEvent)])
-
-const isFastToolCallDelta = (value: unknown): boolean => {
-  if (!isPlainObject(value)) return false
-  if (!isOptionalNullNumber(value.index) || !isOptionalNullString(value.id)) return false
-  if (value.custom !== undefined && value.custom !== null) return false
-  const fn = value.function
-  if (fn !== undefined && fn !== null) {
-    if (!isPlainObject(fn) || !isOptionalNullString(fn.name) || !isOptionalNullString(fn.arguments)) return false
-  }
-  return true
-}
-
-registerFastDecoder(OpenAIChatStreamEvent, (frame) => {
-  if (frame === DONE) return { value: DONE }
-  const parsed = parseJsonObject(frame)
-  if (parsed === undefined) return undefined
-  if (parsed.error !== undefined && parsed.error !== null) return undefined
-  if (parsed.usage !== undefined && parsed.usage !== null) return undefined
-  const choices = parsed.choices
-  if (choices !== undefined && choices !== null) {
-    if (!Array.isArray(choices)) return undefined
-    for (let i = 0; i < choices.length; i++) {
-      const choice = choices[i]
-      if (!isPlainObject(choice)) return undefined
-      if (choice.usage !== undefined && choice.usage !== null) return undefined
-      if (!isOptionalNullString(choice.finish_reason) || !isOptionalNullString(choice.native_finish_reason))
-        return undefined
-      const delta = choice.delta
-      if (delta !== undefined && delta !== null) {
-        if (!isPlainObject(delta)) return undefined
-        if (
-          !isOptionalNullString(delta.content) ||
-          !isOptionalNullString(delta.refusal) ||
-          !isOptionalNullString(delta.reasoning_content) ||
-          !isOptionalNullString(delta.reasoning) ||
-          !isOptionalNullString(delta.reasoning_text) ||
-          !isOptionalNullString(delta.reasoning_opaque)
-        )
-          return undefined
-        const toolCalls = delta.tool_calls
-        if (toolCalls !== undefined && toolCalls !== null) {
-          if (!Array.isArray(toolCalls)) return undefined
-          for (let j = 0; j < toolCalls.length; j++) {
-            if (!isFastToolCallDelta(toolCalls[j])) return undefined
-          }
-        }
-      }
-    }
-  }
-  return { value: parsed as OpenAIChatEvent }
-})
 
 interface PendingToolDelta {
   readonly id?: string
@@ -937,10 +879,10 @@ const declaredCacheControl = (request: LLMRequest) =>
 // Streaming parsers are small state machines: every event returns a new state
 // plus the common `StreamEvent`s produced by that event. Tool calls are accumulated
 // because OpenAI streams JSON arguments across multiple deltas.
-const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, reason: string) {
+const mapFinishReason = (event: OpenAIChatEvent, reason: string): FinishDetails["reason"] | AIError => {
   switch (reason) {
     case "error":
-      return yield* new AIError({
+      return new AIError({
         reason: new AIError.Provider({
           message: "Provider reported an error (finish_reason: error)",
           body: ProviderShared.encodeJson(event),
@@ -949,7 +891,7 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
         }),
       })
     case "network_error":
-      return yield* new AIError({
+      return new AIError({
         reason: new AIError.Provider({
           message: "Provider reported a network error (finish_reason: network_error)",
           body: ProviderShared.encodeJson(event),
@@ -959,22 +901,22 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
       })
     case "stop":
     case "end":
-      return "stop" as const
+      return "stop"
     case "length":
     // Z.AI stops with this when the prompt plus the generated output fill the context window.
     case "model_context_window_exceeded":
-      return "length" as const
+      return "length"
     case "content_filter":
     // Z.AI ends a response its safety review blocked with "sensitive".
     case "sensitive":
-      return "content-filter" as const
+      return "content-filter"
     case "function_call":
     case "tool_calls":
-      return "tool-calls" as const
+      return "tool-calls"
     default:
-      return "unknown" as const
+      return "unknown"
   }
-})
+}
 
 // OpenAI Chat reports `prompt_tokens` (inclusive total) with a
 // cached-read and cache-write subsets, and `completion_tokens` (inclusive
@@ -1135,155 +1077,118 @@ const reasoningMetadata = (
   },
 })
 
-const step = (state: ParserState, event: OpenAIChatEvent): Effect.Effect<readonly [ParserState, ReadonlyArray<StreamEvent>], AIError> => {
-  // Fast synchronous path for common text/reasoning delta chunks with no finish, usage, error, or tool deltas.
-  if (event.error == null && event.usage == null) {
-    const choice = event.choices?.[0]
-    if (choice?.usage == null && !choice?.finish_reason) {
-      const delta = choice?.delta
-      const toolDeltas = delta?.tool_calls
-      if (
-        (toolDeltas == null || toolDeltas.length === 0) &&
-        !Array.isArray(delta?.reasoning_details) &&
-        !delta?.refusal &&
-        !delta?.reasoning_opaque
-      ) {
-        const reasoning = reasoningDelta(delta, state.reasoningField)
-        const content = delta?.content
-        if (reasoning === undefined && !content) return Effect.succeed([state, []] as const)
-        const events: StreamEvent[] = []
-        let lifecycle = state.lifecycle
-        const reasoningField = state.reasoningField ?? reasoning?.field
-        const reasoningTextObserved = state.reasoningTextObserved || reasoning !== undefined
-        if (reasoning !== undefined) {
-          const deltaMetadata = { [state.metadataKey]: reasoningField ? { reasoningField } : {} }
-          lifecycle = Lifecycle.reasoningDelta(lifecycle, events, "reasoning-0", reasoning.text, deltaMetadata)
-        } else if (
-          (state.reasoningDetailsObserved || state.reasoningOpaque !== undefined) &&
-          !lifecycle.reasoning.has("reasoning-0") &&
-          Boolean(content)
-        ) {
-          lifecycle = Lifecycle.reasoningStart(
-            lifecycle,
-            events,
-            "reasoning-0",
-            reasoningMetadata(state.metadataKey, reasoningField),
-          )
-        }
-        const reasoningEmitted = state.reasoningEmitted || lifecycle.reasoning.has("reasoning-0")
-        if (content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", content)
-        if (
-          lifecycle === state.lifecycle &&
-          reasoningField === state.reasoningField &&
-          reasoningTextObserved === state.reasoningTextObserved &&
-          reasoningEmitted === state.reasoningEmitted
-        )
-          return Effect.succeed([state, events] as const)
-        return Effect.succeed([
-          {
-            ...state,
-            lifecycle,
-            reasoningField,
-            reasoningTextObserved,
-            reasoningEmitted,
-          },
-          events,
-        ] as const)
-      }
-    }
-  }
-  return Effect.gen(function* () {
-    if (event.error) {
-      const body = ProviderShared.encodeJson(event)
-      return yield* new AIError({
+const step = (
+  state: ParserState,
+  event: OpenAIChatEvent,
+): Effect.Effect<readonly [ParserState, ReadonlyArray<StreamEvent>], AIError> => {
+  if (event.error) {
+    const body = ProviderShared.encodeJson(event)
+    return Effect.fail(
+      new AIError({
         reason: classifyProviderFailure({
           message: event.error.message,
           status: typeof event.error.code === "number" ? event.error.code : undefined,
           rawBody: body,
         }),
-      })
-    }
-    const events: StreamEvent[] = []
-    const choice = event.choices?.[0]
-    // Moonshot (and a few other OpenAI-compatible providers) attach usage to
-    // `choice.usage` instead of the top-level `usage` field.
-    const usage =
-      mapUsage(event.usage, state.metadataKey, event) ??
-      mapUsage(choice?.usage, state.metadataKey, event) ??
-      state.usage
-    const rawFinishReason = choice?.finish_reason
-    const finish = rawFinishReason
-      ? {
-          reason: yield* mapFinishReason(event, rawFinishReason),
-          raw: choice?.native_finish_reason ?? rawFinishReason,
-          ...(rawFinishReason === "content_filter"
-            ? {
-                detail: ProviderShared.contentFilterCategory(
-                  choice?.delta?.copilot_annotations,
-                  choice?.content_filter_results,
-                ),
-              }
-            : {}),
-        }
-      : state.finish
-    const delta = choice?.delta
-    const toolDeltas = delta?.tool_calls ?? []
-    let tools = state.tools
-    let pendingTools = state.pendingTools
-    let customCalls = state.customCalls
-    let latestToolIndex = state.latestToolIndex
-    let nextToolIndex = state.nextToolIndex
-
-    let lifecycle = state.lifecycle
-
-    const reasoning = reasoningDelta(delta, state.reasoningField)
-    if (
-      state.finish !== undefined &&
-      toolDeltas.some(
-        (tool) =>
-          Boolean(tool.id) ||
-          Boolean(tool.function?.name) ||
-          Boolean(tool.function?.arguments) ||
-          Boolean(tool.custom?.input),
-      )
+      }),
     )
-      return yield* ProviderShared.eventError(
+  }
+  const choice = event.choices?.[0]
+  // Moonshot (and a few other OpenAI-compatible providers) attach usage to
+  // `choice.usage` instead of the top-level `usage` field.
+  const usage =
+    (event.usage ? mapUsage(event.usage, state.metadataKey, event) : undefined) ??
+    (choice?.usage ? mapUsage(choice.usage, state.metadataKey, event) : undefined) ??
+    state.usage
+  const rawFinishReason = choice?.finish_reason
+  let finish = state.finish
+  if (rawFinishReason) {
+    const mapped = mapFinishReason(event, rawFinishReason)
+    if (mapped instanceof AIError) return Effect.fail(mapped)
+    finish = {
+      reason: mapped,
+      raw: choice?.native_finish_reason ?? rawFinishReason,
+      ...(rawFinishReason === "content_filter"
+        ? {
+            detail: ProviderShared.contentFilterCategory(
+              choice?.delta?.copilot_annotations,
+              choice?.content_filter_results,
+            ),
+          }
+        : {}),
+    }
+  }
+  const delta = choice?.delta
+  const toolDeltas = delta?.tool_calls
+  const hasToolDeltas = toolDeltas !== undefined && toolDeltas !== null && toolDeltas.length > 0
+  if (
+    state.finish !== undefined &&
+    hasToolDeltas &&
+    toolDeltas.some(
+      (tool) =>
+        Boolean(tool.id) ||
+        Boolean(tool.function?.name) ||
+        Boolean(tool.function?.arguments) ||
+        Boolean(tool.custom?.input),
+    )
+  )
+    return Effect.fail(
+      ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat received content after the finish reason",
         ProviderShared.encodeJson(event),
-      )
-
-    const reasoningField = state.reasoningField ?? reasoning?.field
-    const reasoningTextObserved = state.reasoningTextObserved || reasoning !== undefined
-    const detailDelta = Array.isArray(delta?.reasoning_details)
-      ? knownReasoningDetails(delta.reasoning_details)
-      : undefined
-    if (detailDelta !== undefined) appendReasoningDetails(state.reasoningDetails, detailDelta)
-    const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
-    const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
-    const deltaMetadata = reasoningMetadata(state.metadataKey, reasoningField)
-    const text = detailDelta?.length
-      ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
-      : reasoning?.text
-    if (text !== undefined) lifecycle = Lifecycle.reasoningDelta(lifecycle, events, "reasoning-0", text, deltaMetadata)
-    else if (
-      (reasoningDetailsObserved || reasoningOpaque !== undefined) &&
-      !lifecycle.reasoning.has("reasoning-0") &&
-      (Boolean(delta?.content) || Boolean(delta?.refusal) || toolDeltas.length > 0)
+      ),
     )
-      lifecycle = Lifecycle.reasoningStart(lifecycle, events, "reasoning-0", deltaMetadata)
-    const reasoningEmitted = state.reasoningEmitted || lifecycle.reasoning.has("reasoning-0")
 
-    // Reasoning is one response-wide channel: it stays open alongside text and
-    // refusal output so late reasoning deltas and details join the same block,
-    // and `finishEvents` closes it once with the complete metadata.
-    if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
+  const events: StreamEvent[] = []
+  let tools = state.tools
+  let pendingTools = state.pendingTools
+  let customCalls = state.customCalls
+  let latestToolIndex = state.latestToolIndex
+  let nextToolIndex = state.nextToolIndex
+  let lifecycle = state.lifecycle
 
-    if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
+  const reasoning = reasoningDelta(delta, state.reasoningField)
+  const reasoningField = state.reasoningField ?? reasoning?.field
+  const reasoningTextObserved = state.reasoningTextObserved || reasoning !== undefined
+  const detailDelta = Array.isArray(delta?.reasoning_details)
+    ? knownReasoningDetails(delta.reasoning_details)
+    : undefined
+  if (detailDelta !== undefined) appendReasoningDetails(state.reasoningDetails, detailDelta)
+  const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
+  const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
+  const text = detailDelta?.length
+    ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
+    : reasoning?.text
+  if (text !== undefined) {
+    const deltaMetadata = { [state.metadataKey]: reasoningField ? { reasoningField } : {} }
+    lifecycle = Lifecycle.reasoningDelta(lifecycle, events, "reasoning-0", text, deltaMetadata)
+  } else if (
+    (reasoningDetailsObserved || reasoningOpaque !== undefined) &&
+    !lifecycle.reasoning.has("reasoning-0") &&
+    (Boolean(delta?.content) || Boolean(delta?.refusal) || hasToolDeltas)
+  ) {
+    lifecycle = Lifecycle.reasoningStart(
+      lifecycle,
+      events,
+      "reasoning-0",
+      reasoningMetadata(state.metadataKey, reasoningField),
+    )
+  }
+  const reasoningEmitted = state.reasoningEmitted || lifecycle.reasoning.has("reasoning-0")
 
+  // Reasoning is one response-wide channel: it stays open alongside text and
+  // refusal output so late reasoning deltas and details join the same block,
+  // and `finishEvents` closes it once with the complete metadata.
+  if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
+
+  if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
+
+  if (hasToolDeltas) {
     // Compatible providers may omit indexes. Prefer durable identity, then use
     // batch position for parallel deltas or the latest call for sparse chunks.
-    for (const [position, tool] of toolDeltas.entries()) {
+    for (let position = 0; position < toolDeltas.length; position++) {
+      const tool = toolDeltas[position]!
       const matched = toolIndexByID(tools, pendingTools, tool.id || undefined)
       const fallback = toolDeltas.length > 1 ? position : (latestToolIndex ?? position)
       const fallbackTool = tools[fallback] ?? pendingTools[fallback]
@@ -1302,14 +1207,14 @@ const step = (state: ParserState, event: OpenAIChatEvent): Effect.Effect<readonl
           ? OpenAIFreeform.streamStart(state.custom.get(name ?? ""), raw)
           : OpenAIFreeform.streamDelta(raw)
         : (tool.function?.arguments ?? "")
-      const text = `${pending?.input ?? ""}${fragment}`
+      const input = `${pending?.input ?? ""}${fragment}`
       const extraContent = pending?.extraContent ?? decodeExtraContent(tool.extra_content)
       latestToolIndex = index
       nextToolIndex = Math.max(nextToolIndex, index + 1)
       if (!current && (!id || !name)) {
         pendingTools = {
           ...pendingTools,
-          [index]: { id: id || undefined, name: name || undefined, input: text, extraContent },
+          [index]: { id: id || undefined, name: name || undefined, input, extraContent },
         }
         continue
       }
@@ -1324,44 +1229,64 @@ const step = (state: ParserState, event: OpenAIChatEvent): Effect.Effect<readonl
         {
           id: id || undefined,
           name: name || undefined,
-          text,
+          text: input,
           native: extraContent && { [state.metadataKey]: { extraContent } },
         },
         "OpenAI Chat tool call delta is missing id or name",
       )
       if (ToolStream.isError(result))
-        return yield* new AIError({
-          reason: withContext(result.reason, {
-            body: ProviderShared.encodeJson(event),
+        return Effect.fail(
+          new AIError({
+            reason: withContext(result.reason, {
+              body: ProviderShared.encodeJson(event),
+            }),
           }),
-        })
+        )
       tools = result.tools
       if (result.events.length) lifecycle = Lifecycle.start(lifecycle)
       events.push(...result.events)
     }
+  }
 
-    const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
-    if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
-      return yield* ProviderShared.eventError(
+  const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
+  if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
+    return Effect.fail(
+      ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat tool call delta is missing id or name",
         ProviderShared.encodeJson(event),
-      )
+      ),
+    )
 
-    // Filtering or truncation terminates the response without confirming pending tool calls.
-    const finished =
-      finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0
-        ? yield* finishTools(state, tools, customCalls)
-        : undefined
-
+  const buildNext = (
+    nextTools: ParserState["tools"],
+    toolCallEvents: ReadonlyArray<StreamEvent>,
+  ): readonly [ParserState, ReadonlyArray<StreamEvent>] => {
+    if (
+      nextTools === state.tools &&
+      customCalls === state.customCalls &&
+      pendingTools === state.pendingTools &&
+      toolCallEvents === state.toolCallEvents &&
+      usage === state.usage &&
+      (state.finish ?? finish) === state.finish &&
+      lifecycle === state.lifecycle &&
+      reasoningField === state.reasoningField &&
+      reasoningTextObserved === state.reasoningTextObserved &&
+      reasoningDetailsObserved === state.reasoningDetailsObserved &&
+      reasoningOpaque === state.reasoningOpaque &&
+      reasoningEmitted === state.reasoningEmitted &&
+      latestToolIndex === state.latestToolIndex &&
+      nextToolIndex === state.nextToolIndex
+    )
+      return [state, events] as const
     return [
       {
         metadataKey: state.metadataKey,
-        tools: finished?.tools ?? tools,
+        tools: nextTools,
         custom: state.custom,
         customCalls,
         pendingTools,
-        toolCallEvents: finished?.events ?? state.toolCallEvents,
+        toolCallEvents,
         usage,
         finish: state.finish ?? finish,
         lifecycle,
@@ -1377,7 +1302,16 @@ const step = (state: ParserState, event: OpenAIChatEvent): Effect.Effect<readonl
       },
       events,
     ] as const
-  })
+  }
+
+  // Filtering or truncation terminates the response without confirming pending tool calls.
+  if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0) {
+    return finishTools(state, tools, customCalls).pipe(
+      Effect.map((finished) => buildNext(finished.tools, finished.events)),
+    )
+  }
+
+  return Effect.succeed(buildNext(tools, state.toolCallEvents))
 }
 
 // Custom calls close their JSON fragment before every pending call finishes.

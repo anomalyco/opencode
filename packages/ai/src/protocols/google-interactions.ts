@@ -2,7 +2,7 @@ import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
 
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import { asNonEmpty, isPlainObject, parseJsonObject, registerFastDecoder } from "../route/fast-stream.js"
+import { asNonEmpty, compileSchemaFast } from "../route/fast-stream.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
@@ -812,38 +812,7 @@ interface Resume {
 const sse = HttpTransport.sseJson.with<Body>()
 const WireEvent = Protocol.jsonEvent(Event)
 const decodeEvent = Schema.decodeUnknownEffect(WireEvent)
-const decodedEvents = new WeakSet<object>()
-
-const fastDecodeInteractions = (frame: string): Event | undefined => {
-  const parsed = parseJsonObject(frame)
-  if (parsed === undefined || typeof parsed.event_type !== "string") return undefined
-  if (parsed.event_type === "step.delta" && typeof parsed.index === "number" && isPlainObject(parsed.delta)) {
-    const delta = parsed.delta
-    if (delta.type === "text" && typeof delta.text === "string")
-      return { event_type: "step.delta", index: parsed.index, delta: { type: "text", text: delta.text } }
-    if (delta.type === "text_annotation_delta")
-      return { event_type: "step.delta", index: parsed.index, delta: { type: "text_annotation_delta" } }
-    if (delta.type === "arguments_delta" && typeof delta.arguments === "string")
-      return { event_type: "step.delta", index: parsed.index, delta: { type: "arguments_delta", arguments: delta.arguments } }
-    if (delta.type === "thought_signature" && typeof delta.signature === "string")
-      return { event_type: "step.delta", index: parsed.index, delta: { type: "thought_signature", signature: delta.signature } }
-    if (
-      delta.type === "thought_summary" &&
-      isPlainObject(delta.content) &&
-      delta.content.type === "text" &&
-      typeof delta.content.text === "string"
-    )
-      return {
-        event_type: "step.delta",
-        index: parsed.index,
-        delta: { type: "thought_summary", content: { type: "text", text: delta.content.text } },
-      }
-  }
-  if (parsed.event_type === "step.stop" && typeof parsed.index === "number") {
-    return { event_type: "step.stop", index: parsed.index }
-  }
-  return undefined
-}
+const decodeWireEventFast = compileSchemaFast(WireEvent)
 
 export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   id: sse.id,
@@ -866,7 +835,6 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
           const pendingTools = new Set<number>()
           const trackEvent = (event: Event, frame: string): Event => {
             raw.set(event, frame)
-            decodedEvents.add(event)
             switch (event.event_type) {
               case "interaction.created":
                 owner = event.interaction.id
@@ -913,18 +881,18 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
               for (let i = 0; i < frames.length; i++) {
                 if (terminal) break
                 const frame = frames[i]!
-                const fast = fastDecodeInteractions(frame)
+                const fast = decodeWireEventFast?.(frame)
                 if (fast !== undefined) {
-                  out.push(trackEvent(fast, frame))
+                  out.push(trackEvent(fast.value, frame))
                   continue
                 }
                 return Effect.gen(function* () {
                   for (let j = i; j < frames.length; j++) {
                     if (terminal) break
                     const f = frames[j]!
-                    const quick = fastDecodeInteractions(f)
+                    const quick = decodeWireEventFast?.(f)
                     if (quick !== undefined) {
-                      out.push(trackEvent(quick, f))
+                      out.push(trackEvent(quick.value, f))
                       continue
                     }
                     const decoded = yield* decodeEvent(f).pipe(
@@ -1024,18 +992,6 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
 // =============================================================================
 // Protocol And Route
 // =============================================================================
-const StreamEventSchema = Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent])
-
-registerFastDecoder(StreamEventSchema, (frame) => {
-  if (frame instanceof NextRequest) return { value: frame }
-  if (typeof frame === "object" && frame !== null && decodedEvents.has(frame)) return { value: frame as Event }
-  if (typeof frame === "string") {
-    const fast = fastDecodeInteractions(frame)
-    if (fast !== undefined) return { value: fast }
-  }
-  return undefined
-})
-
 export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
@@ -1043,7 +999,7 @@ export const protocol = Protocol.make({
   nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
-    event: StreamEventSchema,
+    event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

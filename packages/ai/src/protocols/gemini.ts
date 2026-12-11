@@ -4,15 +4,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  asNonEmpty,
-  isOptionalNullBoolean,
-  isOptionalNullNumber,
-  isOptionalNullString,
-  isPlainObject,
-  parseJsonObject,
-  registerFastDecoder,
-} from "../route/fast-stream.js"
+import { asNonEmpty, compileSchemaFast, parseJsonObject } from "../route/fast-stream.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
@@ -113,6 +105,7 @@ const GeminiContentPart = Schema.Union([
   GeminiFunctionResponsePart,
 ])
 const decodeGeminiContentPart = Schema.decodeUnknownOption(GeminiContentPart)
+const decodeGeminiContentPartFast = compileSchemaFast(GeminiContentPart)
 
 type GeminiContentPart = typeof GeminiContentPart.Type
 type GeminiContent = {
@@ -677,17 +670,10 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       !("functionResponse" in input)
     )
       continue
+    const fastPart = decodeGeminiContentPartFast?.(input)
     let part: GeminiContentPart
-    if (
-      isPlainObject(input) &&
-      typeof input.text === "string" &&
-      !("inlineData" in input) &&
-      !("functionCall" in input) &&
-      !("functionResponse" in input) &&
-      isOptionalNullBoolean(input.thought) &&
-      isOptionalNullString(input.thoughtSignature)
-    ) {
-      part = input as GeminiContentPart
+    if (fastPart !== undefined) {
+      part = fastPart.value
     } else {
       const decoded = decodeGeminiContentPart(input)
       if (Option.isNone(decoded))
@@ -789,6 +775,7 @@ const GeminiCheckpoint = Schema.Struct({
   ),
 })
 const decodeCheckpoint = Schema.decodeUnknownOption(GeminiCheckpoint)
+const decodeCheckpointFast = compileSchemaFast(GeminiCheckpoint)
 /** Marks where the transport starts another request for the same response; provider JSON can never match it. */
 class NextRequest {}
 
@@ -820,21 +807,10 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
           let dropped: AIError | undefined
           const trackCheckpoint = (event: unknown, frame: string) => {
             if (typeof event === "object" && event !== null) raw.set(event, frame)
-            let candidateFinish: string | null | undefined
-            let continuationToken: string | null | undefined
-            if (isPlainObject(event) && Array.isArray(event.candidates) && isPlainObject(event.candidates[0])) {
-              const first = event.candidates[0]
-              if (isOptionalNullString(first.finishReason) && isOptionalNullString(first.continuationToken)) {
-                candidateFinish = first.finishReason
-                continuationToken = first.continuationToken
-              } else {
-                const candidate = Option.getOrUndefined(decodeCheckpoint(event))?.candidates?.[0]
-                candidateFinish = candidate?.finishReason
-                continuationToken = candidate?.continuationToken
-              }
-            }
-            const candidateFinishReason = terminalFinishReason(candidateFinish)
-            token = continuationToken ?? (candidateFinishReason ? undefined : token)
+            const checkpoint = decodeCheckpointFast?.(event)?.value ?? Option.getOrUndefined(decodeCheckpoint(event))
+            const candidate = checkpoint?.candidates?.[0]
+            const candidateFinishReason = terminalFinishReason(candidate?.finishReason)
+            token = candidate?.continuationToken ?? (candidateFinishReason ? undefined : token)
             finishReason = candidateFinishReason ?? finishReason
             return event
           }
@@ -909,63 +885,6 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
  */
 export const nativeKeys = Object.keys(Options.fields)
 
-const GeminiStreamEvent = Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent])
-
-registerFastDecoder(GeminiStreamEvent, (frame) => {
-  if (frame instanceof NextRequest) return { value: frame }
-  if (!isPlainObject(frame)) return undefined
-  if (frame.error !== undefined) return undefined
-  if (frame.promptFeedback !== undefined && frame.promptFeedback !== null) return undefined
-  const candidates = frame.candidates
-  if (candidates !== undefined && candidates !== null) {
-    if (!Array.isArray(candidates)) return undefined
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i]
-      if (!isPlainObject(candidate) || !isOptionalNullString(candidate.finishReason)) return undefined
-      const content = candidate.content
-      if (content !== undefined && content !== null) {
-        if (!isPlainObject(content)) return undefined
-        // Intentionally strict: role must be "user" | "model" | null | undefined.
-        if (
-          content.role !== undefined &&
-          content.role !== null &&
-          content.role !== "user" &&
-          content.role !== "model"
-        )
-          return undefined
-        if (content.parts !== undefined && content.parts !== null && !Array.isArray(content.parts)) return undefined
-      }
-    }
-  }
-  const rawUsage = frame.usageMetadata
-  if (rawUsage !== undefined && rawUsage !== null) {
-    if (!isPlainObject(rawUsage) || rawUsage.cost !== undefined) return undefined
-    if (
-      !isOptionalNullNumber(rawUsage.cachedContentTokenCount) ||
-      !isOptionalNullNumber(rawUsage.thoughtsTokenCount) ||
-      !isOptionalNullNumber(rawUsage.promptTokenCount) ||
-      !isOptionalNullNumber(rawUsage.toolUsePromptTokenCount) ||
-      !isOptionalNullNumber(rawUsage.candidatesTokenCount) ||
-      !isOptionalNullNumber(rawUsage.totalTokenCount)
-    )
-      return undefined
-    const usageMetadata: Record<string, number | null | undefined> = {}
-    if ("cachedContentTokenCount" in rawUsage) usageMetadata.cachedContentTokenCount = rawUsage.cachedContentTokenCount
-    if ("thoughtsTokenCount" in rawUsage) usageMetadata.thoughtsTokenCount = rawUsage.thoughtsTokenCount
-    if ("promptTokenCount" in rawUsage) usageMetadata.promptTokenCount = rawUsage.promptTokenCount
-    if ("toolUsePromptTokenCount" in rawUsage) usageMetadata.toolUsePromptTokenCount = rawUsage.toolUsePromptTokenCount
-    if ("candidatesTokenCount" in rawUsage) usageMetadata.candidatesTokenCount = rawUsage.candidatesTokenCount
-    if ("totalTokenCount" in rawUsage) usageMetadata.totalTokenCount = rawUsage.totalTokenCount
-    return {
-      value: {
-        candidates: candidates as GeminiEvent["candidates"],
-        usageMetadata: usageMetadata as GeminiEvent["usageMetadata"],
-      } as GeminiEvent,
-    }
-  }
-  return { value: frame as GeminiEvent }
-})
-
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
@@ -977,7 +896,7 @@ export const protocol = Protocol.make({
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
   sanitizer: "gemini",
   stream: {
-    event: GeminiStreamEvent,
+    event: Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

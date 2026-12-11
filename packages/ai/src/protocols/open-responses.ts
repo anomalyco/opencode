@@ -4,12 +4,6 @@ import { Api } from "../api.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
-  isOptionalNumber,
-  isOptionalString,
-  parseJsonObject,
-  registerFastDecoder,
-} from "../route/fast-stream.js"
-import {
   AIError,
   StreamEvent,
   Usage,
@@ -1620,42 +1614,6 @@ export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADA
   reasoningItems: {},
 })
 
-const FAST_EVENT_TYPES = new Set([
-  "response.output_text.delta",
-  "response.output_text.done",
-  "response.refusal.delta",
-  "response.refusal.done",
-  "response.reasoning.delta",
-  "response.reasoning.done",
-  "response.reasoning_summary_text.delta",
-  "response.reasoning_summary_text.done",
-  "response.reasoning_text.delta",
-  "response.reasoning_text.done",
-  "response.reasoning_summary_part.added",
-  "response.reasoning_summary_part.done",
-  "response.function_call_arguments.delta",
-  "response.function_call_arguments.done",
-  "response.custom_tool_call_input.delta",
-])
-
-const OpenResponsesWireEvent = Protocol.jsonEvent(Event)
-
-registerFastDecoder(OpenResponsesWireEvent, (frame) => {
-  const parsed = parseJsonObject(frame)
-  if (parsed === undefined || typeof parsed.type !== "string" || !FAST_EVENT_TYPES.has(parsed.type)) return undefined
-  if (parsed.item !== undefined || parsed.response !== undefined) return undefined
-  if (
-    !isOptionalString(parsed.item_id) ||
-    !isOptionalString(parsed.delta) ||
-    !isOptionalString(parsed.arguments) ||
-    !isOptionalString(parsed.text) ||
-    !isOptionalNumber(parsed.output_index) ||
-    !isOptionalNumber(parsed.summary_index)
-  )
-    return undefined
-  return { value: parsed as Event }
-})
-
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
@@ -1663,7 +1621,7 @@ export const protocol = Protocol.make({
   },
   nativeKeys,
   stream: {
-    event: OpenResponsesWireEvent,
+    event: Protocol.jsonEvent(Event),
     initial,
     step: (state: ParserState, event: Event) => step(state, normalize(state, event)),
     terminal,
