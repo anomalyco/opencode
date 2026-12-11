@@ -47,6 +47,57 @@ export function mergeAdjacentText(prompt: Prompt): Prompt {
   }, [])
 }
 
+/**
+ * Removes an attachment with every mention of it. Inserting a mention pads it with spaces, so removing one also takes
+ * back the space after it when the text before it already ends in one (or the prompt starts there). `cursor` moves
+ * back by the characters removed before it.
+ */
+export function removeAttachmentParts(prompt: Prompt, id: string, cursor: number) {
+  const mentioned = (part: ContentPart) => part.type === "attachment" && part.attachmentID === id
+  const remaining = prompt.filter((part) => !isAttachment(part) || part.id !== id)
+
+  if (!remaining.some(mentioned)) return { prompt: remaining, cursor }
+  const parts: Prompt = []
+  let last: string | undefined
+  let trim = false
+  // Where each part started in the prompt before removal, and how much of the removed text lay before the cursor.
+  let position = 0
+  let shift = 0
+
+  const remove = (length: number) => {
+    shift += Math.max(0, Math.min(length, cursor - position))
+  }
+
+  for (const part of remaining) {
+    if (isAttachment(part)) {
+      parts.push(part)
+      continue
+    }
+
+    if (mentioned(part)) {
+      remove(part.content.length)
+      position += part.content.length
+      trim = last === undefined || /\s/.test(last)
+      continue
+    }
+
+    const trimmed = trim && part.type === "text" && part.content.startsWith(" ")
+    const content = trimmed ? part.content.slice(1) : part.content
+    trim = false
+
+    if (trimmed) remove(1)
+    position += part.content.length
+
+    if (!content && part.type === "text") continue
+    parts.push(content === part.content ? part : { ...part, content })
+    last = content.at(-1) ?? last
+  }
+
+  const merged = mergeAdjacentText(parts)
+
+  return { prompt: merged, cursor: Math.min(Math.max(0, cursor - shift), promptLength(merged)) }
+}
+
 export function withOffsets(prompt: Prompt): Prompt {
   let offset = 0
 
@@ -231,4 +282,26 @@ export function appendPrompt(prompt: Prompt, following: Prompt): Prompt {
       isAttachment(part) ? part : { ...part, start: part.start + offset, end: part.end + offset },
     ),
   ]
+}
+
+const SIZE_UNITS = ["kilobyte", "megabyte", "gigabyte"] as const
+
+/** An attachment's size the way file managers show it: decimal units from kilobytes up, with one decimal place. */
+export function formatAttachmentSize(bytes: number, locale: string) {
+  let value = bytes / 1000
+  let unit = 0
+
+  // 999.95 would round up to 1000.0 in the smaller unit.
+  while (value >= 999.95 && unit < SIZE_UNITS.length - 1) {
+    value /= 1000
+    unit++
+  }
+
+  return new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: SIZE_UNITS[unit],
+    unitDisplay: "short",
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(value)
 }

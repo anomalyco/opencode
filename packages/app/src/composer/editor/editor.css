@@ -8,6 +8,35 @@
   font-weight: var(--font-weight-medium);
 }
 
+/* An attachment mention shows its image and size around its label; `decorateAttachmentMentions` sets both. */
+/* Inline rather than inline-block: an empty inline box gives no line break opportunity, so the image never wraps away
+   from the label it belongs to. Its height is the font's content area, which is 1.21em in Inter, so the font size
+   sets it to `--attachment-thumbnail-size`. */
+[data-component="composer-editor"] [data-mention="attachment"][data-thumbnail]::before {
+  content: "";
+  font-size: calc(var(--attachment-thumbnail-size, 14px) / 1.21);
+  padding-inline: calc(var(--attachment-thumbnail-size, 14px) / 2);
+  margin-inline-end: 4px;
+  border-radius: 3px;
+  background: var(--attachment-thumbnail) center / cover no-repeat;
+  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-base);
+}
+
+/* Zero-size rather than `display: none`, which would drop the "@" from selected and copied text. */
+[data-component="composer-editor"][data-attachment-replace-at]
+  [data-mention="attachment"][data-thumbnail]
+  [data-mention-at] {
+  font-size: 0;
+}
+
+[data-component="composer-editor"][data-attachment-sizes] [data-mention="attachment"][data-size]::after {
+  content: attr(data-size);
+  margin-inline-start: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--v2-text-text-muted);
+}
+
 /* Matches the 16px session title fade. The top fade only covers the editor's 16px top padding until text scrolls
    under it. */
 [data-component="composer-scroll"],
