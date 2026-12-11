@@ -56,10 +56,7 @@ impl PluginLiveChart {
         let Ok(mut ring) = self.ring.try_borrow_mut() else {
             return;
         };
-        ring.clear();
-        for bar in state.live_ring_bars() {
-            ring.push(bar);
-        }
+        state.copy_live_ring_into(&mut ring);
         self.ceil_ms.set(state.ceil_ms());
         self.last_seq.set(drawn_seq);
         self.drawn_gen.set(self.drawn_gen.get().wrapping_add(1));
