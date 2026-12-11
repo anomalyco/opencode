@@ -222,8 +222,11 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         Box::pin(async move {
             let (output, decoded): (_, OpenRouterStartDoc) = ROUTE.decode_json(response).await?;
             let raw_status = decoded.status.as_deref().unwrap_or("pending");
-            let status =
-                output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?;
+            let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
+                output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
+            } else {
+                GenerationStatus::Running { progress: None }
+            };
             Ok(StartedToken {
                 token: decoded.id,
                 status,
