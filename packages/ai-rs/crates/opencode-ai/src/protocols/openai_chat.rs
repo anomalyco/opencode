@@ -1370,13 +1370,18 @@ struct PendingTool {
 }
 
 /// Reusable streaming state machine for OpenAI Chat Completions and its dialects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReasoningTextState {
+    Unseen,
+    Seen,
+}
+
 pub struct ParserState {
     metadata_key: String,
     configured_reasoning_field: Option<String>,
     observed_reasoning_field: Option<String>,
-    reasoning_text_observed: bool,
-    reasoning_details: Vec<Value>,
-    reasoning_details_observed: bool,
+    reasoning_text: ReasoningTextState,
+    reasoning_details: Option<Vec<Value>>,
     reasoning_opaque: Option<String>,
     require_finish_reason: bool,
     custom_tools: BTreeMap<String, CustomToolSpec>,
@@ -1401,9 +1406,8 @@ impl ParserState {
             metadata_key: request.model.metadata_key().to_owned(),
             configured_reasoning_field: request.model.compatibility().reasoning_field.clone(),
             observed_reasoning_field: None,
-            reasoning_text_observed: false,
-            reasoning_details: Vec::new(),
-            reasoning_details_observed: false,
+            reasoning_text: ReasoningTextState::Unseen,
+            reasoning_details: None,
             reasoning_opaque: None,
             require_finish_reason: request
                 .model
@@ -1552,7 +1556,7 @@ impl ParserState {
             if let Some((ref field, _)) = scalar {
                 self.observed_reasoning_field
                     .get_or_insert_with(|| field.clone());
-                self.reasoning_text_observed = true;
+                self.reasoning_text = ReasoningTextState::Seen;
             }
             let detail_delta: Option<Vec<Value>> = delta
                 .get("reasoning_details")
@@ -1564,8 +1568,8 @@ impl ParserState {
                         .collect()
                 });
             if let Some(ref incoming) = detail_delta {
-                append_reasoning_details(&mut self.reasoning_details, incoming);
-                self.reasoning_details_observed = true;
+                let details = self.reasoning_details.get_or_insert_with(Vec::new);
+                append_reasoning_details(details, incoming);
             }
             if let Some(op) = delta
                 .get("reasoning_opaque")
@@ -1578,7 +1582,7 @@ impl ParserState {
             let reasoning_text = detail_delta
                 .as_deref()
                 .filter(|d| !d.is_empty())
-                .and_then(|d| detail_text(d, self.reasoning_text_observed))
+                .and_then(|d| detail_text(d, self.reasoning_text == ReasoningTextState::Seen))
                 .or_else(|| scalar.map(|(_, t)| t));
 
             let has_visible_or_tool = delta
@@ -1605,7 +1609,7 @@ impl ParserState {
                     text,
                     native: delta_meta,
                 }));
-            } else if (self.reasoning_details_observed || self.reasoning_opaque.is_some())
+            } else if (self.reasoning_details.is_some() || self.reasoning_opaque.is_some())
                 && !self.reasoning_started
                 && has_visible_or_tool
             {
@@ -1887,11 +1891,8 @@ impl ParserState {
         {
             inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         }
-        if self.reasoning_details_observed {
-            inner.insert(
-                "reasoningDetails".into(),
-                Value::Array(self.reasoning_details.clone()),
-            );
+        if let Some(details) = &self.reasoning_details {
+            inner.insert("reasoningDetails".into(), Value::Array(details.clone()));
         }
         if let Some(op) = &self.reasoning_opaque {
             inner.insert("reasoningOpaque".into(), Value::String(op.clone()));
@@ -1905,7 +1906,7 @@ impl ParserState {
     }
 
     fn close_reasoning(&mut self, events: &mut Vec<StreamEvent>) {
-        if (self.reasoning_details_observed || self.reasoning_opaque.is_some())
+        if (self.reasoning_details.is_some() || self.reasoning_opaque.is_some())
             && !self.reasoning_started
         {
             self.reasoning_started = true;

@@ -1127,22 +1127,7 @@ impl ProviderBuilder {
                 }
             }
         }
-        Ok(Provider {
-            id: self.id,
-            default_base_url: self.base_url,
-            base_url_override: None,
-            auth: self.auth,
-            metadata_key: self.metadata_key,
-            apis: self.apis,
-            catalog: self.catalog,
-            headers: self.headers,
-            query: self.query,
-            http: self.http,
-            capabilities: self.capabilities,
-            compatibility: self.compatibility,
-            native_defaults: self.native_defaults,
-            bundled_catalog: self.bundled_catalog,
-        })
+        Ok(self.build_builtin())
     }
 }
 

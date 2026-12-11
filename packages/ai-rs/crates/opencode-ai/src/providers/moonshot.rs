@@ -146,18 +146,20 @@ pub fn provider() -> Provider {
                 };
             }),
         )
-        .api(anthropic_messages::api_plain(false).with(|o| {
-            o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-            o.compatibility = Compatibility {
-                require_signature: Some(false),
-                sanitizer: Some(ToolSchemaSanitizer::Moonshot),
-                ..Compatibility::default()
-            };
-            o.capabilities = Capabilities {
-                explicit_cache: Some(ExplicitCacheCapability::All),
-                ..Capabilities::default()
-            };
-        }))
+        .api(
+            anthropic_messages::api_plain(anthropic_messages::VersionHeader::Omit).with(|o| {
+                o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    require_signature: Some(false),
+                    sanitizer: Some(ToolSchemaSanitizer::Moonshot),
+                    ..Compatibility::default()
+                };
+                o.capabilities = Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    ..Capabilities::default()
+                };
+            }),
+        )
         .api(regional_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             o.compatibility = Compatibility {

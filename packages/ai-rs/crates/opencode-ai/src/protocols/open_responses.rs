@@ -1134,6 +1134,9 @@ impl ParserState {
         let parsed: HotDelta<'_> = serde_json::from_str(raw_str).ok()?;
         match parsed.event_type.as_ref() {
             "response.output_text.delta" => {
+                // Mirror slow-path route_item_id: frames missing `item_id` must fall back to
+                // `step()` so strict validation rejects them identically to TS.
+                let raw_item_id = parsed.item_id.as_deref()?;
                 let delta = parsed.delta?;
                 if delta.is_empty() {
                     return Some(Ok(Vec::new()));
@@ -1141,9 +1144,13 @@ impl ParserState {
                 let item_id = parsed
                     .output_index
                     .and_then(|idx| self.output_items.get(&idx).map(String::as_str))
-                    .or(parsed.item_id.as_deref())
-                    .or_else(|| self.active_message.as_ref().map(|m| m.id.as_str()))?;
-                if !self.open_texts.contains(item_id) {
+                    .unwrap_or(raw_item_id);
+                if !self.open_texts.contains(item_id)
+                    || !self
+                        .active_message
+                        .as_ref()
+                        .is_some_and(|m| m.id == item_id)
+                {
                     return None;
                 }
                 Some(Ok(vec![StreamEvent::TextDelta(TextDeltaEvent {
@@ -1153,6 +1160,7 @@ impl ParserState {
                 })]))
             }
             "response.function_call_arguments.delta" => {
+                let raw_item_id = parsed.item_id.as_deref()?;
                 let delta = parsed.delta?;
                 if delta.is_empty() {
                     return Some(Ok(Vec::new()));
@@ -1160,7 +1168,7 @@ impl ParserState {
                 let item_id = parsed
                     .output_index
                     .and_then(|idx| self.output_items.get(&idx).map(String::as_str))
-                    .or(parsed.item_id.as_deref())?;
+                    .unwrap_or(raw_item_id);
                 let tool = self.tools.get_mut(item_id)?;
                 tool.input.push_str(&delta);
                 Some(Ok(vec![StreamEvent::ToolInputDelta(ToolInputDeltaEvent {

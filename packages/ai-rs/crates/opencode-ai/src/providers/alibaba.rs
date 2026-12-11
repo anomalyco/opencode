@@ -91,11 +91,7 @@ pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
                 })?
                 .to_owned(),
         };
-        (
-            format!("https://{host}/compatible-mode/v1"),
-            format!("https://{host}/apps/anthropic/v1"),
-            format!("https://{host}/compatible-mode/v1"),
-        )
+        urls_for_host(&host)
     };
 
     let (chat_base, messages_base, responses_base) = resolved_urls;
@@ -104,6 +100,14 @@ pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
         messages_base,
         responses_base,
     ))
+}
+
+fn urls_for_host(host: &str) -> (String, String, String) {
+    (
+        format!("https://{host}/compatible-mode/v1"),
+        format!("https://{host}/apps/anthropic/v1"),
+        format!("https://{host}/compatible-mode/v1"),
+    )
 }
 
 fn build_alibaba_provider(
@@ -139,14 +143,13 @@ pub fn provider(region: impl Into<String>) -> Result<Provider> {
 
 /// Build an Alibaba Model Studio provider for a workspace-dedicated host.
 pub fn provider_workspace(region: impl Into<String>, workspace_id: impl Into<String>) -> Provider {
-    let region = region.into();
-    let workspace_id = workspace_id.into();
-    let host = format!("{workspace_id}.{region}.maas.aliyuncs.com");
-    build_alibaba_provider(
-        format!("https://{host}/compatible-mode/v1"),
-        format!("https://{host}/apps/anthropic/v1"),
-        format!("https://{host}/compatible-mode/v1"),
-    )
+    let host = format!(
+        "{}.{}.maas.aliyuncs.com",
+        workspace_id.into(),
+        region.into()
+    );
+    let (chat_base, messages_base, responses_base) = urls_for_host(&host);
+    build_alibaba_provider(chat_base, messages_base, responses_base)
 }
 
 /// Build an Alibaba Model Studio provider with a complete base URL override across all APIs.

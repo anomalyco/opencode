@@ -140,40 +140,69 @@ impl AzureBuilder {
 
         let openai_auth = azure_header_auth("api-key", self.api_key.clone());
         let messages_auth = azure_header_auth("x-api-key", self.api_key.clone());
-        let use_deployments = self.use_deployment_based_urls;
+
+        enum AzureRouting {
+            Deployments {
+                root: String,
+                query: BTreeMap<String, String>,
+            },
+            Proxy {
+                root: String,
+                query: BTreeMap<String, String>,
+            },
+            StandardV1 {
+                root: String,
+                query: BTreeMap<String, String>,
+            },
+        }
+
+        impl AzureRouting {
+            fn apply(&self, overrides: &mut crate::api::ApiOverrides) {
+                match self {
+                    Self::Deployments { root, query } => {
+                        let root_clone = root.clone();
+                        overrides.base_url_fn = Some(Arc::new(move |model_id| {
+                            Ok(format!("{root_clone}/deployments/{model_id}"))
+                        }));
+                        overrides.query = query.clone();
+                    }
+                    Self::Proxy { root, query } => {
+                        overrides.base_url = Some(root.clone());
+                        overrides.query = query.clone();
+                    }
+                    Self::StandardV1 { root, query } => {
+                        overrides.base_url = Some(format!("{root}/v1"));
+                        overrides.query = query.clone();
+                    }
+                }
+            }
+        }
+
+        let routing = if self.use_deployment_based_urls {
+            AzureRouting::Deployments {
+                root: root.clone(),
+                query: openai_query,
+            }
+        } else if is_proxy {
+            AzureRouting::Proxy {
+                root: root.clone(),
+                query: self.query_params.clone(),
+            }
+        } else {
+            AzureRouting::StandardV1 {
+                root: root.clone(),
+                query: openai_query,
+            }
+        };
 
         let responses_api = openai_responses::api().with(|o| {
-            if use_deployments {
-                let root_clone = root.clone();
-                o.base_url_fn = Some(Arc::new(move |model_id| {
-                    Ok(format!("{root_clone}/deployments/{model_id}"))
-                }));
-                o.query = openai_query.clone();
-            } else if is_proxy {
-                o.base_url = Some(root.clone());
-                o.query = self.query_params.clone();
-            } else {
-                o.base_url = Some(format!("{root}/v1"));
-                o.query = openai_query.clone();
-            }
+            routing.apply(o);
             o.auth = Some(openai_auth.clone());
             o.native_defaults_fn = Some(Arc::new(openai_responses_default_options));
         });
 
         let chat_api = openai_chat::api().with(|o| {
-            if use_deployments {
-                let root_clone = root.clone();
-                o.base_url_fn = Some(Arc::new(move |model_id| {
-                    Ok(format!("{root_clone}/deployments/{model_id}"))
-                }));
-                o.query = openai_query.clone();
-            } else if is_proxy {
-                o.base_url = Some(root.clone());
-                o.query = self.query_params.clone();
-            } else {
-                o.base_url = Some(format!("{root}/v1"));
-                o.query = openai_query.clone();
-            }
+            routing.apply(o);
             o.auth = Some(openai_auth);
             o.native_defaults_fn = Some(Arc::new(openai_default_options));
             o.capabilities.affinity = Some(true);
@@ -203,19 +232,7 @@ impl AzureBuilder {
         {
             let embedding_auth = azure_header_auth("api-key", self.api_key);
             let embedding_api = crate::protocols::openai_embeddings::api().with(|o| {
-                if use_deployments {
-                    let root_clone = root.clone();
-                    o.base_url_fn = Some(Arc::new(move |model_id| {
-                        Ok(format!("{root_clone}/deployments/{model_id}"))
-                    }));
-                    o.query = openai_query.clone();
-                } else if is_proxy {
-                    o.base_url = Some(root.clone());
-                    o.query = self.query_params.clone();
-                } else {
-                    o.base_url = Some(format!("{root}/v1"));
-                    o.query = openai_query.clone();
-                }
+                routing.apply(o);
                 o.auth = Some(embedding_auth);
             });
             pb = pb.api(embedding_api);

@@ -104,17 +104,19 @@ impl LanguageProtocol for MiniMaxChatProtocol {
 pub fn provider() -> Provider {
     Provider::builder("minimax")
         .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
-        .api(anthropic_messages::api_plain(true).with(|o| {
-            o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-            o.compatibility = Compatibility {
-                require_signature: Some(false),
-                ..Compatibility::default()
-            };
-            o.capabilities = Capabilities {
-                explicit_cache: Some(ExplicitCacheCapability::All),
-                ..Capabilities::default()
-            };
-        }))
+        .api(
+            anthropic_messages::api_plain(anthropic_messages::VersionHeader::Send).with(|o| {
+                o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    require_signature: Some(false),
+                    ..Compatibility::default()
+                };
+                o.capabilities = Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    ..Capabilities::default()
+                };
+            }),
+        )
         .api(
             Api::language("chat-completions", Arc::new(MiniMaxChatProtocol)).with(|o| {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
