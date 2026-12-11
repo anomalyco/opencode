@@ -34,6 +34,24 @@ module.exports = plugin.defineWindow((ctx) => {
     const changed = ctx.CreateSignal();
     let attachTimer = null;
     let disposed = false;
+    // Attempt numbers are unique across snapshots, retries, and independent user commands.
+    const timers = new Map();
+
+    function cancelTimer(attempt) {
+        const handle = timers.get(attempt);
+        if (handle != null) {
+            timers.delete(attempt);
+            task.cancel(handle);
+        }
+    }
+
+    function armTimer(attempt, delay, event) {
+        timers.set(attempt, task.delay(delay, () => {
+            if (timers.delete(attempt)) {
+                dispatch(event);
+            }
+        }));
+    }
 
     function cancelAttachTimer() {
         if (attachTimer != null) {
@@ -45,18 +63,19 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.Disposing.Connect(() => {
         disposed = true;
         cancelAttachTimer();
+        for (const handle of timers.values()) {
+            task.cancel(handle);
+        }
+        timers.clear();
     });
 
     // Runs one request under `attempt` and settles it once: its answer, or its timeout.
-    function guard(timeout, request, done, timedOut) {
-        let settled = false;
-        task.delay(timeout, () => {
-            if (!settled) {
-                settled = true;
-                dispatch(timedOut);
-            }
-        });
+    function guard(attempt, timeout, request, done, timedOut) {
+        armTimer(attempt, timeout, timedOut);
         task.spawn(async () => {
+            if (!timers.has(attempt)) {
+                return;
+            }
             // A window without a server (a fixture run) answers nothing.
             let res;
             try {
@@ -64,8 +83,8 @@ module.exports = plugin.defineWindow((ctx) => {
             } catch (err) {
                 res = { ok: false, status: 0, text: "", error: String(err) };
             }
-            if (!settled) {
-                settled = true;
+            if (timers.has(attempt)) {
+                cancelTimer(attempt);
                 dispatch(done(res));
             }
         });
@@ -78,6 +97,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 const path = `/api/rpc/opencode.goal/get?location%5Bdirectory%5D=${Server.EncodeUri(effect.directory)}`;
                 const body = { input: { sessionID: effect.session } };
                 guard(
+                    attempt,
                     machine.SNAPSHOT_TIMEOUT,
                     () => Server.RequestAsync("POST", path, body),
                     (res) => {
@@ -106,14 +126,15 @@ module.exports = plugin.defineWindow((ctx) => {
                 cancelAttachTimer();
             } else if (effect.type === "schedule-retry") {
                 const attempt = effect.attempt;
-                task.delay(effect.delay, () => {
-                    dispatch({ type: "retry.due", attempt });
-                });
+                armTimer(attempt, effect.delay, { type: "retry.due", attempt });
+            } else if (effect.type === "cancel-timer") {
+                cancelTimer(effect.attempt);
             } else if (effect.type === "command") {
                 const attempt = effect.attempt;
                 const key = effect.session;
                 const body = { name: "goal", text: effect.action };
                 guard(
+                    attempt,
                     machine.COMMAND_TIMEOUT,
                     () => Server.RequestAsync("POST", `/api/session/${Server.EncodeUri(key)}/command`, body),
                     (res) => ({

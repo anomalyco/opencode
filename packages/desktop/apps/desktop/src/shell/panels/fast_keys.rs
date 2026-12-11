@@ -56,6 +56,7 @@ pub(super) struct PanelsPollFastKey {
 pub(super) struct CachedPanelTabsStamp {
     pub(super) fast_key: PanelsPollFastKey,
     pub(super) stamp: u64,
+    pub(super) static_strip: bool,
 }
 
 #[derive(Default)]
@@ -66,15 +67,42 @@ pub(super) static PANEL_TABS_STAMP: Slot<PanelTabsStamp> = Slot::new();
 /// Last settled `(PanelsPollFastKey, resolved_gen)` for `App::poll_panels`, populated only
 /// when side animations are idle and every active transient panel dependency is covered.
 #[derive(Default)]
-pub(super) struct PanelsPollClean(pub(super) Cell<Option<(PanelsPollFastKey, u64)>>);
+pub(super) struct PanelsPollClean {
+    pub(super) current: Cell<Option<(PanelsPollFastKey, u64)>>,
+    // The stamp includes server, routed and root session, SIDE structure, and panel providers.
+    // Fixed-size certificates only; this cache never retains strings or plugin values.
+    visits: Cell<[Option<u64>; 8]>,
+}
+
+impl PanelsPollClean {
+    pub(super) fn has_visits(&self) -> bool {
+        self.visits.get()[0].is_some()
+    }
+
+    pub(super) fn revisit(&self, stamp: u64) -> bool {
+        let mut visits = self.visits.get();
+        let Some(index) = visits.iter().position(|v| *v == Some(stamp)) else {
+            return false;
+        };
+        visits[..=index].rotate_right(1);
+        self.visits.set(visits);
+        true
+    }
+
+    pub(super) fn remember(&self, stamp: u64) {
+        if !self.revisit(stamp) {
+            let mut visits = self.visits.get();
+            visits.rotate_right(1);
+            visits[0] = Some(stamp);
+            self.visits.set(visits);
+        }
+    }
+}
 
 pub(super) static PANELS_POLL_CLEAN: Slot<PanelsPollClean> = Slot::new();
 
 #[inline]
-pub(super) fn fast_key_covers_dep(
-    dep: &crate::plugin_host::cx::Dep,
-    browser_cached: bool,
-) -> bool {
+pub(super) fn fast_key_covers_dep(dep: &crate::plugin_host::cx::Dep, browser_cached: bool) -> bool {
     use crate::plugin_host::cx::Dep;
     matches!(
         dep,
@@ -91,6 +119,28 @@ pub(super) fn fast_key_covers_dep(
             | Dep::StoredPanels(_)
             | Dep::Panel(_, _)
     ) || (browser_cached && matches!(dep, Dep::Browser))
+}
+
+/// A static strip has no stored transient keys to prune. Its rekey and shared-mount
+/// checks depend on provider registration/lifecycle, stored tabs, and their owner, not
+/// script execution or the generation of the last resolved (possibly different) region.
+pub(super) fn static_strip_key(app: &App) -> u64 {
+    use opencode_feature_panels::PanelsHost;
+    let active = app.active_session_id();
+    let mut hash = DefaultHasher::new();
+    (
+        crate::servers::runtime::active(app),
+        active,
+        active.map(|id| app.panel_root(id)),
+        matches!(Tracked::untracked(&app.source), crate::Source::Live { .. })
+            && active.is_some_and(|id| app.session_directory(id).is_none_or(str::is_empty)),
+        structural_version(app),
+        Tracked::untracked(&app.settings).shared_side_panel,
+        tracked_stamp(&app.plugins),
+        crate::plugin_host::contrib::epoch(),
+    )
+        .hash(&mut hash);
+    hash.finish()
 }
 
 pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
@@ -317,7 +367,12 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u8) {
     (Tracked::id(app.checkout.tracked()), app.checkout.version()).hash(&mut h);
     watched_base_cells(app).hash(&mut h);
     let pickers = app.composer_ext.pickers.catalog_untracked();
-    (pickers.models.len(), pickers.limits.len(), pickers.paid.len()).hash(&mut h);
+    (
+        pickers.models.len(),
+        pickers.limits.len(),
+        pickers.paid.len(),
+    )
+        .hash(&mut h);
     match Tracked::untracked(&app.source) {
         crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
         crate::Source::Fixture => (false, "").hash(&mut h),

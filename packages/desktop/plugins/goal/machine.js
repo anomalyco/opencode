@@ -84,7 +84,21 @@ function loading(state, attempt) {
     return null;
 }
 
+function snapshotAttempt(state) {
+    const entry = state.target && state.sessions[state.target.key];
+    return entry && (entry.kind === "loading" || entry.kind === "retrying") ? entry.attempt : null;
+}
+
 machine.step = function (state, event) {
+    const previous = snapshotAttempt(state);
+    const effects = transition(state, event);
+    if (previous != null && previous !== snapshotAttempt(state)) {
+        effects.unshift({ type: "cancel-timer", attempt: previous });
+    }
+    return effects;
+};
+
+function transition(state, event) {
     if (event.type === "attach") {
         const t = state.target;
         if (t && t.key === event.key && t.directory === event.directory) {
@@ -226,6 +240,6 @@ machine.step = function (state, event) {
         }
     }
     return [];
-};
+}
 
 module.exports = machine;

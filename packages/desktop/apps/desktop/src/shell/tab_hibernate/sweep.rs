@@ -13,13 +13,24 @@ use super::{
 };
 use crate::{App, Route, Source, windows};
 
-fn warm_mru_tabs(s: &App, active_tab: Option<&SessionKey>, recent: &[SessionKey], budget: usize) -> FxHashSet<SessionKey> {
+fn warm_mru_tabs(
+    s: &App,
+    active_tab: Option<&SessionKey>,
+    recent: &[SessionKey],
+    budget: usize,
+) -> FxHashSet<SessionKey> {
     if budget == 0 {
         return FxHashSet::default();
     }
     let tabs = Tracked::untracked(&s.tabs);
-    recent.iter()
-        .filter(|k| active_tab != Some(*k) && tabs.iter().any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1))
+    recent
+        .iter()
+        .filter(|k| {
+            active_tab != Some(*k)
+                && tabs
+                    .iter()
+                    .any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1)
+        })
         .take(budget)
         .cloned()
         .collect()
@@ -32,31 +43,60 @@ fn active_opening_from(s: &App) -> Option<SessionKey> {
     }
 }
 
-pub(super) fn scan_active_only(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64) -> Option<f64> {
+pub(super) fn scan_active_only(
+    s: &mut App,
+    active_tab: Option<&SessionKey>,
+    recent: &[SessionKey],
+    warmth: &mut FxHashMap<SessionKey, TabWarmth>,
+    now: f64,
+) -> Option<f64> {
     let warm_mru = warm_mru_tabs(s, active_tab, recent, WARM_BACKGROUND_TABS);
     let active_key = crate::servers::runtime::active(s).clone();
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let opening_from = active_opening_from(s);
     let r = eval_current_server(
-        s, &active_key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now,
+        s,
+        &active_key,
+        opening_from.as_ref(),
+        other_unreported,
+        &warm_mru,
+        warmth,
+        now,
         SweepPolicy::Timed { apply_evict: false },
     );
-    let mut earliest = if r.evict.is_empty() { r.earliest_due } else { min_due(r.earliest_due, Some(now + CLICK_EVICT_DEFER_SECS)) };
+    let mut earliest = if r.evict.is_empty() {
+        r.earliest_due
+    } else {
+        min_due(r.earliest_due, Some(now + CLICK_EVICT_DEFER_SECS))
+    };
     for (_, w) in warmth.iter().filter(|((srv, _), _)| *srv != active_key) {
         let d = match *w {
             TabWarmth::Cooling { idle_since, kind } => {
                 let due = idle_since + kind.grace_secs();
-                Some(if now + CLOCK_EPS >= due { now + CLICK_EVICT_DEFER_SECS } else { due })
+                Some(if now + CLOCK_EPS >= due {
+                    now + CLICK_EVICT_DEFER_SECS
+                } else {
+                    due
+                })
             }
             TabWarmth::Busy { recheck: true } => Some(now + BUSY_RECHECK_SECS),
-            TabWarmth::Active | TabWarmth::Busy { recheck: false } | TabWarmth::WarmMru { .. } => None,
+            TabWarmth::Active | TabWarmth::Busy { recheck: false } | TabWarmth::WarmMru { .. } => {
+                None
+            }
         };
         earliest = min_due(earliest, d);
     }
     earliest
 }
 
-pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, policy: SweepPolicy) -> Option<f64> {
+pub(super) fn run_all_servers(
+    s: &mut App,
+    active_tab: Option<&SessionKey>,
+    recent: &[SessionKey],
+    warmth: &mut FxHashMap<SessionKey, TabWarmth>,
+    now: f64,
+    policy: SweepPolicy,
+) -> Option<f64> {
     let apply_evict = policy.apply_evict();
     let keys = s.checkout.keys();
     let key_set: FxHashSet<&ServerKey> = keys.iter().collect();
@@ -65,13 +105,27 @@ pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, rece
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     // Capture before swapping halves: a cross-server tab open holds `opening.from` on the active half.
     let opening_from = active_opening_from(s);
-    let (mut earliest, mut evicted, mut keep_review, mut warm, mut dirs) =
-        (None, FxHashSet::default(), FxHashSet::default(), FxHashSet::default(), HashSet::new());
+    let (mut earliest, mut evicted, mut keep_review, mut warm, mut dirs) = (
+        None,
+        FxHashSet::default(),
+        FxHashSet::default(),
+        FxHashSet::default(),
+        HashSet::new(),
+    );
     let mut evicted_by_server: Vec<(ServerKey, Vec<String>)> = Vec::new();
 
     for key in &keys {
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
-            let r = eval_current_server(s, key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now, policy);
+            let r = eval_current_server(
+                s,
+                key,
+                opening_from.as_ref(),
+                other_unreported,
+                &warm_mru,
+                warmth,
+                now,
+                policy,
+            );
             let due = if !apply_evict && !r.evict.is_empty() {
                 min_due(r.earliest_due, Some(now + CLICK_EVICT_DEFER_SECS))
             } else {
@@ -89,12 +143,20 @@ pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, rece
             }
         });
     }
-    if !apply_evict || evicted.is_empty() { return earliest; }
+    if !apply_evict || evicted.is_empty() {
+        return earliest;
+    }
 
-    let drop_global: FxHashSet<String> = evicted.into_iter().filter(|id| !warm.contains(id)).collect();
+    let drop_global: FxHashSet<String> = evicted
+        .into_iter()
+        .filter(|id| !warm.contains(id))
+        .collect();
     if !drop_global.is_empty() {
-        let open_tab_ids: FxHashSet<String> = Tracked::untracked(&s.tabs).iter()
-            .filter(|t| !t.is_draft()).map(|t| t.id.clone()).collect();
+        let open_tab_ids: FxHashSet<String> = Tracked::untracked(&s.tabs)
+            .iter()
+            .filter(|t| !t.is_draft())
+            .map(|t| t.id.clone())
+            .collect();
         // Preserve `SessionReview` lightweight UI state on still-open tabs and on evicted
         // subagents whose ancestor root tab is still open (matching `memory_reclaim`); only drop
         // sessions for closed trees (while still pruning cached diff blobs via `prune_cache`).
@@ -103,23 +165,42 @@ pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, rece
             .filter(|id| !open_tab_ids.contains(*id) && !keep_review.contains(*id))
             .collect();
         let keep_refs: HashSet<&str> = warm.iter().map(String::as_str).collect();
-        let touch_review = s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
-            drop_non_tab.iter().any(|id| r.sessions.contains_key(*id)) || r.has_prunable_cache(&keep_refs, &dirs)
-        });
+        let touch_review = s
+            .kernel
+            .slots
+            .try_untracked(&crate::review::REVIEW)
+            .is_some_and(|r| {
+                drop_non_tab.iter().any(|id| r.sessions.contains_key(*id))
+                    || r.has_prunable_cache(&keep_refs, &dirs)
+            });
         if touch_review {
             let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-            for id in &drop_non_tab { review.remove_session(*id); }
+            for id in &drop_non_tab {
+                review.remove_session(*id);
+            }
             review.prune_cache(&keep_refs, &dirs);
         }
         if Tracked::untracked(&s.turn_diffs).has_any(&|id| drop_global.contains(id)) {
             s.turn_diffs.retain(&|id| !drop_global.contains(id));
         }
-        if s.kernel.slots.try_untracked(&crate::events::STREAM_GAPS).is_some_and(|g| drop_global.iter().any(|id| g.0.contains_key(id))) {
+        if s.kernel
+            .slots
+            .try_untracked(&crate::events::STREAM_GAPS)
+            .is_some_and(|g| drop_global.iter().any(|id| g.0.contains_key(id)))
+        {
             let gaps = &mut s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
-            for id in &drop_global { gaps.remove(id); }
+            for id in &drop_global {
+                gaps.remove(id);
+            }
         }
-        if Tracked::untracked(&s.launch).cold_transcripts.keys().any(|id| drop_global.contains(id)) {
-            s.launch.cold_transcripts.retain(|id, _| !drop_global.contains(id));
+        if Tracked::untracked(&s.launch)
+            .cold_transcripts
+            .keys()
+            .any(|id| drop_global.contains(id))
+        {
+            s.launch
+                .cold_transcripts
+                .retain(|id, _| !drop_global.contains(id));
         }
         if s.kernel
             .slots
@@ -155,7 +236,8 @@ pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, rece
             }
         }
         if !other_unreported {
-            let other_all_shown = windows::other_windows_all_shown(&Tracked::untracked(&s.window).id);
+            let other_all_shown =
+                windows::other_windows_all_shown(&Tracked::untracked(&s.window).id);
             let forget_tls: Vec<String> = drop_global
                 .iter()
                 .filter(|id| !other_all_shown.iter().any(|shown| shown == *id))
@@ -181,8 +263,14 @@ struct ServerReport {
 
 #[allow(clippy::too_many_arguments)]
 fn eval_current_server(
-    s: &mut App, server: &ServerKey, opening_from: Option<&SessionKey>, other_unreported: bool,
-    warm_mru: &FxHashSet<SessionKey>, warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, policy: SweepPolicy,
+    s: &mut App,
+    server: &ServerKey,
+    opening_from: Option<&SessionKey>,
+    other_unreported: bool,
+    warm_mru: &FxHashSet<SessionKey>,
+    warmth: &mut FxHashMap<SessionKey, TabWarmth>,
+    now: f64,
+    policy: SweepPolicy,
 ) -> ServerReport {
     let apply_evict = policy.apply_evict();
     let immediate_idle = policy.immediate_idle();
@@ -194,13 +282,26 @@ fn eval_current_server(
         && matches!(*Tracked::untracked(&s.source), Source::Live { .. })
         && Tracked::untracked(&s.pages).has_pool()
         && !crate::reconnect::down(s);
-    let (active_ids, busy_ids, aux_busy) = collect_protected(s, server, opening_from, &resident);
-    let open_tabs: FxHashSet<String> = Tracked::untracked(&s.tabs).iter()
-        .filter(|t| !t.is_draft() && t.server == *server).map(|t| t.id.clone()).collect();
-    let mru_here: FxHashSet<&str> = warm_mru.iter().filter(|(srv, _)| srv == server).map(|(_, id)| id.as_str()).collect();
+    let (active_ids, busy_ids, aux_busy) =
+        collect_protected(s, server, opening_from, &resident, policy);
+    let open_tabs: FxHashSet<String> = Tracked::untracked(&s.tabs)
+        .iter()
+        .filter(|t| !t.is_draft() && t.server == *server)
+        .map(|t| t.id.clone())
+        .collect();
+    let mru_here: FxHashSet<&str> = warm_mru
+        .iter()
+        .filter(|(srv, _)| srv == server)
+        .map(|(_, id)| id.as_str())
+        .collect();
 
-    let (mut earliest_due, mut evict, mut evict_subagents, mut keep_review_ids, mut warm_ids) =
-        (None, Vec::new(), Vec::new(), FxHashSet::default(), FxHashSet::default());
+    let (mut earliest_due, mut evict, mut evict_subagents, mut keep_review_ids, mut warm_ids) = (
+        None,
+        Vec::new(),
+        Vec::new(),
+        FxHashSet::default(),
+        FxHashSet::default(),
+    );
     for sid in &resident {
         let key = (server.clone(), sid.clone());
         let is_tab = open_tabs.contains(sid);
@@ -223,14 +324,18 @@ fn eval_current_server(
             if active_ids.contains(sid) {
                 WarmthInput::Active
             } else if busy_ids.contains(sid) {
-                WarmthInput::Busy { recheck: aux_busy.contains(sid) }
+                WarmthInput::Busy {
+                    recheck: aux_busy.contains(sid),
+                }
             } else {
                 WarmthInput::Idle(CoolKind::Subagent)
             }
         } else if s.ancestors(sid).any(|a| active_ids.contains(a)) {
             WarmthInput::Active
         } else if s.ancestors(sid).any(|a| busy_ids.contains(a)) {
-            WarmthInput::Busy { recheck: s.ancestors(sid).any(|a| aux_busy.contains(a)) }
+            WarmthInput::Busy {
+                recheck: s.ancestors(sid).any(|a| aux_busy.contains(a)),
+            }
         } else if mru_here.contains(sid.as_str()) {
             WarmthInput::WarmMru
         } else {
@@ -315,51 +420,118 @@ fn eval_current_server(
     warm_ids.extend(mru_here.into_iter().map(str::to_owned));
     let warm_dirs = if apply_evict {
         let mut seen_raw: FxHashSet<&str> = FxHashSet::default();
-        Tracked::untracked(&s.sessions).iter()
-            .filter(|sess| warm_ids.contains(sess.id.as_str()) && seen_raw.insert(sess.directory.as_str()))
+        Tracked::untracked(&s.sessions)
+            .iter()
+            .filter(|sess| {
+                warm_ids.contains(sess.id.as_str()) && seen_raw.insert(sess.directory.as_str())
+            })
             .map(|sess| crate::review::dir_key(&sess.directory))
-            .filter(|d| !d.is_empty()).collect()
-    } else { HashSet::new() };
-    ServerReport { earliest_due, evict, keep_review_ids, warm_ids, warm_dirs }
+            .filter(|d| !d.is_empty())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    ServerReport {
+        earliest_due,
+        evict,
+        keep_review_ids,
+        warm_ids,
+        warm_dirs,
+    }
 }
 
 /// Collects `(active, busy, aux_busy)` with full ancestor chains. Entries in `active`/`busy` alone
 /// are tracked directly by `Fingerprint`; entries added via `mark_aux` arm a bounded 60 s re-check.
-fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionKey>, resident: &[String]) -> (FxHashSet<String>, FxHashSet<String>, FxHashSet<String>) {
-    let (mut active, mut busy, mut aux) = (FxHashSet::default(), FxHashSet::default(), FxHashSet::default());
-    let chain = |set: &mut FxHashSet<String>, id: &str| set.extend(s.ancestors(id).map(str::to_owned));
+fn collect_protected(
+    s: &App,
+    server: &ServerKey,
+    opening_from: Option<&SessionKey>,
+    resident: &[String],
+    policy: SweepPolicy,
+) -> (FxHashSet<String>, FxHashSet<String>, FxHashSet<String>) {
+    let (mut active, mut busy, mut aux) = (
+        FxHashSet::default(),
+        FxHashSet::default(),
+        FxHashSet::default(),
+    );
+    let chain =
+        |set: &mut FxHashSet<String>, id: &str| set.extend(s.ancestors(id).map(str::to_owned));
 
-    if let Route::Session { server: srv, id } = Tracked::untracked(&s.route) && srv == server { chain(&mut active, id); }
-    if let Some((srv, id)) = opening_from && srv == server { chain(&mut active, id); }
+    if let Route::Session { server: srv, id } = Tracked::untracked(&s.route)
+        && srv == server
+    {
+        chain(&mut active, id);
+    }
+    if let Some((srv, id)) = opening_from
+        && srv == server
+    {
+        chain(&mut active, id);
+    }
     // `App::opening` is swapped per-server in `Half::swap`, so inspect each half's own hold.
     if let Some(o) = Tracked::untracked(&s.opening) {
         chain(&mut active, &o.id);
-        if let Route::Session { server: srv, id } = &o.from && srv == server { chain(&mut active, id); }
+        if let Route::Session { server: srv, id } = &o.from
+            && srv == server
+        {
+            chain(&mut active, id);
+        }
     }
-    for id in windows::other_windows_shown(&Tracked::untracked(&s.window).id, server) { chain(&mut active, &id); }
+    // Pins reserve foreground warmth; a hidden browser keeps the pin metadata but
+    // releases the payload unless the session has an independent active or busy hold.
+    if !policy.immediate_idle()
+        && let Some(pins) = super::active_pins(s)
+    {
+        for pin in Tracked::untracked(pins)
+            .doc
+            .refs()
+            .filter(|pin| pin.server == *server)
+        {
+            chain(&mut active, &pin.session_id);
+        }
+    }
+    for id in windows::other_windows_shown(&Tracked::untracked(&s.window).id, server) {
+        chain(&mut active, &id);
+    }
 
-    for id in Tracked::untracked(&s.running) { chain(&mut busy, id); }
+    for id in Tracked::untracked(&s.running) {
+        chain(&mut busy, id);
+    }
     for (id, inbox) in Tracked::untracked(&s.inboxes) {
-        if !inbox.items.is_empty() || inbox.compaction.is_some() { chain(&mut busy, id); }
+        if !inbox.items.is_empty() || inbox.compaction.is_some() {
+            chain(&mut busy, id);
+        }
     }
     let mut global_form_dirs: Vec<&str> = Vec::new();
     for p in Tracked::untracked(&s.pending) {
         if p.session() == "global" {
-            if let Some(dir) = p.directory().filter(|d| !d.is_empty()) { global_form_dirs.push(opencode_kit::path::trim(dir)); }
+            if let Some(dir) = p.directory().filter(|d| !d.is_empty()) {
+                global_form_dirs.push(opencode_kit::path::trim(dir));
+            }
         } else if !p.session().is_empty() {
             chain(&mut busy, p.session());
         }
     }
     for (sid, _) in Tracked::untracked(&s.requests) {
-        if !sid.is_empty() && sid != "global" { chain(&mut busy, sid); }
+        if !sid.is_empty() && sid != "global" {
+            chain(&mut busy, sid);
+        }
     }
-    let (starts, stops, unsent) = (Tracked::untracked(&s.queue.starts), Tracked::untracked(&s.stops), Tracked::untracked(&s.unsent));
+    let (starts, stops, unsent) = (
+        Tracked::untracked(&s.queue.starts),
+        Tracked::untracked(&s.stops),
+        Tracked::untracked(&s.unsent),
+    );
     for sid in resident {
         if starts.has(sid) || stops.has(sid) || unsent.has_unresolved_for_session(sid) {
             chain(&mut busy, sid);
         } else if !global_form_dirs.is_empty()
-            && let Some(sdir) = s.session(sid).map(|i| opencode_kit::path::trim(&i.directory)).filter(|d| !d.is_empty())
-            && global_form_dirs.iter().any(|fdir| opencode_kit::path::same(fdir, sdir))
+            && let Some(sdir) = s
+                .session(sid)
+                .map(|i| opencode_kit::path::trim(&i.directory))
+                .filter(|d| !d.is_empty())
+            && global_form_dirs
+                .iter()
+                .any(|fdir| opencode_kit::path::same(fdir, sdir))
         {
             chain(&mut busy, sid);
         }
@@ -367,32 +539,66 @@ fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionK
 
     let rewind = s.kernel.slots.try_untracked(&crate::rewind::REWIND);
     let mut aux_ids: Vec<&str> = Vec::new();
-    if let crate::submit::State::Held { route: Route::Session { server: srv, id }, .. } = &Tracked::untracked(&s.queue.submit).state
-        && srv == server { aux_ids.push(id); }
+    if let crate::submit::State::Held {
+        route: Route::Session { server: srv, id },
+        ..
+    } = &Tracked::untracked(&s.queue.submit).state
+        && srv == server
+    {
+        aux_ids.push(id);
+    }
     for sid in resident {
-        if rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid)) || (!busy.contains(sid) && s.session_busy(sid)) {
+        if rewind.is_some_and(|r| r.busy(sid) || r.taking_back(sid))
+            || (!busy.contains(sid) && s.session_busy(sid))
+        {
             aux_ids.push(sid);
         }
     }
-    for (sid, _, _) in &s.composer_ext.attach.echoes { aux_ids.push(sid); }
+    for (sid, _, _) in &s.composer_ext.attach.echoes {
+        aux_ids.push(sid);
+    }
     if let Some(ops) = s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
-        for (sid, q) in ops { if q.busy() || q.editing().is_some() || q.undoing() || q.doubted().is_some() { aux_ids.push(sid); } }
+        for (sid, q) in ops {
+            if q.busy() || q.editing().is_some() || q.undoing() || q.doubted().is_some() {
+                aux_ids.push(sid);
+            }
+        }
     }
     // `ForkModal` closes/cancels on route leave; protect only an in-flight fork's session.
-    if let Some(sid) = s.kernel.slots.try_untracked(&crate::fork::FORK).and_then(|f| f.forking_session()) { aux_ids.push(sid); }
+    if let Some(sid) = s
+        .kernel
+        .slots
+        .try_untracked(&crate::fork::FORK)
+        .and_then(|f| f.forking_session())
+    {
+        aux_ids.push(sid);
+    }
     if let Some(shells) = s.kernel.slots.try_untracked(&crate::subagents::SHELLS) {
-        for sh in shells.running() { aux_ids.push(&sh.session); }
+        for sh in shells.running() {
+            aux_ids.push(&sh.session);
+        }
         match &shells.activity.panel {
-            crate::subagents::activity::Panel::Shell { shell, .. } => chain(&mut active, &shell.session),
-            crate::subagents::activity::Panel::Script { script, .. } => chain(&mut active, &script.session),
+            crate::subagents::activity::Panel::Shell { shell, .. } => {
+                chain(&mut active, &shell.session)
+            }
+            crate::subagents::activity::Panel::Script { script, .. } => {
+                chain(&mut active, &script.session)
+            }
             _ => {}
         }
-        for key in shells.activity.stopping.keys() { aux_ids.push(key); }
+        for key in shells.activity.stopping.keys() {
+            aux_ids.push(key);
+        }
         if let Some(tracker) = shells.jobs.get(server.as_str()) {
-            for job in tracker.running() { aux_ids.push(job.owner()); }
+            for job in tracker.running() {
+                aux_ids.push(job.owner());
+            }
         }
     }
-    for id in aux_ids { chain(&mut busy, id); chain(&mut aux, id); }
+    for id in aux_ids {
+        chain(&mut busy, id);
+        chain(&mut aux, id);
+    }
     (active, busy, aux)
 }
 
@@ -400,8 +606,14 @@ fn collect_protected(s: &App, server: &ServerKey, opening_from: Option<&SessionK
 /// server left `SessionInfo::model` empty so the activity panel keeps showing the provider icon
 /// and model tooltip if the evicted child is later resumed without its transcript resident.
 fn backfill_subagent_model(s: &mut App, sid: &str) {
-    let Some(idx) = s.session_index(sid) else { return };
-    if Tracked::untracked(&s.sessions)[idx].model.as_deref().is_some_and(|m| !m.id.is_empty()) {
+    let Some(idx) = s.session_index(sid) else {
+        return;
+    };
+    if Tracked::untracked(&s.sessions)[idx]
+        .model
+        .as_deref()
+        .is_some_and(|m| !m.id.is_empty())
+    {
         return;
     }
     let Some(model) = Tracked::untracked(&s.transcripts).get(sid).and_then(|t| {
@@ -418,5 +630,9 @@ fn backfill_subagent_model(s: &mut App, sid: &str) {
 }
 
 fn min_due(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) { (Some(x), Some(y)) => Some(x.min(y)), (x, None) => x, (None, y) => y }
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, None) => x,
+        (None, y) => y,
+    }
 }
