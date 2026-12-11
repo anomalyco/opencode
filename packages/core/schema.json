@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3fcebf04-5dcd-46fb-806e-30a1ea45c6a4",
-  "prevIds": ["fa2b5922-2420-455d-9238-8bcf52b11b2a"],
+  "id": "2a984a83-124d-488c-b089-dc774b779078",
+  "prevIds": ["3fcebf04-5dcd-46fb-806e-30a1ea45c6a4"],
   "ddl": [
     {
       "name": "account_state",
@@ -42,10 +42,6 @@
     },
     {
       "name": "credential",
-      "entityType": "tables"
-    },
-    {
-      "name": "env_secret",
       "entityType": "tables"
     },
     {
@@ -1011,86 +1007,6 @@
       "name": "time_updated",
       "entityType": "columns",
       "table": "credential"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "id",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "name",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "scope",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "scope_key",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "project_id",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "value",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "time_created",
-      "entityType": "columns",
-      "table": "env_secret"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "time_updated",
-      "entityType": "columns",
-      "table": "env_secret"
     },
     {
       "type": "text",
@@ -2666,17 +2582,6 @@
       "table": "codemode_repl_session"
     },
     {
-      "columns": ["project_id"],
-      "tableTo": "project",
-      "columnsTo": ["id"],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "nameExplicit": false,
-      "name": "fk_env_secret_project_id_project_id_fk",
-      "entityType": "fks",
-      "table": "env_secret"
-    },
-    {
       "columns": ["aggregate_id"],
       "tableTo": "event_sequence",
       "columnsTo": ["aggregate_id"],
@@ -2961,13 +2866,6 @@
       "entityType": "pks"
     },
     {
-      "columns": ["id"],
-      "nameExplicit": false,
-      "name": "env_secret_pk",
-      "table": "env_secret",
-      "entityType": "pks"
-    },
-    {
       "columns": ["aggregate_id"],
       "nameExplicit": false,
       "name": "event_sequence_pk",
@@ -3202,24 +3100,6 @@
       "name": "codemode_repl_blob_ref_hash_idx",
       "entityType": "indexes",
       "table": "codemode_repl_blob_ref"
-    },
-    {
-      "columns": [
-        {
-          "value": "scope_key",
-          "isExpression": false
-        },
-        {
-          "value": "name",
-          "isExpression": false
-        }
-      ],
-      "isUnique": true,
-      "where": null,
-      "origin": "manual",
-      "name": "env_secret_scope_key_name_idx",
-      "entityType": "indexes",
-      "table": "env_secret"
     },
     {
       "columns": [

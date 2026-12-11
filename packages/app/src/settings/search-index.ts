@@ -29,7 +29,6 @@ export function settingsSearchIndex(input: {
   classicQuestions: boolean
   /** The Model roles experiment is switched on, moving title generation and adding subagent models on Roles. */
   modelRoles?: boolean
-  envSecrets?: boolean
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
 }) {
@@ -159,8 +158,6 @@ export function settingsSearchIndex(input: {
       if (entry.available === "model-roles" && !input.modelRoles) return
 
       if (entry.available === "no-model-roles" && input.modelRoles) return
-
-      if (entry.tab === "secrets" && !input.envSecrets) return
       add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key)
     })
     // Sections on the servers page render with each server's connection.

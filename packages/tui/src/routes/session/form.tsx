@@ -25,6 +25,7 @@ import { errorMessage } from "../../util/error"
 import {
   formCustom,
   formDisplayValue,
+  formSensitive,
   formInitialValues,
   formLabel,
   formRows,
@@ -91,6 +92,8 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
   let textarea: TextareaRenderable | undefined
   const [inputTarget, setInputTarget] = createSignal<TextareaRenderable>()
+  // A sensitive field's value lives only here, rendered as bullets: never in an editor, a draft or the screen.
+  const [secret, setSecret] = createSignal("")
   let review: ScrollBoxRenderable | undefined
 
   const message = createMemo(() => {
@@ -135,6 +138,8 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     const current = field()
     return current && isFormAnswerField(current) ? current : undefined
   })
+  const sensitive = createMemo(() => formSensitive(answerField()))
+  const typed = () => (sensitive() ? secret() : (textarea?.plainText ?? ""))
   const externalField = createMemo(() => {
     const current = field()
     return current?.type === "external" ? current : undefined
@@ -223,8 +228,13 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     const snapshot = unwrap(store)
     drafts.set(props.form.id, {
       ...snapshot,
+      answers: Object.fromEntries(
+        Object.entries(snapshot.answers).filter(
+          ([key]) => !formSensitive(configuredFields.find((item) => item.key === key)),
+        ),
+      ),
       custom:
-        current && textarea && !textarea.isDestroyed
+        current && !sensitive() && textarea && !textarea.isDestroyed
           ? { ...snapshot.custom, [current.key]: textarea.plainText }
           : snapshot.custom,
     })
@@ -246,6 +256,18 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   onCleanup(
     keymap.intercept("key", ({ event, consume }) => {
       if (!active()) return
+      if (sensitive() && !confirm()) {
+        if (event.ctrl || event.meta || event.option || event.super || event.hyper) return
+        if (event.name === "backspace") {
+          setSecret((value) => value.slice(0, -1))
+          consume()
+          return
+        }
+        if (!/^[^\p{C}\p{Zl}\p{Zp}]$/u.test(event.sequence)) return
+        setSecret((value) => value + event.sequence)
+        consume()
+        return
+      }
       if (textual() || !other() || (store.editing && renderer.currentFocusedEditor === textarea)) return
       if (event.ctrl || event.meta || event.option || event.super || event.hyper) return
       if ((!store.editing && event.sequence === " ") || !/^[^\p{C}\p{Zl}\p{Zp}]$/u.test(event.sequence)) return
@@ -316,6 +338,8 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
   function selectTab(index: number) {
     const next = fields()[index]
+    const kept = next && formSensitive(next) ? store.answers[next.key] : undefined
+    setSecret(typeof kept === "string" ? kept : "")
     setStore("tab", index)
     setStore("selected", next && isFormAnswerField(next) ? formSelected(next, store.answers[next.key]) : 0)
     setStore("editing", false)
@@ -357,6 +381,11 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   usePaste((event) => {
     if (!active()) return
     const value = stripAnsiSequences(decodePasteBytes(event.bytes)).replace(/\r\n?/g, "\n")
+    if (sensitive() && !confirm()) {
+      setSecret((current) => current + value.trim())
+      event.preventDefault()
+      return
+    }
     if (store.editing && renderer.currentFocusedEditor === textarea) {
       textarea.insertText(value)
       event.preventDefault()
@@ -372,6 +401,10 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       .then((content) => {
         if (!active() || content?.mime !== "text/plain") return
         const value = stripAnsiSequences(content.data).replace(/\r\n?/g, "\n")
+        if (sensitive()) {
+          setSecret((current) => current + value.trim())
+          return
+        }
         if (store.editing || textual()) {
           textarea?.insertText(value)
           return
@@ -460,7 +493,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       move()
       return
     }
-    if (!commitInput(textarea?.plainText?.trim() ?? "")) {
+    if (!commitInput(typed().trim())) {
       if (targetIndex() < store.tab) move()
       return
     }
@@ -565,7 +598,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Clear answer edit",
         group: "Form",
         run() {
-          const text = textarea?.plainText ?? ""
+          const text = typed()
           if (!text) {
             if (textual()) {
               cancel()
@@ -574,7 +607,8 @@ export function FormPrompt(props: { form: FormWithLocation }) {
             setStore("editing", false)
             return
           }
-          textarea?.setText("")
+          if (sensitive()) setSecret("")
+          else textarea?.setText("")
         },
       },
       {
@@ -594,7 +628,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Next field",
         group: "Form",
         run: () => {
-          const text = textarea?.plainText?.trim() ?? ""
+          const text = typed().trim()
           submitInput(text)
         },
       },
@@ -603,7 +637,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Previous field",
         group: "Form",
         run: () => {
-          const text = textarea?.plainText?.trim() ?? ""
+          const text = typed().trim()
           submitInput(text, -1)
         },
       },
@@ -623,7 +657,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Submit answer edit",
         group: "Form",
         run: () => {
-          const text = textarea?.plainText?.trim() ?? ""
+          const text = typed().trim()
           const current = answerField()
           if (!current) return
           if (textual()) {
@@ -801,11 +835,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
               {(item, index) => {
                 const isTab = () => index() === store.tab
                 const color = () =>
-                  isTab()
-                    ? theme.text.base
-                    : tabHover() === index()
-                      ? theme.text.formfield.focused
-                      : theme.text.muted
+                  isTab() ? theme.text.base : tabHover() === index() ? theme.text.formfield.focused : theme.text.muted
                 return (
                   <box
                     paddingRight={2}
@@ -867,9 +897,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
               >
                 {external().url}
               </text>
-              <text
-                fg={store.answers[external().key] === true ? theme.text.feedback.success.base : theme.text.muted}
-              >
+              <text fg={store.answers[external().key] === true ? theme.text.feedback.success.base : theme.text.muted}>
                 {store.answers[external().key] === true
                   ? "✓ Acknowledged"
                   : store.externalReady[external().key]
@@ -885,7 +913,14 @@ export function FormPrompt(props: { form: FormWithLocation }) {
             <box>
               <text fg={theme.text.base}>{answerField()!.description ?? formLabel(answerField()!)}</text>
             </box>
-            <Show when={textual() ? answerField()!.key : undefined} keyed>
+            <Show when={sensitive()}>
+              <box paddingLeft={1}>
+                <text fg={secret() ? theme.text.base : theme.text.muted}>
+                  {secret() ? "•".repeat(Math.min(secret().length, 64)) : "Type or paste the value; it stays hidden"}
+                </text>
+              </box>
+            </Show>
+            <Show when={textual() && !sensitive() ? answerField()!.key : undefined} keyed>
               <box paddingLeft={1}>
                 <textarea
                   cursorStyle={cursorStyle()}
@@ -931,18 +966,10 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                         }}
                       >
                         <box flexDirection="row">
-                          <box
-                            backgroundColor={theme.background.raised.base}
-                            paddingRight={1}
-                          >
-                            <text
-                              fg={active() ? theme.text.formfield.focused : theme.text.muted}
-                            >{`${i() + 1}.`}</text>
+                          <box backgroundColor={theme.background.raised.base} paddingRight={1}>
+                            <text fg={active() ? theme.text.formfield.focused : theme.text.muted}>{`${i() + 1}.`}</text>
                           </box>
-                          <box
-                            backgroundColor={theme.background.raised.base}
-                            flexDirection="row"
-                          >
+                          <box backgroundColor={theme.background.raised.base} flexDirection="row">
                             <Show when={multi()}>
                               <text
                                 width={4}
@@ -985,19 +1012,12 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                     }}
                   >
                     <box flexDirection="row">
-                      <box
-                        backgroundColor={theme.background.raised.base}
-                        paddingRight={1}
-                      >
+                      <box backgroundColor={theme.background.raised.base} paddingRight={1}>
                         <text fg={other() ? theme.text.formfield.focused : theme.text.muted}>
                           {`${rows().length + 1}.`}
                         </text>
                       </box>
-                      <box
-                        flexDirection="row"
-                        flexGrow={1}
-                        backgroundColor={theme.background.raised.base}
-                      >
+                      <box flexDirection="row" flexGrow={1} backgroundColor={theme.background.raised.base}>
                         <Show when={multi()}>
                           <text
                             width={4}
@@ -1085,9 +1105,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                           <span style={{ fg: theme.text.muted }}>{truncate(formLabel(item), 40)}:</span>{" "}
                           <span
                             style={{
-                              fg: acknowledged()
-                                ? theme.text.feedback.success.base
-                                : theme.text.feedback.error.base,
+                              fg: acknowledged() ? theme.text.feedback.success.base : theme.text.feedback.error.base,
                             }}
                           >
                             {acknowledged() ? "Acknowledged" : "(acknowledgement required)"}

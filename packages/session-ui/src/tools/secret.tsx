@@ -11,13 +11,14 @@ import "./secret.css"
 const SecretInputSchema = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
-  scope: Schema.optionalKey(Schema.Literals(["global", "project"])),
+  destination: Schema.optionalKey(
+    Schema.Struct({ file: Schema.optionalKey(Schema.String), command: Schema.optionalKey(Schema.String) }),
+  ),
 })
 
 const SecretMetaSchema = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
-  scope: Schema.optionalKey(Schema.Literals(["global", "project"])),
-  status: Schema.optionalKey(Schema.Literals(["already_set", "set"])),
+  destination: Schema.optionalKey(Schema.String),
   cancelled: Schema.optionalKey(Schema.Boolean),
 })
 
@@ -32,7 +33,7 @@ export function isCancelledSecretError(metadata: ToolProps["metadata"], error?: 
 
   if (parsed?.cancelled === true) return true
 
-  return !!error && error.includes("was cancelled before a value was provided")
+  return !!error && error.includes("nothing was saved")
 }
 
 export function SecretRequestTool(props: ToolProps & { id?: string }) {
@@ -52,11 +53,13 @@ export function SecretRequestTool(props: ToolProps & { id?: string }) {
       return data.secretRequest?.pending({ callID: props.id, name: secretName() })
     },
     undefined,
-    { equals: (a, b) => a?.formID === b?.formID && a?.name === b?.name && a?.projectID === b?.projectID },
+    { equals: (a, b) => a?.formID === b?.formID && a?.name === b?.name && a?.destination === b?.destination },
   )
 
-  const settledScope = createMemo(() => parsedMeta()?.scope ?? parsedInput()?.scope)
-  const alreadySet = createMemo(() => parsedMeta()?.status === "already_set")
+  const destination = createMemo(
+    () => parsedMeta()?.destination ?? parsedInput()?.destination?.file ?? parsedInput()?.destination?.command,
+  )
+
   const declined = createMemo(() => props.status === "error")
   const waiting = createMemo(() => props.status === "running" || props.status === "streaming")
 
@@ -65,17 +68,7 @@ export function SecretRequestTool(props: ToolProps & { id?: string }) {
 
     if (waiting()) return i18n.t("ui.secret.status.waiting")
 
-    return alreadySet() ? i18n.t("ui.secret.status.alreadySet") : i18n.t("ui.secret.status.saved")
-  })
-
-  const scopeLabel = createMemo(() => {
-    const raw = settledScope()
-
-    if (raw === "global") return i18n.t("ui.secret.scope.global")
-
-    if (raw === "project") return i18n.t("ui.secret.scope.project")
-
-    return undefined
+    return i18n.t("ui.secret.status.saved", { destination: destination() ?? "" })
   })
 
   return (
@@ -101,9 +94,6 @@ export function SecretRequestTool(props: ToolProps & { id?: string }) {
                 )}
               </Show>
             </div>
-            <Show when={scopeLabel()}>
-              {(label) => <span data-slot="transcript-secret-scope">{label()}</span>}
-            </Show>
           </div>
 
           <div data-slot="transcript-secret-row">
@@ -112,11 +102,6 @@ export function SecretRequestTool(props: ToolProps & { id?: string }) {
                 <Icon name={declined() ? "close" : "check"} size="small" />
                 <span>{statusLabel()}</span>
               </span>
-              <Show when={!declined() && !waiting()}>
-                <span data-slot="transcript-secret-mask" aria-hidden="true">
-                  ••••••••
-                </span>
-              </Show>
             </div>
           </div>
         </div>
@@ -137,13 +122,11 @@ function PendingSecretCard(props: {
   const [state, setState] = createStore<{
     value: string
     revealed: boolean
-    scope: "global" | "project"
     phase: "idle" | "saving" | "dismissing"
     error: string | undefined
   }>({
     value: "",
     revealed: false,
-    scope: props.request.defaultScope,
     phase: "idle",
     error: undefined,
   })
@@ -172,7 +155,6 @@ function PendingSecretCard(props: {
       return
     }
 
-    const chosenScope: "global" | "project" = props.request.projectID ? state.scope : "global"
     const secretValue = state.value
     setState({ phase: "saving", error: undefined })
 
@@ -180,10 +162,7 @@ function PendingSecretCard(props: {
       data.secretRequest!.save({
         formID: props.request.formID,
         sessionID: props.request.sessionID,
-        name: props.request.name,
         value: secretValue,
-        scope: chosenScope,
-        projectID: chosenScope === "project" ? props.request.projectID : undefined,
         location: props.request.location,
       }),
     ).then(
@@ -214,11 +193,6 @@ function PendingSecretCard(props: {
         setState({ phase: "idle", error: cause instanceof Error ? cause.message : String(cause) })
       },
     )
-  }
-
-  const toggleScope = () => {
-    if (!props.request.projectID || busy()) return
-    setState("scope", (current) => (current === "project" ? "global" : "project"))
   }
 
   const subtitleText = () => state.error ?? props.request.reason ?? props.fallbackReason
@@ -255,17 +229,9 @@ function PendingSecretCard(props: {
           </Show>
         </div>
 
-        <Show when={props.request.projectID}>
-          <button
-            type="button"
-            data-slot="transcript-secret-scope"
-            data-interactive="true"
-            disabled={busy()}
-            onClick={toggleScope}
-          >
-            {state.scope === "project" ? i18n.t("ui.secret.scope.project") : i18n.t("ui.secret.scope.global")}
-          </button>
-        </Show>
+        <span data-slot="transcript-secret-scope" title={props.request.destination}>
+          {i18n.t("ui.secret.destination", { destination: props.request.destination })}
+        </span>
       </div>
 
       <div data-slot="transcript-secret-row">

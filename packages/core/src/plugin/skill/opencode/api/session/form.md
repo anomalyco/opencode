@@ -34,6 +34,6 @@ Returns: nothing
 - `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`
 - `Form.Option`: `{ value: string; label: string; description?: string }`
 - `Form.State`: `{ status: "pending" } | { status: "answered"; answer: Record<string, Form.Value> } | { status: "cancelled"; message?: string }`
-- `Form.StringField`: `{ key, title, description, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom }`
+- `Form.StringField`: `{ key, title, description, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom, experimental }`
 - `Form.Value`: `string | number | boolean | string[]`
 - `Form.When`: `{ key: string; op: "eq" | "neq"; value: string | number | boolean }`

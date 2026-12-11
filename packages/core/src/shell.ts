@@ -40,6 +40,7 @@ import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
 import { EnvSecret } from "./env-secret.js"
+import type { EnvSecretRedact } from "./env-secret/redact.js"
 import { Flag } from "./flag.js"
 import { ShellCapture } from "./shell/capture.js"
 import { ShellResult } from "./shell/result.js"
@@ -137,6 +138,8 @@ type RunCreateInput = {
   readonly waited: boolean
   readonly retain: boolean | undefined
   readonly outputPath: string
+  /** Scrubs values typed through `request_secret` before output reaches the capture file. */
+  readonly redact?: EnvSecretRedact.Redactor
 }
 
 /**
@@ -814,7 +817,7 @@ const layer = () =>
             truncated: false,
           }
         }
-        const redactor = yield* envSecrets.redactor(location.project.id)
+        const redactor = yield* envSecrets.redactor
         if (!redactor.active) {
           return {
             output: bytes.toString("utf8", first, end),
@@ -892,9 +895,7 @@ const layer = () =>
               })
             : written
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
-          const redactor = (yield* flags.enabled("env_secrets"))
-            ? yield* envSecrets.redactor(location.project.id)
-            : undefined
+          const redactor = (yield* flags.enabled("env_secrets")) ? yield* envSecrets.redactor : undefined
           const formatStoppedEarly = () => {
             const outputError = store.error()
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
@@ -1023,6 +1024,16 @@ const layer = () =>
           retain: input.retain,
           outputPath: storagePath,
         }
+
+        // The process daemon writes its capture file itself, so once a `request_secret` value was delivered in this
+        // project, its commands run here instead, where output is scrubbed before it reaches disk. They don't survive a
+        // server restart or handoff, which also forgets the values.
+        const redactor =
+          (yield* flags.enabled("env_secrets")) && (yield* envSecrets.delivered(location.project.id))
+            ? yield* envSecrets.redactor
+            : undefined
+        if (redactor?.active && target.local)
+          return yield* spawned.runs.create({ ...baseInput, target, redact: redactor })
 
         if (daemonRuns && target.local) {
           return yield* daemonRuns.create(baseInput).pipe(
@@ -1174,7 +1185,7 @@ const spawnProcess = (
           )
           .pipe(Effect.mapError(asProcessError))
 
-        const capture = yield* ShellCapture.createLocalCapture(input.outputPath)
+        const capture = yield* ShellCapture.createLocalCapture(input.outputPath, input.redact?.stream())
         const outputDone = Latch.makeUnsafe()
         const pumpFiber = yield* handle.all.pipe(
           Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),

@@ -17,6 +17,6 @@ Returns: `{ location: Location.PublicRef; data: Form.Info[] }`
 - `Form.MultiselectField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "multiselect"; options: Form.Option[]; minItems?: number; maxItems?: number; custom?: boolean; default?: string[] }`
 - `Form.NumberField`: `{ key: string; title?: string; description?: string; required?: boolean; hidden?: boolean; when?: Form.When[]; type: "number"; minimum?: number; maximum?: number; default?: number }`
 - `Form.Option`: `{ value: string; label: string; description?: string }`
-- `Form.StringField`: `{ key, title, description, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom }`
+- `Form.StringField`: `{ key, title, description, required, hidden, when, type, format, minLength, maxLength, pattern, placeholder, default, options, custom, experimental }`
 - `Form.When`: `{ key: string; op: "eq" | "neq"; value: string | number | boolean }`
 - `Location.PublicRef`: `{ directory: string }`

@@ -186,14 +186,15 @@ export const layer = Layer.effect(
           if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id: input.id })
           const invalid = validateAnswer(entry.form.fields, input.answer)
           if (invalid) return yield* new InvalidAnswerError({ id: input.id, message: invalid })
-          const next: TerminalState = { status: "answered", answer: input.answer }
+          // A sensitive answer goes only to the asker: events and the retained state never carry it.
+          const shared = withoutSensitive(entry.form.fields, input.answer)
           yield* bus.publish(Form.Event.Replied, {
             id: input.id,
             sessionID: entry.form.sessionID,
-            answer: input.answer,
+            answer: shared,
           })
-          yield* Cache.set(forms, input.id, { ...entry, state: next })
-          yield* Deferred.succeed(entry.deferred, next)
+          yield* Cache.set(forms, input.id, { ...entry, state: { status: "answered", answer: shared } })
+          yield* Deferred.succeed(entry.deferred, { status: "answered", answer: input.answer })
         }),
       ),
     )
@@ -261,6 +262,14 @@ export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) 
     const invalid = validateField(field, value)
     if (invalid) return invalid
   }
+}
+
+function withoutSensitive(fields: ReadonlyArray<Form.Field>, answer: Answer): Answer {
+  const sensitive = new Set(
+    fields.filter((field) => field.type === "string" && field.experimental?.sensitive).map((field) => field.key),
+  )
+  if (sensitive.size === 0) return answer
+  return Object.fromEntries(Object.entries(answer).filter(([key]) => !sensitive.has(key)))
 }
 
 type InputField = Exclude<Form.Field, Form.ExternalField>

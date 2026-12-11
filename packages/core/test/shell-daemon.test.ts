@@ -6,6 +6,9 @@ import { Context, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { EnvSecret } from "@opencode/core/env-secret"
+import { Flag } from "@opencode/core/flag"
+import { Project } from "@opencode/core/project"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
@@ -663,5 +666,29 @@ describe("Shell on a real process daemon", () => {
         )
       }),
     { timeout: 20_000 },
+  )
+})
+
+describe("Shell with request_secret values", () => {
+  it.live("runs a project's commands outside the daemon once a value was delivered there, and no other project's", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const secrets = Context.get(yield* Layer.build(AppNodeBuilder.build(EnvSecret.node)), EnvSecret.Service)
+      const replacements = [EnvSecret.node.replace(Layer.succeed(EnvSecret.Service, secrets))]
+      const projectA = Project.ID.make("project_a")
+      const projectB = Project.ID.make("project_b")
+      const a = yield* env.openShell(env.directory, { projectID: projectA, replacements })
+      const b = yield* env.openShell((yield* tmpdirScoped()).path, { projectID: projectB, replacements })
+      yield* secrets.remember("TOKEN", "sk_live_scoped_secret_1", projectA)
+
+      yield* b.create({ shell: "/bin/sh", command: "echo b", timeout: 60_000 })
+      expect(env.created()).toHaveLength(1)
+      expect(env.spawned()).toBe(0)
+
+      // This fixture's spawner refuses to run anything; reaching it is what shows the daemon was skipped.
+      yield* a.create({ shell: "/bin/sh", command: "echo a", timeout: 60_000 }).pipe(Effect.exit)
+      yield* until(() => env.spawned() === 1)
+      expect(env.created()).toHaveLength(1)
+    }).pipe(Effect.provideService(Flag.Overrides, "env_secrets")),
   )
 })

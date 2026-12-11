@@ -54,6 +54,9 @@ type Tool = {
 const QUESTION_CANCELLED_FEEDBACK =
   "This non-interactive run cannot ask the user questions, so the question was cancelled. Continue without an answer; make reasonable assumptions and state them."
 
+const SECRET_CANCELLED_FEEDBACK =
+  "This non-interactive run can't ask the user for a secret, so nothing was saved. Tell the user which secret is needed and where it should go, so they can add it themselves."
+
 const PERMISSION_REJECTED_FEEDBACK =
   "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
 
@@ -122,9 +125,14 @@ export async function runNonInteractivePrompt(input: Input) {
 
   const cancelForm = async (form: Pick<FormInfo, "id" | "sessionID" | "title" | "metadata">) => {
     const question = form.metadata?.kind === "question"
+    const message = question
+      ? QUESTION_CANCELLED_FEEDBACK
+      : form.metadata?.kind === "env-secret"
+        ? SECRET_CANCELLED_FEEDBACK
+        : undefined
     await input.client.session.form
       .cancel(
-        { sessionID: form.sessionID, formID: form.id, ...(question ? { message: QUESTION_CANCELLED_FEEDBACK } : {}) },
+        { sessionID: form.sessionID, formID: form.id, ...(message ? { message } : {}) },
         // A global form is found through its location.
         ...(form.sessionID === "global"
           ? [{ headers: { "x-opencode-directory": encodeURIComponent(input.location.directory) } }]
