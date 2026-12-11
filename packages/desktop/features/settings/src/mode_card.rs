@@ -13,6 +13,9 @@ use crate::types::TabLayout;
 /// The card's name (`interface-mode-name`, `navigation-mode-name`): 12 pt, medium (530), the compact line height.
 const NAME: rune::TextStyle = rune::TextStyle::new(12.0, 530.0).lh(16.0);
 
+/// Each radio card's width; paired with 2-line centered wrapping so longer localized labels fit.
+const CARD_W: f32 = 128.0;
+
 /// The cards' distance in their row (`gap: 10px`).
 const GAP: f32 = 10.0;
 
@@ -37,7 +40,7 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
     let k = kit(p);
     let c = &k.c;
     let ease = rune::Curve::tween(0.12, rune::Easing::cubic(0.25, 0.1, 0.25, 1.0));
-    let name = text(label).font(NAME).color(if checked { c.text_base } else { c.text_muted }).group_color(c.text_base).truncate();
+    let name = text(label).font(NAME).color(if checked { c.text_base } else { c.text_muted }).group_color(c.text_base).w_full().shrink().min_w(0.0).align(rune::Align::Center).max_lines(2);
     let place = |e: El| e.pin(Some(10.0), Some(10.0), Some(10.0), None).h(WINDOW_H);
     // `mask-image: linear-gradient(to bottom, #000 45%, transparent calc(100% - 12px))`, as the card's ground laid over the window: fully faded
     // before the name's text starts. Outside the window, whose opacity it must not share.
@@ -47,13 +50,13 @@ pub(crate) fn card(p: &Pal, key: &'static str, label: &'static str, sketch: Sket
     let sketch_box = el().key("sketch-box").w_full().h(10.0 + WINDOW_H - 14.0).a11y_hidden()
         .child(place(window(p, sketch, checked)).opacity(if checked { 1.0 } else { 0.45 })).child(fade);
     // overflow: hidden, here rather than on the card, which would clip its own focus ring.
-    let body = col().key("body").w_full().border(1.0, Color::TRANSPARENT).border_layout().clip_rounded(8.0)
-        .child(sketch_box).child(row().key("name").w_full().px(10.0).pb(8.0).center().child(name));
+    let body = col().key("body").w_full().h_full().border(1.0, Color::TRANSPARENT).border_layout().clip_rounded(8.0)
+        .child(sketch_box).child(row().key("name").w_full().grow(1.0).px(8.0).pb(8.0).center().child(name));
     let ring = |key: &'static str, color: Color, w: f32| el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(8.0).border(w, color);
     // `:has(input:focus-visible)`: a 2pt `border-focus` outline 2pt out. `cursor: pointer` (`interface-mode.css:23`), which Desktop's cursor
     // reset does not name.
     el().key(key).role("radio").label_static(label).focusable(true).focus_selected(checked).focus_default(p)
-        .w(120.0).shrink().min_w(0.0).radius(8.0).fill(c.bg_base).cursor(rune::Cursor::Pointer)
+        .w(CARD_W).shrink().min_w(0.0).radius(8.0).fill(c.bg_base).cursor(rune::Cursor::Pointer)
         .hover_group().hover_motion(opencode_ui::style::INSTANT, opencode_ui::style::INSTANT).child(body)
         .children((!checked).then(|| ring("border", c.border_muted, 1.0).group_opacity(1.0, 0.0)))
         .children((!checked).then(|| ring("hover-border", c.border_strong, 1.0).group_opacity(0.0, 1.0)))
@@ -126,14 +129,14 @@ fn window(p: &Pal, sketch: Sketch, checked: bool) -> El {
 
 /// Shared radiogroup container for 120 pt layout/navigation mode cards (`gap: 10px`).
 pub(crate) fn group(key: &'static str, label: &'static str) -> El {
-    row().key(key).role("radiogroup").label_static(label).focus_group().gap(GAP).shrink().min_w(0.0)
+    row().key(key).role("radiogroup").label_static(label).focus_group().items_stretch().gap(GAP).shrink().min_w(0.0)
 }
 
-/// Settings › General › Interface layout (`TabLayoutSetting`): three 120 pt radio cards.
+/// Settings › General › Interface layout (`TabLayoutSetting`): three radio cards.
 pub(crate) fn interface_control<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let current = s.tab_layout();
     let g = group("interface-mode", t!("settings.general.row.interfaceMode.title"));
-    let g = if crate::rows_wrap() { g.w_full().max_w(3.0 * 120.0 + 2.0 * GAP) } else { g };
+    let g = if crate::rows_wrap() { g.w_full().max_w(3.0 * CARD_W + 2.0 * GAP) } else { g };
     TabLayout::ALL.into_iter().fold(g, |r, layout| {
         let (key, sketch) = match layout {
             TabLayout::Horizontal => ("interface-mode-top", Sketch::Top),

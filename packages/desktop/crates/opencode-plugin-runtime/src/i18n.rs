@@ -500,11 +500,7 @@ fn compact(v: f64) -> String {
         k += 1;
         r = scaled(v, -3 * k as i32);
     }
-    let digits = if r >= 10_000 {
-        opencode_i18n::integer(r as i64)
-    } else {
-        r.to_string()
-    };
+    let digits = opencode_i18n::integer(r.min(i64::MAX as u128) as i64);
     format!("{sign}{digits}{}", UNITS[k])
 }
 
@@ -523,18 +519,9 @@ fn currency(v: f64, code: &str, fraction: u8, locale_pattern: bool) -> String {
         other => other,
     };
     let sign = if v < 0.0 { "-" } else { "" };
-    let scale = 10u128.pow(u32::from(fraction));
-    let units = scaled(v.abs(), i32::from(fraction));
-    let digits = opencode_i18n::integer((units / scale) as i64);
-    if fraction == 0 {
-        return format!("{sign}{symbol}{digits}");
-    }
-    let point = opencode_i18n::decimal(0.5, 1).chars().nth(1).unwrap_or('.');
-    format!(
-        "{sign}{symbol}{digits}{point}{:0width$}",
-        units % scale,
-        width = usize::from(fraction)
-    )
+    let mag = if v.is_finite() { v.abs() } else { 0.0 };
+    let body = opencode_i18n::fraction_digits(mag, fraction, fraction);
+    format!("{sign}{symbol}{body}")
 }
 
 fn scaled(v: f64, fraction: i32) -> u128 {

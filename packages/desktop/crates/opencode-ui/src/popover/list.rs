@@ -322,7 +322,7 @@ impl List {
         } else {
             rune::ScrollFade::strength(8.0)
         };
-        let mut viewport = col().w_full().h(self.h.min(max_h)).shrink().min_h(0.0).scroll_fade(fade);
+        let mut viewport = col().w_full().h(self.h.min(max_h)).shrink().min_h(0.0).clip_soft(0.0).scroll_fade(fade);
         if let Some(watch) = self.scroll_watch {
             viewport = viewport.chain_scroll_offset(move |at| watch(at));
         } else if self.window.is_some() {
@@ -333,7 +333,7 @@ impl List {
             // The arrow keys keep the lit row clear of the stuck header (`scroll-padding-top: 36px`).
             // The model list's thumb (its own style), else no bar as the menus' lists here have none.
             Some(stuck) => crate::scroller::scroller(key).hidden(viewport.scroll_margin(36.0), list).scroll_bar_styled(stuck.bar),
-            None => crate::scroller::scroller(key).hidden(viewport, list),
+            None => crate::scroller::scroller(key).hidden(viewport.scroll_margin(8.0), list),
         }
     }
 }

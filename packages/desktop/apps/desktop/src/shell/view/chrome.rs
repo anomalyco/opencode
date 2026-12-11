@@ -37,16 +37,17 @@ const TOP_INSET_UNDER_ROW: f32 = 1.0;
 /// The window's chrome as this frame's view sees it: plain data read once per frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowChrome {
-    /// Where the traffic lights end, from the window's leading edge; 0 without them (full
-    /// screen, Windows, Linux). Under Rune's own frame on a desktop that puts the window's
-    /// buttons at the left, where they end.
+    /// Physical left inset reserved for the window's own controls (`ChromeInsets::leading`):
+    /// macOS LTR traffic lights, mirrored Windows RTL caption buttons, or Linux left-edge buttons.
+    /// 0 without controls on the physical left edge.
     pub lights_end: f32,
     /// The titlebar row's height; 0 where the shell has none.
     pub row_h: f32,
     /// Points above the row's controls: 8 in a 36pt row, 0 in Windows' 44pt one.
     pub row_pad: f32,
-    /// What the caption buttons take of the row's trailing end; 0 without them (full screen,
-    /// macOS, Linux under a native frame).
+    /// Physical right inset reserved for the window's own controls (`ChromeInsets::trailing`):
+    /// Windows LTR caption buttons, mirrored macOS RTL traffic lights, or Linux right-edge buttons.
+    /// 0 without controls on the physical right edge.
     pub caption_w: f32,
     /// One device pixel in shell points, as Chromium draws a 1px CSS rule at this scale and zoom.
     pub hairline: f32,
@@ -158,6 +159,14 @@ pub(crate) fn chrome() -> WindowChrome {
 }
 
 impl WindowChrome {
+    /// Physical left and right insets reserved for the window's own controls (`ChromeInsets::leading`
+    /// and `ChromeInsets::trailing`): macOS traffic lights, Windows caption buttons (including
+    /// mirrored RTL caption buttons on the physical left edge), or Linux frame buttons. Pair with
+    /// `.unmirrored()` so physical pin edges always clear the native controls.
+    pub fn physical_chrome_insets(&self) -> (f32, f32) {
+        (self.lights_end, self.caption_w)
+    }
+
     /// Where the sidebar and panels start: under the titlebar row, or the shell's inset.
     pub fn top(&self) -> f32 {
         match () {

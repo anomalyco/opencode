@@ -665,7 +665,7 @@ impl Feature<App> for UpdaterFeature {
             if PENDING_DIALOG_INSTALL.swap(false, std::sync::atomic::Ordering::AcqRel) && !opencode_feature_updater::is_suppressed() {
                 let lang = opencode_i18n::locale().id();
                 let err_title = crate::plugin_host::sources::builtin_message("updater", lang, "dialog.checkFailed.title")
-                    .unwrap_or("Update Error")
+                    .unwrap_or_else(|| opencode_i18n::t!("plugin.updater.dialog.checkFailed.title"))
                     .to_owned();
                 opencode_feature_updater::install_with(s, move |err| {
                     if let Some(err) = err {

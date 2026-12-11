@@ -34,8 +34,8 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
     let review = s.workspace_panes.browser.active_app_reviews.borrow().get(&tab_id)?.clone();
     let k = &kit(p);
     let origin = match review.source {
-        AppSchemeSource::Conversation => "From this conversation",
-        AppSchemeSource::Page => "From this page",
+        AppSchemeSource::Conversation => t!("plugin.browser.notice.conversation"),
+        AppSchemeSource::Page => t!("plugin.browser.notice.page"),
     };
     let effective_open = matches!(review.action, AppSchemeAction::Open | AppSchemeAction::Mail)
         && review.target_fits
@@ -87,7 +87,7 @@ pub fn app_link_review_bar(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
         .min_w(0.0)
         .gap(2.0)
         .child(text(origin).font(UI_SMALL).color(p.text).wrap())
-        .child(text("This link opens another app:").font(UI_SMALL).color(p.text).wrap());
+        .child(text(t!("plugin.browser.refused.scheme")).font(UI_SMALL).color(p.text).wrap());
 
     let top = row()
         .w_full()

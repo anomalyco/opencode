@@ -36,9 +36,9 @@ impl Target {
 
     pub fn tooltip(&self) -> &'static str {
         match self {
-            Self::Change { .. } => "Open change in sidebar",
-            Self::File { lines: Some(_), .. } => "Open lines in sidebar",
-            Self::File { .. } => "Open file in sidebar",
+            Self::Change { .. } => opencode_i18n::t!("rune.timeline.openChangeInSidebar"),
+            Self::File { lines: Some(_), .. } => opencode_i18n::t!("rune.timeline.openLinesInSidebar"),
+            Self::File { .. } => opencode_i18n::t!("rune.timeline.openFileInSidebar"),
         }
     }
 }

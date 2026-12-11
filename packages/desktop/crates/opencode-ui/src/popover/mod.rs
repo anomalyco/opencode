@@ -102,6 +102,7 @@ fn surface_shell(p: &Pal, look: Look, key: String, label: String) -> El {
         .radius(look.radius())
         .fill(p.layer1)
         .elevate(p.floating)
+        .clip_soft(0.0)
         .transition(Transition::none())
         // Its height and rows follow a filter in the keystroke, and what it holds comes and goes
         // with it, in commits that play its entrance or exit.

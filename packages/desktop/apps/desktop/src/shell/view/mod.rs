@@ -587,8 +587,12 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     body = body
         .children(band_below)
         // The empty inset above the panels moves the window, as the titlebar does; on Windows
-        // it's the titlebar row itself.
-        .child(el().key("drag-inset").pin(Some(0.0), Some(0.0), Some(chrome().caption_w), None).h(chrome().top()).window_drag().unmirrored())
+        // it's the titlebar row itself. Keep it `.unmirrored()` and reserve both physical chrome
+        // edges so LTR right-edge and RTL mirrored left-edge controls are never overlapped.
+        .child({
+            let (left, right) = chrome().physical_chrome_insets();
+            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().top()).window_drag().unmirrored()
+        })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)
         .child(el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root))

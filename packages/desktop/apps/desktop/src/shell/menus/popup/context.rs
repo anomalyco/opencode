@@ -133,9 +133,9 @@ pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
     if let (Some(session), Some(message)) = (at.session.as_deref(), at.message.as_deref()) {
         if let Some(sent) = s.unsent.durable(message) {
             use crate::send_failed::State;
-            return Some(menu.item(Item::new("outbox-retry","Retry now").enabled(sent.state() != State::Sending))
-                .item(Item::new("outbox-edit","Edit in composer"))
-                .item(Item::new("outbox-delete","Delete")));
+            return Some(menu.item(Item::new("outbox-retry", opencode_i18n::t!("rune.outbox.retryNow")).enabled(sent.state() != State::Sending))
+                .item(Item::new("outbox-edit", opencode_i18n::t!("rune.outbox.editInComposer")))
+                .item(Item::new("outbox-delete", opencode_i18n::t!("common.delete"))));
         }
         let rest = if any { menu.clone().separator() } else { menu.clone() };
         if let Some(full) = crate::rewind::message_items(s, session, message, rest) {

@@ -152,13 +152,13 @@ struct Contender {
 #[cold]
 #[inline(never)]
 fn start_failed(e: std::io::Error) -> String {
-    format!("Failed to start server: {e}")
+    opencode_i18n::t!("rune.sidecar.startFailed", error = e)
 }
 
 impl Contender {
     fn spawn(command: &[String], env: &BTreeMap<String, String>) -> Result<Self, String> {
         let Some((program, args)) = command.split_first() else {
-            return Err("Missing service command".into());
+            return Err(opencode_i18n::t!("rune.sidecar.missingCommand").into());
         };
         let mut child = process::spawn_detached(program, args, env).map_err(start_failed)?;
         let pid = child.id();
@@ -381,19 +381,19 @@ impl Drop for ContenderPool {
 
 fn contender_failure(status: ExitStatus, stderr: &str) -> String {
     let base = match status.code() {
-        Some(code) => format!("Server process exited with code {code}"),
+        Some(code) => opencode_i18n::t!("rune.sidecar.exitedWithCode", code = code),
         None => {
             #[cfg(unix)]
             {
                 use std::os::unix::process::ExitStatusExt;
                 match status.signal() {
-                    Some(sig) => format!("Server process terminated by signal {sig}"),
-                    None => "Server process terminated unexpectedly".to_owned(),
+                    Some(sig) => opencode_i18n::t!("rune.sidecar.terminatedBySignal", signal = sig),
+                    None => opencode_i18n::t!("rune.sidecar.terminatedUnexpectedly").to_owned(),
                 }
             }
             #[cfg(not(unix))]
             {
-                "Server process terminated unexpectedly".to_owned()
+                opencode_i18n::t!("rune.sidecar.terminatedUnexpectedly").to_owned()
             }
         }
     };
@@ -460,7 +460,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             return Err(pool
                 .failure()
                 .map(str::to_owned)
-                .unwrap_or_else(|| "Timed out waiting for the background service to start".into()));
+                .unwrap_or_else(|| opencode_i18n::t!("rune.sidecar.startTimedOut").into()));
         }
 
         let info = read_info(opts.file);
@@ -578,7 +578,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     );
                     if replaces >= 2 && reported == RetryReport::Quiet {
                         reported = RetryReport::Reported;
-                        (opts.on_retry)("Another OpenCode instance may be competing for the local background service.".into());
+                        (opts.on_retry)(opencode_i18n::t!("rune.sidecar.competing").into());
                     }
                     pool.evict(svc.info.pid);
                     let _ = stop(opts.file, pty, opts.timing);
@@ -611,9 +611,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     eprintln!("opencode-rune: retrying local OpenCode background service start (attempt #{spawns}, pid {})", contender.pid);
                     if reported == RetryReport::Quiet {
                         reported = RetryReport::Reported;
-                        (opts.on_retry)(format!(
-                            "Retrying local background service startup (attempt #{spawns}). Another OpenCode instance may be replacing it."
-                        ));
+                        (opts.on_retry)(opencode_i18n::t!("rune.sidecar.retrying", attempt = spawns));
                     }
                 }
                 pool.add(contender);

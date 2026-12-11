@@ -481,7 +481,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     }
     let explore_clauses = explore(true);
     if !explore_clauses.is_empty() {
-        let verb = if counts.reads.is_empty() { mode_verb(Mode::Explore) } else { "Read" };
+        let verb = if counts.reads.is_empty() { mode_verb(Mode::Explore) } else { t!("rune.activity.read") };
         cars.push(car("explore", verb, Vec::new(), explore_clauses));
     }
     cars.extend(buckets.iter().map(shell_car));

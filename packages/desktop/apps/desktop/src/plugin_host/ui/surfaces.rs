@@ -596,15 +596,15 @@ pub fn settings_page_icon(app: &App, key: &str) -> Option<rune::IconSource> {
 /// Error card with Reload shown when a plugin Settings page fails to render or its plugin errored.
 fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
     let plugin_id = id.to_owned();
-    let title = format!("{name} settings failed to render");
+    let title = opencode_i18n::t!("rune.plugins.settingsError.title", name = name);
     let desc = why
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| "This settings page stopped after a script error. Reload the plugin to try again.".to_owned());
+        .unwrap_or_else(|| opencode_i18n::t!("rune.plugins.settingsError.description").to_owned());
     let btn = row()
         .key(format!("plugin-page-reload-{id}"))
         .role("button")
-        .label("Reload")
+        .label(opencode_i18n::t!("rune.plugins.reload"))
         .h(28.0)
         .px(10.0)
         .center()
@@ -622,7 +622,7 @@ fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
                 reload(app, idx, None);
             }
         })
-        .child(text("Reload").font(UI_MED).color(p.text));
+        .child(text(opencode_i18n::t!("rune.plugins.reload")).font(UI_MED).color(p.text));
     crate::settings::settings_card(
         p,
         &format!("plugin-page-error-{id}"),

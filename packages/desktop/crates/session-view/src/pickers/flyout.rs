@@ -15,8 +15,11 @@ use crate::palette::Pal;
 use crate::popover::{self as pop, MENU};
 use crate::style::UI;
 
-/// `FLYOUT_WIDTH_PX`.
+/// `FLYOUT_WIDTH_PX` floor; expands up to `MAX_W` so longer localized labels fit cleanly.
 const W: f32 = 160.0;
+const MAX_W: f32 = 240.0;
+/// Horizontal viewport margin kept on both sides when capping width or sliding inward.
+const MARGIN: f32 = 8.0;
 /// Distance from the row's end to the flyout's near edge: clears the dialog's `LIST.inset`
 /// (6 pt) plus a 6 pt air gap so the two `0.5 pt` outer elevation rings never collide at
 /// `dialog.right` (intentionally fixes official `select-dialog-machine.ts` `FLYOUT_GAP_PX = 6`).
@@ -78,10 +81,14 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     if let Some((label, reached)) = s.model_budget(flyout) {
         list = list.child(text(label).font(UI).color(if reached { p.v2.danger.fg } else { p.muted }).padding(8.0)).child(separator(p, "budget-rule"));
     }
+    let measure = |text: &str, style| rune::text::measure(text, &[], style, None).0;
+    let row_chrome = 2.0 * MENU.inset + MENU.pad_l + MENU.pad_r + 8.0;
+    let mut flyout_w = W;
     // A model without efforts still lists Default, its only option.
     for effort in std::iter::once(String::new()).chain(model.variants.iter().filter(|v| !is_default_effort(v)).cloned()) {
         let default = is_default_effort(&effort);
         let label = if default { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&effort) };
+        flyout_w = flyout_w.max(row_chrome + measure(&label, UI) + pop::SLOT);
         let id = format!("effort-{}", if default { "default" } else { effort.as_str() });
         let is_checked = if default { is_default_effort(&now) } else { effort == now };
         let check = icon(&ic::CHECK, pop::SLOT).color(p.icon);
@@ -91,47 +98,55 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     }
     list = list.child(separator(p, "effort-separator"));
     let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
+    let fav_caps = crate::keymap::Bind::Favorite.keycaps();
+    flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + crate::keycap::chord_width(&fav_caps, crate::keycap::Size::Sm));
     let key = flyout.to_owned();
     let fav_lit = lit == Some("effort-favorite");
-    list = list.child(item::<S>(p, lit, "effort-favorite", "menuitem", None, favorite, keycaps(p, fav_lit), move |s: &mut S, tx: &mut Tx| {
+    list = list.child(item::<S>(p, lit, "effort-favorite", "menuitem", None, favorite, keycaps(p, fav_caps, fav_lit), move |s: &mut S, tx: &mut Tx| {
         tx.instant();
         // The row moves between Favorites and its group, so the flyout would be left beside nothing.
         s.toggle_favorite(&key, true);
         s.model_flyout_dismissed(tx);
     }));
     list = list.child(separator(p, "details-separator"));
-    list = list.child(details(p, model, pk.catalog.limits.get(&model.key).copied().unwrap_or(0)));
-    let menu = super::hover::flyout::<S>(pop::surface::<S>(p, MENU, "effort-flyout", opencode_i18n::t!("ui.promptInput.chooseVariant")).w(W).child(list));
+    let context = pk.catalog.limits.get(&model.key).copied().unwrap_or(0);
+    let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
+    flyout_w = flyout_w.max(2.0 * (12.0 + MENU.inset) + measure(&summary, STATS));
+    let max_w = rune::memo::layout("picker-model-scrim")
+        .filter(|r| r[2] > 0.0)
+        .map_or(MAX_W, |r| MAX_W.min((r[2] - 2.0 * MARGIN).max(0.0)));
+    let flyout_w = flyout_w.ceil().clamp(W.min(max_w), max_w);
+    list = list.child(details(p, model, summary));
+    let menu = super::hover::flyout::<S>(pop::surface::<S>(p, MENU, "effort-flyout", opencode_i18n::t!("ui.promptInput.chooseVariant")).w(flyout_w).child(list));
     let mut placed = menu.anchored("effort-anchor", Side::Right, Align::Start, GAP).anchored_round();
-    // Match Official `placeFlyout` (`select-dialog-machine.ts:554-572`): keep full 160 pt width
+    // Match Official `placeFlyout` (`select-dialog-machine.ts:554-572`): keep full flyout width
     // and slide inward over the dialog layer when neither side has room (instead of shrinking
     // `max_width` via `anchored_fit`).
-    if let Some(dx) = slide_inward_dx() {
+    if let Some(dx) = slide_inward_dx(flyout_w) {
         placed = placed.offset(dx, 0.0).offset_motion(rune::Anim::INSTANT);
     }
     Some(placed)
 }
 
-/// Horizontal slide needed when neither side of `"effort-anchor"` fits `W` inside the dialog
+/// Horizontal slide needed when neither side of `"effort-anchor"` fits `w` inside the dialog
 /// layer (`select-dialog-machine.ts:560-564`). Returns `None` when Rune's default `anchored`
 /// placement already matches `placeFlyout`.
-fn slide_inward_dx() -> Option<f32> {
+fn slide_inward_dx(w: f32) -> Option<f32> {
     let row = rune::memo::layout("effort-anchor")?;
     let layer = rune::memo::layout("picker-model-scrim")?;
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let (l_left, l_right) = (layer[0], layer[0] + layer[2]);
-    let end = if rtl { row[0] - GAP - W } else { row[0] + row[2] + GAP };
-    let start = if rtl { row[0] + row[2] + GAP } else { row[0] - GAP - W };
-    let fits = |x: f32| x >= l_left && x + W <= l_right;
-    let over = end.clamp(l_left, (l_right - W).max(l_left));
+    let end = if rtl { row[0] - GAP - w } else { row[0] + row[2] + GAP };
+    let start = if rtl { row[0] + row[2] + GAP } else { row[0] - GAP - w };
+    let fits = |x: f32| x >= l_left + MARGIN && x + w <= l_right - MARGIN;
+    let over = end.clamp(l_left + MARGIN, (l_right - MARGIN - w).max(l_left + MARGIN));
     let target_x = if fits(end) { end } else if fits(start) { start } else { over };
-    let margin = 8.0;
     let placed_x = if rtl {
-        if end < margin && start + W <= l_right - margin { start } else { end.max(margin) }
-    } else if end + W > l_right - margin && start >= margin {
+        if end < MARGIN && start + w <= l_right - MARGIN { start } else { end.max(MARGIN) }
+    } else if end + w > l_right - MARGIN && start >= MARGIN {
         start
     } else {
-        end.max(margin)
+        end.max(MARGIN)
     };
     let dx = (target_x + 0.5).floor() - (placed_x + 0.5).floor();
     (dx.abs() >= 0.5).then_some(dx)
@@ -174,15 +189,14 @@ fn separator(p: &Pal, key: &str) -> El {
 }
 
 /// Favorite's shortcut as Compact Square keycap chips.
-fn keycaps(p: &Pal, lit: bool) -> El {
+fn keycaps(p: &Pal, caps: Vec<String>, lit: bool) -> El {
     let tone = if lit { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
-    crate::keycap::chord(p, crate::keymap::Bind::Favorite.keycaps(), crate::keycap::Size::Sm, tone)
+    crate::keycap::chord(p, caps, crate::keycap::Size::Sm, tone)
 }
 
 /// `ModelDetails` compact and standalone (`details.tsx:150-172`): its provider and context
 /// window, then what it reads and whether it calls tools, 12 pt in, 8 above and below.
-fn details(p: &Pal, model: &super::Model, context: u64) -> El {
-    let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
+fn details(p: &Pal, model: &super::Model, summary: String) -> El {
     let abilities: Vec<&str> = model.inputs.iter().map(|i| match i {
         "text" => opencode_i18n::t!("model.details.input.text"),
         "image" => opencode_i18n::t!("model.details.input.image"),

@@ -67,7 +67,7 @@ fn sheet(a: &mut NodeArgs) -> Result<El, String> {
 
 fn render_failed(p: &Pal, reason: &str) -> El {
     let lang = opencode_i18n::locale().id();
-    let title = builtin_message("microsoft-office", lang, "problem.openFailed").unwrap_or("This file could not be shown.");
+    let title = builtin_message("microsoft-office", lang, "problem.openFailed").unwrap_or_else(|| opencode_i18n::t!("rune.office.openFailed"));
     col()
         .key("office-render-failed")
         .role("status")

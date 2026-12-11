@@ -22,12 +22,14 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let Some(i) = shown(s) else { return Vec::new() };
     let plugin = &s.plugins.list[i];
     let (id, name) = (plugin.manifest.id.clone(), plugin.manifest.name.clone());
+    let title = opencode_i18n::t!("rune.plugins.trust.title", name = &name);
+    let description = opencode_i18n::t!("rune.plugins.trust.description", name = &name, version = &plugin.manifest.version);
     let mut card = widgets::dialog_card(p, DialogKind::Form)
         .key("plugin-trust-card")
         .padding(20.0)
         .gap(6.0)
-        .child(text(format!("Enable plugin \"{name}\"?")).font(opencode_ui::dialog::TITLE).color(p.text))
-        .child(text(format!("{name} {} can read and change your files, run programs and reach the network. Only enable plugins you trust.", plugin.manifest.version)).font(UI).color(p.muted).wrap());
+        .child(text(title.clone()).font(opencode_ui::dialog::TITLE).color(p.text))
+        .child(text(description).font(UI).color(p.muted).wrap());
     if let Some(d) = plugin.manifest.description.as_ref().filter(|d| !d.is_empty()) {
         card = card.child(text(d.clone()).font(UI).color(p.muted).wrap().mt(6.0));
     }
@@ -35,7 +37,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let (later, ok, esc) = (id.clone(), id.clone(), id);
     card = card
         .role("dialog")
-        .label(format!("Enable plugin \"{name}\"?"))
+        .label(title)
         .modal_tx(false, move |s: &mut App, tx: &mut Tx| answer(s, &esc, TrustEvent::Later, tx))
         .child(
             row()
@@ -43,8 +45,8 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .mt(14.0)
                 .child(spacer())
-                .child(button("Not now", ButtonVariant::Ghost).on_press(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)).build(&kit(p)).key("plugin-trust-later").autofocus())
-                .child(button("Enable", ButtonVariant::Contrast).on_press(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx)).build(&kit(p)).key("plugin-trust-enable")),
+                .child(button(opencode_i18n::t!("rune.plugins.trust.later"), ButtonVariant::Ghost).on_press(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)).build(&kit(p)).key("plugin-trust-later").autofocus())
+                .child(button(opencode_i18n::t!("rune.plugins.trust.enable"), ButtonVariant::Contrast).on_press(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx)).build(&kit(p)).key("plugin-trust-enable")),
         );
     // No Desktop counterpart: a confirmation, so the normal size.
     widgets::sized_modal("plugin-trust", p, DialogSize::Normal, Fit::Content, widgets::dialog_window(cx, s.effective_zoom()), card)

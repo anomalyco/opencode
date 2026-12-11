@@ -121,8 +121,8 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -
                 .key(format!("qa-{i}"))
                 .w_full()
                 .gap(2.0)
-                .child(readable(p, text(q.clone()).key("q").font(UI.lh(20.0)).color(p.muted).wrap().w_full()))
-                .child(readable(p, text(a.clone()).key("a").font(UI.lh(20.0)).color(p.text).wrap_anywhere().w_full()))
+                .child(readable(p, text(q.clone()).key("q").dir(rune::Direction::Auto).font(UI.lh(20.0)).color(p.muted).wrap().w_full()))
+                .child(readable(p, text(a.clone()).key("a").dir(rune::Direction::Auto).font(UI.lh(20.0)).color(p.text).wrap_anywhere().w_full()))
         });
         // 8 under the header; 4 under the last answer, whose 20 pt line ends 2 under its words,
         // so the words end 6 over the row's foot as a closed header's do (`rhythm::block_edges`).

@@ -85,10 +85,10 @@ pub fn flatten_execute_parts(
                 {
                     err.clone()
                 } else {
-                    format!("{} failed", call.tool)
+                    opencode_i18n::t!("rune.tool.failed", tool = &*call.tool)
                 },
             ),
-            CollapsedCallStatus::Interrupted => Some("Tool execution interrupted".to_owned()),
+            CollapsedCallStatus::Interrupted => Some(opencode_i18n::t!("rune.codemode.interrupted").to_owned()),
             CollapsedCallStatus::Running | CollapsedCallStatus::Completed => None,
         };
         parts.push(SyntheticTool {
