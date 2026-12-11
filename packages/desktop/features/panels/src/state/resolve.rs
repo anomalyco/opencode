@@ -24,8 +24,8 @@ pub fn peek_resolved_side_region(side: &SideState) -> Option<Rc<ResolvedRegion>>
 ///
 /// Asking every provider (each plugin's `list`) costs a view about 100 us, and views and
 /// handlers ask several times a frame: the last answer stands while the plugins' surfaces,
-/// untracked inputs (locale, narrow mode), and the `Tracked` state it read are as they were, as
-/// a region's would. A region that asks gets those reads either way.
+/// untracked inputs (locale, narrow mode, lazy icon packs), and the `Tracked` state it read are as
+/// they were, as a region's would. A region that asks gets those reads either way.
 pub fn resolve_side_region(host: &dyn PanelsHost) -> Option<Rc<ResolvedRegion>> {
     let mut h = DefaultHasher::new();
     let root_sid = host.panel_session_id();
@@ -38,6 +38,8 @@ pub fn resolve_side_region(host: &dyn PanelsHost) -> Option<Rc<ResolvedRegion>> 
         host.plugin_surfaces_version(),
         opencode_i18n::locale().id(),
         host.narrow(),
+        rune_theme_opencode::file_icons::has_registered_pack(),
+        rune_theme_opencode::provider_icons::has_registered_pack(),
         root_sid,
         view_sid,
         view_dir,

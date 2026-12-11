@@ -86,6 +86,8 @@ for (const asset of [
   "highlights.wasm",
   "math/ratex-math.wasm.deflate",
   "math/katex-fonts.pack.deflate",
+  "icons/provider-icons.json",
+  "icons/file-icons.json",
   "fonts/InterVariable.woff2",
   "fonts/OpenMono-Regular.woff2",
   "fonts/OpenMono-Bold.woff2",

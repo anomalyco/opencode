@@ -4,6 +4,8 @@
 
 #[cfg(target_arch = "wasm32")]
 mod browser_history;
+#[cfg(target_arch = "wasm32")]
+mod icons;
 // `#[wasm_bindgen(jspi)]` expands a sibling helper module that calls `jspi_is_experimental`.
 #[cfg(target_arch = "wasm32")]
 #[allow(deprecated)]
