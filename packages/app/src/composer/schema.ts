@@ -84,6 +84,8 @@ const ImageFields = {
   filename: Schema.String,
   sourcePath: Persistence.optional(Schema.String),
   mime: Schema.String,
+  // Bytes, shown beside the attachment's mentions. Drafts saved before it was recorded carry none.
+  size: Persistence.optional(Schema.Number),
 }
 
 const Image = Persistence.struct({
@@ -112,6 +114,7 @@ export const ImageAttachmentPart = Schema.Struct({
         filename: value.filename,
         sourcePath: value.sourcePath,
         mime: value.mime,
+        size: value.size,
         blob: {
           id,
           url: url?.startsWith("blob:") || url?.startsWith("data:") ? url : id.startsWith("data:") ? id : "",
@@ -131,6 +134,7 @@ export const PathAttachmentPart = Persistence.struct({
   filename: Schema.String,
   mime: Schema.String,
   path: Schema.String,
+  size: Persistence.optional(Schema.Number),
 })
 
 export type PathAttachmentPart = typeof PathAttachmentPart.Type
