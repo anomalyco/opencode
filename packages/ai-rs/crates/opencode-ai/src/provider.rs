@@ -413,6 +413,28 @@ impl Provider {
         self
     }
 
+    /// Return a modified copy replacing the authentication source.
+    pub fn auth(mut self, auth: AuthSource) -> Self {
+        self.auth = auth;
+        self
+    }
+
+    /// Return a modified copy merging provider-level default `native` options.
+    pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
+        deep_merge_json(&mut self.native_defaults, defaults);
+        self
+    }
+
+    /// Return a modified copy inserting one provider-level default `native` entry.
+    pub fn native_default(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
+        self.native_defaults.insert(key.into(), value.into());
+        self
+    }
+
     /// Return a modified copy overriding `base_url`.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
@@ -773,6 +795,7 @@ fn merge_compatibility(base: &Compatibility, overlay: &Compatibility) -> Compati
             .or(base.require_assistant_content),
         zai_tool_stream: overlay.zai_tool_stream.or(base.zai_tool_stream),
         media_input: overlay.media_input.or(base.media_input),
+        sanitizer: overlay.sanitizer.or(base.sanitizer),
     }
 }
 

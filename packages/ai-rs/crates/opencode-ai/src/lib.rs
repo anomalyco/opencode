@@ -162,7 +162,8 @@ pub use schema::options::{
     CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
     Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
     ExplicitCacheCapability, HttpOptions, MaxTokensField, MediaInput, NativeMetadata,
-    NativeOptions, ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig, ToolUpdateKind,
+    NativeOptions, ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig, ToolSchemaSanitizer,
+    ToolUpdateKind,
 };
 pub use schema::request::Request;
 pub use schema::tools::{

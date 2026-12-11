@@ -12,8 +12,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, LanguageProtocol};
-use crate::classify::reported_code;
+use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
+use crate::protocols::prepare::apply_cache_policy;
+use crate::protocols::regional_shared::sanitize_tool_definition;
 use crate::protocols::shared::{
     flatten_tools, json_number_f64, subtract_tokens, sum_tokens, tool_call_from_json_text,
 };
@@ -26,7 +28,7 @@ use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{
     AssistantContentPart, Message, ToolCallPart, ToolResultPart, UserContentPart,
 };
-use crate::schema::options::{MaxTokensField, NativeMetadata};
+use crate::schema::options::{CacheHint, ExplicitCacheCapability, MaxTokensField, NativeMetadata};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
@@ -34,7 +36,7 @@ use crate::transport::sse::{SseOptions, SseStream};
 
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
-const NATIVE_KEYS: &[&str] = &[
+pub(crate) const NATIVE_KEYS: &[&str] = &[
     "store",
     "reasoningEffort",
     "reasoningSummary",
@@ -51,12 +53,160 @@ const NATIVE_KEYS: &[&str] = &[
     "reasoningContext",
 ];
 
+/// Optional protocol-level overrides when composing OpenAI Chat from dialect protocols.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EncodeOptions {
+    pub(crate) explicit_cache: Option<ExplicitCacheCapability>,
+}
+
 /// OpenAI Chat Completions protocol implementation.
 pub struct OpenAiChatProtocol;
 
 /// Construct the canonical `chat-completions` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("chat-completions", Arc::new(OpenAiChatProtocol))
+}
+
+/// Encode a canonical [`Request`] into an OpenAI Chat Completions JSON body.
+pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+    encode_request_with(request, EncodeOptions::default())
+}
+
+/// Encode a canonical [`Request`] with dialect-specific [`EncodeOptions`].
+pub(crate) fn encode_request_with(
+    request: &Request,
+    options: EncodeOptions,
+) -> Result<Map<String, Value>> {
+    if let Some(field) = request.model.compatibility().reasoning_field.as_deref()
+        && RESERVED_REASONING_FIELDS.contains(&field)
+    {
+        return Err(AiError::invalid_request(format!(
+            "OpenAI Chat reasoning field conflicts with reserved field {field}"
+        )));
+    }
+
+    let explicit_cache = options
+        .explicit_cache
+        .or_else(|| request.model.capabilities().explicit_cache.clone());
+    let owned_request;
+    let request = if let Some(ref explicit) = explicit_cache {
+        let mut with_cap = request.clone();
+        let mut caps = with_cap.model.capabilities().clone();
+        caps.explicit_cache = Some(explicit.clone());
+        with_cap.model = with_cap.model.with_capabilities(caps);
+        owned_request = apply_cache_policy(with_cap);
+        &owned_request
+    } else {
+        request
+    };
+
+    let sanitizer = request.model.compatibility().sanitizer;
+    let definitions: Vec<ToolDefinition> = flatten_tools(&request.tools)
+        .into_iter()
+        .map(|t| sanitize_tool_definition(&t, sanitizer, request.model.id()))
+        .collect();
+    let provider = request.model.provider();
+    let base_url = request.model.base_url();
+    let max_tokens_field = request
+        .model
+        .compatibility()
+        .max_tokens_field
+        .unwrap_or_else(|| detect_max_tokens_field(provider, base_url));
+    let supports_store = request
+        .model
+        .capabilities()
+        .store
+        .unwrap_or_else(|| detect_supports_store(provider, base_url));
+    let supports_strict_mode = request
+        .model
+        .capabilities()
+        .strict_tools
+        .unwrap_or_else(|| detect_supports_strict_mode(provider, base_url));
+    let zai_tool_stream = request
+        .model
+        .compatibility()
+        .zai_tool_stream
+        .unwrap_or_else(|| detect_zai_tool_stream(provider, base_url, request.model.id()));
+
+    let has_history = has_tool_history(&request.messages);
+    let has_active_tools = !definitions.is_empty();
+    let metadata_key = request.model.metadata_key();
+    let mut cache_budget = CacheBudget::new(explicit_cache.is_some());
+
+    let mut body = Map::new();
+    body.insert("model".into(), Value::String(request.model.id().to_owned()));
+
+    let lowered_tools: Option<Vec<Value>> = if !definitions.is_empty() {
+        Some(
+            definitions
+                .iter()
+                .map(|t| lower_tool(t, supports_strict_mode, &mut cache_budget))
+                .collect(),
+        )
+    } else if has_history {
+        Some(Vec::new())
+    } else {
+        None
+    };
+
+    let messages = lower_messages(request, metadata_key, &mut cache_budget)?;
+    body.insert("messages".into(), Value::Array(messages));
+
+    if let Some(tools) = lowered_tools {
+        body.insert("tools".into(), Value::Array(tools));
+    }
+
+    if has_active_tools && let Some(choice) = &request.tool_choice {
+        body.insert("tool_choice".into(), lower_tool_choice(choice));
+    }
+
+    body.insert("stream".into(), Value::Bool(true));
+
+    if request.model.capabilities().stream_usage.unwrap_or(true) {
+        body.insert("stream_options".into(), json!({ "include_usage": true }));
+    }
+
+    if zai_tool_stream && has_active_tools {
+        body.insert("tool_stream".into(), Value::Bool(true));
+    }
+
+    if let Some(max_tokens) = request.max_tokens {
+        let key = match max_tokens_field {
+            MaxTokensField::MaxTokens => "max_tokens",
+            MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
+        };
+        body.insert(key.into(), Value::Number(max_tokens.into()));
+    }
+
+    if let Some(temp) = request.temperature.and_then(json_number_f64) {
+        body.insert("temperature".into(), temp);
+    }
+    if let Some(top_p) = request.top_p.and_then(json_number_f64) {
+        body.insert("top_p".into(), top_p);
+    }
+    if let Some(fp) = request.frequency_penalty.and_then(json_number_f64) {
+        body.insert("frequency_penalty".into(), fp);
+    }
+    if let Some(pp) = request.presence_penalty.and_then(json_number_f64) {
+        body.insert("presence_penalty".into(), pp);
+    }
+    if let Some(seed) = request.seed {
+        body.insert("seed".into(), Value::Number(seed.into()));
+    }
+    if let Some(stop) = &request.stop {
+        body.insert(
+            "stop".into(),
+            Value::Array(stop.iter().cloned().map(Value::String).collect()),
+        );
+    }
+
+    lower_native_options(request, supports_store, has_active_tools, &mut body);
+    Ok(body)
+}
+
+/// Decode an OpenAI Chat Completions SSE response stream into [`StreamEvent`]s.
+pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+    OpenAiChatProtocol.decode_stream(request, response)
 }
 
 impl LanguageProtocol for OpenAiChatProtocol {
@@ -73,104 +223,7 @@ impl LanguageProtocol for OpenAiChatProtocol {
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        if let Some(field) = request.model.compatibility().reasoning_field.as_deref()
-            && RESERVED_REASONING_FIELDS.contains(&field)
-        {
-            return Err(AiError::invalid_request(format!(
-                "OpenAI Chat reasoning field conflicts with reserved field {field}"
-            )));
-        }
-
-        let definitions = flatten_tools(&request.tools);
-        let provider = request.model.provider();
-        let base_url = request.model.base_url();
-        let max_tokens_field = request
-            .model
-            .compatibility()
-            .max_tokens_field
-            .unwrap_or_else(|| detect_max_tokens_field(provider, base_url));
-        let supports_store = request
-            .model
-            .capabilities()
-            .store
-            .unwrap_or_else(|| detect_supports_store(provider, base_url));
-        let supports_strict_mode = request
-            .model
-            .capabilities()
-            .strict_tools
-            .unwrap_or_else(|| detect_supports_strict_mode(provider, base_url));
-        let zai_tool_stream = request
-            .model
-            .compatibility()
-            .zai_tool_stream
-            .unwrap_or_else(|| detect_zai_tool_stream(provider, base_url, request.model.id()));
-
-        let has_history = has_tool_history(&request.messages);
-        let has_active_tools = !definitions.is_empty();
-        let metadata_key = request.model.metadata_key();
-
-        let messages = lower_messages(request, metadata_key)?;
-
-        let mut body = Map::new();
-        body.insert("model".into(), Value::String(request.model.id().to_owned()));
-        body.insert("messages".into(), Value::Array(messages));
-
-        if !definitions.is_empty() {
-            let lowered: Vec<Value> = definitions
-                .iter()
-                .map(|t| lower_tool(t, supports_strict_mode))
-                .collect();
-            body.insert("tools".into(), Value::Array(lowered));
-        } else if has_history {
-            body.insert("tools".into(), Value::Array(Vec::new()));
-        }
-
-        if has_active_tools && let Some(choice) = &request.tool_choice {
-            body.insert("tool_choice".into(), lower_tool_choice(choice));
-        }
-
-        body.insert("stream".into(), Value::Bool(true));
-
-        if request.model.capabilities().stream_usage.unwrap_or(true) {
-            body.insert("stream_options".into(), json!({ "include_usage": true }));
-        }
-
-        if zai_tool_stream && has_active_tools {
-            body.insert("tool_stream".into(), Value::Bool(true));
-        }
-
-        if let Some(max_tokens) = request.max_tokens {
-            let key = match max_tokens_field {
-                MaxTokensField::MaxTokens => "max_tokens",
-                MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
-            };
-            body.insert(key.into(), Value::Number(max_tokens.into()));
-        }
-
-        if let Some(temp) = request.temperature.and_then(json_number_f64) {
-            body.insert("temperature".into(), temp);
-        }
-        if let Some(top_p) = request.top_p.and_then(json_number_f64) {
-            body.insert("top_p".into(), top_p);
-        }
-        if let Some(fp) = request.frequency_penalty.and_then(json_number_f64) {
-            body.insert("frequency_penalty".into(), fp);
-        }
-        if let Some(pp) = request.presence_penalty.and_then(json_number_f64) {
-            body.insert("presence_penalty".into(), pp);
-        }
-        if let Some(seed) = request.seed {
-            body.insert("seed".into(), Value::Number(seed.into()));
-        }
-        if let Some(stop) = &request.stop {
-            body.insert(
-                "stop".into(),
-                Value::Array(stop.iter().cloned().map(Value::String).collect()),
-            );
-        }
-
-        lower_native_options(request, supports_store, has_active_tools, &mut body);
-        Ok(body)
+        encode_request(request)
     }
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
@@ -361,7 +414,38 @@ fn has_tool_history(messages: &[Message]) -> bool {
     })
 }
 
-fn lower_tool(tool: &ToolDefinition, supports_strict_mode: bool) -> Value {
+struct CacheBudget {
+    enabled: bool,
+    remaining: usize,
+}
+
+impl CacheBudget {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            remaining: 4,
+        }
+    }
+
+    fn take(&mut self, hint: Option<&CacheHint>) -> Option<Value> {
+        if !self.enabled {
+            return None;
+        }
+        let hint = hint?;
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("ephemeral".into()));
+        if let Some(ttl) = &hint.ttl {
+            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        }
+        Some(Value::Object(obj))
+    }
+}
+
+fn lower_tool(tool: &ToolDefinition, supports_strict_mode: bool, cache: &mut CacheBudget) -> Value {
     let mut function = Map::new();
     function.insert("name".into(), Value::String(tool.name.clone()));
     function.insert(
@@ -378,6 +462,9 @@ fn lower_tool(tool: &ToolDefinition, supports_strict_mode: bool) -> Value {
     let mut out = Map::new();
     out.insert("type".into(), Value::String("function".into()));
     out.insert("function".into(), Value::Object(function));
+    if let Some(cc) = cache.take(tool.cache.as_ref()) {
+        out.insert("cache_control".into(), cc);
+    }
     Value::Object(out)
 }
 
@@ -442,16 +529,38 @@ fn lower_native_options(
     }
 }
 
-fn lower_messages(request: &Request, metadata_key: &str) -> Result<Vec<Value>> {
+fn lower_messages(
+    request: &Request,
+    metadata_key: &str,
+    cache: &mut CacheBudget,
+) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     if !request.system.is_empty() {
-        let text = request
-            .system
-            .iter()
-            .map(|p| p.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        out.push(json!({ "role": "system", "content": text }));
+        let has_cache = cache.enabled && request.system.iter().any(|p| p.cache.is_some());
+        if has_cache {
+            let parts: Vec<Value> = request
+                .system
+                .iter()
+                .map(|p| {
+                    let mut m = Map::new();
+                    m.insert("type".into(), Value::String("text".into()));
+                    m.insert("text".into(), Value::String(p.text.clone()));
+                    if let Some(cc) = cache.take(p.cache.as_ref()) {
+                        m.insert("cache_control".into(), cc);
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            out.push(json!({ "role": "system", "content": parts }));
+        } else {
+            let text = request
+                .system
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            out.push(json!({ "role": "system", "content": text }));
+        }
     }
 
     let model_lower = request.model.id().to_ascii_lowercase();
@@ -485,41 +594,93 @@ fn lower_messages(request: &Request, metadata_key: &str) -> Result<Vec<Value>> {
                 out.push(json!({ "role": "system", "content": text }));
             }
             Message::User(user) => {
-                if user.content.len() == 1
-                    && let UserContentPart::Text(t) = &user.content[0]
-                {
-                    out.push(json!({ "role": "user", "content": t.text }));
-                } else {
-                    let mut parts = Vec::with_capacity(user.content.len());
-                    for part in &user.content {
-                        match part {
-                            UserContentPart::Text(t) => {
-                                parts.push(json!({ "type": "text", "text": t.text }))
+                let mut parts = Vec::with_capacity(user.content.len());
+                let mut any_structured = false;
+                for part in &user.content {
+                    match part {
+                        UserContentPart::Text(t) => {
+                            let mut m = Map::new();
+                            m.insert("type".into(), Value::String("text".into()));
+                            m.insert("text".into(), Value::String(t.text.clone()));
+                            if let Some(cc) = cache.take(t.cache.as_ref()) {
+                                m.insert("cache_control".into(), cc);
+                                any_structured = true;
                             }
-                            UserContentPart::Media(m) => parts.push(lower_media_part(m)?),
+                            parts.push(Value::Object(m));
+                        }
+                        UserContentPart::Media(m) => {
+                            any_structured = true;
+                            parts.push(lower_media_part(m)?);
                         }
                     }
+                }
+                if !any_structured && user.content.len() == 1 {
+                    if let UserContentPart::Text(t) = &user.content[0] {
+                        out.push(json!({ "role": "user", "content": t.text }));
+                    }
+                } else if !any_structured {
+                    let joined = user
+                        .content
+                        .iter()
+                        .filter_map(|p| match p {
+                            UserContentPart::Text(t) => Some(t.text.as_str()),
+                            UserContentPart::Media(_) => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("");
+                    out.push(json!({ "role": "user", "content": joined }));
+                } else {
                     out.push(json!({ "role": "user", "content": parts }));
                 }
             }
             Message::Assistant(assistant) => {
                 let mut text_buf = String::new();
+                let mut text_parts: Vec<Value> = Vec::new();
+                let mut text_has_cache = false;
                 let mut reasoning_buf = String::new();
+                let mut reasoning_details: Vec<Value> = Vec::new();
+                let mut saw_reasoning_details = false;
+                let mut reasoning_opaque: Option<String> = None;
                 let mut tool_calls = Vec::new();
                 let mut observed_reasoning_field: Option<String> = None;
 
                 for part in &assistant.content {
                     match part {
-                        AssistantContentPart::Text(t) => text_buf.push_str(&t.text),
+                        AssistantContentPart::Text(t) => {
+                            text_buf.push_str(&t.text);
+                            let mut m = Map::new();
+                            m.insert("type".into(), Value::String("text".into()));
+                            m.insert("text".into(), Value::String(t.text.clone()));
+                            if let Some(cc) = cache.take(t.cache.as_ref()) {
+                                m.insert("cache_control".into(), cc);
+                                text_has_cache = true;
+                            }
+                            text_parts.push(Value::Object(m));
+                        }
                         AssistantContentPart::Reasoning(r) => {
                             reasoning_buf.push_str(&r.text);
-                            if observed_reasoning_field.is_none()
-                                && let Some(meta) =
-                                    r.native.as_ref().and_then(|m| m.get(metadata_key))
-                                && let Some(field) =
-                                    meta.get("reasoningField").and_then(Value::as_str)
+                            if let Some(meta) = r.native.as_ref().and_then(|m| m.get(metadata_key))
                             {
-                                observed_reasoning_field = Some(field.to_owned());
+                                if observed_reasoning_field.is_none()
+                                    && let Some(field) =
+                                        meta.get("reasoningField").and_then(Value::as_str)
+                                {
+                                    observed_reasoning_field = Some(field.to_owned());
+                                }
+                                if let Some(Value::Array(details)) = meta.get("reasoningDetails") {
+                                    saw_reasoning_details = true;
+                                    for d in details {
+                                        if let Some(lowered) = lower_reasoning_detail(d) {
+                                            reasoning_details.push(lowered);
+                                        }
+                                    }
+                                }
+                                if reasoning_opaque.is_none()
+                                    && let Some(opaque) =
+                                        meta.get("reasoningOpaque").and_then(Value::as_str)
+                                {
+                                    reasoning_opaque = Some(opaque.to_owned());
+                                }
                             }
                         }
                         AssistantContentPart::ToolCall(call) => {
@@ -531,7 +692,9 @@ fn lower_messages(request: &Request, metadata_key: &str) -> Result<Vec<Value>> {
 
                 let mut obj = Map::new();
                 obj.insert("role".into(), Value::String("assistant".into()));
-                if text_buf.is_empty() && !tool_calls.is_empty() {
+                if text_has_cache {
+                    obj.insert("content".into(), Value::Array(text_parts));
+                } else if text_buf.is_empty() && !tool_calls.is_empty() {
                     if request
                         .model
                         .compatibility()
@@ -548,24 +711,47 @@ fn lower_messages(request: &Request, metadata_key: &str) -> Result<Vec<Value>> {
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
-                if !reasoning_buf.is_empty() || require_reasoning {
+                if let Some(opaque) = reasoning_opaque {
+                    obj.insert("reasoning_opaque".into(), Value::String(opaque));
+                }
+                let replays_structured =
+                    reasoning_field.is_none() || reasoning_field == Some("reasoning_details");
+                if saw_reasoning_details && replays_structured && !reasoning_details.is_empty() {
+                    obj.insert("reasoning_details".into(), Value::Array(reasoning_details));
+                }
+                if (!reasoning_buf.is_empty() || require_reasoning)
+                    && reasoning_field != Some("reasoning_details")
+                {
                     let field = reasoning_field
                         .or(observed_reasoning_field.as_deref())
                         .unwrap_or("reasoning_content");
-                    if !reasoning_buf.is_empty() || require_reasoning {
-                        obj.insert(field.into(), Value::String(reasoning_buf));
-                    }
+                    obj.insert(field.into(), Value::String(reasoning_buf));
                 }
                 out.push(Value::Object(obj));
             }
             Message::Tool(tool_msg) => {
                 for part in &tool_msg.content {
-                    lower_tool_result(part, is_mistral, &mut out);
+                    lower_tool_result(part, is_mistral, cache, &mut out);
                 }
             }
         }
     }
     Ok(out)
+}
+
+fn lower_reasoning_detail(value: &Value) -> Option<Value> {
+    let obj = value.as_object()?;
+    let ty = obj.get("type")?.as_str()?;
+    match ty {
+        "reasoning.text" | "reasoning.summary" | "reasoning.encrypted" => Some(value.clone()),
+        "summary" | "encrypted" => {
+            // Kimi's OpenAI-compatible surface rejects the streaming `index` on replay.
+            let mut stripped = obj.clone();
+            stripped.remove("index");
+            Some(Value::Object(stripped))
+        }
+        _ => None,
+    }
 }
 
 fn normalize_tool_call_id(id: &str, is_mistral: bool) -> String {
@@ -609,19 +795,36 @@ fn lower_tool_call(call: &ToolCallPart, metadata_key: &str, is_mistral: bool) ->
     Value::Object(obj)
 }
 
-fn lower_tool_result(part: &ToolResultPart, is_mistral: bool, out: &mut Vec<Value>) {
+fn make_tool_message(id: String, text: String, cache_control: Option<Value>) -> Value {
+    match cache_control {
+        Some(cc) => json!({
+            "role": "tool",
+            "tool_call_id": id,
+            "content": [{ "type": "text", "text": text, "cache_control": cc }]
+        }),
+        None => json!({ "role": "tool", "tool_call_id": id, "content": text }),
+    }
+}
+
+fn lower_tool_result(
+    part: &ToolResultPart,
+    is_mistral: bool,
+    cache: &mut CacheBudget,
+    out: &mut Vec<Value>,
+) {
     let id = normalize_tool_call_id(&part.id, is_mistral);
+    let cc = cache.take(part.cache.as_ref());
     match &part.result {
         ToolResultValue::Json { value } => {
             let content = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-            out.push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
+            out.push(make_tool_message(id, content, cc));
         }
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
             let content = match value {
                 Value::String(s) => s.clone(),
                 other => serde_json::to_string(other).unwrap_or_default(),
             };
-            out.push(json!({ "role": "tool", "tool_call_id": id, "content": content }));
+            out.push(make_tool_message(id, content, cc));
         }
         ToolResultValue::Content { value } => {
             let mut texts = Vec::new();
@@ -657,7 +860,7 @@ fn lower_tool_result(part: &ToolResultPart, is_mistral: bool, out: &mut Vec<Valu
                     }
                 }
             }
-            out.push(json!({ "role": "tool", "tool_call_id": id, "content": texts.join("\n") }));
+            out.push(make_tool_message(id, texts.join("\n"), cc));
             if !media.is_empty() {
                 out.push(json!({ "role": "user", "content": media }));
             }
@@ -708,6 +911,8 @@ struct WireChunk {
     choices: Vec<WireChoice>,
     #[serde(default)]
     usage: Option<Value>,
+    #[serde(default)]
+    error: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -716,6 +921,8 @@ struct WireChoice {
     delta: Option<Map<String, Value>>,
     #[serde(default)]
     finish_reason: Option<String>,
+    #[serde(default)]
+    usage: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -738,6 +945,10 @@ struct ParserState {
     metadata_key: String,
     configured_reasoning_field: Option<String>,
     observed_reasoning_field: Option<String>,
+    reasoning_text_observed: bool,
+    reasoning_details: Vec<Map<String, Value>>,
+    reasoning_details_observed: bool,
+    reasoning_opaque: Option<String>,
     require_finish_reason: bool,
     text_started: bool,
     text_ended: bool,
@@ -763,6 +974,10 @@ impl ParserState {
             metadata_key,
             configured_reasoning_field,
             observed_reasoning_field: None,
+            reasoning_text_observed: false,
+            reasoning_details: Vec::new(),
+            reasoning_details_observed: false,
+            reasoning_opaque: None,
             require_finish_reason,
             text_started: false,
             text_ended: false,
@@ -788,6 +1003,29 @@ impl ParserState {
             )
         })?;
 
+        if let Some(err_val) = chunk.error.as_ref().filter(|v| !v.is_null()) {
+            let message = err_val
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("OpenAI Chat stream error")
+                .to_owned();
+            let status = err_val
+                .get("code")
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok());
+            return Err(AiError::new(classify_provider_failure(
+                ProviderFailureInput {
+                    message,
+                    status,
+                    raw_body: Some(raw_str.to_owned()),
+                    data: Some(raw.clone()),
+                    http: None,
+                    retry_after_ms: None,
+                    rate_limit: None,
+                },
+            )));
+        }
+
         if let Some(usage_val) = chunk.usage.as_ref().filter(|v| !v.is_null())
             && let Some(u) = map_usage(usage_val, &self.metadata_key)
         {
@@ -798,6 +1036,12 @@ impl ParserState {
             return Ok(Vec::new());
         };
 
+        if let Some(usage_val) = choice.usage.as_ref().filter(|v| !v.is_null())
+            && let Some(u) = map_usage(usage_val, &self.metadata_key)
+        {
+            self.usage = Some(u);
+        }
+
         let mut events = Vec::new();
         let mut choice_finish: Option<FinishDetails> = None;
 
@@ -806,23 +1050,68 @@ impl ParserState {
         }
 
         if let Some(delta) = choice.delta {
-            // 1. Reasoning delta
-            if let Some((field, text)) =
-                extract_reasoning_delta(&delta, self.configured_reasoning_field.as_deref())
-            {
+            // 1. Reasoning delta + structured reasoning_details (MiniMax / OpenRouter / Kimi)
+            let scalar =
+                extract_reasoning_delta(&delta, self.configured_reasoning_field.as_deref());
+            if let Some((field, _)) = scalar {
                 self.observed_reasoning_field
                     .get_or_insert_with(|| field.to_owned());
+                self.reasoning_text_observed = true;
+            }
+            let detail_delta = delta
+                .get("reasoning_details")
+                .and_then(Value::as_array)
+                .map(|arr| known_reasoning_details(arr));
+            if let Some(ref details) = detail_delta {
+                append_reasoning_details(&mut self.reasoning_details, details);
+                self.reasoning_details_observed = true;
+            }
+            if let Some(opaque) = delta
+                .get("reasoning_opaque")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                self.reasoning_opaque = Some(opaque.to_owned());
+            }
+
+            let reasoning_text: Option<String> = detail_delta
+                .as_deref()
+                .filter(|d| !d.is_empty())
+                .and_then(|d| detail_text(d, self.reasoning_text_observed))
+                .or_else(|| scalar.map(|(_, t)| t.to_owned()));
+
+            if let Some(text) = reasoning_text {
                 if !self.reasoning_started {
                     self.reasoning_started = true;
                     events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
                         id: "reasoning-0".into(),
-                        native: self.reasoning_metadata(),
+                        native: self.reasoning_metadata(false),
                     }));
                 }
                 events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
                     id: "reasoning-0".into(),
-                    text: text.to_owned(),
+                    text,
                     native: None,
+                }));
+            } else if (self.reasoning_details_observed || self.reasoning_opaque.is_some())
+                && !self.reasoning_started
+                && (delta
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    || delta
+                        .get("refusal")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    || delta
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty()))
+            {
+                self.reasoning_started = true;
+                events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
+                    id: "reasoning-0".into(),
+                    native: self.reasoning_metadata(false),
                 }));
             }
 
@@ -1023,13 +1312,33 @@ impl ParserState {
         Some(meta)
     }
 
-    fn reasoning_metadata(&self) -> Option<NativeMetadata> {
-        let field = self
+    fn reasoning_metadata(&self, include_details: bool) -> Option<NativeMetadata> {
+        let mut inner = Map::new();
+        if let Some(field) = self
             .observed_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())?;
-        let mut inner = Map::new();
-        inner.insert("reasoningField".into(), Value::String(field.to_owned()));
+            .or(self.configured_reasoning_field.as_deref())
+        {
+            inner.insert("reasoningField".into(), Value::String(field.to_owned()));
+        }
+        if include_details && self.reasoning_details_observed {
+            inner.insert(
+                "reasoningDetails".into(),
+                Value::Array(
+                    self.reasoning_details
+                        .iter()
+                        .cloned()
+                        .map(Value::Object)
+                        .collect(),
+                ),
+            );
+        }
+        if include_details && let Some(opaque) = &self.reasoning_opaque {
+            inner.insert("reasoningOpaque".into(), Value::String(opaque.clone()));
+        }
+        if inner.is_empty() {
+            return None;
+        }
         let mut meta = NativeMetadata::new();
         meta.insert(self.metadata_key.clone(), inner);
         Some(meta)
@@ -1041,7 +1350,7 @@ impl ParserState {
             events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                 id: "reasoning-0".into(),
                 text: None,
-                native: self.reasoning_metadata(),
+                native: self.reasoning_metadata(true),
             }));
         }
     }
@@ -1130,6 +1439,134 @@ impl ParserState {
         }));
         Ok(events)
     }
+}
+
+fn known_reasoning_details(details: &[Value]) -> Vec<Map<String, Value>> {
+    let mut out = Vec::new();
+    for item in details {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(ty) = obj.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let valid = match ty {
+            "reasoning.text" | "reasoning.summary" => true,
+            "reasoning.encrypted" => obj.get("data").and_then(Value::as_str).is_some(),
+            "summary" => obj.get("summary").and_then(Value::as_str).is_some(),
+            "encrypted" => obj.get("encrypted").and_then(Value::as_str).is_some(),
+            _ => false,
+        };
+        if valid {
+            out.push(obj.clone());
+        }
+    }
+    out
+}
+
+fn detail_text(details: &[Map<String, Value>], hide_kimi_summary: bool) -> Option<String> {
+    let mut out = String::new();
+    for detail in details {
+        match detail.get("type").and_then(Value::as_str) {
+            Some("reasoning.text") => {
+                if let Some(t) = detail.get("text").and_then(Value::as_str) {
+                    out.push_str(t);
+                }
+            }
+            Some("reasoning.summary") => {
+                if let Some(s) = detail.get("summary").and_then(Value::as_str) {
+                    out.push_str(s);
+                }
+            }
+            Some("summary") if !hide_kimi_summary => {
+                if let Some(s) = detail.get("summary").and_then(Value::as_str) {
+                    out.push_str(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn append_reasoning_details(result: &mut Vec<Map<String, Value>>, details: &[Map<String, Value>]) {
+    for detail in details {
+        if let Some(prev) = result.last_mut()
+            && let Some(merged) = merge_reasoning_detail(prev, detail)
+        {
+            *prev = merged;
+            continue;
+        }
+        result.push(detail.clone());
+    }
+}
+
+fn conflicting_detail_value(prev: Option<&Value>, curr: Option<&Value>) -> bool {
+    match (prev, curr) {
+        (Some(p), Some(c)) if !p.is_null() && !c.is_null() => p != c,
+        _ => false,
+    }
+}
+
+fn conflicting_reasoning_details(prev: &Map<String, Value>, curr: &Map<String, Value>) -> bool {
+    let sig_conflict = prev
+        .get("signature")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .zip(
+            curr.get("signature")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+        )
+        .is_some_and(|(a, b)| a != b);
+    conflicting_detail_value(prev.get("id"), curr.get("id"))
+        || conflicting_detail_value(prev.get("index"), curr.get("index"))
+        || conflicting_detail_value(prev.get("format"), curr.get("format"))
+        || sig_conflict
+}
+
+fn merge_reasoning_detail(
+    prev: &Map<String, Value>,
+    curr: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    if conflicting_reasoning_details(prev, curr) {
+        return None;
+    }
+    let prev_ty = prev.get("type").and_then(Value::as_str)?;
+    let curr_ty = curr.get("type").and_then(Value::as_str)?;
+    if prev_ty != curr_ty {
+        return None;
+    }
+    let field = match prev_ty {
+        "reasoning.text" => "text",
+        "reasoning.summary" | "summary" => "summary",
+        _ => return None,
+    };
+    let mut merged = prev.clone();
+    for (k, v) in curr {
+        merged.insert(k.clone(), v.clone());
+    }
+    let combined = format!(
+        "{}{}",
+        prev.get(field).and_then(Value::as_str).unwrap_or(""),
+        curr.get(field).and_then(Value::as_str).unwrap_or("")
+    );
+    merged.insert(field.into(), Value::String(combined));
+    for key in ["signature", "format"] {
+        let p = prev.get(key);
+        let c = curr.get(key);
+        let chosen = match (p, c) {
+            (Some(Value::String(s)), _) if !s.is_empty() => Some(Value::String(s.clone())),
+            (_, Some(Value::String(s))) if !s.is_empty() => Some(Value::String(s.clone())),
+            (Some(v), _) => Some(v.clone()),
+            (None, Some(v)) => Some(v.clone()),
+            (None, None) => None,
+        };
+        if let Some(v) = chosen {
+            merged.insert(key.into(), v);
+        }
+    }
+    Some(merged)
 }
 
 fn extract_reasoning_delta<'a>(
