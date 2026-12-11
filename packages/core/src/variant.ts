@@ -598,7 +598,7 @@ const API_PROTOCOLS: Readonly<Record<string, Protocol>> = {
   "generate-content": gemini,
   "google-images": gemini,
   interactions: googleInteractions,
-  "google-interactions-images": googleInteractionsImages,
+  "interactions-images": googleInteractionsImages,
   "mistral-chat": openaiChat,
   converse: bedrockConverse,
   "cohere-chat": cohere,
