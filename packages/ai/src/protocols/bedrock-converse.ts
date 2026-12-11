@@ -272,8 +272,7 @@ const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string):
 const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, documentNames: Set<string>) {
   if (part.result.type === "text" || part.result.type === "error")
     return [{ text: ProviderShared.toolResultText(part) }]
-  if (part.result.type === "json")
-    return part.result.value === undefined ? [{ text: "(no tool output)" }] : [{ json: part.result.value }]
+  if (part.result.type === "json") return [{ json: part.result.value }]
 
   const content: Array<BedrockToolResultContentItem> = []
   for (const item of part.result.value) {

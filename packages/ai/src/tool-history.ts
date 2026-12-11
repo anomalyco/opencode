@@ -83,6 +83,8 @@ function normalizeToolResult(part: ToolResultPart, call: ToolCallPart | undefine
     return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
   if (named.result.type === "error" && named.result.value === "")
     return { ...named, result: { type: "error", value: EMPTY_TOOL_OUTPUT } }
+  if (named.result.type === "json" && named.result.value === undefined)
+    return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
   if (named.result.type !== "content") return named
   const value = named.result.value.filter((item) => item.type !== "text" || item.text !== "")
   if (value.length === 0) return { ...named, result: { type: "text", value: EMPTY_TOOL_OUTPUT } }
