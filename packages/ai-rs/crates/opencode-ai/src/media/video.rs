@@ -32,7 +32,9 @@ use crate::secret::Secret;
 /// Normalized video generation request.
 #[derive(Debug, Clone)]
 pub struct VideoRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Text prompt describing the requested generation.
     pub prompt: String,
     /// Exact first frame image.
     pub start: Option<MediaAsset>,
@@ -48,12 +50,16 @@ pub struct VideoRequest {
     pub resolution: Option<String>,
     /// Whether the video has a generated soundtrack.
     pub sound: Option<bool>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     pub native: NativeOptions,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
 }
 
 impl VideoRequest {
+    /// Create a new `VideoRequest`.
     pub fn new(model: Model, prompt: impl Into<String>) -> Self {
         Self {
             model,
@@ -71,6 +77,7 @@ impl VideoRequest {
         }
     }
 
+    /// Submit an asynchronous job and return its provider job handle immediately.
     pub fn start(mut self, asset: MediaAsset) -> Self {
         self.start = Some(asset);
         self
@@ -82,6 +89,7 @@ impl VideoRequest {
         Ok(self)
     }
 
+    /// Set end.
     pub fn end(mut self, asset: MediaAsset) -> Self {
         self.end = Some(asset);
         self
@@ -93,16 +101,19 @@ impl VideoRequest {
         Ok(self)
     }
 
+    /// Set reference.
     pub fn reference(mut self, asset: MediaAsset) -> Self {
         self.references.push(asset);
         self
     }
 
+    /// Set references.
     pub fn references(mut self, assets: impl IntoIterator<Item = MediaAsset>) -> Self {
         self.references.extend(assets);
         self
     }
 
+    /// Set try references.
     pub fn try_references<I>(mut self, inputs: impl IntoIterator<Item = I>) -> Result<Self>
     where
         I: Into<MediaAssetInput>,
@@ -113,41 +124,49 @@ impl VideoRequest {
         Ok(self)
     }
 
+    /// Set duration.
     pub fn duration(mut self, seconds: f64) -> Self {
         self.duration = Some(seconds);
         self
     }
 
+    /// Set aspect.
     pub fn aspect(mut self, aspect: impl Into<String>) -> Self {
         self.aspect = Some(aspect.into());
         self
     }
 
+    /// Set resolution.
     pub fn resolution(mut self, resolution: impl Into<String>) -> Self {
         self.resolution = Some(resolution.into());
         self
     }
 
+    /// Set sound.
     pub fn sound(mut self, sound: bool) -> Self {
         self.sound = Some(sound);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
         self.native = native.into();
         self
     }
 
+    /// Set native entry.
     pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.native.insert(key.into(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = http;
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -157,9 +176,12 @@ impl VideoRequest {
 /// Completed video generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoResponse {
+    /// Generated video assets.
     pub videos: Vec<MediaAsset>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -167,8 +189,10 @@ pub struct VideoResponse {
 /// Terminal metadata carried by [`VideoEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoFinishEvent {
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -177,12 +201,21 @@ pub struct VideoFinishEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum VideoEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
-    Video { index: usize, video: MediaAsset },
+    /// Video variant.
+    Video {
+        /// Zero-based index of the completed video.
+        index: usize,
+        /// Completed video asset.
+        video: MediaAsset,
+    },
+    /// Finish variant.
     Finish(Box<VideoFinishEvent>),
 }
 
 impl VideoEvent {
+    /// Return event type.
     pub fn event_type(&self) -> &'static str {
         match self {
             Self::GenerationProgress(_) => "generation-progress",
@@ -198,6 +231,7 @@ pub struct VideoEventStream {
 }
 
 impl VideoEventStream {
+    /// Create a new `VideoEventStream`.
     pub fn new(stream: impl Stream<Item = Result<VideoEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),

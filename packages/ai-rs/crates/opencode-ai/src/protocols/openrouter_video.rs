@@ -39,20 +39,28 @@ const STATUS_TABLE: &[(&str, StatusState)] = &[
 /// Typed native options for OpenRouter Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenRouterVideoOptions {
+    /// Canonical provider identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<Value>,
+    /// Previous job ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_job_id: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// User.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

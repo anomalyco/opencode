@@ -30,20 +30,28 @@ const MULTIPART_MODEL_PREFIX: &str = "@cf/black-forest-labs/flux-2-";
 /// Typed native options for Cloudflare Workers AI Run API image models.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CloudflareWorkersAiImageOptions {
+    /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    /// Height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Completed step responses in execution order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    /// Num steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_steps: Option<u32>,
+    /// Guidance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<f64>,
+    /// Negative prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

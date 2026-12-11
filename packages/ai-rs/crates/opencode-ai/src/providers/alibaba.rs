@@ -13,11 +13,17 @@ use crate::schema::tools::ToolDefinition;
 #[cfg(feature = "image")]
 pub use crate::protocols::alibaba_images::AlibabaImageOptions;
 
+/// Alibaba Cloud region identifier (`ap-southeast-1`).
 pub const REGION_AP_SOUTHEAST_1: &str = "ap-southeast-1";
+/// Alibaba Cloud region identifier (`cn-beijing`).
 pub const REGION_CN_BEIJING: &str = "cn-beijing";
+/// Alibaba Cloud region identifier (`cn-hongkong`).
 pub const REGION_CN_HONGKONG: &str = "cn-hongkong";
+/// Alibaba Cloud region identifier (`us-east-1`).
 pub const REGION_US_EAST_1: &str = "us-east-1";
+/// Alibaba Cloud region identifier (`eu-central-1`).
 pub const REGION_EU_CENTRAL_1: &str = "eu-central-1";
+/// Alibaba Cloud region identifier (`ap-northeast-1`).
 pub const REGION_AP_NORTHEAST_1: &str = "ap-northeast-1";
 
 fn shared_host(region: &str) -> Option<&'static str> {
@@ -33,13 +39,16 @@ fn shared_host(region: &str) -> Option<&'static str> {
 /// Endpoint placement configuration for Alibaba Model Studio.
 #[derive(Debug, Clone, Default)]
 pub struct AlibabaConfig {
+    /// Region.
     pub region: Option<String>,
+    /// Workspace ID.
     pub workspace_id: Option<String>,
     /// Replaces every API's complete base URL, including its version prefix.
     pub base_url: Option<String>,
 }
 
 impl AlibabaConfig {
+    /// Region.
     pub fn region(region: impl Into<String>) -> Self {
         Self {
             region: Some(region.into()),
@@ -48,6 +57,7 @@ impl AlibabaConfig {
         }
     }
 
+    /// Base URL.
     pub fn base_url(base_url: impl Into<String>) -> Self {
         Self {
             region: None,
@@ -56,11 +66,13 @@ impl AlibabaConfig {
         }
     }
 
+    /// Set workspace ID.
     pub fn workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
         self.workspace_id = Some(workspace_id.into());
         self
     }
 
+    /// Return a copy with updated base URL.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self

@@ -26,10 +26,13 @@ pub const PATH: &str = "/embeddings";
 /// Typed native options for OpenAI `/embeddings`; unknown keys pass through unchanged.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiEmbeddingOptions {
+    /// User.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Encoding format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding_format: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

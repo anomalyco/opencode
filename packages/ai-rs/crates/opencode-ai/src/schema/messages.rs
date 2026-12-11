@@ -12,11 +12,14 @@ use crate::schema::tools::{ToolChanges, ToolResultValue};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessagePhase {
+    /// Commentary variant.
     Commentary,
+    /// Final answer variant.
     FinalAnswer,
 }
 
 impl MessagePhase {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Commentary => "commentary",
@@ -28,14 +31,18 @@ impl MessagePhase {
 /// Text part inside a system prompt or system message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemPart {
+    /// Text content.
     pub text: String,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
 }
 
 impl SystemPart {
+    /// Create a new `SystemPart`.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -44,6 +51,7 @@ impl SystemPart {
         }
     }
 
+    /// Set cache.
     pub fn cache(mut self, hint: CacheHint) -> Self {
         self.cache = Some(hint);
         self
@@ -62,16 +70,21 @@ impl From<String> for SystemPart {
     }
 }
 
+/// Message content part representing text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextPart {
+    /// Text content.
     pub text: String,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl TextPart {
+    /// Create a new `TextPart`.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -80,33 +93,42 @@ impl TextPart {
         }
     }
 
+    /// Set cache.
     pub fn cache(mut self, hint: CacheHint) -> Self {
         self.cache = Some(hint);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(self, native: NativeMetadata) -> Self {
         self.native(native)
     }
 }
 
+/// Message content part representing reasoning.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningPart {
+    /// Text content.
     pub text: String,
+    /// Opaque provider-encrypted payload preserved for stateless replay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<String>,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl ReasoningPart {
+    /// Create a new `ReasoningPart`.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -116,33 +138,42 @@ impl ReasoningPart {
         }
     }
 
+    /// Set encrypted.
     pub fn encrypted(mut self, encrypted: impl Into<String>) -> Self {
         self.encrypted = Some(encrypted.into());
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(self, native: NativeMetadata) -> Self {
         self.native(native)
     }
 }
 
+/// Message content part representing media.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaPart {
+    /// Attached media asset.
     pub media: MediaAsset,
+    /// Filename.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl MediaPart {
+    /// Create a new `MediaPart`.
     pub fn new(media: MediaAsset) -> Self {
         Self {
             media,
@@ -152,42 +183,55 @@ impl MediaPart {
         }
     }
 
+    /// Set filename.
     pub fn filename(mut self, filename: impl Into<String>) -> Self {
         self.filename = Some(filename.into());
         self
     }
 
+    /// Set cache.
     pub fn cache(mut self, hint: CacheHint) -> Self {
         self.cache = Some(hint);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(self, native: NativeMetadata) -> Self {
         self.native(native)
     }
 }
 
+/// Message content part representing tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallPart {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Input payload or arguments.
     pub input: Value,
+    /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl ToolCallPart {
+    /// Create a new `ToolCallPart`.
     pub fn new(id: impl Into<String>, name: impl Into<String>, input: Value) -> Self {
         Self {
             id: id.into(),
@@ -200,50 +244,64 @@ impl ToolCallPart {
         }
     }
 
+    /// Set provider executed.
     pub fn provider_executed(mut self, executed: bool) -> Self {
         self.provider_executed = Some(executed);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
 
+    /// Set namespace.
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
         self
     }
 
+    /// Return a copy with updated namespace.
     pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
         self
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(self, native: NativeMetadata) -> Self {
         self.native(native)
     }
 }
 
+/// Message content part representing tool result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResultPart {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Result value.
     pub result: ToolResultValue,
     /// When `true`, this is an interim "still running" placeholder for an async tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl ToolResultPart {
+    /// Create a new `ToolResultPart`.
     pub fn new(id: impl Into<String>, name: impl Into<String>, result: ToolResultValue) -> Self {
         Self {
             id: id.into(),
@@ -257,40 +315,48 @@ impl ToolResultPart {
         }
     }
 
+    /// Set cache.
     pub fn cache(mut self, hint: CacheHint) -> Self {
         self.cache = Some(hint);
         self
     }
 
+    /// Return a copy with updated running.
     pub fn with_running(mut self, running: bool) -> Self {
         self.running = if running { Some(true) } else { None };
         self
     }
 
+    /// Set provider executed.
     pub fn provider_executed(mut self, executed: bool) -> Self {
         self.provider_executed = Some(executed);
         self
     }
 
+    /// Return a copy with updated provider executed.
     pub fn with_provider_executed(self, executed: bool) -> Self {
         self.provider_executed(executed)
     }
 
+    /// Set native.
     pub fn native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
 
+    /// Set namespace.
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
         self
     }
 
+    /// Set running.
     pub fn running(mut self, running: bool) -> Self {
         self.running = if running { Some(true) } else { None };
         self
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(self, native: NativeMetadata) -> Self {
         self.native(native)
     }
@@ -303,10 +369,13 @@ where
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
+/// Message content part representing compaction.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CompactionPart {
+    /// Canonical provider identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderId>,
+    /// Unique identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Anthropic compaction text: `Some(Some(summary))` on success, `Some(None)` on failed compaction (`null`).
@@ -316,10 +385,13 @@ pub struct CompactionPart {
         skip_serializing_if = "Option::is_none"
     )]
     pub text: Option<Option<String>>,
+    /// Summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Opaque provider-encrypted payload preserved for stateless replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<String>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -364,15 +436,19 @@ impl CompactionPart {
     }
 }
 
+/// Message content part representing effort.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EffortPart {
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
+    /// Previous reasoning effort level before this change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<ReasoningEffort>,
 }
 
 impl EffortPart {
+    /// Create a new `EffortPart`.
     pub fn new(effort: Option<ReasoningEffort>, previous: Option<ReasoningEffort>) -> Self {
         Self { effort, previous }
     }
@@ -382,7 +458,9 @@ impl EffortPart {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum UserContentPart {
+    /// Text variant.
     Text(TextPart),
+    /// Media variant.
     Media(MediaPart),
 }
 
@@ -414,33 +492,48 @@ impl From<MediaPart> for UserContentPart {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum AssistantContentPart {
+    /// Text variant.
     Text(TextPart),
+    /// Reasoning variant.
     Reasoning(ReasoningPart),
+    /// Media variant.
     Media(MediaPart),
+    /// Tool call variant.
     ToolCall(ToolCallPart),
+    /// Tool result variant.
     ToolResult(ToolResultPart),
+    /// Compaction variant.
     Compaction(CompactionPart),
+    /// Effort variant.
     Effort(EffortPart),
 }
 
+/// Message with the system role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemMessage {
+    /// Content.
     #[serde(default)]
     pub content: Vec<SystemPart>,
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<EffortPart>,
+    /// Tool declarations available to the model, sent in the given order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolChanges>,
 }
 
+/// Message with the user role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserMessage {
+    /// Content.
     pub content: Vec<UserContentPart>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl UserMessage {
+    /// Create a new `UserMessage`.
     pub fn new(content: Vec<UserContentPart>) -> Self {
         Self {
             content,
@@ -448,20 +541,25 @@ impl UserMessage {
         }
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
     }
 }
 
+/// Message with the assistant role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AssistantMessage {
+    /// Content.
     pub content: Vec<AssistantContentPart>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
 impl AssistantMessage {
+    /// Create a new `AssistantMessage`.
     pub fn new(content: Vec<AssistantContentPart>) -> Self {
         Self {
             content,
@@ -469,6 +567,7 @@ impl AssistantMessage {
         }
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(mut self, native: NativeMetadata) -> Self {
         self.native = Some(native);
         self
@@ -508,8 +607,10 @@ impl AssistantMessage {
     }
 }
 
+/// Message with the tool role.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolMessage {
+    /// Content.
     pub content: Vec<ToolResultPart>,
 }
 
@@ -517,13 +618,18 @@ pub struct ToolMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "kebab-case")]
 pub enum Message {
+    /// System variant.
     System(SystemMessage),
+    /// User variant.
     User(UserMessage),
+    /// Assistant variant.
     Assistant(AssistantMessage),
+    /// Tool variant.
     Tool(ToolMessage),
 }
 
 impl Message {
+    /// System.
     pub fn system(text: impl Into<String>) -> Self {
         Self::System(SystemMessage {
             content: vec![SystemPart::new(text)],
@@ -532,6 +638,7 @@ impl Message {
         })
     }
 
+    /// System parts.
     pub fn system_parts(parts: impl IntoIterator<Item = SystemPart>) -> Self {
         Self::System(SystemMessage {
             content: parts.into_iter().collect(),
@@ -570,6 +677,7 @@ impl Message {
         })
     }
 
+    /// User.
     pub fn user(text: impl Into<String>) -> Self {
         Self::User(UserMessage {
             content: vec![UserContentPart::Text(TextPart::new(text))],
@@ -577,6 +685,7 @@ impl Message {
         })
     }
 
+    /// User parts.
     pub fn user_parts(parts: impl IntoIterator<Item = UserContentPart>) -> Self {
         Self::User(UserMessage {
             content: parts.into_iter().collect(),
@@ -584,26 +693,31 @@ impl Message {
         })
     }
 
+    /// Assistant.
     pub fn assistant(message: AssistantMessage) -> Self {
         Self::Assistant(message)
     }
 
+    /// Assistant parts.
     pub fn assistant_parts(parts: impl IntoIterator<Item = AssistantContentPart>) -> Self {
         Self::Assistant(AssistantMessage::new(parts.into_iter().collect()))
     }
 
+    /// Assistant text.
     pub fn assistant_text(text: impl Into<String>) -> Self {
         Self::Assistant(AssistantMessage::new(vec![AssistantContentPart::Text(
             TextPart::new(text),
         )]))
     }
 
+    /// Tool.
     pub fn tool(part: ToolResultPart) -> Self {
         Self::Tool(ToolMessage {
             content: vec![part],
         })
     }
 
+    /// Tool results.
     pub fn tool_results(parts: impl IntoIterator<Item = ToolResultPart>) -> Self {
         Self::Tool(ToolMessage {
             content: parts.into_iter().collect(),

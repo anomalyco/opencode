@@ -15,13 +15,16 @@ pub use crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImage
 /// Configuration for Cloudflare Workers AI.
 #[derive(Debug, Clone, Default)]
 pub struct CloudflareWorkersAiConfig {
+    /// Account ID.
     pub account_id: Option<String>,
+    /// Base URL override for outbound requests.
     pub base_url: Option<String>,
     /// Accepted for shared connection settings with Cloudflare AI Gateway; never sent to Workers AI.
     pub gateway_id: Option<String>,
 }
 
 impl CloudflareWorkersAiConfig {
+    /// Account.
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: Some(account_id.into()),
@@ -29,6 +32,7 @@ impl CloudflareWorkersAiConfig {
         }
     }
 
+    /// Base URL.
     pub fn base_url(base_url: impl Into<String>) -> Self {
         Self {
             base_url: Some(base_url.into()),
@@ -36,6 +40,7 @@ impl CloudflareWorkersAiConfig {
         }
     }
 
+    /// Set gateway ID.
     pub fn gateway_id(mut self, gateway_id: impl Into<String>) -> Self {
         self.gateway_id = Some(gateway_id.into());
         self

@@ -28,6 +28,7 @@ pub struct GoogleDecisionOptions {
     /// `"ultra_high"` applies to images only.
     #[serde(rename = "mediaResolution", skip_serializing_if = "Option::is_none")]
     pub media_resolution: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

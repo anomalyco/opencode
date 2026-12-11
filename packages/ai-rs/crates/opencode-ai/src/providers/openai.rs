@@ -81,6 +81,7 @@ impl OpenAi {
     }
 }
 
+/// Builder for configuring OpenAI.
 #[derive(Debug, Clone, Default)]
 pub struct OpenAiBuilder {
     base_url: Option<String>,
@@ -92,36 +93,43 @@ pub struct OpenAiBuilder {
 }
 
 impl OpenAiBuilder {
+    /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set organization.
     pub fn organization(mut self, organization: impl Into<String>) -> Self {
         self.organization = Some(organization.into());
         self
     }
 
+    /// Set project.
     pub fn project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
         self
     }
 
+    /// Set header.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
+    /// Set query param.
     pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.push((name.into(), value.into()));
         self
     }
 
+    /// Build.
     pub fn build(self) -> OpenAi {
         let auth = match self.api_key {
             Some(key) => AuthSource::bearer(key),
@@ -198,56 +206,73 @@ impl OpenAiBuilder {
 /// Options for OpenAI's hosted `image_generation` tool in Responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImageGenerationOptions {
+    /// Action.
     pub action: Option<String>,
+    /// Background.
     pub background: Option<String>,
+    /// Input fidelity.
     pub input_fidelity: Option<String>,
+    /// Output compression.
     pub output_compression: Option<u64>,
+    /// Output format.
     pub output_format: Option<String>,
+    /// Partial images.
     pub partial_images: Option<u64>,
+    /// Quality.
     pub quality: Option<String>,
+    /// Size.
     pub size: Option<String>,
 }
 
 impl ImageGenerationOptions {
+    /// Create a new `ImageGenerationOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set action.
     pub fn action(mut self, action: impl Into<String>) -> Self {
         self.action = Some(action.into());
         self
     }
 
+    /// Set background.
     pub fn background(mut self, background: impl Into<String>) -> Self {
         self.background = Some(background.into());
         self
     }
 
+    /// Set input fidelity.
     pub fn input_fidelity(mut self, fidelity: impl Into<String>) -> Self {
         self.input_fidelity = Some(fidelity.into());
         self
     }
 
+    /// Set output compression.
     pub fn output_compression(mut self, compression: u64) -> Self {
         self.output_compression = Some(compression);
         self
     }
 
+    /// Set output format.
     pub fn output_format(mut self, format: impl Into<String>) -> Self {
         self.output_format = Some(format.into());
         self
     }
 
+    /// Set partial images.
     pub fn partial_images(mut self, count: u64) -> Self {
         self.partial_images = Some(count);
         self
     }
 
+    /// Set quality.
     pub fn quality(mut self, quality: impl Into<String>) -> Self {
         self.quality = Some(quality.into());
         self
     }
 
+    /// Set size.
     pub fn size(mut self, size: impl Into<String>) -> Self {
         self.size = Some(size.into());
         self

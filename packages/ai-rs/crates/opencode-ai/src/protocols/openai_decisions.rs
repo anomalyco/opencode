@@ -30,8 +30,10 @@ pub const PATH: &str = "/decisions";
 /// Typed prompt-cache options for OpenAI `/decisions`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PromptCacheOptions {
+    /// Mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Requested cache lifetime (for example `5m` or `1h`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
@@ -39,12 +41,16 @@ pub struct PromptCacheOptions {
 /// Typed native options for OpenAI `/decisions`; unknown keys pass through unchanged.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiDecisionOptions {
+    /// Prompt cache key.
     #[serde(rename = "promptCacheKey", skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// Prompt cache options.
     #[serde(rename = "promptCacheOptions", skip_serializing_if = "Option::is_none")]
     pub prompt_cache_options: Option<PromptCacheOptions>,
+    /// Safety identifier.
     #[serde(rename = "safetyIdentifier", skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

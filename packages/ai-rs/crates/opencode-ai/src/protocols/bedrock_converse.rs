@@ -85,32 +85,41 @@ fn is_valid_mistral_id(id: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum BedrockThinking {
+    /// Enabled variant.
     Enabled {
+        /// Budget tokens.
         #[serde(rename = "budgetTokens")]
         budget_tokens: u64,
     },
+    /// Adaptive variant.
     Adaptive {
+        /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
     },
+    /// Disabled variant.
     Disabled,
 }
 
 impl BedrockThinking {
+    /// Enabled.
     pub fn enabled(budget_tokens: u64) -> Self {
         Self::Enabled { budget_tokens }
     }
 
+    /// Adaptive.
     pub fn adaptive() -> Self {
         Self::Adaptive { display: None }
     }
 
+    /// Adaptive display.
     pub fn adaptive_display(display: impl Into<String>) -> Self {
         Self::Adaptive {
             display: Some(display.into()),
         }
     }
 
+    /// Disabled.
     pub fn disabled() -> Self {
         Self::Disabled
     }
@@ -119,16 +128,21 @@ impl BedrockThinking {
 /// JSON schema structured output constraint for Bedrock Converse (`outputConfig.textFormat`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BedrockOutputFormat {
+    /// Format type.
     #[serde(rename = "type")]
     pub format_type: String,
+    /// Schema.
     pub schema: Map<String, Value>,
+    /// Item or tool name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Human-readable description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 impl BedrockOutputFormat {
+    /// JSON schema.
     pub fn json_schema(schema: Map<String, Value>) -> Self {
         Self {
             format_type: "json_schema".into(),
@@ -138,11 +152,13 @@ impl BedrockOutputFormat {
         }
     }
 
+    /// Set name.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// Set description.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
@@ -152,18 +168,23 @@ impl BedrockOutputFormat {
 /// Guardrail configuration for Bedrock Converse (`guardrailConfig`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BedrockGuardrail {
+    /// Identifier.
     pub identifier: String,
+    /// Version.
     pub version: String,
+    /// Trace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
     #[serde(
         rename = "streamProcessingMode",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Stream processing mode.
     pub stream_processing_mode: Option<String>,
 }
 
 impl BedrockGuardrail {
+    /// Create a new `BedrockGuardrail`.
     pub fn new(identifier: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             identifier: identifier.into(),
@@ -173,11 +194,13 @@ impl BedrockGuardrail {
         }
     }
 
+    /// Set trace.
     pub fn trace(mut self, trace: impl Into<String>) -> Self {
         self.trace = Some(trace.into());
         self
     }
 
+    /// Set stream processing mode.
     pub fn stream_processing_mode(mut self, mode: impl Into<String>) -> Self {
         self.stream_processing_mode = Some(mode.into());
         self
@@ -188,16 +211,22 @@ impl BedrockGuardrail {
 /// into `additionalModelRequestFields`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BedrockConverseOptions {
+    /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<BedrockThinking>,
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
+    /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<BedrockOutputFormat>,
+    /// Guardrail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guardrail: Option<BedrockGuardrail>,
+    /// Request metadata.
     #[serde(rename = "requestMetadata", skip_serializing_if = "Option::is_none")]
     pub request_metadata: Option<BTreeMap<String, String>>,
     /// Unknown provider-native options pass through unchanged into `additionalModelRequestFields`.
@@ -206,40 +235,48 @@ pub struct BedrockConverseOptions {
 }
 
 impl BedrockConverseOptions {
+    /// Create a new `BedrockConverseOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set thinking.
     pub fn thinking(mut self, thinking: BedrockThinking) -> Self {
         self.thinking = Some(thinking);
         self
     }
 
+    /// Set effort.
     pub fn effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
         self.effort = Some(effort.into());
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set output format.
     pub fn output_format(mut self, format: BedrockOutputFormat) -> Self {
         self.output_format = Some(format);
         self
     }
 
+    /// Set guardrail.
     pub fn guardrail(mut self, guardrail: BedrockGuardrail) -> Self {
         self.guardrail = Some(guardrail);
         self
     }
 
+    /// Set request metadata.
     pub fn request_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
         self.request_metadata = Some(metadata);
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

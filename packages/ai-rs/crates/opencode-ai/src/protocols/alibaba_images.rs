@@ -28,20 +28,28 @@ const ROUTE: MediaIdentity = MediaIdentity::new("alibaba-images", "Alibaba Image
 /// Typed native `parameters` options for Alibaba Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AlibabaImageOptions {
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Negative prompt.
     #[serde(rename = "negativePrompt", skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
+    /// Prompt extend.
     #[serde(rename = "promptExtend", skip_serializing_if = "Option::is_none")]
     pub prompt_extend: Option<bool>,
+    /// Watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<bool>,
+    /// Thinking mode.
     #[serde(rename = "thinkingMode", skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<bool>,
+    /// Enable sequential.
     #[serde(rename = "enableSequential", skip_serializing_if = "Option::is_none")]
     pub enable_sequential: Option<bool>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

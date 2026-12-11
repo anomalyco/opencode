@@ -14,28 +14,38 @@ use crate::schema::messages::{AssistantMessage, CompactionPart, Message};
 use crate::schema::options::NativeMetadata;
 use crate::schema::tools::ToolResultValue;
 
+/// Usage meter for image modality billing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageMeter {
+    /// Tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// Generated or input image assets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<u64>,
+    /// Megapixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub megapixels: Option<f64>,
 }
 
+/// Usage meter for audio modality billing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AudioMeter {
+    /// Tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// Seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
 }
 
+/// Usage meter for video modality billing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VideoMeter {
+    /// Tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// Seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
 }
@@ -43,8 +53,10 @@ pub struct VideoMeter {
 /// Input/output modality meter flow attached to [`Usage`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageFlow<T> {
+    /// Input payload or arguments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<T>,
+    /// Output payload.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<T>,
 }
@@ -52,22 +64,30 @@ pub struct UsageFlow<T> {
 /// Experimental provider-reported usage units (character-metered TTS, plan credits).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExperimentalUsage {
+    /// Input characters.
     #[serde(rename = "inputCharacters", skip_serializing_if = "Option::is_none")]
     pub input_characters: Option<u64>,
+    /// Plan credits.
     #[serde(rename = "planCredits", skip_serializing_if = "Option::is_none")]
     pub plan_credits: Option<f64>,
 }
 
+/// Usage cost source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UsageCostSource {
+    /// Provider variant.
     Provider,
+    /// Estimate variant.
     Estimate,
 }
 
+/// Usage cost.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageCost {
+    /// Usd.
     pub usd: f64,
+    /// Backing media source (bytes, base64, URL, or provider reference).
     pub source: UsageCostSource,
 }
 
@@ -78,43 +98,58 @@ pub struct UsageCost {
 /// and `reasoning_tokens <= output_tokens`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
+    /// Full prompt context size in tokens when distinct from `input_tokens`.
     #[serde(rename = "contextTokens", skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
+    /// Total input tokens processed.
     #[serde(rename = "inputTokens", skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
+    /// Total output tokens generated.
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
     #[serde(
         rename = "nonCachedInputTokens",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Uncached input tokens.
     pub non_cached_input_tokens: Option<u64>,
     #[serde(
         rename = "cacheReadInputTokens",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Cache read input tokens.
     pub cache_read_input_tokens: Option<u64>,
     #[serde(
         rename = "cacheWriteInputTokens",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Cache write input tokens.
     pub cache_write_input_tokens: Option<u64>,
+    /// Output tokens spent on internal reasoning.
     #[serde(rename = "reasoningTokens", skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
+    /// Total tokens (input plus output).
     #[serde(rename = "totalTokens", skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+    /// Web searches.
     #[serde(rename = "webSearches", skip_serializing_if = "Option::is_none")]
     pub web_searches: Option<u64>,
+    /// Image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<UsageFlow<ImageMeter>>,
+    /// Audio asset payload.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<UsageFlow<AudioMeter>>,
+    /// Video.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<UsageFlow<VideoMeter>>,
+    /// Experimental modality-specific usage meters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<ExperimentalUsage>,
+    /// Optional pricing metadata from the bundled catalog.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -230,160 +265,234 @@ impl Usage {
     }
 }
 
+/// Stream event payload for text start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextStartEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for text delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextDeltaEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Text content.
     pub text: String,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for text end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextEndEvent {
+    /// Unique identifier.
     pub id: String,
     /// Authoritative complete text; replaces accumulated deltas when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for reasoning start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningStartEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for reasoning delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningDeltaEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Text content.
     pub text: String,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for reasoning end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningEndEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Text content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for tool input start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolInputStartEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for tool input delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolInputDeltaEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Text content.
     pub text: String,
+    /// Input payload or arguments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
 }
 
+/// Stream event payload for tool input end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolInputEndEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for tool input error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolInputErrorEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Raw provider string or payload.
     pub raw: String,
 }
 
+/// Stream event payload for tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Input payload or arguments.
     pub input: Value,
+    /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for tool result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResultEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Result value.
     pub result: ToolResultValue,
+    /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for step start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StepStartEvent {
+    /// Index.
     pub index: usize,
 }
 
+/// Stream event payload for step finish.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StepFinishEvent {
+    /// Index.
     pub index: usize,
+    /// Finish reason and provider-reported stop details.
     #[serde(flatten)]
     pub finish: FinishDetails,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for finish.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinishEvent {
+    /// Finish reason and provider-reported stop details.
     #[serde(flatten)]
     pub finish: FinishDetails,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Human-readable message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<AssistantMessage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for media.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaEvent {
+    /// Attached media asset.
     pub media: MediaAsset,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+/// Stream event payload for raw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawEvent {
+    /// Data.
     pub data: Value,
 }
 
@@ -392,32 +501,53 @@ pub struct RawEvent {
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum StreamEvent {
+    /// Compaction variant.
     Compaction(CompactionPart),
+    /// Step start variant.
     StepStart(StepStartEvent),
+    /// Text start variant.
     TextStart(TextStartEvent),
+    /// Text delta variant.
     TextDelta(TextDeltaEvent),
+    /// Text end variant.
     TextEnd(TextEndEvent),
+    /// Reasoning start variant.
     ReasoningStart(ReasoningStartEvent),
+    /// Reasoning delta variant.
     ReasoningDelta(ReasoningDeltaEvent),
+    /// Reasoning end variant.
     ReasoningEnd(ReasoningEndEvent),
+    /// Tool input start variant.
     ToolInputStart(ToolInputStartEvent),
+    /// Tool input delta variant.
     ToolInputDelta(ToolInputDeltaEvent),
+    /// Tool input end variant.
     ToolInputEnd(ToolInputEndEvent),
+    /// Tool input error variant.
     ToolInputError(ToolInputErrorEvent),
+    /// Tool call variant.
     ToolCall(ToolCallEvent),
+    /// Tool result variant.
     ToolResult(ToolResultEvent),
+    /// Media variant.
     Media(MediaEvent),
+    /// Step finish variant.
     StepFinish(StepFinishEvent),
+    /// Finish variant.
     Finish(FinishEvent),
+    /// Raw variant.
     Raw(RawEvent),
 }
 
 /// The result of a single model call: assembled `message`, optional `usage`, and `finish`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextResponse {
+    /// Human-readable message.
     pub message: AssistantMessage,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Finish reason and provider-reported stop details.
     pub finish: FinishDetails,
 }
 
@@ -436,7 +566,9 @@ pub enum CompactionMechanism {
 /// Replaces the whole input window; do not append to prior history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionResponse {
+    /// Replacement.
     pub replacement: Vec<Message>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
@@ -446,9 +578,12 @@ pub struct CompactionResponse {
 /// Retained history and replacement-window construction belong to the caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompactionCheckpointResponse {
+    /// Checkpoint.
     pub checkpoint: CompactionPart,
+    /// Response ID.
     #[serde(rename = "responseID")]
     pub response_id: String,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
@@ -459,6 +594,7 @@ pub struct EventStream {
 }
 
 impl EventStream {
+    /// Create a new `EventStream`.
     pub fn new(stream: impl Stream<Item = Result<StreamEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),

@@ -58,14 +58,20 @@ pub trait AuthResolver: Send + Sync {
 pub enum AuthSource {
     /// Read the first non-empty environment variable in `env_vars` when a request is sent.
     Env {
+        /// Env vars.
         env_vars: Vec<String>,
+        /// Header.
         header: String,
+        /// Prefix.
         prefix: Option<String>,
     },
     /// Send a fixed credential supplied by the caller.
     Static {
+        /// Secret.
         secret: Secret,
+        /// Header.
         header: String,
+        /// Prefix.
         prefix: Option<String>,
     },
     /// Custom per-request authenticator run after headers and body are finalized (e.g. SigV4).
@@ -288,17 +294,26 @@ fn missing_auth_error(provider: &str, message: impl Into<String>) -> AiError {
 /// Optional per-model overrides passed to [`Provider::try_model_with`].
 #[derive(Debug, Clone, Default)]
 pub struct ModelDefinition {
+    /// Selected API name override.
     pub api: Option<String>,
+    /// Model or route capability flags.
     pub capabilities: Capabilities,
+    /// Provider wire-compatibility adjustments.
     pub compatibility: Compatibility,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Default provider-native options merged under request options.
     pub native_defaults: NativeOptions,
+    /// Model context and output token limits.
     pub limits: Option<ModelLimits>,
+    /// Optional pricing metadata from the bundled catalog.
     pub cost: Option<Value>,
+    /// Supported input and output modalities from the bundled catalog.
     pub modalities: Option<ModelModalities>,
 }
 
 impl ModelDefinition {
+    /// Select a specific API name on the provider.
     pub fn api(api_name: impl Into<String>) -> Self {
         Self {
             api: Some(api_name.into()),
@@ -306,21 +321,25 @@ impl ModelDefinition {
         }
     }
 
+    /// Set capability flags.
     pub fn capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
         self
     }
 
+    /// Set wire-compatibility flags.
     pub fn compatibility(mut self, compatibility: Compatibility) -> Self {
         self.compatibility = compatibility;
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = http;
         self
     }
 
+    /// Set native defaults.
     pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self
@@ -332,6 +351,7 @@ impl ModelDefinition {
         self
     }
 
+    /// Set limits.
     pub fn limits(mut self, limits: ModelLimits) -> Self {
         self.limits = Some(limits);
         self
@@ -365,70 +385,87 @@ struct ModelInner {
 pub struct Model(Arc<ModelInner>);
 
 impl Model {
+    /// Return ID.
     pub fn id(&self) -> &ModelId {
         &self.0.id
     }
 
+    /// Create the provider provider with default settings.
     pub fn provider(&self) -> &ProviderId {
         &self.0.provider
     }
 
+    /// Return kind.
     pub fn kind(&self) -> ApiKind {
         self.0.api.kind()
     }
 
+    /// Wire API backing this model.
     pub fn api(&self) -> &Api {
         &self.0.api
     }
 
+    /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
     }
 
+    /// Return auth.
     pub fn auth(&self) -> &AuthSource {
         &self.0.auth
     }
 
+    /// Return metadata key.
     pub fn metadata_key(&self) -> &str {
         &self.0.metadata_key
     }
 
+    /// Return headers.
     pub fn headers(&self) -> &BTreeMap<String, String> {
         &self.0.headers
     }
 
+    /// Return query.
     pub fn query(&self) -> &BTreeMap<String, String> {
         &self.0.query
     }
 
+    /// Return HTTP.
     pub fn http(&self) -> &HttpOptions {
         &self.0.http
     }
 
+    /// Capability flags for this item.
     pub fn capabilities(&self) -> &Capabilities {
         &self.0.capabilities
     }
 
+    /// Wire-compatibility flags for this item.
     pub fn compatibility(&self) -> &Compatibility {
         &self.0.compatibility
     }
 
+    /// Return native defaults.
     pub fn native_defaults(&self) -> &NativeOptions {
         &self.0.native_defaults
     }
 
+    /// Return default top p.
     pub fn default_top_p(&self) -> Option<f64> {
         self.0.default_top_p
     }
 
+    /// Return limits.
     pub fn limits(&self) -> Option<&ModelLimits> {
         self.0.limits.as_ref()
     }
 
+    /// Return cost.
     pub fn cost(&self) -> Option<&Value> {
         self.0.cost.as_ref()
     }
 
+    /// Return modalities.
     pub fn modalities(&self) -> Option<&ModelModalities> {
         self.0.modalities.as_ref()
     }
@@ -525,6 +562,7 @@ impl Provider {
         }
     }
 
+    /// Return ID.
     pub fn id(&self) -> &ProviderId {
         &self.id
     }
@@ -956,6 +994,7 @@ pub struct ProviderBuilder {
 }
 
 impl ProviderBuilder {
+    /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
@@ -970,11 +1009,13 @@ impl ProviderBuilder {
         self
     }
 
+    /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
         self.auth = auth;
         self
     }
 
+    /// Set metadata key.
     pub fn metadata_key(mut self, key: impl Into<String>) -> Self {
         self.metadata_key = Some(key.into());
         self
@@ -1006,32 +1047,38 @@ impl ProviderBuilder {
         self
     }
 
+    /// Set header.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
         self
     }
 
+    /// Set query param.
     pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.insert(name.into(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = self.http.merge(&http);
         self
     }
 
+    /// Set capability flags.
     pub fn capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
         self
     }
 
+    /// Set wire-compatibility flags.
     pub fn compatibility(mut self, compatibility: Compatibility) -> Self {
         self.compatibility = compatibility;
         self
     }
 
+    /// Set native defaults.
     pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self

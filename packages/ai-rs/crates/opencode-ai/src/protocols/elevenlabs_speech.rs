@@ -29,24 +29,31 @@ pub const PATH: &str = "/v1/text-to-speech";
 /// Typed provider-native options for ElevenLabs Speech; unknown keys pass through unchanged.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsSpeechOptions {
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Voice settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_settings: Option<Value>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Apply text normalization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apply_text_normalization: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl ElevenLabsSpeechOptions {
+    /// Set output format.
     pub fn output_format(mut self, format: impl Into<String>) -> Self {
         self.output_format = Some(format.into());
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

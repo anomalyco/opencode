@@ -96,33 +96,46 @@ const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 // Typed Anthropic Provider Options (with open `extra` pass-through)
 // =============================================================================
 
+/// Thinking block binding.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThinkingBlockBinding {
+    /// Prefix mismatch behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix_mismatch_behavior: Option<String>,
 }
 
+/// Anthropic thinking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AnthropicThinking {
+    /// Enabled variant.
     Enabled {
+        /// Budget tokens.
         budget_tokens: u64,
+        /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
+        /// Block binding.
         #[serde(skip_serializing_if = "Option::is_none")]
         block_binding: Option<ThinkingBlockBinding>,
     },
+    /// Adaptive variant.
     Adaptive {
+        /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
+        /// Block binding.
         #[serde(skip_serializing_if = "Option::is_none")]
         block_binding: Option<ThinkingBlockBinding>,
     },
+    /// Disabled variant.
     Disabled,
+    /// Between tools variant.
     BetweenTools,
 }
 
 impl AnthropicThinking {
+    /// Enabled.
     pub fn enabled(budget_tokens: u64) -> Self {
         Self::Enabled {
             budget_tokens,
@@ -131,6 +144,7 @@ impl AnthropicThinking {
         }
     }
 
+    /// Adaptive.
     pub fn adaptive() -> Self {
         Self::Adaptive {
             display: None,
@@ -138,14 +152,17 @@ impl AnthropicThinking {
         }
     }
 
+    /// Disabled.
     pub fn disabled() -> Self {
         Self::Disabled
     }
 
+    /// Set between tools.
     pub fn between_tools() -> Self {
         Self::BetweenTools
     }
 
+    /// Set display.
     pub fn display(mut self, display: impl Into<String>) -> Self {
         match &mut self {
             Self::Enabled { display: d, .. } | Self::Adaptive { display: d, .. } => {
@@ -156,6 +173,7 @@ impl AnthropicThinking {
         self
     }
 
+    /// Set block binding.
     pub fn block_binding(mut self, binding: ThinkingBlockBinding) -> Self {
         match &mut self {
             Self::Enabled { block_binding, .. } | Self::Adaptive { block_binding, .. } => {
@@ -171,14 +189,18 @@ impl AnthropicThinking {
     }
 }
 
+/// JSON output format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonOutputFormat {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Schema.
     pub schema: Map<String, Value>,
 }
 
 impl JsonOutputFormat {
+    /// JSON schema.
     pub fn json_schema(schema: Map<String, Value>) -> Self {
         Self {
             kind: "json_schema".into(),
@@ -187,40 +209,54 @@ impl JsonOutputFormat {
     }
 }
 
+/// Output config.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OutputConfig {
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Requested output audio or data format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<JsonOutputFormat>,
 }
 
+/// Anthropic metadata.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AnthropicMetadata {
+    /// User ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
+/// Anthropic container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AnthropicContainer {
+    /// ID variant.
     Id(String),
+    /// Params variant.
     Params {
+        /// Unique identifier.
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Skills.
         #[serde(skip_serializing_if = "Option::is_none")]
         skills: Option<Vec<Map<String, Value>>>,
     },
 }
 
+/// Context management trigger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextManagementTrigger {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Extracted or configured value.
     pub value: u64,
 }
 
 impl ContextManagementTrigger {
+    /// Input tokens.
     pub fn input_tokens(value: u64) -> Self {
         Self {
             kind: "input_tokens".into(),
@@ -229,22 +265,28 @@ impl ContextManagementTrigger {
     }
 }
 
+/// Context management edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextManagementEdit {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Trigger.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<ContextManagementTrigger>,
     #[serde(
         rename = "pauseAfterCompaction",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Pause after compaction.
     pub pause_after_compaction: Option<bool>,
+    /// Guidance or style instructions for the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
 }
 
 impl ContextManagementEdit {
+    /// Compact 20260112.
     pub fn compact_20260112() -> Self {
         Self {
             kind: "compact_20260112".into(),
@@ -255,20 +297,26 @@ impl ContextManagementEdit {
     }
 }
 
+/// Context management.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContextManagement {
+    /// Edits.
     pub edits: Vec<ContextManagementEdit>,
 }
 
+/// Anthropic cache control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnthropicCacheControl {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Requested cache lifetime (for example `5m` or `1h`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
 
 impl AnthropicCacheControl {
+    /// Ephemeral.
     pub fn ephemeral() -> Self {
         Self {
             kind: "ephemeral".into(),
@@ -276,6 +324,7 @@ impl AnthropicCacheControl {
         }
     }
 
+    /// Ephemeral with TTL.
     pub fn ephemeral_with_ttl(ttl: impl Into<String>) -> Self {
         Self {
             kind: "ephemeral".into(),
@@ -287,24 +336,34 @@ impl AnthropicCacheControl {
 /// Typed provider-native options for Anthropic Messages with open `extra` pass-through.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AnthropicOptions {
+    /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<AnthropicThinking>,
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Playback speed multiplier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
+    /// Metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<AnthropicMetadata>,
+    /// Container.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<AnthropicContainer>,
+    /// Inference geo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inference_geo: Option<String>,
+    /// Cache control.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<AnthropicCacheControl>,
+    /// Output config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_config: Option<OutputConfig>,
+    /// Context management.
     #[serde(rename = "contextManagement", skip_serializing_if = "Option::is_none")]
     pub context_management: Option<ContextManagement>,
     /// Unknown Anthropic-native options pass through unchanged to the wire body.
@@ -313,60 +372,72 @@ pub struct AnthropicOptions {
 }
 
 impl AnthropicOptions {
+    /// Create a new `AnthropicOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set thinking.
     pub fn thinking(mut self, thinking: AnthropicThinking) -> Self {
         self.thinking = Some(thinking);
         self
     }
 
+    /// Set effort.
     pub fn effort(mut self, effort: impl Into<String>) -> Self {
         self.effort = Some(effort.into());
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set speed.
     pub fn speed(mut self, speed: impl Into<String>) -> Self {
         self.speed = Some(speed.into());
         self
     }
 
+    /// Set metadata.
     pub fn metadata(mut self, metadata: AnthropicMetadata) -> Self {
         self.metadata = Some(metadata);
         self
     }
 
+    /// Set container.
     pub fn container(mut self, container: AnthropicContainer) -> Self {
         self.container = Some(container);
         self
     }
 
+    /// Set inference geo.
     pub fn inference_geo(mut self, geo: impl Into<String>) -> Self {
         self.inference_geo = Some(geo.into());
         self
     }
 
+    /// Set cache control.
     pub fn cache_control(mut self, cache_control: AnthropicCacheControl) -> Self {
         self.cache_control = Some(cache_control);
         self
     }
 
+    /// Set output config.
     pub fn output_config(mut self, output_config: OutputConfig) -> Self {
         self.output_config = Some(output_config);
         self
     }
 
+    /// Set context management.
     pub fn context_management(mut self, context_management: ContextManagement) -> Self {
         self.context_management = Some(context_management);
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

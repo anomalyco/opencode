@@ -32,17 +32,26 @@ pub(crate) fn deep_merge_json(base: &mut Map<String, Value>, overlay: Map<String
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningEffort {
+    /// None variant.
     None,
+    /// Minimal variant.
     Minimal,
+    /// Low variant.
     Low,
+    /// Medium variant.
     Medium,
+    /// High variant.
     High,
+    /// X high variant.
     XHigh,
+    /// Max variant.
     Max,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningEffort {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::None => "none",
@@ -94,21 +103,26 @@ impl<'de> Deserialize<'de> for ReasoningEffort {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheHintKind {
+    /// Ephemeral variant.
     #[default]
     Ephemeral,
+    /// Persistent variant.
     Persistent,
 }
 
 /// Cache hint attached to a system part, content part, or tool definition.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheHint {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type", default)]
     pub kind: CacheHintKind,
+    /// Requested cache lifetime (for example `5m` or `1h`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
 
 impl CacheHint {
+    /// Ephemeral.
     pub fn ephemeral() -> Self {
         Self {
             kind: CacheHintKind::Ephemeral,
@@ -116,6 +130,7 @@ impl CacheHint {
         }
     }
 
+    /// Ephemeral with TTL.
     pub fn ephemeral_with_ttl(ttl: impl Into<String>) -> Self {
         Self {
             kind: CacheHintKind::Ephemeral,
@@ -123,6 +138,7 @@ impl CacheHint {
         }
     }
 
+    /// Persistent.
     pub fn persistent() -> Self {
         Self {
             kind: CacheHintKind::Persistent,
@@ -148,21 +164,29 @@ pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheMessagesPolicy {
+    /// Disabled variant.
     Disabled,
+    /// Latest user message variant.
     LatestUserMessage,
+    /// Latest assistant variant.
     LatestAssistant,
+    /// Tail variant.
     Tail(usize),
 }
 
 /// Fine-grained prompt cache policy object mirroring `CachePolicyObject` in `@opencode/ai`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachePolicyObject {
+    /// Tool declarations available to the model, sent in the given order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<bool>,
+    /// System instructions sent alongside the conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<bool>,
+    /// Ordered conversation history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages: Option<CacheMessagesPolicy>,
+    /// Requested cache lifetime (for example `5m` or `1h`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
@@ -171,8 +195,11 @@ pub struct CachePolicyObject {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CachePolicy {
+    /// Auto variant.
     Auto,
+    /// None variant.
     None,
+    /// Custom variant.
     Custom(CachePolicyObject),
 }
 
@@ -190,8 +217,11 @@ impl CachePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheTarget {
+    /// Tools variant.
     Tools,
+    /// System variant.
     System,
+    /// Messages variant.
     Messages,
 }
 
@@ -199,10 +229,14 @@ pub enum CacheTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ExplicitCacheCapability {
+    /// All variant.
     All,
+    /// Configured variant.
     Configured {
+        /// Max breakpoints.
         #[serde(rename = "maxBreakpoints", skip_serializing_if = "Option::is_none")]
         max_breakpoints: Option<usize>,
+        /// Targets.
         #[serde(skip_serializing_if = "Option::is_none")]
         targets: Option<Vec<CacheTarget>>,
     },
@@ -212,8 +246,11 @@ pub enum ExplicitCacheCapability {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolUpdateKind {
+    /// Add variant.
     Add,
+    /// Remove variant.
     Remove,
+    /// Replace variant.
     Replace,
 }
 
@@ -221,8 +258,11 @@ pub enum ToolUpdateKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FreeformFormat {
+    /// Text variant.
     Text,
+    /// Regex variant.
     Regex,
+    /// Lark variant.
     Lark,
 }
 
@@ -230,15 +270,20 @@ pub enum FreeformFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RequestEncoding {
+    /// Zstd variant.
     Zstd,
+    /// Gzip variant.
     Gzip,
+    /// None variant.
     None,
 }
 
 /// A single timeout phase setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timeout {
+    /// Duration variant.
     Duration(Duration),
+    /// Disabled variant.
     Disabled,
 }
 
@@ -317,49 +362,63 @@ impl TimeoutConfig {
 /// Client TLS identity (PEM certificate and private key) for mutual TLS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientTls {
+    /// Cert pem.
     pub cert_pem: String,
+    /// Key pem.
     pub key_pem: String,
+    /// Passphrase.
     pub passphrase: Option<String>,
 }
 
 /// HTTP transport overrides shared across providers, models, and requests.
 #[derive(Debug, Clone, Default)]
 pub struct HttpOptions {
+    /// HTTP headers associated with the request or response.
     pub headers: BTreeMap<String, String>,
+    /// Additional URL query parameters.
     pub query: BTreeMap<String, String>,
+    /// Timeout.
     pub timeout: Option<TimeoutConfig>,
     /// Final raw JSON overlay deep-merged over the encoded provider body.
     pub body: Option<Map<String, Value>>,
+    /// Encoding.
     pub encoding: Option<RequestEncoding>,
+    /// TLS.
     pub tls: Option<ClientTls>,
 }
 
 impl HttpOptions {
+    /// Set header.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(name.into(), value.into());
         self
     }
 
+    /// Set query param.
     pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.insert(name.into(), value.into());
         self
     }
 
+    /// Set timeout.
     pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
+    /// Set body.
     pub fn body(mut self, body: Map<String, Value>) -> Self {
         self.body = Some(body);
         self
     }
 
+    /// Set encoding.
     pub fn encoding(mut self, encoding: RequestEncoding) -> Self {
         self.encoding = Some(encoding);
         self
     }
 
+    /// Return merge.
     pub fn merge(&self, overlay: &Self) -> Self {
         let mut headers = self.headers.clone();
         headers.extend(overlay.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -393,8 +452,10 @@ impl HttpOptions {
 /// Which max-tokens wire key OpenAI Chat Completions uses for a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MaxTokensField {
+    /// Max tokens variant.
     #[serde(rename = "max_tokens")]
     MaxTokens,
+    /// Max completion tokens variant.
     #[serde(rename = "max_completion_tokens")]
     MaxCompletionTokens,
 }
@@ -403,26 +464,36 @@ pub enum MaxTokensField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolSchemaSanitizer {
+    /// None variant.
     None,
+    /// Moonshot variant.
     Moonshot,
+    /// Gemini variant.
     Gemini,
 }
 
 /// Tool capabilities advertised by a model or catalog entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCapabilities {
+    /// Supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported: Option<bool>,
+    /// Strict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict: Option<bool>,
+    /// Selected choice value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<Vec<String>>,
+    /// Search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<bool>,
+    /// Freeform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freeform: Option<Vec<FreeformFormat>>,
+    /// Updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<Vec<ToolUpdateKind>>,
+    /// Async tools.
     #[serde(rename = "async", default, skip_serializing_if = "Option::is_none")]
     pub async_tools: Option<bool>,
 }
@@ -430,8 +501,10 @@ pub struct ToolCapabilities {
 /// Reasoning token budget bounds advertised by a model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningBudget {
+    /// Min.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<u64>,
+    /// Max.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<u64>,
 }
@@ -439,8 +512,10 @@ pub struct ReasoningBudget {
 /// Default reasoning configuration advertised by a model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningDefault {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Extracted or configured value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
 }
@@ -448,16 +523,22 @@ pub struct ReasoningDefault {
 /// Reasoning capabilities advertised by a model or catalog entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningCapabilities {
+    /// Supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported: Option<bool>,
+    /// Toggle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle: Option<bool>,
+    /// Requested reasoning effort level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Vec<String>>,
+    /// Updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<bool>,
+    /// Budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<ReasoningBudget>,
+    /// Default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<ReasoningDefault>,
 }
@@ -466,8 +547,11 @@ pub struct ReasoningCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CacheTierConfig {
+    /// Enabled variant.
     Enabled(bool),
+    /// Detailed variant.
     Detailed {
+        /// Requested cache lifetime (for example `5m` or `1h`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttl: Option<Vec<String>>,
         #[serde(
@@ -475,9 +559,12 @@ pub enum CacheTierConfig {
             default,
             skip_serializing_if = "Option::is_none"
         )]
+        /// Max breakpoints.
         max_breakpoints: Option<u64>,
+        /// Targets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targets: Option<Vec<String>>,
+        /// Min tokens.
         #[serde(rename = "minTokens", default, skip_serializing_if = "Option::is_none")]
         min_tokens: Option<u64>,
     },
@@ -487,12 +574,17 @@ pub enum CacheTierConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CacheCapabilities {
+    /// Enabled variant.
     Enabled(bool),
+    /// Detailed variant.
     Detailed {
+        /// Implicit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         implicit: Option<CacheTierConfig>,
+        /// Explicit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         explicit: Option<CacheTierConfig>,
+        /// Routing/cache affinity key sent when supported by the provider.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         affinity: Option<bool>,
     },
@@ -501,10 +593,13 @@ pub enum CacheCapabilities {
 /// Context and token limits advertised for a model in the bundled catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelLimits {
+    /// Context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
+    /// Input payload or arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<u64>,
+    /// Output payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<u64>,
 }
@@ -512,8 +607,10 @@ pub struct ModelLimits {
 /// Input and output MIME modalities advertised for a model in the bundled catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelModalities {
+    /// Input payload or arguments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input: Vec<String>,
+    /// Output payload.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub output: Vec<String>,
 }
@@ -521,6 +618,7 @@ pub struct ModelModalities {
 /// Model/host capability flags read by protocols when lowering requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
+    /// Store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
     #[serde(
@@ -528,19 +626,23 @@ pub struct Capabilities {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Stream usage.
     pub stream_usage: Option<bool>,
     #[serde(
         rename = "structuredOutput",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Structured output.
     pub structured_output: Option<bool>,
     #[serde(
         rename = "strictTools",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Strict tools.
     pub strict_tools: Option<bool>,
+    /// Routing/cache affinity key sent when supported by the provider.
     #[serde(rename = "affinity", default, skip_serializing_if = "Option::is_none")]
     pub affinity: Option<bool>,
     #[serde(
@@ -548,49 +650,62 @@ pub struct Capabilities {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Explicit cache.
     pub explicit_cache: Option<ExplicitCacheCapability>,
     #[serde(
         rename = "systemUpdates",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// System updates.
     pub system_updates: Option<bool>,
     #[serde(
         rename = "reasoningUpdates",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning updates.
     pub reasoning_updates: Option<bool>,
     #[serde(
         rename = "reasoningBlockBinding",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning block binding.
     pub reasoning_block_binding: Option<bool>,
     #[serde(
         rename = "toolUpdates",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Tool updates.
     pub tool_updates: Option<Vec<ToolUpdateKind>>,
     #[serde(
         rename = "messageThreads",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Message threads.
     pub message_threads: Option<bool>,
+    /// Sampling temperature controlling randomness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<bool>,
+    /// Nucleus sampling probability mass.
     #[serde(rename = "topP", default, skip_serializing_if = "Option::is_none")]
     pub top_p: Option<bool>,
+    /// Top-k sampling cutoff.
     #[serde(rename = "topK", default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<bool>,
+    /// Freeform tools.
     #[serde(rename = "freeformTools", skip_serializing_if = "Option::is_none")]
     pub freeform_tools: Option<Vec<FreeformFormat>>,
+    /// Tool declarations available to the model, sent in the given order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolCapabilities>,
+    /// Reasoning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ReasoningCapabilities>,
+    /// Prompt caching policy for this request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheCapabilities>,
     #[serde(
@@ -598,6 +713,7 @@ pub struct Capabilities {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Service tier.
     pub service_tier: Option<Vec<String>>,
 }
 
@@ -655,8 +771,11 @@ impl Capabilities {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MediaInput {
+    /// Assets variant.
     Assets,
+    /// State variant.
     State,
+    /// Root variant.
     Root,
 }
 
@@ -668,51 +787,61 @@ pub struct Compatibility {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Max tokens field.
     pub max_tokens_field: Option<MaxTokensField>,
     #[serde(
         rename = "reasoningField",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning field.
     pub reasoning_field: Option<String>,
     #[serde(
         rename = "requireReasoning",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Require reasoning.
     pub require_reasoning: Option<bool>,
     #[serde(
         rename = "requireSignature",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Require signature.
     pub require_signature: Option<bool>,
     #[serde(
         rename = "requireFinishReason",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Require finish reason.
     pub require_finish_reason: Option<bool>,
     #[serde(
         rename = "requireAssistantContent",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Require assistant content.
     pub require_assistant_content: Option<bool>,
     #[serde(
         rename = "requireAssistantAfterTool",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Require assistant after tool.
     pub require_assistant_after_tool: Option<bool>,
     #[serde(
         rename = "zaiToolStream",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Z.AI tool stream.
     pub zai_tool_stream: Option<bool>,
+    /// Media input.
     #[serde(rename = "mediaInput", skip_serializing_if = "Option::is_none")]
     pub media_input: Option<MediaInput>,
+    /// Sanitizer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sanitizer: Option<ToolSchemaSanitizer>,
 }

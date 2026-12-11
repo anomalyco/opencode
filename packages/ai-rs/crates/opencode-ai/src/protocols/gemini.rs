@@ -108,11 +108,14 @@ fn tool_call_id_mode(model_id: &str) -> ToolCallIdMode {
 /// Safety setting shared by Gemini GenerateContent and Google Interactions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SafetySetting {
+    /// Category.
     pub category: String,
+    /// Threshold.
     pub threshold: String,
 }
 
 impl SafetySetting {
+    /// Create a new `SafetySetting`.
     pub fn new(category: impl Into<String>, threshold: impl Into<String>) -> Self {
         Self {
             category: category.into(),
@@ -124,25 +127,31 @@ impl SafetySetting {
 /// Typed `thinkingConfig` for Gemini GenerateContent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeminiThinkingConfig {
+    /// Thinking budget.
     #[serde(rename = "thinkingBudget", skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<i64>,
+    /// Include thoughts.
     #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
+    /// Thinking level.
     #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
 }
 
 impl GeminiThinkingConfig {
+    /// Set budget.
     pub fn budget(mut self, budget: i64) -> Self {
         self.thinking_budget = Some(budget);
         self
     }
 
+    /// Set include thoughts.
     pub fn include_thoughts(mut self, include: bool) -> Self {
         self.include_thoughts = Some(include);
         self
     }
 
+    /// Set level.
     pub fn level(mut self, level: impl Into<String>) -> Self {
         self.thinking_level = Some(level.into());
         self
@@ -153,12 +162,16 @@ impl GeminiThinkingConfig {
 /// `generationConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GeminiOptions {
+    /// Cached content.
     #[serde(rename = "cachedContent", skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
+    /// Safety settings.
     #[serde(rename = "safetySettings", skip_serializing_if = "Option::is_none")]
     pub safety_settings: Option<Vec<SafetySetting>>,
+    /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Thinking config.
     #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<GeminiThinkingConfig>,
     /// Unknown provider-native keys pass through unchanged into `generationConfig`.
@@ -167,26 +180,31 @@ pub struct GeminiOptions {
 }
 
 impl GeminiOptions {
+    /// Set cached content.
     pub fn cached_content(mut self, cached_content: impl Into<String>) -> Self {
         self.cached_content = Some(cached_content.into());
         self
     }
 
+    /// Set safety settings.
     pub fn safety_settings(mut self, settings: impl IntoIterator<Item = SafetySetting>) -> Self {
         self.safety_settings = Some(settings.into_iter().collect());
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set thinking config.
     pub fn thinking_config(mut self, config: GeminiThinkingConfig) -> Self {
         self.thinking_config = Some(config);
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

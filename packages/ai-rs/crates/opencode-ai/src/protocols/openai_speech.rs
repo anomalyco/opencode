@@ -30,18 +30,22 @@ const FORMATS: &[&str] = &["mp3", "opus", "aac", "flac", "wav", "pcm"];
 /// Typed provider-native options for OpenAI Speech; unknown keys pass through unchanged.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiSpeechOptions {
+    /// Stream format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_format: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl OpenAiSpeechOptions {
+    /// Set stream format.
     pub fn stream_format(mut self, format: impl Into<String>) -> Self {
         self.stream_format = Some(format.into());
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

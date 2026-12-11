@@ -94,15 +94,20 @@ const OPENAI_TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 // Public Typed Options (open pass-through via `extra`)
 // =============================================================================
 
+/// Reasoning mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningMode {
+    /// Standard variant.
     Standard,
+    /// Pro variant.
     Pro,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningMode {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Standard => "standard",
@@ -134,16 +139,22 @@ impl<'de> Deserialize<'de> for ReasoningMode {
     }
 }
 
+/// Reasoning context.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningContext {
+    /// Auto variant.
     Auto,
+    /// Current turn variant.
     CurrentTurn,
+    /// All turns variant.
     AllTurns,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningContext {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Auto => "auto",
@@ -177,16 +188,22 @@ impl<'de> Deserialize<'de> for ReasoningContext {
     }
 }
 
+/// Text verbosity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextVerbosity {
+    /// Low variant.
     Low,
+    /// Medium variant.
     Medium,
+    /// High variant.
     High,
+    /// Other variant.
     Other(String),
 }
 
 impl TextVerbosity {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Low => "low",
@@ -220,20 +237,30 @@ impl<'de> Deserialize<'de> for TextVerbosity {
     }
 }
 
+/// Service tier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ServiceTier {
+    /// Auto variant.
     Auto,
+    /// Default variant.
     Default,
+    /// Flex variant.
     Flex,
+    /// Priority variant.
     Priority,
+    /// Scale variant.
     Scale,
+    /// Fast variant.
     Fast,
+    /// Ultrafast variant.
     Ultrafast,
+    /// Other variant.
     Other(String),
 }
 
 impl ServiceTier {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Auto => "auto",
@@ -275,21 +302,28 @@ impl<'de> Deserialize<'de> for ServiceTier {
     }
 }
 
+/// Truncation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Truncation {
+    /// Auto variant.
     Auto,
+    /// Disabled variant.
     Disabled,
 }
 
+/// Allowed tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowedTools {
+    /// Tool names.
     #[serde(rename = "toolNames")]
     pub tool_names: Vec<String>,
+    /// Mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
 
+/// Typed provider options for stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamOptions {
     #[serde(
@@ -297,12 +331,14 @@ pub struct StreamOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Include obfuscation.
     pub include_obfuscation: Option<bool>,
 }
 
 /// In-band automatic compaction entry (`contextManagement` native option).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextManagementEntry {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(
@@ -310,10 +346,12 @@ pub struct ContextManagementEntry {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Compact threshold.
     pub compact_threshold: Option<u64>,
 }
 
 impl ContextManagementEntry {
+    /// Compaction.
     pub fn compaction(compact_threshold: Option<u64>) -> Self {
         Self {
             kind: "compaction".into(),
@@ -325,8 +363,10 @@ impl ContextManagementEntry {
 /// Typed OpenAI Responses native options with unknown pass-through via `extra`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenAiResponsesOptions {
+    /// Store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     #[serde(
@@ -334,43 +374,51 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Safety identifier.
     pub safety_identifier: Option<String>,
     #[serde(
         rename = "streamOptions",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Stream options.
     pub stream_options: Option<StreamOptions>,
     #[serde(
         rename = "topLogprobs",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Top logprobs.
     pub top_logprobs: Option<u64>,
     #[serde(
         rename = "reasoningEffort",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning effort.
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(
         rename = "reasoningSummary",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning summary.
     pub reasoning_summary: Option<String>,
     #[serde(
         rename = "reasoningMode",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning mode.
     pub reasoning_mode: Option<ReasoningMode>,
     #[serde(
         rename = "reasoningContext",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning context.
     pub reasoning_context: Option<ReasoningContext>,
+    /// Include.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
     #[serde(
@@ -378,13 +426,16 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Text verbosity.
     pub text_verbosity: Option<TextVerbosity>,
     #[serde(
         rename = "serviceTier",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Service tier.
     pub service_tier: Option<ServiceTier>,
+    /// Truncation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation: Option<Truncation>,
     #[serde(
@@ -392,24 +443,28 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Allowed tools.
     pub allowed_tools: Option<AllowedTools>,
     #[serde(
         rename = "maxToolCalls",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Max tool calls.
     pub max_tool_calls: Option<u64>,
     #[serde(
         rename = "parallelToolCalls",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Parallel tool calls.
     pub parallel_tool_calls: Option<bool>,
     #[serde(
         rename = "contextManagement",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Context management.
     pub context_management: Option<Vec<ContextManagementEntry>>,
     /// Unknown provider-native options pass through unchanged to the wire body.
     #[serde(flatten)]
@@ -417,76 +472,91 @@ pub struct OpenAiResponsesOptions {
 }
 
 impl OpenAiResponsesOptions {
+    /// Set store.
     pub fn store(mut self, store: bool) -> Self {
         self.store = Some(store);
         self
     }
 
+    /// Set reasoning effort.
     pub fn reasoning_effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
         self.reasoning_effort = Some(effort.into());
         self
     }
 
+    /// Set reasoning summary.
     pub fn reasoning_summary(mut self, summary: impl Into<String>) -> Self {
         self.reasoning_summary = Some(summary.into());
         self
     }
 
+    /// Set reasoning mode.
     pub fn reasoning_mode(mut self, mode: ReasoningMode) -> Self {
         self.reasoning_mode = Some(mode);
         self
     }
 
+    /// Set reasoning context.
     pub fn reasoning_context(mut self, ctx: ReasoningContext) -> Self {
         self.reasoning_context = Some(ctx);
         self
     }
 
+    /// Set include.
     pub fn include(mut self, items: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.include = Some(items.into_iter().map(Into::into).collect());
         self
     }
 
+    /// Set text verbosity.
     pub fn text_verbosity(mut self, verbosity: TextVerbosity) -> Self {
         self.text_verbosity = Some(verbosity);
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: ServiceTier) -> Self {
         self.service_tier = Some(tier);
         self
     }
 
+    /// Set truncation.
     pub fn truncation(mut self, truncation: Truncation) -> Self {
         self.truncation = Some(truncation);
         self
     }
 
+    /// Set allowed tools.
     pub fn allowed_tools(mut self, allowed: AllowedTools) -> Self {
         self.allowed_tools = Some(allowed);
         self
     }
 
+    /// Set max tool calls.
     pub fn max_tool_calls(mut self, max: u64) -> Self {
         self.max_tool_calls = Some(max);
         self
     }
 
+    /// Set parallel tool calls.
     pub fn parallel_tool_calls(mut self, parallel: bool) -> Self {
         self.parallel_tool_calls = Some(parallel);
         self
     }
 
+    /// Set stream options.
     pub fn stream_options(mut self, stream_options: StreamOptions) -> Self {
         self.stream_options = Some(stream_options);
         self
     }
 
+    /// Set context management.
     pub fn context_management(mut self, entries: Vec<ContextManagementEntry>) -> Self {
         self.context_management = Some(entries);
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

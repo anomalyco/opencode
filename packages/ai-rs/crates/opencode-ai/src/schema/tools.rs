@@ -7,28 +7,41 @@ use crate::schema::options::{CacheHint, FreeformFormat};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Freeform {
+    /// Text variant.
     Text,
-    Regex { pattern: String },
-    Lark { grammar: String },
+    /// Regex variant.
+    Regex {
+        /// Regular expression pattern constraining tool output.
+        pattern: String,
+    },
+    /// Lark variant.
+    Lark {
+        /// Lark grammar constraining tool output.
+        grammar: String,
+    },
 }
 
 impl Freeform {
+    /// Text.
     pub fn text() -> Self {
         Self::Text
     }
 
+    /// Regex.
     pub fn regex(pattern: impl Into<String>) -> Self {
         Self::Regex {
             pattern: pattern.into(),
         }
     }
 
+    /// Lark.
     pub fn lark(grammar: impl Into<String>) -> Self {
         Self::Lark {
             grammar: grammar.into(),
         }
     }
 
+    /// Return format.
     pub fn format(&self) -> FreeformFormat {
         match self {
             Self::Text => FreeformFormat::Text,
@@ -42,15 +55,22 @@ impl Freeform {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToolResultContentPart {
+    /// Text variant.
     Text {
+        /// Text content.
         text: String,
     },
+    /// File variant.
     File {
+        /// Uri.
         #[serde(skip_serializing_if = "Option::is_none")]
         uri: Option<String>,
+        /// Data.
         #[serde(skip_serializing_if = "Option::is_none")]
         data: Option<String>,
+        /// MIME.
         mime: String,
+        /// Filename.
         #[serde(skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
     },
@@ -60,29 +80,49 @@ pub enum ToolResultContentPart {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToolResultValue {
-    Json { value: Value },
-    Text { value: Value },
-    Error { value: Value },
-    Content { value: Vec<ToolResultContentPart> },
+    /// JSON variant.
+    Json {
+        /// Structured JSON tool result payload.
+        value: Value,
+    },
+    /// Text variant.
+    Text {
+        /// Textual tool result payload.
+        value: Value,
+    },
+    /// Error variant.
+    Error {
+        /// Error payload returned to the model.
+        value: Value,
+    },
+    /// Content variant.
+    Content {
+        /// Multimodal content parts returned by the tool.
+        value: Vec<ToolResultContentPart>,
+    },
 }
 
 impl ToolResultValue {
+    /// JSON.
     pub fn json(value: Value) -> Self {
         Self::Json { value }
     }
 
+    /// Text.
     pub fn text(value: impl Into<String>) -> Self {
         Self::Text {
             value: Value::String(value.into()),
         }
     }
 
+    /// Error.
     pub fn error(value: impl Into<String>) -> Self {
         Self::Error {
             value: Value::String(value.into()),
         }
     }
 
+    /// Content.
     pub fn content(parts: impl IntoIterator<Item = ToolResultContentPart>) -> Self {
         Self::Content {
             value: parts.into_iter().collect(),
@@ -103,23 +143,32 @@ impl ToolResultValue {
 /// Wire definition of a single callable tool.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDefinition {
+    /// Item or tool name.
     pub name: String,
+    /// Human-readable description.
     pub description: String,
+    /// Input schema.
     #[serde(rename = "inputSchema")]
     pub input_schema: Map<String, Value>,
+    /// Output schema.
     #[serde(rename = "outputSchema", skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Map<String, Value>>,
+    /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<Map<String, Value>>,
+    /// Is async.
     #[serde(rename = "async", skip_serializing_if = "Option::is_none")]
     pub is_async: Option<bool>,
+    /// Freeform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freeform: Option<Freeform>,
 }
 
 impl ToolDefinition {
+    /// Create a new `ToolDefinition`.
     pub fn new(
         name: impl Into<String>,
         description: impl Into<String>,
@@ -137,30 +186,36 @@ impl ToolDefinition {
         }
     }
 
+    /// Set cache.
     pub fn cache(mut self, hint: CacheHint) -> Self {
         self.cache = Some(hint);
         self
     }
 
+    /// Return a copy with updated output schema.
     pub fn with_output_schema(mut self, output_schema: Map<String, Value>) -> Self {
         self.output_schema = Some(output_schema);
         self
     }
 
+    /// Return a copy with updated freeform.
     pub fn with_freeform(mut self, freeform: Freeform) -> Self {
         self.freeform = Some(freeform);
         self
     }
 
+    /// Return a copy with updated native.
     pub fn with_native(self, native: Map<String, Value>) -> Self {
         self.native(native)
     }
 
+    /// Return a copy with updated async.
     pub fn with_async(mut self, is_async: bool) -> Self {
         self.is_async = Some(is_async);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: Map<String, Value>) -> Self {
         self.native = Some(native);
         self
@@ -195,17 +250,21 @@ impl ToolDefinition {
 /// Mid-conversation tool declaration additions and removals carried by a system message.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolChanges {
+    /// Add.
     #[serde(default)]
     pub add: Vec<ToolEntry>,
+    /// Remove.
     #[serde(default)]
     pub remove: Vec<String>,
 }
 
 impl ToolChanges {
+    /// Create a new `ToolChanges`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Return a copy with updated add.
     pub fn with_add<I, T>(mut self, tools: I) -> Self
     where
         I: IntoIterator<Item = T>,
@@ -215,6 +274,7 @@ impl ToolChanges {
         self
     }
 
+    /// Return a copy with updated remove.
     pub fn with_remove<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -228,13 +288,17 @@ impl ToolChanges {
 /// Grouped namespace of tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolNamespace {
+    /// Item or tool name.
     pub name: String,
+    /// Human-readable description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Tool declarations available to the model, sent in the given order.
     pub tools: Vec<ToolEntry>,
 }
 
 impl ToolNamespace {
+    /// Create a new `ToolNamespace`.
     pub fn new(
         name: impl Into<String>,
         tools: impl IntoIterator<Item = impl Into<ToolEntry>>,
@@ -246,6 +310,7 @@ impl ToolNamespace {
         }
     }
 
+    /// Set description.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
@@ -256,11 +321,14 @@ impl ToolNamespace {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToolEntry {
+    /// Tool variant.
     Tool(Box<ToolDefinition>),
+    /// Namespace variant.
     Namespace(ToolNamespace),
 }
 
 impl ToolEntry {
+    /// Return name.
     pub fn name(&self) -> &str {
         match self {
             Self::Tool(def) => &def.name,
@@ -268,6 +336,7 @@ impl ToolEntry {
         }
     }
 
+    /// Return kind tag.
     pub fn kind_tag(&self) -> &'static str {
         match self {
             Self::Tool(_) => "tool",
@@ -311,48 +380,60 @@ impl From<ToolNamespace> for ToolEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToolChoice {
+    /// Auto variant.
     Auto {
         #[serde(
             rename = "disableParallelToolUse",
             skip_serializing_if = "Option::is_none"
         )]
+        /// Disable parallel tool use.
         disable_parallel_tool_use: Option<bool>,
     },
+    /// None variant.
     None,
+    /// Required variant.
     Required {
         #[serde(
             rename = "disableParallelToolUse",
             skip_serializing_if = "Option::is_none"
         )]
+        /// Disable parallel tool use.
         disable_parallel_tool_use: Option<bool>,
     },
+    /// Tool variant.
     Tool {
+        /// Item or tool name.
         name: String,
         #[serde(
             rename = "disableParallelToolUse",
             skip_serializing_if = "Option::is_none"
         )]
+        /// Disable parallel tool use.
         disable_parallel_tool_use: Option<bool>,
     },
 }
 
 impl ToolChoice {
+    /// Auto.
     pub fn auto() -> Self {
         Self::Auto {
             disable_parallel_tool_use: None,
         }
     }
 
+    /// None.
     pub fn none() -> Self {
         Self::None
     }
 
+    /// Required.
     pub fn required() -> Self {
         Self::Required {
             disable_parallel_tool_use: None,
         }
     }
 
+    /// Tool.
     pub fn tool(name: impl Into<String>) -> Self {
         Self::Tool {
             name: name.into(),
@@ -360,6 +441,7 @@ impl ToolChoice {
         }
     }
 
+    /// Return a copy with updated disable parallel tool use.
     pub fn with_disable_parallel_tool_use(mut self, disable: bool) -> Self {
         match &mut self {
             Self::Auto {
@@ -377,6 +459,7 @@ impl ToolChoice {
         self
     }
 
+    /// Return disable parallel tool use.
     pub fn disable_parallel_tool_use(&self) -> Option<bool> {
         match self {
             Self::Auto {

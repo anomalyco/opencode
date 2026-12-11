@@ -52,12 +52,16 @@ const INSUFFICIENT_BALANCE: i64 = 1008;
 /// Typed native options for MiniMax Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MiniMaxVideoOptions {
+    /// Extra config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_config: Option<Value>,
+    /// Response format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

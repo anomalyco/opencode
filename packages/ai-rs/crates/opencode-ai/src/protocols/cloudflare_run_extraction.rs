@@ -212,13 +212,18 @@ fn decode_field_answer(
 /// Settings for [`cloudflare_workers_ai_extraction_model`].
 #[derive(Debug, Clone, Default)]
 pub struct CloudflareExtractionSettings {
+    /// Account ID.
     pub account_id: Option<String>,
+    /// Base URL override for outbound requests.
     pub base_url: Option<String>,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    /// No auth.
     pub no_auth: bool,
 }
 
 impl CloudflareExtractionSettings {
+    /// Account.
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: Some(account_id.into()),
@@ -226,6 +231,7 @@ impl CloudflareExtractionSettings {
         }
     }
 
+    /// Base URL.
     pub fn base_url(base_url: impl Into<String>) -> Self {
         Self {
             base_url: Some(base_url.into()),
@@ -233,11 +239,13 @@ impl CloudflareExtractionSettings {
         }
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set no auth.
     pub fn no_auth(mut self) -> Self {
         self.no_auth = true;
         self
