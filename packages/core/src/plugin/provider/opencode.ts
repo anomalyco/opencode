@@ -538,13 +538,24 @@ export const OpencodePlugin = define<
         }),
       )
     // Annotated for the same reason `check` is: `apply` re-registers the hooks that call this.
-    const refreshGoActive = (): Effect.Effect<void, unknown> =>
-      loading.withPermit(
-        Effect.gen(function* () {
-          const next = yield* load(Duration.seconds(30), true).pipe(Effect.timeout(Duration.seconds(8)))
-          if (!Equal.equals(snapshot, next)) yield* apply(next)
-        }),
-      )
+    // Returns false when a config load already holds the permit. Waiting for it would make the refusal outlast the
+    // 8s bound, and that load applies the same snapshot when it finishes.
+    const refreshGoActive = (): Effect.Effect<boolean> =>
+      loading
+        .withPermitsIfAvailable(1)(
+          Effect.gen(function* () {
+            const next = yield* load(Duration.seconds(30), true).pipe(Effect.timeout(Duration.seconds(8)))
+            if (!Equal.equals(snapshot, next)) yield* apply(next)
+          }),
+        )
+        .pipe(
+          Effect.map(Option.isSome),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("failed to refresh Console config after a Go-active refusal", { cause }).pipe(
+              Effect.as(true),
+            ),
+          ),
+        )
 
     // Console inference rejects a missing SSO sign-in with a generic 401/403. Re-check the Console config, which
     // reports the reason, and replace the response with instructions when the connection needs the user.
@@ -566,13 +577,8 @@ export const OpencodePlugin = define<
         goActiveCheck = now
         // Refresh now even when the poll cached a config moments ago: this refusal can arrive before the purchase's
         // config did. Bound only the fetch: a catalog reload that already saved the new config must run to completion,
-        // or later checks would see it unchanged and skip the reload. A failure never replaces the refusal the client
-        // needs.
-        yield* refreshGoActive().pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("failed to refresh Console config after a Go-active refusal", { cause }),
-          ),
-        )
+        // or later checks would see it unchanged and skip the reload.
+        if (!(yield* refreshGoActive())) goActiveCheck = undefined
         return
       }
       if (event.response.status !== 401 && event.response.status !== 403) return
