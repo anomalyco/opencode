@@ -112,6 +112,8 @@ interface State {
   readonly session: string
   readonly lock: Semaphore.Semaphore
   closed: boolean
+  /** Calls waiting for `lock`. */
+  users: number
   httpFallback: boolean
   streamFailures: number
   socket?: Connection
@@ -245,6 +247,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
   })
 
   // Runs with the session's lock held, as the call that last used the socket ends, so the next call cancels it first.
+  // The session is then forgotten unless a call is waiting for it. A session with a live socket has no HTTP fallback or
+  // stream failures to keep: both retire its socket.
   const closeWhenIdle = (owner: State) =>
     Effect.suspend(() => {
       const socket = owner.socket
@@ -253,7 +257,15 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         Effect.andThen(
           owner.lock.withPermits(1)(
             Effect.suspend(() =>
-              owner.socket === socket && !socket.active ? retire(owner, socket) : Effect.void,
+              owner.socket === socket && !socket.active
+                ? retire(owner, socket).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        if (owner.users === 0 && states.get(owner.session) === owner) states.delete(owner.session)
+                      }),
+                    ),
+                  )
+                : Effect.void,
             ).pipe(Effect.uninterruptible),
           ),
         ),
@@ -489,31 +501,36 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const idleLimit = options.idleTimeout === undefined ? undefined : decodeTimeout(options.idleTimeout, IDLE_TIMEOUT)
     return {
       execute: (exchange) => {
-        const existing = states.get(options.session)
-        const owner = existing ?? {
-          session: options.session,
-          lock: Semaphore.makeUnsafe(1),
-          closed: false,
-          httpFallback: false,
-          streamFailures: 0,
-        }
-        if (!existing) states.set(options.session, owner)
         let execution: WebSocketChannelExecution | undefined
         return Effect.succeed({
           get http() {
             return execution?.http
           },
           frames: Stream.unwrap(
-            Effect.acquireRelease(
-              owner.lock.take(1),
-              () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
-              { interruptible: true },
-            ).pipe(
-              Effect.andThen(cancelIdle(owner)),
-              Effect.andThen(start(owner, exchange, idleLimit)),
-              Effect.tap((started) => Effect.sync(() => (execution = started))),
-              Effect.map((started) => started.frames),
-            ),
+            Effect.suspend(() => {
+              const existing = states.get(options.session)
+              const owner = existing ?? {
+                session: options.session,
+                lock: Semaphore.makeUnsafe(1),
+                closed: false,
+                users: 0,
+                httpFallback: false,
+                streamFailures: 0,
+              }
+              if (!existing) states.set(options.session, owner)
+              owner.users++
+              return Effect.acquireRelease(
+                owner.lock.take(1),
+                () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
+                { interruptible: true },
+              ).pipe(
+                Effect.ensuring(Effect.sync(() => owner.users--)),
+                Effect.andThen(cancelIdle(owner)),
+                Effect.andThen(start(owner, exchange, idleLimit)),
+                Effect.tap((started) => Effect.sync(() => (execution = started))),
+                Effect.map((started) => started.frames),
+              )
+            }),
           ),
           complete: Effect.suspend(() => execution?.complete ?? Effect.void),
         })
