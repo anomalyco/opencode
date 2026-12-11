@@ -240,8 +240,10 @@ describe("SubagentTool", () => {
         "briefly tell the user what you launched and end your response",
       )
       expect(SubagentTool.description(true)).toContain(
-        "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do.",
+        "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do",
       )
+      // A session that is not offered `wait` is told what to do instead, since this text is shared.
+      expect(SubagentTool.description(true)).toContain("if you don't have a `wait` tool")
       expect(SubagentTool.description(false)).toContain("end your response")
     }),
   )

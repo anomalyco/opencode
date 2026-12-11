@@ -1052,6 +1052,8 @@ describe("ShellTool", () => {
       )
       expect(ShellTool.backgroundInstruction(false)).toContain("you will be resumed automatically")
       expect(ShellTool.backgroundParameter(true)).toContain("call `wait` if you need the result before continuing")
+      // A session that is not offered `wait` is told what to do instead, since this text is shared.
+      expect(ShellTool.backgroundParameter(true)).toContain("if you don't have a `wait` tool")
       expect(ShellTool.backgroundParameter(false)).toContain("DO NOT poll for completion")
     }),
   )

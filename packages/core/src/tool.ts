@@ -706,7 +706,7 @@ const layer = Layer.effect(
                 id: Tool.CallID.make(input.call.id),
                 progress: input.progress ?? (() => Effect.void),
                 cancel: input.cancel,
-                subagent: input.subagent,
+                ...(input.subagent ? { subagent: true } : {}),
               }
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name

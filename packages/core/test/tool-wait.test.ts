@@ -117,9 +117,7 @@ describe("WaitTool", () => {
       expect(offersWait({ fullCodeMode: false })).toBe(false)
       expect(offersWait({ fullCodeMode: true, subagent: true })).toBe(false)
       // Image and video generation close their start result with this sentence.
-      expect(startedHint(true)).toBe(
-        "Keep working on other tasks, or call `wait` when you have nothing else to do.",
-      )
+      expect(startedHint(true)).toBe("Keep working on other tasks, or call `wait` when you have nothing else to do.")
       expect(startedHint(false)).toContain("end your response")
     }),
   )
