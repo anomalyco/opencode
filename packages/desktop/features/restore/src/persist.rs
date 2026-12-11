@@ -124,6 +124,7 @@ pub(crate) fn note_written(host: &dyn RestoreHost) {
     clear_side_rest_cache(r);
     r.side_deferred.set(false);
     r.drafts_stamp.set(None);
+    *r.active_draft_key.borrow_mut() = None;
 }
 
 pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
@@ -259,7 +260,7 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
     if hydrated_changed || prev.is_none_or(|p| full_drafts_changed(p, v)) {
         sync_all_drafts_stamped(host, hydrated_changed);
     } else if prev.is_some_and(|p| composer_key(p) != composer_key(v)) {
-        sync_active_draft(host);
+        sync_active_draft(host, (v.tabs, v.route, v.checkout));
     }
     // Re-read after our own `written` writes so recording the stamp via `Cell` settles next poll.
     let after = host.restore_versions();
@@ -300,7 +301,7 @@ fn flush_drafts_immediate(
         RouteDraftDebounce::reset(&host.restore().route_draft_debounce);
     }
     let restore_was_clean = prev.restore == v.restore;
-    if full_dirty { sync_all_drafts_stamped(host, false); } else { sync_active_draft(host); }
+    if full_dirty { sync_all_drafts_stamped(host, false); } else { sync_active_draft(host, (v.tabs, v.route, v.checkout)); }
     *v = host.restore_versions().unwrap_or(*v);
     (prev.composer, prev.attach, prev.quote, prev.add_menu) = composer_key(*v);
     if restore_was_clean { prev.restore = v.restore; }

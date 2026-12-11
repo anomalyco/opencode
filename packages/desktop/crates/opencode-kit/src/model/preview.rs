@@ -112,6 +112,42 @@ fn pack_body(count: usize, body: &[u8]) -> Vec<u8> {
     w.0
 }
 
+/// Uncompressed wire-format preview (`[VERSION, count_varint, CODEC_RAW, body...]`) serialized
+/// directly from borrowed `&[Message]` slices without deep-cloning message trees, ready for
+/// off-UI compression (`zstd -1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
+#[must_use]
+pub struct RawEncoded {
+    raw: Vec<u8>,
+    header_len: usize,
+    count: usize,
+}
+
+impl RawEncoded {
+    /// Number of messages serialized into this payload.
+    pub fn count(&self) -> usize { self.count }
+
+    /// Compresses the serialized body (when `>= 512 B` and strictly smaller) and returns the final
+    /// versioned wire bytes, bit-for-bit identical to [`encode_suffix_within`] /
+    /// [`encode_prefix_within`].
+    pub fn finish(self) -> Vec<u8> { finish_packed(self.raw, self.header_len) }
+}
+
+fn write_raw_header(dst: &mut [u8], mut count: usize) {
+    dst[0] = VERSION;
+    let mut i = 1;
+    loop {
+        let byte = (count & 0x7f) as u8;
+        count >>= 7;
+        if count == 0 {
+            dst[i] = byte;
+            dst[i + 1] = CODEC_RAW;
+            return;
+        }
+        dst[i] = byte | 0x80;
+        i += 1;
+    }
+}
+
 fn finish_packed(raw: Vec<u8>, header_len: usize) -> Vec<u8> {
     let Some((codec, c)) = try_compress(&raw[header_len..]) else { return raw };
     let mut out = Vec::with_capacity(header_len + c.len());
@@ -129,60 +165,98 @@ pub fn encode(messages: &[Message]) -> Vec<u8> {
     pack_body(messages.len(), &body.0)
 }
 
-/// Encodes the longest suffix of `messages` whose uncompressed serialized length fits in
-/// `max_bytes` (then compresses the body when `>= 512 B` and strictly smaller), always keeping
-/// at least the last message when `messages` is non-empty (O(max_bytes) instead of O(N²)).
-pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
-    if messages.is_empty() { return encode(&[]); }
-    let mut scratch = W(Vec::with_capacity(4096.min(max_bytes)));
+/// Serializes the longest suffix of `messages` whose uncompressed length fits in `max_bytes`
+/// into an uncompressed [`RawEncoded`] buffer (always keeping at least the last message when
+/// `messages` is non-empty, skipping `> 4 KiB` inline blobs immediately). Call
+/// [`RawEncoded::finish`] to compress.
+pub fn encode_suffix_raw_within(messages: &[Message], max_bytes: usize) -> RawEncoded {
+    if messages.is_empty() {
+        return RawEncoded { raw: vec![VERSION, 0, CODEC_RAW], header_len: HEADER_FIXED + 1, count: 0 };
+    }
+    let max_header = HEADER_FIXED + varint_len(messages.len());
+    let mut scratch = W(Vec::with_capacity(4096.min(max_bytes).max(max_header)));
+    scratch.0.resize(max_header, 0);
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for m in messages.iter().rev() {
         let next_count = ranges.len() + 1;
-        let body_len = scratch.0.len();
+        let body_len = scratch.0.len() - max_header;
         if !ranges.is_empty() && HEADER_FIXED.saturating_add(varint_len(next_count)).saturating_add(body_len) >= max_bytes {
             break;
         }
-        let start = body_len;
+        let start = scratch.0.len();
         message(&mut scratch, m);
         let end = scratch.0.len();
-        if !ranges.is_empty() && HEADER_FIXED.saturating_add(varint_len(next_count)).saturating_add(end) > max_bytes {
+        if !ranges.is_empty() && HEADER_FIXED.saturating_add(varint_len(next_count)).saturating_add(end - max_header) > max_bytes {
             scratch.0.truncate(start);
             break;
         }
         ranges.push((start, end));
     }
-    let header_len = HEADER_FIXED + varint_len(ranges.len());
-    let mut w = W(Vec::with_capacity(header_len + scratch.0.len()));
+    let count = ranges.len();
+    let header_len = HEADER_FIXED + varint_len(count);
+    let body_len = scratch.0.len() - max_header;
+    if count == 1 {
+        if header_len < max_header {
+            scratch.0.copy_within(max_header.., header_len);
+            scratch.0.truncate(header_len + body_len);
+        }
+        write_raw_header(&mut scratch.0[..header_len], 1);
+        return RawEncoded { raw: scratch.0, header_len, count: 1 };
+    }
+    let mut w = W(Vec::with_capacity(header_len + body_len));
     w.0.push(VERSION);
-    w.n(ranges.len());
+    w.n(count);
     w.0.push(CODEC_RAW);
     for &(start, end) in ranges.iter().rev() { w.0.extend_from_slice(&scratch.0[start..end]); }
-    finish_packed(w.0, header_len)
+    RawEncoded { raw: w.0, header_len, count }
+}
+
+/// Encodes the longest suffix of `messages` whose uncompressed serialized length fits in
+/// `max_bytes` (then compresses the body when `>= 512 B` and strictly smaller), always keeping
+/// at least the last message when `messages` is non-empty (O(max_bytes) instead of O(N²)).
+pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
+    encode_suffix_raw_within(messages, max_bytes).finish()
+}
+
+/// Serializes at least `min_count` messages from the start of `messages`, then appends further
+/// messages while the uncompressed total stays within `grow_limit`, into a single uncompressed
+/// [`RawEncoded`] buffer. Returns `None` if the uncompressed result exceeds `hard_limit`.
+pub fn encode_prefix_raw_within(messages: &[Message], min_count: usize, grow_limit: usize, hard_limit: usize) -> Option<RawEncoded> {
+    let min_count = min_count.min(messages.len());
+    let max_header = HEADER_FIXED + varint_len(messages.len());
+    let mut w = W(Vec::with_capacity(4096.min(hard_limit).max(max_header)));
+    w.0.resize(max_header, 0);
+    for m in &messages[..min_count] {
+        message(&mut w, m);
+        if HEADER_FIXED.saturating_add(varint_len(min_count)).saturating_add(w.0.len() - max_header) > hard_limit { return None; }
+    }
+    let mut count = min_count;
+    for m in &messages[min_count..] {
+        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(w.0.len() - max_header) >= grow_limit { break; }
+        let prev = w.0.len();
+        message(&mut w, m);
+        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(w.0.len() - max_header) > grow_limit {
+            w.0.truncate(prev);
+            break;
+        }
+        count += 1;
+    }
+    let body_len = w.0.len() - max_header;
+    let header_len = HEADER_FIXED + varint_len(count);
+    if header_len.saturating_add(body_len) > hard_limit { return None; }
+    if header_len < max_header {
+        w.0.copy_within(max_header.., header_len);
+        w.0.truncate(header_len + body_len);
+    }
+    write_raw_header(&mut w.0[..header_len], count);
+    Some(RawEncoded { raw: w.0, header_len, count })
 }
 
 /// Encodes at least `min_count` messages from the start of `messages`, then appends further
 /// messages while the uncompressed total stays within `grow_limit` (then compresses when `>= 512 B`
 /// and strictly smaller). Returns `None` if the uncompressed result exceeds `hard_limit`.
 pub fn encode_prefix_within(messages: &[Message], min_count: usize, grow_limit: usize, hard_limit: usize) -> Option<Vec<u8>> {
-    let min_count = min_count.min(messages.len());
-    let mut body = W(Vec::with_capacity(4096.min(hard_limit)));
-    for m in &messages[..min_count] {
-        message(&mut body, m);
-        if HEADER_FIXED.saturating_add(varint_len(min_count)).saturating_add(body.0.len()) > hard_limit { return None; }
-    }
-    let mut count = min_count;
-    for m in &messages[min_count..] {
-        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(body.0.len()) >= grow_limit { break; }
-        let prev = body.0.len();
-        message(&mut body, m);
-        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(body.0.len()) > grow_limit {
-            body.0.truncate(prev);
-            break;
-        }
-        count += 1;
-    }
-    if HEADER_FIXED.saturating_add(varint_len(count)).saturating_add(body.0.len()) > hard_limit { return None; }
-    Some(pack_body(count, &body.0))
+    encode_prefix_raw_within(messages, min_count, grow_limit, hard_limit).map(RawEncoded::finish)
 }
 
 /// Decodes what [`encode`] wrote, putting each user message's files, path cards, comments,

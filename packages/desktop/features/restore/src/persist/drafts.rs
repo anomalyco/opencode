@@ -6,7 +6,7 @@ use opencode_kit::servers::TabKey;
 use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
-use crate::state::digest_str;
+use crate::state::{ActiveDraftKey, digest_str};
 use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
@@ -90,27 +90,53 @@ pub(super) fn sync_all_drafts(host: &mut dyn RestoreHost) {
     }
 }
 
-pub(super) fn sync_active_draft(host: &mut dyn RestoreHost) {
-    let Some(k) = host.restore().shown.clone() else { return };
-    let tab = draft_tab_key(host, &k);
-    let encoded_key = tab.encode();
-    match encode_shown_draft(host, &k) {
-        Some(draft) => {
-            let digest = digest_str(&draft);
-            if host.restore().written.borrow().drafts.get(&encoded_key) != Some(&digest) {
-                doc::save_window_draft(host, &tab, Some(draft));
-                let r = host.restore();
-                r.written.borrow_mut().drafts.insert(encoded_key, digest);
-                r.drafts_stamp.set(None);
+/// Immediately journals active draft edits using the cached `(shown, TabKey, encoded_key)` while
+/// `(tabs, route, checkout)` and `shown` stay unchanged, avoiding O(tabs) scans and key formatting
+/// on every keystroke.
+pub(super) fn sync_active_draft(host: &mut dyn RestoreHost, key_ver: (u64, u64, u64)) {
+    let hit = {
+        let r = host.restore();
+        let Some(k) = r.shown.as_deref() else { return };
+        r.active_draft_key.borrow().as_ref().is_some_and(|c| c.ver == key_ver && c.shown == k)
+    };
+    if !hit {
+        let Some(k) = host.restore().shown.clone() else { return };
+        let tab = draft_tab_key(host, &k);
+        let encoded = tab.encode();
+        *host.restore().active_draft_key.borrow_mut() = Some(ActiveDraftKey { ver: key_ver, shown: k, tab, encoded });
+    }
+    let action = {
+        let r = host.restore();
+        let cache = r.active_draft_key.borrow();
+        let Some(entry) = cache.as_ref() else { return };
+        match encode_shown_draft(host, &entry.shown) {
+            Some(draft) => {
+                let digest = digest_str(&draft);
+                (r.written.borrow().drafts.get(&entry.encoded) != Some(&digest))
+                    .then(|| (entry.tab.clone(), entry.encoded.clone(), Some((draft, digest))))
             }
+            None => r
+                .written
+                .borrow()
+                .drafts
+                .contains_key(&entry.encoded)
+                .then(|| (entry.tab.clone(), entry.encoded.clone(), None)),
         }
-        None if host.restore().written.borrow().drafts.contains_key(&encoded_key) => {
+    };
+    match action {
+        Some((tab, encoded_key, Some((draft, digest)))) => {
+            doc::save_window_draft(host, &tab, Some(draft));
+            let r = host.restore();
+            r.written.borrow_mut().drafts.insert(encoded_key, digest);
+            r.drafts_stamp.set(None);
+        }
+        Some((tab, encoded_key, None)) => {
             let r = host.restore();
             r.written.borrow_mut().drafts.remove(&encoded_key);
             r.drafts_stamp.set(None);
             clear_persisted_draft(host, &tab);
         }
-        _ => {}
+        None => {}
     }
 }
 

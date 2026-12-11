@@ -29,7 +29,8 @@ mod native {
 
     type JumpStamp = (bool, (u64, u64), u64, u64, u64, u64);
 
-    /// When the jump list was last looked at and the input versions last emitted (stored in `App::kernel.slots`).
+    /// When the jump list was last looked at and the input versions last checked (stored per
+    /// window in `App::kernel.slots`).
     #[derive(Default)]
     struct JumpListClock {
         last: std::cell::Cell<f64>,
@@ -37,6 +38,13 @@ mod native {
     }
 
     static JUMP_LIST_CLOCK: opencode_kernel::Slot<JumpListClock> = opencode_kernel::Slot::new();
+
+    thread_local! {
+        /// Process-wide last [`JumpList`] committed to the OS (the macOS Dock menu / Windows jump
+        /// list is shared across all windows, so per-window caching would falsely suppress Window A
+        /// after Window B replaced the OS menu).
+        static LAST_JUMP_LIST: std::cell::RefCell<Option<JumpList>> = const { std::cell::RefCell::new(None) };
+    }
 
     pub(super) fn poll(s: &mut App) {
         let now = *s.clock;
@@ -68,11 +76,27 @@ mod native {
         // took its own (`--app-id`), and leaves that list alone. Under its own, a pick carries the
         // root back (`--dirs-root`, which only debug builds read) so it reaches this run, not the
         // usual profile; a release build's scratch run has no list.
-        if !crate::dirs::rooted() {
-            return rune::set_jump_list(list(s));
-        }
-        if let Some(lead) = scratch_lead() {
-            rune::set_jump_list(list(s).lead(lead));
+        let next = if !crate::dirs::rooted() {
+            list(s)
+        } else if let Some(lead) = scratch_lead() {
+            list(s).lead(lead)
+        } else {
+            return;
+        };
+        // Skip OS menu/jump-list commits when the rendered top-5 list matches the process-wide
+        // list already installed on the OS (prevents 2 s AppKit `NSMenu` rebuilds on macOS while
+        // streaming without suppressing cross-window updates).
+        let changed = LAST_JUMP_LIST.with(|cell| {
+            let mut last_list = cell.borrow_mut();
+            if last_list.as_ref() == Some(&next) {
+                false
+            } else {
+                *last_list = Some(next.clone());
+                true
+            }
+        });
+        if changed {
+            rune::set_jump_list(next);
         }
     }
 

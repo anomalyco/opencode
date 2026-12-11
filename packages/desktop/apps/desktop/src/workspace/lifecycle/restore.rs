@@ -84,7 +84,9 @@ impl RestoreHost for App {
 
     fn restore_versions(&self) -> Option<RestoreVersions> {
         let slots = &self.kernel.slots;
-        let (sessions_id, sessions_ver) = crate::session_cost::sessions_structural_version(self);
+        // `RestoreVersions.sessions` only guards `tabs.recent` (`routed_child()` parent lineage);
+        // metadata-only (`updated`, `title`, `viewed`, `busy`) and `.cost` ticks keep lineage intact.
+        let (sessions_id, sessions_ver) = crate::session_cost::sessions_lineage_version(self);
         Some(RestoreVersions {
             route: rune::Tracked::version(&self.route),
             tabs: rune::Tracked::version(&self.tabs),

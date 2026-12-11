@@ -237,6 +237,27 @@ pub struct RestoreVersions {
     pub hydrated: bool,
 }
 
+/// Steady-state poll stamp for [`crate::preview::poll_preview`] (`now == false`), short-circuiting
+/// unchanged idle/streaming polls once route debouncing and deferred copy queues are idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewPollStamp {
+    pub(crate) route_ver: u64,
+    pub(crate) checkout_ver: u64,
+    pub(crate) transcript_ver: u64,
+    pub(crate) busy: bool,
+    pub(crate) cold: bool,
+    pub(crate) has_gap: bool,
+}
+
+/// Cached active draft's resolved [`TabKey`] and encoded key, valid while `(tabs, route, checkout)`
+/// versions and `shown` stay unchanged.
+pub(crate) struct ActiveDraftKey {
+    pub(crate) ver: (u64, u64, u64),
+    pub(crate) shown: String,
+    pub(crate) tab: TabKey,
+    pub(crate) encoded: String,
+}
+
 /// Content digest `(byte_len, hash_lo, hash_hi)` of serialized JSON text, replacing full
 /// `serde_json::Value` DOM trees and draft `String`s in [`Written`].
 pub(crate) type Digest = (usize, u64, u64);
@@ -353,10 +374,14 @@ pub struct Restore {
     pub(crate) last_seen_route: Cell<Option<u64>>,
     /// Debounce phase coalescing non-urgent preview/copy encoding on rapid tab switches (`Cell`).
     pub(crate) preview_debounce: Cell<PreviewRouteDebounce>,
+    /// Last steady-state stamp seen by `preview::poll_preview(host, false)` (`Cell`: zero slot bumps).
+    pub(crate) preview_poll_stamp: Cell<Option<PreviewPollStamp>>,
     /// Last `route` version forwarded to `set_active_exit_session` immediately on route switch.
     pub(crate) exit_route_ver: Cell<Option<u64>>,
     /// Last `(restore, tabs, route, checkout, hydrated)` tuple checked by immediate draft journaling.
     pub(crate) full_drafts_ver: Cell<Option<(u64, u64, u64, u64, bool)>>,
+    /// Cached active draft's resolved `(TabKey, encoded_key)` (`RefCell`: zero slot bumps).
+    pub(crate) active_draft_key: RefCell<Option<ActiveDraftKey>>,
     /// Order-independent hash of the last open-tab + routed-session ID set used for `side`/`side.rest`.
     pub(crate) hot_side_hash: Cell<Option<u64>>,
     /// Last verified 128-bit stamp of `side.rest`'s persisted non-hot sessions + `shared_open`
@@ -410,8 +435,10 @@ impl Restore {
         self.route_draft_debounce.set(RouteDraftDebounce::Clean);
         self.last_seen_route.set(None);
         self.preview_debounce.set(PreviewRouteDebounce::Unseen);
+        self.preview_poll_stamp.set(None);
         self.exit_route_ver.set(None);
         self.full_drafts_ver.set(None);
+        *self.active_draft_key.borrow_mut() = None;
         self.hot_side_hash.set(None);
         self.side_rest_stamp.set(None);
         self.side_rest_ver.set(None);
@@ -469,11 +496,18 @@ impl Restore {
 
     fn estimated_bytes_with(&self, mut parked_bytes: impl FnMut(&Parked) -> usize) -> usize {
         let written_bytes = self.written.try_borrow().map_or(0, |w| w.estimated_bytes());
+        let active_key_bytes = self
+            .active_draft_key
+            .try_borrow()
+            .ok()
+            .and_then(|k| k.as_ref().map(|e| e.shown.capacity().saturating_add(e.encoded.capacity())))
+            .unwrap_or(0);
         let mut total = self
             .copies
             .estimated_bytes()
             .saturating_add(self.undo.estimated_bytes())
             .saturating_add(written_bytes)
+            .saturating_add(active_key_bytes)
             .saturating_add(self.previews.estimated_bytes())
             .saturating_add(
                 self.boot_previews

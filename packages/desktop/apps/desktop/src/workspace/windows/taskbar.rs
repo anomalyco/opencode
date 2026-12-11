@@ -19,7 +19,9 @@
 
 use std::cell::Cell;
 
+use opencode_kit::model::{Pending, SessionInfo};
 use rune::{TaskbarProgress, Tracked, WindowHandle};
+use rustc_hash::FxHashSet;
 
 use crate::{App, TabStatus};
 
@@ -152,10 +154,55 @@ impl App {
     /// the window isn't checked out on counts as its mark was when the window last read it there.
     fn taskbar_summary(&self) -> Summary {
         let server = crate::servers::runtime::active(self);
-        let mut sum = self.tabs.iter().filter(|t| !t.is_draft()).fold(Summary::default(), |mut sum, t| {
+        let tabs = Tracked::untracked(&self.tabs);
+        let has_active_tabs = tabs.iter().any(|t| !t.is_draft() && t.server == *server);
+        let mut attention_roots: FxHashSet<&str> = FxHashSet::default();
+        let mut busy_roots: FxHashSet<&str> = FxHashSet::default();
+        if has_active_tabs {
+            let requests = Tracked::untracked(&self.requests);
+            let pending = Tracked::untracked(&self.pending);
+            if !requests.is_empty() {
+                let permission_sent = self.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+                for (session, id) in requests {
+                    let (form, required) = match pending.iter().find(|p| p.id() == id) {
+                        Some(Pending::Form { .. }) => (true, false),
+                        Some(Pending::Permission { required, .. }) => (false, *required),
+                        None => (!id.starts_with("per"), false),
+                    };
+                    if !form && (permission_sent.busy(id) || (self.auto_accepts(session) && !required)) {
+                        continue;
+                    }
+                    attention_roots.insert(self.root_of(session));
+                }
+            }
+            for id in Tracked::untracked(&self.running) {
+                busy_roots.insert(self.root_of(id));
+            }
+            for (id, inbox) in Tracked::untracked(&self.inboxes) {
+                if !inbox.items.is_empty() || inbox.compaction.is_some() {
+                    busy_roots.insert(self.root_of(id));
+                }
+            }
+            for p in pending {
+                if matches!(p, Pending::Permission { .. }) {
+                    busy_roots.insert(self.root_of(p.session()));
+                }
+            }
+        }
+        let mut sum = tabs.iter().filter(|t| !t.is_draft()).fold(Summary::default(), |mut sum, t| {
             let (mut attention, mut unread, busy, failed) = if t.server == *server {
-                let marks = self.marks(&t.id);
-                (marks.attention, marks.unread, marks.busy, self.session(&t.id).is_some_and(|s| s.outcome_str() == Some("failed")))
+                let attention = attention_roots.contains(t.id.as_str());
+                let busy = !attention && busy_roots.contains(t.id.as_str());
+                let (unread, failed) = if attention || busy {
+                    (attention, false)
+                } else {
+                    let info = self.session_untracked(&t.id);
+                    let unread = info.is_some_and(SessionInfo::unread)
+                        || crate::session_menu::unread::manual(self, server, &t.id);
+                    let failed = info.is_some_and(|s| s.outcome_str() == Some("failed"));
+                    (unread, failed)
+                };
+                (attention, unread, busy, failed)
             } else {
                 match self.checkout.snap(&t.server, &t.id) {
                     Some(TabStatus::Busy) => (false, false, true, false),
@@ -211,10 +258,18 @@ impl App {
             return;
         }
         let Some(handle) = super::handle(&self.window.id) else { return };
-        let k = self.settings.notify;
-        let announced = k.permissions && k.questions && crate::notifications::shows(self);
-        let focused = super::app_focused(self);
-        let event = Event::Polled { summary: self.taskbar_summary(), focused, announced };
+        let summary = self.taskbar_summary();
+        let before_waiting = match self.window.taskbar {
+            Taskbar::Blank => 0,
+            Taskbar::Showing { summary, .. } => summary.waiting,
+        };
+        let (focused, announced) = if summary.waiting > before_waiting {
+            let k = self.settings.notify;
+            (super::app_focused(self), k.permissions && k.questions && crate::notifications::shows(self))
+        } else {
+            (false, false)
+        };
+        let event = Event::Polled { summary, focused, announced };
         self.step_taskbar(&handle, event);
         if let Some(cell) = self.kernel.slots.try_untracked(&TASKBAR_STAMP) {
             cell.set(Some(stamp));

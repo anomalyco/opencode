@@ -23,6 +23,7 @@ use rune::Tx;
 
 use crate::RestoreHost;
 use crate::places::{Settle, SettleEffect, SettleEvent};
+use crate::state::{Digest, digest_str};
 
 /// How many undo steps are kept per draft.
 const STEPS: usize = 32;
@@ -149,7 +150,7 @@ impl Kept {
         if let Ok(p) = print
             && let Some(pr) = p.as_ref()
         {
-            total = total.saturating_add(pr.key.capacity()).saturating_add(pr.text.capacity());
+            total = total.saturating_add(pr.key.capacity());
         }
         let done = self.done.try_lock();
         if let Ok(done) = done {
@@ -167,12 +168,12 @@ impl Kept {
 /// The shown draft as its print was last taken: a new print only when its step counts or words
 /// differ (caret/selection moves are ignored). The field's `Tracked` version says when to look
 /// at all, so a frame that wrote nothing to it compares nothing, and one that did compares its
-/// words with this copy instead of hashing them all.
+/// 128-bit digest (`Digest`) without cloning `composer.text` on every keystroke.
 struct Print {
     key: String,
     version: u64,
     len: (usize, usize),
-    text: String,
+    text_digest: Digest,
     id: u64,
 }
 
@@ -431,17 +432,35 @@ fn print(host: &dyn RestoreHost, key: &str) -> u64 {
     let len = composer.history_len();
     let kept = &host.restore().undo;
     let mut slot = kept.print.borrow_mut();
-    match slot.as_mut() {
-        Some(p) if p.key == key && p.version == version => return p.id,
-        Some(p) if p.key == key && p.len == len && p.text == composer.text => {
-            p.version = version;
-            return p.id;
-        }
-        _ => {}
+    if let Some(p) = slot.as_mut()
+        && p.key == key
+        && p.version == version
+    {
+        return p.id;
+    }
+    let text_digest = digest_str(&composer.text);
+    if let Some(p) = slot.as_mut()
+        && p.key == key
+        && p.len == len
+        && p.text_digest == text_digest
+    {
+        p.version = version;
+        return p.id;
     }
     let id = kept.print_seq.get() + 1;
     kept.print_seq.set(id);
-    *slot = Some(Print { key: key.to_owned(), version, len, text: composer.text.clone(), id });
+    if let Some(p) = slot.as_mut() {
+        if p.key != key {
+            p.key.clear();
+            p.key.push_str(key);
+        }
+        p.version = version;
+        p.len = len;
+        p.text_digest = text_digest;
+        p.id = id;
+    } else {
+        *slot = Some(Print { key: key.to_owned(), version, len, text_digest, id });
+    }
     id
 }
 
