@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
-import { Credential } from "@opencode/schema/credential"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Credential } from "@opencode/schema/credential"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@opencode/schema/prompt"
 import { Skill } from "@opencode/schema/skill"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
@@ -1365,9 +1365,9 @@ Earlier work
     ])
   })
 
-  test("drops reasoning provider state recorded under another credential, and keeps it when either side has none", () => {
-    const recorded = Credential.ID.make("cred_recorded")
-    const lower = (stamp: Credential.ID | undefined, current: Credential.ID | undefined) =>
+  test("drops reasoning provider state after a credential switch but keeps it when either credential is unknown", () => {
+    const first = Credential.ID.make("cred_first")
+    const lower = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
       toLLMMessages(
         [
           SessionMessage.Assistant.make({
@@ -1375,7 +1375,7 @@ Earlier work
             type: "assistant",
             agent: build,
             model,
-            credentialID: stamp,
+            credentialID: recorded,
             content: [
               SessionMessage.AssistantReasoning.make({
                 type: "reasoning",
@@ -1391,14 +1391,14 @@ Earlier work
         undefined,
         undefined,
         current,
-      )[0]?.content.map((part) => ("native" in part ? part.native : undefined))
-    const kept = [{ provider: { signature: "sig" } }]
+      )[0]?.content
+    const native = { provider: { signature: "sig" } }
 
-    expect(lower(recorded, recorded)).toEqual(kept)
+    expect(lower(first, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
     // A step recorded before credentials were, and a request served by an environment key.
-    expect(lower(undefined, recorded)).toEqual(kept)
-    expect(lower(recorded, undefined)).toEqual(kept)
-    expect(lower(recorded, Credential.ID.make("cred_other"))).toEqual([undefined])
+    expect(lower(undefined, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, undefined)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, Credential.ID.make("cred_second"))).toEqual([{ type: "reasoning", text: "Visible thought" }])
   })
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
