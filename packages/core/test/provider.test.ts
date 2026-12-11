@@ -11,7 +11,11 @@ describe("Provider", () => {
     expect(await check()).toEqual([])
   })
 
-  test("derives auth, provider/api metadata, and legacy aliases from ProviderPackages", () => {
+  test("derives kind, auth, URL ownership, and legacy aliases from ProviderPackages", () => {
+    expect(ProviderPackages.serves("@opencode/ai/providers/google/interactions-images", "image")).toBe(true)
+    expect(ProviderPackages.serves("@opencode/ai/providers/google/interactions-images", "chat")).toBe(false)
+    expect(ProviderPackages.buildsOwnURL("@opencode/ai/providers/google-vertex/gemini")).toBe(true)
+    expect(ProviderPackages.buildsOwnURL("@opencode/ai/providers/amazon-bedrock/mantle/responses")).toBe(false)
     expect(ProviderPackages.get("@opencode/ai/providers/google-vertex/transcriptions")?.auth).toBe("access-token")
     expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/anthropic")).toBe(true)
     expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/amazon-bedrock")).toBe(false)

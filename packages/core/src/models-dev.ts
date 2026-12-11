@@ -1,10 +1,7 @@
 import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ConfigProvider } from "@opencode/schema/config/provider"
-import { MaxTokensField, MediaInput } from "@opencode/schema/model-compatibility"
 import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
-import { FreeformFormat } from "@opencode/schema/tool"
 import { App } from "./app.js"
 import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
@@ -13,147 +10,40 @@ import { Bus } from "./bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
-import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
 import { bundled } from "./models-dev/bundled.js"
+import { routeModel, shouldPreferRecommended, tierRequest, type PackagedRoute, type Route } from "./models-dev/route.js"
+import {
+  type CachePrices,
+  type CacheWrite,
+  Catalog,
+  type DateCost,
+  DateCostSchema,
+  type DateRange,
+  type Factor,
+  OPENAI_SUBSCRIPTIONS,
+  type SourceCost,
+  type SourceMode,
+  type SourceModel,
+  TYPES,
+  decodeCatalog,
+  decodeContext,
+  decodeDate,
+  decodeMode,
+  decodeModel,
+  decodeProvider,
+  decodeServiceTier,
+  decodeStatus,
+  decodeSubscription,
+  entries,
+  isModelType,
+} from "./models-dev/schema.js"
 import { isV1, toV2 } from "./models-dev/v1.js"
 
-// Only the fields opencode reads are decoded. Unknown keys are ignored, and a model that
-// doesn't match is skipped rather than failing the whole catalog.
-const Price = Money.USDPerMillionTokens
-const CacheWrite = Schema.Union([Price, Schema.Record(Schema.String, Price)])
-const CachePrices = Schema.Struct({
-  read: Schema.optional(Price),
-  write: Schema.optional(CacheWrite),
-  explicit: Schema.optional(Schema.Struct({ write: Schema.optional(CacheWrite) })),
-})
-const When = Schema.Record(Schema.String, Schema.Unknown)
-// A number scales every price below it; an object scales only the prices it names.
-type Factor = number | { readonly [key: string]: Factor }
-const Factor: Schema.Codec<Factor> = Schema.Union([
-  Schema.Finite,
-  Schema.Record(
-    Schema.String,
-    Schema.suspend((): Schema.Codec<Factor> => Factor),
-  ),
-])
-const SourceCost = Schema.Struct({
-  text: Schema.optional(
-    Schema.Struct({
-      input: Schema.optional(
-        Schema.Struct({
-          unit: Schema.optional(Schema.String),
-          price: Price,
-          cache: Schema.optional(CachePrices),
-          overrides: Schema.optional(
-            Schema.Array(
-              Schema.Struct({ when: When, price: Schema.optional(Price), cache: Schema.optional(CachePrices) }),
-            ),
-          ),
-        }),
-      ),
-      output: Schema.optional(
-        Schema.Struct({
-          unit: Schema.optional(Schema.String),
-          price: Price,
-          overrides: Schema.optional(Schema.Array(Schema.Struct({ when: When, price: Schema.optional(Price) }))),
-        }),
-      ),
-    }),
-  ),
-  multipliers: Schema.optional(Schema.Array(Schema.Struct({ when: When, factor: Factor }))),
-})
-type SourceCost = typeof SourceCost.Type
-
-// API entries and modes are lists models.dev keeps adding to, so each is decoded on its own and an
-// entry this version doesn't understand is skipped instead of failing the model.
-const SourceApi = Schema.Struct({
-  base_url: Schema.optional(Schema.String),
-  capabilities: Schema.optional(
-    Schema.Struct({
-      // Format names this version doesn't know are skipped when the route is built.
-      tools: Schema.optional(Schema.Struct({ freeform: Schema.optional(Schema.Array(Schema.String)) })),
-      // Mid-conversation changes the API takes without breaking the prompt cache.
-      effort_updates: Schema.optional(Schema.Boolean),
-      system_updates: Schema.optional(Schema.Boolean),
-    }),
-  ),
-  sdk: Schema.optional(
-    Schema.Struct({ aisdk: Schema.optional(Schema.String), opencodeai: Schema.optional(Schema.String) }),
-  ),
-  compatibility: Schema.optional(
-    Schema.Struct({
-      reasoning_field: Schema.optional(Schema.String),
-      max_tokens_field: Schema.optional(Schema.String),
-      media_input: Schema.optional(Schema.String),
-    }),
-  ),
-})
-
-const SourceMode = Schema.Struct({
-  service_tier: Schema.optional(Schema.String),
-  cost: Schema.optional(SourceCost),
-  body: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-})
-type SourceMode = typeof SourceMode.Type
-
-const SourceModel = Schema.Struct({
-  id: Schema.String,
-  type: Schema.String,
-  name: Schema.String,
-  family: Schema.optional(Schema.String),
-  release_date: Schema.String,
-  status: Schema.optional(Schema.String),
-  modalities: Schema.Struct({ input: Schema.Array(Schema.String), output: Schema.Array(Schema.String) }),
-  capabilities: Schema.Struct({
-    tools: Schema.Struct({ supported: Schema.Boolean }),
-    reasoning: ConfigProvider.Reasoning,
-    temperature: Schema.optional(Schema.Boolean),
-    // The faster and slower ways the provider serves the model, such as "priority" or "flex".
-    service_tier: Schema.optional(Schema.Array(Schema.String)),
-  }),
-  limit: Schema.optional(
-    Schema.Struct({
-      context: Schema.optional(Schema.Finite),
-      input: Schema.optional(Schema.Finite),
-      output: Schema.optional(Schema.Finite),
-    }),
-  ),
-  cost: Schema.optional(SourceCost),
-  // Ordered: the first API is the model's default.
-  api: Schema.Record(Schema.String, Schema.Unknown),
-  recommended_api: Schema.optional(Schema.Unknown),
-  experimental: Schema.optional(
-    Schema.Struct({ modes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
-  ),
-})
-type SourceModel = typeof SourceModel.Type
-
-const SourceProvider = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  env: Schema.Array(Schema.String),
-  models: Schema.Record(Schema.String, Schema.Unknown),
-})
-
-// The model types opencode keeps. Only chat models are offered for sessions; the others are listed by type, realtime
-// ones that answer in speech also as voice models.
-const TYPES: readonly string[] = ["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]
-
-const ContextCondition = Schema.Struct({ gt: Schema.optional(Schema.Finite), gte: Schema.optional(Schema.Finite) })
-const decodeModel = Schema.decodeUnknownResult(SourceModel)
-const decodeApi = Schema.decodeUnknownOption(SourceApi)
-const decodeMode = Schema.decodeUnknownOption(SourceMode)
-const decodeProvider = Schema.decodeUnknownOption(SourceProvider)
-const decodeContext = Schema.decodeUnknownOption(ContextCondition)
-const decodeMaxTokensField = Schema.decodeUnknownOption(MaxTokensField)
-const decodeMediaInput = Schema.decodeUnknownOption(MediaInput)
-const knownFreeformFormat = Schema.is(FreeformFormat)
-const decodeStatus = Schema.decodeUnknownOption(Schema.Literals(["alpha", "beta", "deprecated"]))
-
+export type { DateCost } from "./models-dev/schema.js"
 /** A realtime model that answers in speech and calls tools, by the API it speaks (`live`, `realtime`…). */
 export type VoiceModel = {
   readonly id: string
@@ -176,59 +66,6 @@ export type Snapshot = {
   readonly subscriptions?: Readonly<Record<string, readonly string[]>>
 }
 
-// Temporary stopgap until the official v2 models.dev API, which returns these by default: the ChatGPT subscription
-// sign-ins (Codex, Sign in with ChatGPT) serve a subset of OpenAI's models. models.dev lists each as a provider it hides
-// unless asked for. They never become providers here: their model IDs are attached to `openai`, for that sign-in's
-// plugin to read (see plugin/provider/openai-subscription-models.ts).
-const OPENAI_SUBSCRIPTIONS = ["openai-codex", "openai-chatgpt"]
-const Subscription = Schema.Struct({
-  models: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      id: Schema.String,
-      experimental: Schema.optional(
-        Schema.Struct({ modes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
-      ),
-    }),
-  ),
-})
-const decodeSubscription = Schema.decodeUnknownOption(Subscription)
-
-type Route = {
-  readonly protocol: string
-  /** Unset for a realtime model: a voice session starts through its API, not a package. */
-  readonly package?: string
-  readonly freeform?: Model.Capabilities["freeform"]
-  readonly baseURL?: string
-  readonly compatibility?: Model.Compatibility
-}
-
-// These packages build their URL from provider settings (region, resource, account, project…), which
-// only happens when no baseURL is set. The catalog's URL for them is a template or SDK default.
-const INTERACTIONS_IMAGE_PACKAGES = new Set([
-  "@opencode/ai/providers/google/interactions-images",
-  "@opencode/ai/providers/google-vertex/interactions-images",
-])
-
-const BUILDS_OWN_URL = new Set([
-  "@opencode/ai/providers/amazon-bedrock",
-  "@opencode/ai/providers/azure/chat",
-  "@opencode/ai/providers/azure/images",
-  "@opencode/ai/providers/azure/messages",
-  "@opencode/ai/providers/azure/responses",
-  "@opencode/ai/providers/cloudflare-ai-gateway",
-  "@opencode/ai/providers/cloudflare-ai-gateway/decisions",
-  "@opencode/ai/providers/cloudflare-workers-ai",
-  "@opencode/ai/providers/cloudflare-workers-ai/decisions",
-  "@opencode/ai/providers/cloudflare-workers-ai/images",
-  "@opencode/ai/providers/google-vertex/gemini",
-  "@opencode/ai/providers/google-vertex/images",
-  "@opencode/ai/providers/google-vertex/interactions-images",
-  "@opencode/ai/providers/google-vertex/messages",
-  ...AISDKNative.SAP_AI_CORE_PACKAGES.map(Provider.aisdk),
-  "aisdk:watsonx-ai-provider",
-])
-
 const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>, dateCosts?: DateCost[]) {
   const failed: { readonly model: string; readonly issue: unknown }[] = []
   const unknown = new Set<string>()
@@ -247,10 +84,9 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
   )
   const snapshots = Object.values(source).flatMap((value) => {
     const item = Option.getOrUndefined(decodeProvider(value))
-    if (!item || OPENAI_SUBSCRIPTIONS.includes(item.id)) return []
+    if (!item || (OPENAI_SUBSCRIPTIONS as readonly string[]).includes(item.id)) return []
     const providerID = Provider.ID.make(item.id)
-    // Vertex needs separate handling for location and Express Mode.
-    const prefer = providerID !== Provider.ID.googleVertex
+    const prefer = shouldPreferRecommended(providerID)
     const voices: VoiceModel[] = []
     const sources = Object.entries(item.models).flatMap(([key, value]) => {
       const decoded = decodeModel(value)
@@ -262,13 +98,15 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       if (model && api && speaks && model.capabilities.tools.supported && model.status !== "deprecated")
         voices.push({ id: model.id, name: model.name, api, releaseDate: model.release_date })
       // The fetch already asks for these types, but custom files and v1 catalogs may hold any type.
-      const target = model && TYPES.includes(model.type) && route(providerID, model, unknown, prefer)
+      const target = model && isModelType(model.type) ? routeModel(providerID, model, model.type, unknown, prefer) : undefined
       return model && target ? [{ model, route: target }] : []
     })
     if (sources.length === 0) return []
     // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
     // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
-    const packaged = sources.filter((source) => source.route.package !== undefined)
+    const packaged = sources.filter(
+      (source): source is { readonly model: SourceModel; readonly route: PackagedRoute } => source.route.kind === "packaged",
+    )
     const packageName = mostCommon(packaged.map((source) => source.route.package))
     if (!packageName) return []
     const urls = packaged.map((source) => source.route.baseURL)
@@ -289,16 +127,17 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         const promotion =
           speeds && dateCosts ? undefined : basePromotion(providerID, id, source.model, baseCost, today, dateCosts)
         const base = modelInfo(providerID, { packageName, baseURL }, id, source, { cost: baseCost, promotion })
-        if (source.route.package === undefined) return [base]
+        if (source.route.kind !== "packaged") return [base]
+        const routePackage = source.route.package
         const variants = Variant.resolve(
-          { ...base, package: source.route.package },
+          { ...base, package: routePackage },
           Variant.supports(source.model.capabilities.reasoning),
         )
         const modes = entries(source.model.experimental?.modes, decodeMode)
         // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
         // code of an @opencode/ai package knows where a tier goes in the request.
         const tiers =
-          speeds && !Provider.isAISDK(source.route.package)
+          speeds && !Provider.isAISDK(routePackage)
             ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
             : []
         const speed = (name: string, tier: string) => ({
@@ -371,100 +210,6 @@ const TIERS = ["standby", "flex", "priority", "fast", "ultrafast"]
 const SLOWER = new Set(["standby", "flex"])
 const tierRank = (tier: string) => (TIERS.includes(tier) ? TIERS.indexOf(tier) : TIERS.length)
 
-// How a model is asked for a service tier. The request code of each API puts the `serviceTier` setting where
-// that API reads it.
-function tierRequest(protocol: string, tier: string) {
-  // The Messages API calls its fast tier a speed.
-  if (protocol === "messages" && tier === "fast") return { settings: { speed: "fast" } }
-  // Converse only names Bedrock's own tiers. A model reads its own tier as one of its request fields.
-  if (protocol === "converse" && tier !== "priority" && tier !== "flex")
-    return { body: { additionalModelRequestFields: { service_tier: tier } } }
-  return { settings: { serviceTier: tier } }
-}
-
-function entries<A>(record: Record<string, unknown> | undefined, decode: (input: unknown) => Option.Option<A>) {
-  return Object.entries(record ?? {}).flatMap(([key, value]) =>
-    Option.match(decode(value), { onNone: () => [], onSome: (entry) => [[key, entry] as const] }),
-  )
-}
-
-function route(
-  providerID: Provider.ID,
-  model: SourceModel,
-  unknown: Set<string>,
-  recommended: boolean,
-): Route | undefined {
-  // A chat model uses its first API with a package. Other types (image, decision…) only run through the
-  // opencode entrypoint for their type (`providers/<P>/images`) that this build can load, and are skipped
-  // without one: a chat entrypoint loads a chat model, which can't generate images or decisions.
-  const apis = entries(model.api, decodeApi).map(
-    ([protocol, entry]) => [protocol, entry, loadable(entry.sdk?.opencodeai, unknown)] as const,
-  )
-  // A voice session starts through the model's first API, by the API's name, with no package.
-  if (model.type === "realtime") {
-    const [protocol, api] = apis[0] ?? []
-    if (!protocol || !api) return undefined
-    return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
-  }
-  // A transcription model names the transcription protocol of its `transcriptions` API
-  // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
-  if (model.type === "transcription") {
-    const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
-    if (!api?.sdk?.opencodeai) return undefined
-    return {
-      protocol: "transcriptions",
-      package: api.sdk.opencodeai,
-      ...(api.base_url ? { baseURL: api.base_url } : {}),
-    }
-  }
-  const eligible = ([, entry, opencodeai]: (typeof apis)[number]) =>
-    model.type === "chat"
-      ? opencodeai || entry.sdk?.aisdk
-      : opencodeai?.endsWith(`/${model.type}s`) ||
-        (model.type === "image" && opencodeai !== undefined && INTERACTIONS_IMAGE_PACKAGES.has(opencodeai))
-  const preferred = recommended ? apis.find((api) => api[0] === model.recommended_api && eligible(api)) : undefined
-  const [protocol, api, opencodeai] = preferred ?? apis.find(eligible) ?? []
-  if (!protocol || !api) return undefined
-  const aisdk = api.sdk?.aisdk
-  const packageName =
-    opencodeai ??
-    (aisdk &&
-      (AISDKNative.native(aisdk, {
-        providerID,
-        modelID: model.id,
-        shape: protocol === "responses" ? "responses" : protocol === "chat-completions" ? "completions" : undefined,
-      }) ??
-        Provider.aisdk(aisdk)))
-  if (!packageName) return undefined
-  const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
-  const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
-  const compatibility = {
-    ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
-    ...(maxTokensField ? { maxTokensField } : {}),
-    ...(mediaInput ? { mediaInput } : {}),
-    // Only a tested yes on this API turns one on. Unset or false keeps the protocol's own model-ID detection, and a
-    // model-wide flag isn't read: it can describe another API, such as Chat Completions developer messages.
-    ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
-    ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
-  }
-  return {
-    protocol,
-    package: packageName,
-    freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
-    // An empty base_url is how models.dev says it has no URL for the API.
-    ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
-    ...(Object.keys(compatibility).length > 0 ? { compatibility } : {}),
-  }
-}
-
-// Newer catalogs may name @opencode/ai entrypoints that older builds don't ship, so those count as no package.
-function loadable(opencodeai: string | undefined, unknown: Set<string>) {
-  const name = Provider.packageName(opencodeai)
-  if (!name?.startsWith("@opencode/ai/") || Provider.builtinPackages.has(name)) return opencodeai
-  unknown.add(name)
-  return undefined
-}
-
 function mostCommon<T>(values: readonly T[]) {
   const counts = new Map<T, number>()
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
@@ -478,8 +223,6 @@ function released(date: string) {
   const time = Date.parse(date)
   return Number.isFinite(time) ? time : 0
 }
-
-const COMPATIBLE = new Set(["@opencode/ai/providers/openai-compatible", "@opencode/ai/providers/anthropic-compatible"])
 
 const zero = Money.USDPerMillionTokens.zero
 
@@ -690,30 +433,6 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
   }
 }
 
-const decodeServiceTier = Schema.decodeUnknownOption(Schema.Struct({ equals: Schema.optional(Schema.String) }))
-// ISO dates (YYYY-MM-DD), which compare as strings.
-const DateCondition = Schema.Struct({
-  lt: Schema.optional(Schema.String),
-  lte: Schema.optional(Schema.String),
-  gt: Schema.optional(Schema.String),
-  gte: Schema.optional(Schema.String),
-})
-type DateRange = typeof DateCondition.Type
-const decodeDate = Schema.decodeUnknownOption(DateCondition)
-
-const DateCostSchema = Schema.Struct({
-  providerID: Schema.String,
-  modelID: Schema.String,
-  cases: Schema.Array(
-    Schema.Struct({
-      date: Schema.optional(DateCondition),
-      cost: Schema.Array(Model.Cost),
-      promotion: Schema.optional(Model.Promotion),
-    }),
-  ),
-})
-export type DateCost = typeof DateCostSchema.Type
-
 export type CompiledSnapshot = {
   /** Base64-encoded gzipped JSON of normalized snapshots. */
   readonly base: string
@@ -763,13 +482,14 @@ function modelInfo(
   } = {},
 ): Model.Info {
   const model = source.model
+  const packaged = source.route.kind === "packaged" ? source.route : undefined
   // Per model, so it never merges into a model that overrides to a different package. Compatible
   // packages are told the real host, so requests and saved provider state carry its ID.
   const settings = {
     ...(source.route.baseURL !== undefined && source.route.baseURL !== provider.baseURL
       ? { baseURL: source.route.baseURL }
       : {}),
-    ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
+    ...(ProviderPackages.injectsProviderID(packaged?.package) ? { provider: providerID } : {}),
     ...input.request?.settings,
   }
   return {
@@ -778,13 +498,13 @@ function modelInfo(
     providerID,
     type: model.type,
     name: input.name ?? model.name,
-    compatibility: source.route.compatibility,
+    compatibility: packaged?.compatibility,
     family: model.family ? Model.Family.make(model.family) : undefined,
-    package: source.route.package !== provider.packageName ? source.route.package : undefined,
+    package: packaged?.package !== provider.packageName ? packaged?.package : undefined,
     settings: Object.keys(settings).length === 0 ? undefined : settings,
     capabilities: {
       tools: model.capabilities.tools.supported,
-      ...(source.route.freeform && { freeform: source.route.freeform }),
+      ...(packaged?.freeform && { freeform: packaged.freeform }),
       input: modalities(model.modalities.input),
       output: modalities(model.modalities.output),
       temperature: model.capabilities.temperature,
@@ -833,9 +553,6 @@ export type Options = typeof Options.Type
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelsDev") {}
 
-const Catalog = Schema.Record(Schema.String, Schema.Unknown)
-const CatalogJson = Schema.fromJsonString(Catalog)
-const decodeCatalog = (text: string) => Schema.decodeUnknownEffect(CatalogJson)(text)
 const CacheMeta = Schema.Struct({
   updatedAt: Schema.Number,
   digest: Schema.optional(Schema.String),
