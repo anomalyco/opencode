@@ -238,7 +238,10 @@ function withPromotions(cases: readonly DateCase[]): DateCase[] {
   })
 }
 
-const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+const nextDay = (day: string) => {
+  const time = Date.parse(`${day}T00:00:00Z`)
+  return Number.isFinite(time) ? new Date(time + 86_400_000).toISOString().slice(0, 10) : undefined
+}
 
 // Hosts such as DigitalOcean list a tier's prices instead of a multiplier, as overrides of the base prices. A context
 // tier takes the overrides for both the service tier and its context size.
