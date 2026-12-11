@@ -225,6 +225,11 @@ export interface Session<In, Out> {
   readonly openChannels: () => number
   readonly onChannelsChange: (listener: (open: number) => void) => () => void
   readonly bulkBudget: () => number
+  /**
+   * The channel kinds the peer's first `SETTINGS` lists, once it arrives. Empty when the link ends first, or for a session
+   * resumed from a snapshot, which keeps none.
+   */
+  readonly peerChannels: Effect.Effect<ReadonlyArray<string>>
 }
 
 const textEncoder = new TextEncoder()
@@ -481,6 +486,8 @@ export const open = <In, Out>(
     const relayed = options.relayed ?? false
     let peerMaxBulkPayload = initial?.mb ?? (relayed ? RELAYED_BULK_PAYLOAD : MAX_PAYLOAD)
     let peerSettingsReceived = initial?.ps ?? false
+    const peerChannels = Deferred.makeUnsafe<ReadonlyArray<string>>()
+    if (peerSettingsReceived) Deferred.doneUnsafe(peerChannels, Effect.succeed([]))
     let nextChannelID = initial?.nc ?? (isHome ? 3 : 2)
     let lastRemoteChannelID = initial?.lr ?? 0
     let peerGoAway: number | undefined
@@ -613,6 +620,7 @@ export const open = <In, Out>(
         for (const waiter of list.splice(0)) Deferred.doneUnsafe(waiter, Effect.fail(linkClosed))
       }
       Queue.endUnsafe(controlInbox)
+      Deferred.doneUnsafe(peerChannels, Effect.succeed([]))
       notifyState()
       return Effect.all([Queue.shutdown(controlPendingEncode), Queue.shutdown(wake)], { discard: true })
     })
@@ -865,6 +873,7 @@ export const open = <In, Out>(
           if (frame.settings.maxBulkPayload !== undefined) peerMaxBulkPayload = frame.settings.maxBulkPayload
           if (!peerSettingsReceived) {
             peerSettingsReceived = true
+            Deferred.doneUnsafe(peerChannels, Effect.succeed(frame.settings.channels))
             const delta = frame.settings.controlCredit - INITIAL_CONTROL_CREDIT
             if (delta > 0) {
               if (ch1.sendCredit + delta > MAX_WINDOW) return Effect.fail("FlowControl")
@@ -1305,6 +1314,7 @@ export const open = <In, Out>(
         }
       },
       bulkBudget: () => budgets.bulk,
+      peerChannels: Deferred.await(peerChannels),
     }
 
     return session

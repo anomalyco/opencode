@@ -117,7 +117,10 @@ export class PeerFailed extends Schema.TaggedError<PeerFailed>()("Machine.PeerFa
   }
 }
 
-/** A worker whose link carries no `mux-v1` channels (protocol 3), so it cannot take connections forwarded from the home. */
+/**
+ * A worker that cannot take connections forwarded from the home: its link carries no `mux-v1` channels (protocol 3), or
+ * its `SETTINGS` do not list `forward`.
+ */
 export class ForwardUnsupported extends Schema.TaggedError<ForwardUnsupported>()("Machine.ForwardUnsupported", {
   machine: Environment.ID,
 }) {
@@ -245,7 +248,10 @@ export interface Interface {
   readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
-  /** Succeeds while the current connection can carry `forward` channels, so a forward fails before it listens. */
+  /**
+   * Succeeds while the current connection can carry `forward` channels (protocol 4, with `forward` among the channels
+   * the worker's `SETTINGS` list), so a forward fails before it listens.
+   */
   readonly forwardable: Effect.Effect<void, NotSent | ForwardUnsupported>
   /**
    * Opens a `forward` channel on the current connection: the worker connects to `127.0.0.1:<port>` and the channel
@@ -382,10 +388,15 @@ export const make = (id: Environment.ID): Interface => {
     const current = link()
     return current ? Effect.succeed(current.hello) : Effect.fail(notSent())
   })
+  // A protocol 4 worker that predates `forward` cannot decode its OPEN, so only one whose SETTINGS list it gets one.
   const forwarding = Effect.suspend((): Effect.Effect<NonNullable<Link["mux"]>, NotSent | ForwardUnsupported> => {
     const current = link()
     if (!current) return Effect.fail(notSent())
-    return current.mux ? Effect.succeed(current.mux) : Effect.fail(new ForwardUnsupported({ machine: id }))
+    const mux = current.mux
+    if (!mux) return Effect.fail(new ForwardUnsupported({ machine: id }))
+    return Effect.flatMap(mux.peerChannels, (channels) =>
+      channels.includes("forward") ? Effect.succeed(mux) : Effect.fail(new ForwardUnsupported({ machine: id })),
+    )
   })
   const platform = (method: string) => (cause: Error) =>
     PlatformError.systemError({ _tag: "Unknown", module: "Machine", method, description: cause.message, cause })

@@ -780,8 +780,8 @@ const forwardHandler = (incoming: Mux.IncomingChannel) =>
     )
   })
 
-/** A protocol 4 machine served by an in-process worker that answers `forward` opens. */
-const forwardMachine = (name: string) =>
+/** A protocol 4 machine served by an in-process worker that answers `forward` opens, and says so unless told not to. */
+const forwardMachine = (name: string, channels = ["bulk-read", "bulk-write", "forward"]) =>
   Effect.gen(function* () {
     const paired = yield* enrol(name)
     const carrier = yield* wires()
@@ -791,6 +791,7 @@ const forwardMachine = (name: string) =>
       identity: paired.worker,
       secret: paired.secret,
       hello: HELLO_V4,
+      supportedChannels: channels,
       onOpen: forwardHandler,
     })
     const accepted = yield* Fiber.join(serving)
@@ -914,7 +915,7 @@ it.live("ends a forward on unforward or when the machine disconnects, closing it
   ),
 )
 
-it.live("refuses a forward from this server to a protocol 3 worker, or onto a port in use, before listening", () =>
+it.live("refuses a forward from this server to a worker without forward channels, or onto a busy port", () =>
   home(
     Effect.gen(function* () {
       const paired = yield* enrol("v3-box")
@@ -934,6 +935,14 @@ it.live("refuses a forward from this server to a protocol 3 worker, or onto a po
       expect(old._tag).toBe("Machine.ForwardUnsupported")
       expect(old.message).toContain("update opencode-worker on v3-box")
       // Nothing listens on the port.
+      expect(Exit.isFailure(yield* Effect.exit(dial(port)))).toBe(true)
+
+      // A protocol 4 worker that predates `forward` does not list it in its SETTINGS, and would not decode its OPEN.
+      const early = yield* forwardMachine("early-mux-box", ["bulk-read", "bulk-write"])
+      const unlisted = yield* early.machines
+        .forward({ machine: Environment.localID, port }, { machine: early.id, port: 5173 })
+        .pipe(Effect.flip)
+      expect(unlisted.message).toContain("update opencode-worker on early-mux-box")
       expect(Exit.isFailure(yield* Effect.exit(dial(port)))).toBe(true)
 
       const gpu = yield* forwardMachine("busy-box")
