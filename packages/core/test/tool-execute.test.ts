@@ -236,6 +236,35 @@ test("declared outputs cannot bypass validation and raw outputs stay JSON-compat
   )
 })
 
+test("result metadata is stored as JSON: undefined fields are dropped and other non-JSON values fail", async () => {
+  const input = Schema.Struct({})
+  const sparse = {
+    name: "sparse",
+    description: "Sparse metadata",
+    input,
+    execute: () =>
+      Effect.succeed({
+        content: "ok",
+        metadata: { advisor: { model: "x/y", question: undefined }, list: [1, undefined] },
+      }),
+  } satisfies Info<typeof input, undefined>
+  const bigint = {
+    name: "bigint",
+    description: "Non-JSON metadata",
+    input,
+    execute: () => Effect.succeed({ content: "ok", metadata: { count: 1n } }),
+  } satisfies Info<typeof input, undefined>
+
+  expect(await Effect.runPromise(execute(sparse, {}, context))).toEqual({
+    output: undefined,
+    content: [{ type: "text", text: "ok" }],
+    metadata: { advisor: { model: "x/y" }, list: [1, null] },
+  })
+  const error = await Effect.runPromise(execute(bigint, {}, context).pipe(Effect.flip))
+  expect(error).toBeInstanceOf(Tool.Error)
+  expect(error.message).toContain("Tool returned non-JSON metadata")
+})
+
 test("foreign typed failures settle as Tool.Error at the untrusted boundary", async () => {
   class ForeignFailure extends Schema.TaggedError<ForeignFailure>()("Plugin.ForeignFailure", {
     message: Schema.String,

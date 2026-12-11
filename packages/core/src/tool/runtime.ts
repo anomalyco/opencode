@@ -73,7 +73,7 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
       return {
         output: undefined,
         content: normalizeContent(result.content),
-        ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
+        ...(result.metadata === undefined ? {} : { metadata: yield* encodeMetadata(result.metadata) }),
       }
     }
     if (!("output" in result)) return yield* new Tool.Error({ message: "Tool did not return its declared output" })
@@ -81,9 +81,26 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
     return {
       output,
       content: normalizeContent(result.content, output),
-      ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
+      ...(result.metadata === undefined ? {} : { metadata: yield* encodeMetadata(result.metadata) }),
     }
   })
+
+// Session events store result metadata as JSON. Drop `undefined` like JSON does, and settle anything else
+// non-JSON as a Tool.Error here, since a failed event encode later would leave the call running forever.
+const encodeMetadata = (metadata: Tool.Metadata) =>
+  Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json))(withoutUndefined(metadata)).pipe(
+    Effect.mapError((error) => new Tool.Error({ message: `Tool returned non-JSON metadata: ${error.message}` })),
+  )
+
+const withoutUndefined = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : withoutUndefined(item)))
+  if (!isRecord(value)) return value
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) return value
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, item]) => (item === undefined ? [] : [[key, withoutUndefined(item)]])),
+  )
+}
 
 export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool.Context) =>
   Effect.gen(function* () {
