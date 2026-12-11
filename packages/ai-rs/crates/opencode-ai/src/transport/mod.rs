@@ -364,53 +364,141 @@ fn map_transport_error(err: TransportError, operation: TransportOperation, url: 
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimedBodyState {
+    Active,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ArmedDeadline {
+    scope: TimeoutScope,
+    timeout_ms: u64,
+}
+
+/// Streaming adapter that enforces per-chunk and total deadlines with a single lazily-armed
+/// reusable `tokio::time::Sleep`, avoiding per-chunk timer allocations when data is ready.
+struct TimedBody {
+    inner: BodyStream,
+    chunk_timeout: Option<Duration>,
+    total_deadline: Option<Instant>,
+    url: String,
+    sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    armed: Option<ArmedDeadline>,
+    state: TimedBodyState,
+}
+
+impl TimedBody {
+    fn timeout_error(&self, scope: TimeoutScope, timeout_ms: u64) -> AiError {
+        AiError::new(AiErrorReason::Timeout {
+            message: format!("Stream timed out after {timeout_ms}ms"),
+            body: None,
+            http: None,
+            scope: Some(scope),
+            timeout_ms: Some(timeout_ms),
+            operation: Some(TransportOperation::Read),
+            url: Some(self.url.clone()),
+        })
+    }
+
+    fn next_deadline(&self) -> Option<(Instant, TimeoutScope, u64)> {
+        let now = Instant::now();
+        let total = self
+            .total_deadline
+            .map(|d| (d, d.saturating_duration_since(now)));
+        let chunk = self.chunk_timeout.map(|c| (now + c, c));
+        match (chunk, total) {
+            (Some((_, cd)), Some((td, tr))) if tr <= cd => Some((
+                td,
+                TimeoutScope::Total,
+                tr.as_millis().min(u128::from(u64::MAX)) as u64,
+            )),
+            (Some((cd_inst, cd)), _) => Some((
+                cd_inst,
+                TimeoutScope::Chunk,
+                cd.as_millis().min(u128::from(u64::MAX)) as u64,
+            )),
+            (None, Some((td, tr))) => Some((
+                td,
+                TimeoutScope::Total,
+                tr.as_millis().min(u128::from(u64::MAX)) as u64,
+            )),
+            (None, None) => None,
+        }
+    }
+}
+
+impl Stream for TimedBody {
+    type Item = Result<Bytes>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.as_mut().get_mut();
+        if this.state == TimedBodyState::Done {
+            return std::task::Poll::Ready(None);
+        }
+
+        match this.inner.as_mut().poll_next(cx) {
+            std::task::Poll::Ready(Some(Ok(bytes))) => {
+                this.armed = None;
+                std::task::Poll::Ready(Some(Ok(bytes)))
+            }
+            std::task::Poll::Ready(Some(Err(err))) => {
+                this.state = TimedBodyState::Done;
+                this.armed = None;
+                let mapped = map_transport_error(err, TransportOperation::Read, &this.url);
+                std::task::Poll::Ready(Some(Err(mapped)))
+            }
+            std::task::Poll::Ready(None) => {
+                this.state = TimedBodyState::Done;
+                this.armed = None;
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Pending => {
+                if this.armed.is_none() {
+                    let Some((deadline, scope, timeout_ms)) = this.next_deadline() else {
+                        return std::task::Poll::Pending;
+                    };
+                    match &mut this.sleep {
+                        Some(sleep) => sleep.as_mut().reset(deadline),
+                        None => this.sleep = Some(Box::pin(tokio::time::sleep_until(deadline))),
+                    }
+                    this.armed = Some(ArmedDeadline { scope, timeout_ms });
+                }
+
+                if let (Some(sleep), Some(armed)) = (this.sleep.as_mut(), this.armed)
+                    && sleep.as_mut().poll(cx).is_ready()
+                {
+                    this.state = TimedBodyState::Done;
+                    this.armed = None;
+                    return std::task::Poll::Ready(Some(Err(
+                        this.timeout_error(armed.scope, armed.timeout_ms)
+                    )));
+                }
+
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
 fn wrap_timed_body(
     body: BodyStream,
     chunk_timeout: Option<Duration>,
     total_deadline: Option<Instant>,
     url: String,
 ) -> TimedBodyStream {
-    let stream = futures_util::stream::unfold(
-        (body, chunk_timeout, total_deadline, url),
-        |(mut body, chunk_timeout, total_deadline, url)| async move {
-            let next_fut = body.next();
-            let total_remaining =
-                total_deadline.map(|d| d.saturating_duration_since(Instant::now()));
-            let (limit, scope) = match (chunk_timeout, total_remaining) {
-                (Some(c), Some(t)) if t <= c => (Some(t), TimeoutScope::Total),
-                (Some(c), _) => (Some(c), TimeoutScope::Chunk),
-                (None, Some(t)) => (Some(t), TimeoutScope::Total),
-                (None, None) => (None, TimeoutScope::Chunk),
-            };
-            let item = match limit {
-                Some(dur) => match tokio::time::timeout(dur, next_fut).await {
-                    Ok(opt) => opt,
-                    Err(_) => {
-                        let timeout_ms = dur.as_millis().min(u128::from(u64::MAX)) as u64;
-                        let err = AiError::new(AiErrorReason::Timeout {
-                            message: format!("Stream timed out after {timeout_ms}ms"),
-                            body: None,
-                            http: None,
-                            scope: Some(scope),
-                            timeout_ms: Some(timeout_ms),
-                            operation: Some(TransportOperation::Read),
-                            url: Some(url.clone()),
-                        });
-                        return Some((Err(err), (body, chunk_timeout, total_deadline, url)));
-                    }
-                },
-                None => next_fut.await,
-            };
-            match item? {
-                Ok(bytes) => Some((Ok(bytes), (body, chunk_timeout, total_deadline, url))),
-                Err(err) => {
-                    let mapped = map_transport_error(err, TransportOperation::Read, &url);
-                    Some((Err(mapped), (body, chunk_timeout, total_deadline, url)))
-                }
-            }
-        },
-    );
-    Box::pin(stream)
+    Box::pin(TimedBody {
+        inner: body,
+        chunk_timeout,
+        total_deadline,
+        url,
+        sleep: None,
+        armed: None,
+        state: TimedBodyState::Active,
+    })
 }
 
 const MAX_ERROR_BODY_CHARS: usize = 2000;
@@ -469,11 +557,9 @@ fn format_provider_message(method: &str, url: &str, status: u16, body: Option<&s
             .unwrap_or_else(|_| url.split(['?', '#']).next().unwrap_or(url).to_owned());
         return format!("{fallback} ({method} {target})");
     }
-    if text.chars().count() > MAX_ERROR_BODY_CHARS {
-        let truncated: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
-        format!("{fallback}: {truncated}…")
-    } else {
-        format!("{fallback}: {text}")
+    match text.char_indices().nth(MAX_ERROR_BODY_CHARS) {
+        Some((idx, _)) => format!("{fallback}: {}…", &text[..idx]),
+        None => format!("{fallback}: {text}"),
     }
 }
 

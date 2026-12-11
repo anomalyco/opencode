@@ -2,9 +2,9 @@
 //! following `packages/cli-rs/crates/api/src/transport.rs`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 #[cfg(feature = "rustls-ring")]
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock};
 
 use futures_util::StreamExt;
 #[cfg(feature = "rustls-ring")]
@@ -44,10 +44,13 @@ impl ReqwestTransport {
         }
         #[cfg(not(feature = "rustls-ring"))]
         {
-            reqwest::Client::builder()
-                .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
-                .build()
-                .expect("reqwest client builds")
+            static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+                reqwest::Client::builder()
+                    .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
+                    .build()
+                    .expect("reqwest client builds")
+            });
+            CLIENT.clone()
         }
     }
 }
@@ -67,8 +70,7 @@ impl Transport for ReqwestTransport {
             let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| {
                 TransportError::new(format!("Invalid HTTP method {}: {e}", request.method))
             })?;
-            let url_str = request.url.clone();
-            let mut builder = self.client.request(method, &url_str);
+            let mut builder = self.client.request(method, &request.url);
             for (name, value) in &request.headers {
                 builder = builder.header(name, value);
             }
@@ -80,12 +82,16 @@ impl Transport for ReqwestTransport {
                 .await
                 .map_err(|err| TransportError::from_reqwest(&err))?;
             let status = response.status().as_u16();
-            let mut headers = BTreeMap::new();
-            for (name, value) in response.headers() {
-                if let Ok(v) = value.to_str() {
-                    headers.insert(name.as_str().to_ascii_lowercase(), v.to_owned());
-                }
-            }
+            let headers: BTreeMap<String, String> = response
+                .headers()
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .to_str()
+                        .ok()
+                        .map(|v| (name.as_str().to_ascii_lowercase(), v.to_owned()))
+                })
+                .collect();
             let body = Box::pin(
                 response
                     .bytes_stream()

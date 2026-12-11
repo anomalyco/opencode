@@ -17,6 +17,20 @@
 - **Unknown `native` options pass through.** Every API maps its typed `native` keys and forwards unknown keys as written; never drop or reject an unknown `native` option. Connection, auth, and routing settings must never reach `native`.
 - **Strict decoders only where intended.** Tolerate unknown provider events, statuses, and enum values by default; keep strict decoders only where `packages/ai` marks them intentionally strict, and never loosen one without asking the owner.
 
+## Rust style
+
+- **Functional core, imperative shell.** Prefer iterator chains (`filter_map`, `map`, `collect`, `fold`) and expression-oriented code over `let mut` accumulator loops. Keep request lowering, protocol state transitions, and wire decoding pure; keep I/O, timers, and locks at the edges. Avoid `Arc<Mutex<...>>` grab-bags where ownership, `Atomic*`, or message passing works.
+- **Parse, don't validate.** Decode untrusted input (wire JSON, SSE/event-stream frames, headers, env/credentials, cassette records) once at the boundary into typed structs, enums, newtypes, or `NonZero*` values that make invalid states unrepresentable. Never carry `Option` fields that are required in practice or re-validate already-typed values inside the core.
+- **Explicit state machines.** Model lifecycles—SSE/stream decoding, WebSocket sessions and pooling, agent tool loops, media job polling, continuation checkpoints, and retries—as explicit enums or typestate with total `match` transitions. Never encode phase with combinations of `bool` flags and `Option` fields.
+- **No `unwrap`/`expect` outside tests.** Propagate errors as `AiError` with a typed `AiErrorReason` (no `Result<_, String>` on public or transport seams), recover poisoned locks via `unwrap_or_else(PoisonError::into_inner)`, and keep `#[cfg(test)]` tests verifying static invariants.
+
+## Performance
+
+- **Incremental zero-copy streaming.** Process SSE, AWS event-stream, and WebSocket frames incrementally over `Stream` with back-pressure and no whole-body buffering. Scan byte slices (`&[u8]` / `Bytes::slice`) directly—never copy every chunk via `chunk.to_vec()`, never iterate `str::chars()` on hot byte streams, and never spawn detached background tasks + `mpsc` channels where a pull-based `Stream` works.
+- **Minimize hot-path allocations.** Deserialize streaming frames directly from `&str`/`&[u8]` into borrowed structs (`Cow<'a, str>`) instead of materializing and re-cloning `serde_json::Value` trees (parse `Value` only when `include_raw` or an observer needs it). Mutate accumulated text/reasoning in place in a single owner—never clone growing strings per delta. Serialize `Map<String, Value>` directly (`serde_json::to_vec(&body)`) instead of cloning into `Value::Object(body.clone())`. Prefer `RegexSet` over linear `Vec<Regex>` scans, and hand-written byte parsers over regexes for simple ID grammars.
+- **Reuse HTTP clients and timers.** Share one `reqwest::Client` (and preconfigured `rustls::ClientConfig`) via `LazyLock` across all TLS feature configurations so HTTP/2 and connection pools are reused. Enforce streaming chunk/total timeouts with one lazily-armed reusable `tokio::time::Sleep` per stream rather than allocating a fresh `tokio::time::timeout` per chunk.
+- **Concurrency & binary footprint.** Never hold a lock across `.await` on hot paths. Gate provider/protocol code cleanly behind Cargo features so unused providers stay out of binaries, and benchmark changes with `cargo bench -p opencode-ai-bench`.
+
 ## Cassettes and tests
 
 - **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them exactly and in place; never copy, edit, or re-record a cassette for one side only.

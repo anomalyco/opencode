@@ -63,7 +63,7 @@ pub fn canonical_snapshot(snapshot: &RequestSnapshot) -> String {
     root.insert("url".into(), Value::String(snapshot.url.clone()));
     root.insert("headers".into(), Value::Object(headers));
     root.insert("body".into(), body);
-    serde_json::to_string(&Value::Object(root)).expect("canonical snapshot serializes")
+    serde_json::to_string(&root).unwrap_or_default()
 }
 
 /// Default exact request matcher (`defaultMatcher` in TS).
@@ -115,11 +115,9 @@ pub fn safe_text(value: Option<&Value>) -> String {
     if contains_secret(&text) {
         return format!("\"{REDACTED}\"");
     }
-    if text.chars().count() > 300 {
-        let head: String = text.chars().take(300).collect();
-        format!("{head}...")
-    } else {
-        text
+    match text.char_indices().nth(300) {
+        Some((idx, _)) => format!("{}...", &text[..idx]),
+        None => text,
     }
 }
 
