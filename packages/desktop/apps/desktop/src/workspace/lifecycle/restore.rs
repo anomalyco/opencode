@@ -384,7 +384,6 @@ impl App {
     pub(crate) fn land_upload(&mut self, key: Option<&str>, r: PathAttachment) { land_upload(self, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }
     pub(crate) fn poll_places(&mut self, now: f64, tx: &mut Tx) -> bool { poll_places(self, now, tx) }
-    pub(crate) fn poll_copies(&mut self, tx: &mut Tx) -> bool { poll_copies(self, tx) }
     pub(crate) fn poll_preview(&mut self, now: bool) { poll_preview(self, now); }
     pub(crate) fn poll_undo(&mut self, now: f64, tx: &mut Tx) { poll_undo(self, now, tx); }
 }
@@ -407,10 +406,13 @@ impl Feature<App> for RestoreFeature {
         builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, _| s.show_draft()).after("narrow.poll");
         builder.schedule(stage::PERSIST_FLUSH, "restore.persist", |s, now, tx| {
             if !s.persists() { return false; }
-            let mut changed = s.tell_storage_notice() | s.hydrate_restore() | crate::crash_notice::poll(s);
-            if !s.window.is_settings() { poll_restore_debounced(s, now, tx); }
-            s.poll_preview(false);
-            changed |= s.poll_copies(tx);
+            let is_settings = s.window.is_settings();
+            let mut changed = s.tell_storage_notice();
+            if !is_settings && !s.kernel.slots.untracked(&RESTORE).hydrated() {
+                changed |= s.hydrate_restore();
+            }
+            changed |= crate::crash_notice::poll(s);
+            changed |= poll_persist_tick(s, now, tx, is_settings);
             changed
         });
     }

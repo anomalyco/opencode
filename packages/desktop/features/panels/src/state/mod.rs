@@ -429,6 +429,12 @@ impl SideState {
         self.window_id
     }
 
+    /// Generation incremented when [`resolve_side_region`] changes the resolved tab entry list.
+    #[inline]
+    pub fn resolved_gen(&self) -> u64 {
+        self.resolved_gen.get()
+    }
+
     /// Whether the last resolved strip for `sid` contains a visible (including pinned) tab in `pane`.
     pub fn cached_pane_has_tab(&self, sid: &str, pane: SessionPane) -> bool {
         self.resolved.borrow().as_ref().and_then(|(_, _, r)| r.as_ref()).is_some_and(|r| {

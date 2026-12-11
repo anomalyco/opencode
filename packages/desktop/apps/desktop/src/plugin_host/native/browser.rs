@@ -427,6 +427,32 @@ pub(super) fn hash_engine_status(status: &EngineStatus, h: &mut impl Hasher) {
     }
 }
 
+/// O(1) untracked guard covering `Dep::Browser` (`version(app)`) when no comment overlay or
+/// active app-link review is open; returns `None` when callers must fall back to full stamping.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dep_fast_stamp(
+    app: &App,
+) -> Option<crate::surfaces::browser::poll_fast::BrowserVersionStamp> {
+    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+    let can_cache = matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
+        && browser.active_app_reviews.borrow().is_empty();
+    if !can_cache {
+        return None;
+    }
+    let gh_gen = github_pr::generation();
+    let editor_focused = super::super::editors::plugin_focused(app, "browser");
+    Some(crate::surfaces::browser::poll_fast::browser_version_stamp(
+        app,
+        gh_gen,
+        editor_focused,
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dep_fast_stamp(_: &crate::App) -> Option<()> {
+    None
+}
+
 /// What `Dep::Browser` reads now, as a number that changes with it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn version(app: &App) -> u64 {

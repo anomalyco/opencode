@@ -37,8 +37,31 @@ struct PollStamp {
     agent_rows: u64,
 }
 
+/// Pure-integer raw version guard covering every input to [`PollStamp`], allowing steady frames
+/// to short-circuit in O(1) with zero map lookups, TLS borrows, or session scans.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct QuickStamp {
+    shells: u64,
+    route: u64,
+    running: (u64, u64),
+    sessions: (u64, u64),
+    transcripts: (u64, u64),
+    expanded: u64,
+    settings: u64,
+    checkout: u64,
+    source: (u64, u64),
+    agent_rows: u64,
+}
+
+#[derive(Clone, Copy)]
+struct CachedPollStamp {
+    quick: QuickStamp,
+    sessions_structural: (u64, u64),
+    resolved: PollStamp,
+}
+
 #[derive(Default)]
-struct PollStampCell(std::cell::Cell<Option<PollStamp>>);
+struct PollStampCell(std::cell::Cell<Option<CachedPollStamp>>);
 
 static POLL_STAMP: Slot<PollStampCell> = Slot::new();
 
@@ -46,7 +69,7 @@ static POLL_STAMP: Slot<PollStampCell> = Slot::new();
 /// background jobs' ancestor chains (`App::run_started` reads `created` and `idle`); returns `0`
 /// in O(1) when nothing runs.
 fn running_started_stamp(s: &App) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::hash::{Hash, Hasher};
     let running = rune::Tracked::untracked(&s.running);
     let shells = s.kernel.slots.untracked(&SHELLS);
     let tracker = shells.jobs.get(SubagentsHost::server_scope(s));
@@ -56,7 +79,7 @@ fn running_started_stamp(s: &App) -> u64 {
     }
     let mut sum = 0u64;
     let mut add = |sid: &str| {
-        let mut h = DefaultHasher::new();
+        let mut h = rustc_hash::FxHasher::default();
         sid.hash(&mut h);
         if let Some(info) = s.session_untracked(sid) {
             (info.created, info.idle, info.busy).hash(&mut h);
@@ -76,31 +99,74 @@ fn running_started_stamp(s: &App) -> u64 {
     sum
 }
 
-fn poll_stamp(s: &App) -> PollStamp {
+fn quick_stamp(s: &App) -> QuickStamp {
     use rune::Tracked;
     let slots = &s.kernel.slots;
-    // `shells::poll` and `shells::sync_capsule` read only the active session's tool/step parts
-    // (`task`/`subagent`/`shell`/`execute`), never `Part::Text`/`Part::Reasoning` streaming deltas
-    // or other sessions' transcripts.
-    let active_transcript = match Tracked::untracked(&s.route) {
-        crate::Route::Session { id, .. } => {
-            (Tracked::id(&s.transcripts), s.own_transcript_summary_version(id))
-        }
-        _ => (Tracked::id(&s.transcripts), 0),
-    };
-    PollStamp {
+    QuickStamp {
         shells: slots.version(&SHELLS),
         route: Tracked::version(&s.route),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
-        sessions_lineage: crate::session_cost::sessions_lineage_version(s),
-        running_started: running_started_stamp(s),
-        active_transcript,
+        sessions: (Tracked::id(&s.sessions), Tracked::version(&s.sessions)),
+        transcripts: (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts)),
         expanded: Tracked::version(&s.timeline_fx.expanded),
         settings: Tracked::version(&s.settings),
         checkout: s.checkout.version(),
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
         agent_rows: slots.version(&crate::agent_rows::AGENT_ROWS),
     }
+}
+
+/// Refines [`QuickStamp`] into [`PollStamp`], reusing cached sub-stamps whose raw inputs did
+/// not move (so streaming text deltas and pure `.cost` updates skip session/job scans).
+fn resolve_poll_stamp(s: &App, quick: QuickStamp, prev: Option<CachedPollStamp>) -> CachedPollStamp {
+    use rune::Tracked;
+    // `shells::poll` and `shells::sync_capsule` read only the active session's tool/step parts
+    // (`task`/`subagent`/`shell`/`execute`), never `Part::Text`/`Part::Reasoning` streaming deltas
+    // or other sessions' transcripts.
+    let active_transcript = match prev {
+        Some(p) if p.quick.route == quick.route && p.quick.transcripts == quick.transcripts => {
+            p.resolved.active_transcript
+        }
+        _ => match Tracked::untracked(&s.route) {
+            crate::Route::Session { id, .. } => {
+                (quick.transcripts.0, s.own_transcript_summary_version(id))
+            }
+            _ => (quick.transcripts.0, 0),
+        },
+    };
+    let sessions_structural = match prev {
+        Some(p) if p.quick.sessions == quick.sessions => p.sessions_structural,
+        _ => crate::session_cost::sessions_structural_version(s),
+    };
+    let (sessions_lineage, running_started) = match prev {
+        Some(p)
+            if p.sessions_structural == sessions_structural
+                && p.quick.running == quick.running
+                && p.quick.shells == quick.shells
+                && p.quick.checkout == quick.checkout
+                && p.quick.source == quick.source =>
+        {
+            (p.resolved.sessions_lineage, p.resolved.running_started)
+        }
+        _ => (
+            crate::session_cost::sessions_lineage_version(s),
+            running_started_stamp(s),
+        ),
+    };
+    let resolved = PollStamp {
+        shells: quick.shells,
+        route: quick.route,
+        running: quick.running,
+        sessions_lineage,
+        running_started,
+        active_transcript,
+        expanded: quick.expanded,
+        settings: quick.settings,
+        checkout: quick.checkout,
+        source: quick.source,
+        agent_rows: quick.agent_rows,
+    };
+    CachedPollStamp { quick, sessions_structural, resolved }
 }
 
 impl SubagentsHost for App {
@@ -420,11 +486,16 @@ impl Feature<App> for SubagentsFeature {
             .after("escape.home_menu"),
         );
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "subagents.shells", |s, now, tx| {
-            let stamp = poll_stamp(s);
+            let now_ms = *s.now_ms;
             let prev = s.kernel.slots.untracked(&POLL_STAMP).0.get();
-            let sh = s.kernel.slots.untracked(&SHELLS);
-            let quiet = prev == Some(stamp) && sh.timers_quiet(*s.now_ms, now);
-            if quiet {
+            let quick = quick_stamp(s);
+            let timers_quiet = s.kernel.slots.untracked(&SHELLS).timers_quiet(now_ms, now);
+            if prev.is_some_and(|p| p.quick == quick) && timers_quiet {
+                return false;
+            }
+            let cur = resolve_poll_stamp(s, quick, prev);
+            if prev.is_some_and(|p| p.resolved == cur.resolved) && timers_quiet {
+                s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(cur));
                 return false;
             }
             let changed = shells::poll(s, tx);
@@ -432,7 +503,9 @@ impl Feature<App> for SubagentsFeature {
                 crate::Route::Session { id, .. } => Some(id.as_str()),
                 _ => None,
             };
-            let same_route = prev.is_some_and(|p| p.route == stamp.route && p.source == stamp.source);
+            let same_route = prev.is_some_and(|p| {
+                p.resolved.route == cur.resolved.route && p.resolved.source == cur.resolved.source
+            });
             if shells::sync_capsule(s, active)
                 && same_route
                 && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page)
@@ -440,7 +513,8 @@ impl Feature<App> for SubagentsFeature {
             {
                 tx.animated();
             }
-            let after = poll_stamp(s);
+            let after_quick = quick_stamp(s);
+            let after = resolve_poll_stamp(s, after_quick, Some(cur));
             s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(after));
             changed
         });

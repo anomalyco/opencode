@@ -52,6 +52,7 @@ pub mod native;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use boot_packet::{BootPacket, BootSource};
@@ -72,6 +73,12 @@ pub enum WriteTrouble {
 }
 
 static TROUBLE: Mutex<Option<WriteTrouble>> = Mutex::new(None);
+static TROUBLE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic generation bumped whenever [`write_trouble`] transitions.
+pub fn write_trouble_generation() -> u64 {
+    TROUBLE_GEN.load(Ordering::Acquire)
+}
 
 /// The trouble writes are in now: `None` once the last write succeeded.
 pub fn write_trouble() -> Option<WriteTrouble> {
@@ -105,7 +112,18 @@ pub const IN_USE: &str = "another copy of OpenCode has this profile open";
 /// the disk is full.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn note_write(error: Option<(String, bool)>) {
-    *TROUBLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = error.map(|(why, full)| if full { WriteTrouble::DiskFull } else { WriteTrouble::Failed(why) });
+    let next = error.map(|(why, full)| {
+        if full {
+            WriteTrouble::DiskFull
+        } else {
+            WriteTrouble::Failed(why)
+        }
+    });
+    let mut guard = TROUBLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *guard != next {
+        *guard = next;
+        TROUBLE_GEN.fetch_add(1, Ordering::Release);
+    }
 }
 
 // The same names on both targets: what differs is behind the backend.

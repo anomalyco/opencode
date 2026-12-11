@@ -446,7 +446,11 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // runs both on `App::on_rest` and every 30 s of sustained active drawing via
             // `RestEffect::TrimUnused`.
             .trim_c_heap_at_rest(true)
-            .prewarm_effects(rune::PrewarmEffects::BACKDROP_BLUR)
+            .prewarm_effects(
+                rune::PrewarmEffects::BACKDROP_BLUR
+                    | rune::PrewarmEffects::ISOLATION
+                    | rune::PrewarmEffects::LAYER_BLUR,
+            )
             .titlebar(rune::Titlebar::new(view::TITLEBAR_H))
             .chrome(rune::Chrome {
                 full_size_content: true,

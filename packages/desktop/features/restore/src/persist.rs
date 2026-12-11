@@ -316,19 +316,34 @@ fn flush_drafts_immediate(
 /// draft edits and deletions, crash-recovery route tracking, and draft blob uploads immediately.
 /// Window hide, close (`save_on_close`), and quit (`save_on_quit`) call [`poll_restore_now`].
 pub fn poll_restore_debounced(host: &mut dyn RestoreHost, now: f64, tx: &mut rune::Tx) {
+    let versions = host.restore_versions();
+    let _ = poll_restore_debounced_with(host, now, tx, versions);
+}
+
+fn poll_restore_debounced_with(
+    host: &mut dyn RestoreHost,
+    now: f64,
+    tx: &mut rune::Tx,
+    mut versions: Option<RestoreVersions>,
+) -> Option<RestoreVersions> {
     let persists = host.persists();
     let mut polled_blobs = false;
     if persists && (host.restore().blobs.has_arrived() || host.restore().blobs.has_deferred_queue_edit()) {
         draft_doc::poll_draft_files(host);
         polled_blobs = true;
+        versions = host.restore_versions();
     }
-    let Some(mut v) = host.restore_versions() else { return poll_restore(host); };
+    let Some(mut v) = versions else {
+        poll_restore(host);
+        return None;
+    };
     sync_exit_route_if_changed(host, v.route);
     if !persists {
         let r = host.restore();
         r.versions.set(Some(v));
         r.last_seen_route.set(Some(v.route));
-        return mark_debounce_flushed(r);
+        mark_debounce_flushed(r);
+        return Some(v);
     }
     let mut persisted = host.restore().versions.get();
     if !polled_blobs && persisted.is_none_or(|p| p.attach != v.attach || p.restore != v.restore) {
@@ -339,10 +354,47 @@ pub fn poll_restore_debounced(host: &mut dyn RestoreHost, now: f64, tx: &mut run
     let deferred_ready = host.restore().side_deferred.get() && !host.side_resizing();
     let event = PersistDebounceEvent::Poll { current: v, persisted, deferred_ready, now };
     match step_cell(&host.restore().debounce, event, PersistDebounce::step) {
-        PersistDebounceEffect::Skip => {}
-        PersistDebounceEffect::WakeAt(at) => tx.wake_at(at),
-        PersistDebounceEffect::FlushNow => poll_restore_versioned(host, v, false),
+        PersistDebounceEffect::Skip => Some(v),
+        PersistDebounceEffect::WakeAt(at) => {
+            tx.wake_at(at);
+            Some(v)
+        }
+        PersistDebounceEffect::FlushNow => {
+            poll_restore_versioned(host, v, false);
+            host.restore_versions()
+        }
     }
+}
+
+/// Scheduled per-frame persistence, preview, and offline-copy tick sharing one
+/// [`RestoreHost::restore_versions`] read and short-circuiting cleanly when hydrated state,
+/// debounces, and blob queues are idle.
+pub fn poll_persist_tick(
+    host: &mut dyn RestoreHost,
+    now: f64,
+    tx: &mut rune::Tx,
+    is_settings: bool,
+) -> bool {
+    let mut versions = host.restore_versions();
+    if !is_settings {
+        let clean = {
+            let r = host.restore();
+            versions.is_some_and(|v| {
+                r.versions.get() == Some(v)
+                    && r.exit_route_ver.get() == Some(v.route)
+                    && r.last_seen_route.get() == Some(v.route)
+            }) && !r.blobs.has_arrived()
+                && !r.blobs.has_deferred_queue_edit()
+                && !r.side_deferred.get()
+                && matches!(r.debounce.get(), PersistDebounce::Clean)
+                && !r.route_draft_debounce.get().is_pending()
+        };
+        if !clean {
+            versions = poll_restore_debounced_with(host, now, tx, versions);
+        }
+    }
+    crate::preview::poll_preview_with(host, false, versions);
+    crate::copies::poll_copies(host, tx)
 }
 
 /// Immediate persistence check respecting active panel resize drags. Callers outside the

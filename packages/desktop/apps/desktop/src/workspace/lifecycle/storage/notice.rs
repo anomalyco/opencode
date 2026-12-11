@@ -1,6 +1,7 @@
 //! What the windows are told about where their state is: how the database opened, the
 //! boot-time notice owed to the first window, and whether ongoing writes land.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// How the database opened, for what the windows are told.
@@ -100,7 +101,7 @@ impl BootNotice {
     fn drafts_replayed(&self) -> bool { matches!(self, Self::DraftsReplayed) }
 
     pub(super) fn step(&mut self, event: BootNoticeEvent) -> Option<Notice> {
-        match (std::mem::replace(self, Self::Settled), event) {
+        let taken = match (std::mem::replace(self, Self::Settled), event) {
             (Self::Booting, BootNoticeEvent::Held(notice)) => { *self = Self::HeldOwed(notice); None }
             (Self::Booting, BootNoticeEvent::Adopted { opened, .. }) => {
                 *self = match opened {
@@ -135,7 +136,9 @@ impl BootNotice {
             (Self::HeldOwed(n), BootNoticeEvent::Take) => { *self = Self::HeldTold; Some(n) }
             (Self::Owed(n), BootNoticeEvent::Take) => { *self = Self::Settled; Some(n) }
             (state, _) => { *self = state; None }
-        }
+        };
+        BOOT_NOTICE_PENDING.store(matches!(self, Self::HeldOwed(_) | Self::Owed(_)), Ordering::Release);
+        taken
     }
 }
 
@@ -165,15 +168,30 @@ impl WriteStatus {
 pub(super) struct Told { pub(super) boot: BootNotice, writes: WriteStatus }
 
 static TOLD: Mutex<Told> = Mutex::new(Told { boot: BootNotice::Booting, writes: WriteStatus::Saving });
+static BOOT_NOTICE_PENDING: AtomicBool = AtomicBool::new(false);
+static SEEN_TROUBLE_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn told() -> MutexGuard<'static, Told> { TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
 /// What the windows must be told about their state, once: the first window to take it says so.
 /// A run in memory by design (headless, fixtures) has nothing to tell.
 pub fn take_notice() -> Option<Notice> {
+    let trouble_gen = opencode_storage::write_trouble_generation();
+    if !BOOT_NOTICE_PENDING.load(Ordering::Acquire)
+        && SEEN_TROUBLE_GEN.load(Ordering::Acquire) == trouble_gen
+    {
+        return None;
+    }
     let mut t = told();
+    if let Some(notice) = t.boot.step(BootNoticeEvent::Take) {
+        return Some(notice);
+    }
     // Writes that start or stop failing, told once each way (by the first window to poll).
-    t.boot.step(BootNoticeEvent::Take).or_else(|| t.writes.step(opencode_storage::write_trouble()))
+    // Sample generation before `write_trouble()` so any concurrent transition is seen next poll.
+    let observed_gen = opencode_storage::write_trouble_generation();
+    let notice = t.writes.step(opencode_storage::write_trouble());
+    SEEN_TROUBLE_GEN.store(observed_gen, Ordering::Release);
+    notice
 }
 
 /// True when an existing draft journal from the previous run attached and replayed cleanly.

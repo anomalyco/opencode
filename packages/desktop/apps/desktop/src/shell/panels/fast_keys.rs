@@ -21,6 +21,11 @@ fn mix_u64(acc: u64, v: u64) -> u64 {
     acc.rotate_left(13) ^ v.wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type BrowserDepStamp = Option<crate::surfaces::browser::poll_fast::BrowserVersionStamp>;
+#[cfg(target_arch = "wasm32")]
+type BrowserDepStamp = Option<()>;
+
 /// Zero-borrow guard key covering every input hashed by `App::panel_tabs_stamp` when no
 /// unguarded transient panel dependency requires per-frame re-evaluation, bypassing per-plugin
 /// `contribs.borrow()` scans, `panel_listed` lookups, and `surfaces_version`.
@@ -35,11 +40,15 @@ pub(super) struct PanelsPollFastKey {
     sessions_struct: (u64, u64),
     plugins: (u64, u64),
     terminal: (u64, u64),
+    files: (u64, u64),
     plugin_epoch: u64,
     contrib_epoch: u64,
     store_gen: u64,
+    console_ver: u64,
+    updater_rev: u64,
     half_fp: u64,
     locale: usize,
+    pub(super) browser_dep: BrowserDepStamp,
     flags: u8,
 }
 
@@ -54,20 +63,34 @@ pub(super) struct PanelTabsStamp(pub(super) Cell<Option<CachedPanelTabsStamp>>);
 
 pub(super) static PANEL_TABS_STAMP: Slot<PanelTabsStamp> = Slot::new();
 
+/// Last settled `(PanelsPollFastKey, resolved_gen)` for `App::poll_panels`, populated only
+/// when side animations are idle and every active transient panel dependency is covered.
+#[derive(Default)]
+pub(super) struct PanelsPollClean(pub(super) Cell<Option<(PanelsPollFastKey, u64)>>);
+
+pub(super) static PANELS_POLL_CLEAN: Slot<PanelsPollClean> = Slot::new();
+
 #[inline]
-pub(super) fn fast_key_covers_dep(dep: &crate::plugin_host::cx::Dep) -> bool {
+pub(super) fn fast_key_covers_dep(
+    dep: &crate::plugin_host::cx::Dep,
+    browser_cached: bool,
+) -> bool {
     use crate::plugin_host::cx::Dep;
     matches!(
         dep,
         Dep::Terminals(_)
+            | Dep::FilesMissing(_, _)
             | Dep::Store(_, _)
+            | Dep::MemoryStore(_, _)
+            | Dep::Console
+            | Dep::Updater
             | Dep::Locale
             | Dep::Narrow
             | Dep::Routed
             | Dep::Server
             | Dep::StoredPanels(_)
             | Dep::Panel(_, _)
-    )
+    ) || (browser_cached && matches!(dep, Dep::Browser))
 }
 
 pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
@@ -103,11 +126,17 @@ pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
         terminal: slots
             .try_tracked(&crate::terminal::TERMINAL)
             .map_or((0, 0), tracked_stamp),
+        files: slots
+            .try_tracked(&crate::files::FILES)
+            .map_or((0, 0), tracked_stamp),
         plugin_epoch: crate::plugin_host::epoch(),
         contrib_epoch: crate::plugin_host::contrib::epoch(),
         store_gen: crate::plugin_host::services::store::generation(),
+        console_ver: crate::plugin_host::console::version(),
+        updater_rev: crate::updater::revision_untracked(app),
         half_fp,
         locale: opencode_i18n::I18N.locale_untracked(),
+        browser_dep: crate::plugin_host::native::browser::dep_fast_stamp(app),
         flags,
     }
 }

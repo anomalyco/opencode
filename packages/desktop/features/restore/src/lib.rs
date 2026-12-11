@@ -47,7 +47,7 @@ pub use parked::{
     ContextFile, DehydratedFile, Parked, ParkedFile, composer_holds, composer_parked,
     draft_has_content, draft_parked, drop_shown_draft, land_upload, park_draft, park_shown_draft,
 };
-pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_restore, poll_restore_debounced, poll_restore_now};
+pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_persist_tick, poll_restore, poll_restore_debounced, poll_restore_now};
 pub use places::{Kept as KeptPlaces, flush_places, land_place, poll_places, restore_places};
 pub use preview::{
     BOOT_PREVIEW_TTL_SECS, Previews, clear_boot_preview, clear_stale_boot_previews, encode as encode_preview,

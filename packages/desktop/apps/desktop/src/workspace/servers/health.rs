@@ -11,6 +11,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_kit::servers::ServerKey;
@@ -86,6 +88,7 @@ struct Runtime {
     /// Each server's home folder, inferred from where it runs (`loadPathQuery`), for `~`.
     homes: HashMap<ServerKey, String>,
     answers: (Sender<Answer>, Receiver<Answer>),
+    has_answers: Arc<AtomicBool>,
     waiters: u64,
     /// `retry` callers whose every probe answered, until they ask ([`resolved`]).
     resolved: HashSet<u64>,
@@ -96,7 +99,20 @@ struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Runtime { state: health::State::default(), timer: Timer::Stopped, inputs: Vec::new(), conns: HashMap::new(), hostnames: HashMap::new(), homes: HashMap::new(), answers: channel(), waiters: 0, resolved: HashSet::new(), version: 0, registry_stamp: None }
+        Runtime {
+            state: health::State::default(),
+            timer: Timer::Stopped,
+            inputs: Vec::new(),
+            conns: HashMap::new(),
+            hostnames: HashMap::new(),
+            homes: HashMap::new(),
+            answers: channel(),
+            has_answers: Arc::new(AtomicBool::new(false)),
+            waiters: 0,
+            resolved: HashSet::new(),
+            version: 0,
+            registry_stamp: None,
+        }
     }
 }
 
@@ -222,7 +238,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if let Some((prev, fx)) = synced {
         run(s, prev, fx, tx);
     }
-    let answers: Vec<Answer> = HEALTH.with_borrow(|h| h.answers.1.try_iter().collect());
+    let answers: Vec<Answer> = if HEALTH.with_borrow(|h| h.has_answers.swap(false, Ordering::AcqRel)) {
+        HEALTH.with_borrow(|h| h.answers.1.try_iter().collect())
+    } else {
+        Vec::new()
+    };
     for a in answers {
         let (key, attempt, result, pid, sidecar_gen, notice_gen, discovered) = match a {
             Answer::Home { key, home } => {
@@ -438,7 +458,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     let discover_sidecar = key.is_sidecar() && !super::has_explicit_server() && !super::local_server_disabled();
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
-    let send = HEALTH.with_borrow(|h| h.answers.0.clone());
+    let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
     crate::plugin_host::tasks::run(move || {
         #[cfg(not(target_arch = "wasm32"))]
@@ -471,23 +491,29 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         };
         let healthy = matches!(result, ProbeResult::Healthy { .. });
         let discovered = discover_sidecar.then(|| server.clone());
-        send.send(Answer::Probe {
-            key: key.clone(),
-            attempt,
-            result,
-            pid,
-            sidecar_gen,
-            notice_gen,
-            discovered,
-        })
-        .ok();
+        if send
+            .send(Answer::Probe {
+                key: key.clone(),
+                attempt,
+                result,
+                pid,
+                sidecar_gen,
+                notice_gen,
+                discovered,
+            })
+            .is_ok()
+        {
+            has_answers.store(true, Ordering::Release);
+        }
         if let Some(w) = &wake {
             w();
         }
         let Some(v) = (ask_home && healthy).then(|| server.get("/api/location").ok()).flatten() else { return };
         let dir = |v: &serde_json::Value| v["directory"].as_str().unwrap_or_default().to_owned();
         let home = Some(opencode_kit::path::infer_home(&dir(&v))).filter(|h| !h.is_empty()).unwrap_or_else(|| opencode_kit::path::infer_home(&dir(&v["project"])));
-        send.send(Answer::Home { key, home }).ok();
+        if send.send(Answer::Home { key, home }).is_ok() {
+            has_answers.store(true, Ordering::Release);
+        }
         if let Some(w) = &wake {
             w();
         }
