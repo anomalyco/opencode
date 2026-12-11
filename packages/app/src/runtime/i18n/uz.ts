@@ -825,7 +825,7 @@ export const dict = {
     "{{name}} MCP serveri tayyor emas. So'rovni yuborishdan oldin uning ulanishini hal qiling.",
   "workspace.delete.location": "Joylashuv",
   "command.session.location.cycle": "Sessiya joylashuvini almashtirish",
-  "dialog.provider.anthropic.note": "API kaliti orqali Claude modellariga bevosita kirish",
+  "dialog.provider.anthropic.note": "Claude modellariga bevosita kirish",
   "prompt.toast.uploading.cancelFile": "{{filename}} faylini yuklashni bekor qilish",
   "prompt.toast.uploadFailed.title": "Yuklash amalga oshmadi",
   "prompt.toast.uploading.percent": "{{percent}}%",

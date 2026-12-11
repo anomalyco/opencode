@@ -819,7 +819,7 @@ export const dict = {
   "workspace.delete.location": "ස්ථානය",
 
   "command.session.location.cycle": "සැසි ස්ථානය මාරුවෙන් මාරුවට වෙනස් කරන්න",
-  "dialog.provider.anthropic.note": "API යතුරක් හරහා Claude මාදිලි වෙත සෘජු ප්‍රවේශය",
+  "dialog.provider.anthropic.note": "Claude මාදිලි වෙත සෘජු ප්‍රවේශය",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}} ගොනුව උඩුගත කිරීම අවලංගු කරන්න",
   "prompt.toast.uploadFailed.title": "උඩුගත කිරීම අසාර්ථකයි",

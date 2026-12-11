@@ -820,7 +820,7 @@ export const dict = {
     "{{server}} kör OpenCode {{version}}, som inte är kompatibelt med den här appen. Uppgradera servern till OpenCode V2 för att fortsätta.",
   "session.background.moveInline": "Tryck på {{keybind}} för att flytta pågående arbete till bakgrunden",
   "command.session.location.cycle": "Växla sessionsplats",
-  "dialog.provider.anthropic.note": "Direktåtkomst till Claude-modeller via API-nyckel",
+  "dialog.provider.anthropic.note": "Direktåtkomst till Claude-modeller",
   "prompt.toast.uploading.percent": "{{percent}} %",
   "prompt.toast.uploading.cancelFile": "Avbryt uppladdningen av {{filename}}",
   "prompt.toast.uploadFailed.title": "Uppladdningen misslyckades",

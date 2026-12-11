@@ -843,7 +843,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Migració de dades {{current}}",
   "toast.migration.progress.working.progress": "S'estan migrant dades {{current}}/{{total}}",
   "command.session.location.cycle": "Canvia la ubicació de la sessió",
-  "dialog.provider.anthropic.note": "Accés directe als models Claude mitjançant una clau d’API",
+  "dialog.provider.anthropic.note": "Accés directe als models Claude",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Cancel·la la pujada de {{filename}}",
   "prompt.toast.uploadFailed.title": "Ha fallat la pujada",

@@ -818,7 +818,7 @@ export const dict = {
   "session.summary.mcp.notReady": "MCP սերվեր {{name}} պատրաստ չէ. Մի՛ ուղարկեք ցուցումն առանց նրա կապը լուծելու:",
   "workspace.delete.location": "Տեղանք",
   "command.session.location.cycle": "Փոխել աշխատաշրջանի տեղադրությունը",
-  "dialog.provider.anthropic.note": "Ուղղակի հասանելիություն Claude մոդելներին API բանալիով",
+  "dialog.provider.anthropic.note": "Ուղղակի հասանելիություն Claude մոդելներին",
   "prompt.toast.uploading.cancelFile": "Չեղարկել {{filename}} ֆայլի վերբեռնումը",
   "prompt.toast.uploadFailed.title": "Վերբեռնումը ձախողվեց",
   "prompt.toast.uploading.percent": "{{percent}}%",

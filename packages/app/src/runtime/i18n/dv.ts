@@ -847,7 +847,7 @@ export const dict = {
   "workspace.delete.location": "ސަރަހައްދު",
 
   "command.session.location.cycle": "ސެޝަން ލޮކޭޝަން މަތިން ބަދަލު ކުރަން",
-  "dialog.provider.anthropic.note": "API ކީއަކުން Claude މޮޑެލްތަކަށް ސީދާ އެކްސެސް",
+  "dialog.provider.anthropic.note": "Claude މޮޑެލްތަކަށް ސީދާ އެކްސެސް",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069%",
   "prompt.toast.uploading.cancelFile": "\u2068{{filename}}\u2069 ގެ އަޕްލޯޑް ކެންސަލް ކުރަން",
   "prompt.toast.uploadFailed.title": "އަޕްލޯޑް ފޭލްވެއްޖެ",

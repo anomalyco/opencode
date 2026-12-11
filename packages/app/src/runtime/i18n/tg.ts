@@ -828,7 +828,7 @@ export const dict = {
     "Сервери MCP {{name}} омода нест. Пеш аз фиристодани дархост пайвасти онро ҳал кунед.",
   "workspace.delete.location": "Ҷойгиршавӣ",
   "command.session.location.cycle": "Ҷойгиршавии сессияро иваз кунед",
-  "dialog.provider.anthropic.note": "Дастрасии мустақим ба моделҳои Claude тавассути калиди API",
+  "dialog.provider.anthropic.note": "Дастрасии мустақим ба моделҳои Claude",
   "prompt.toast.uploading.cancelFile": "Боркунии файли {{filename}}-ро бекор кунед",
   "prompt.toast.uploadFailed.title": "Боркунӣ ноком шуд",
   "prompt.toast.uploading.percent": "{{percent}}%",

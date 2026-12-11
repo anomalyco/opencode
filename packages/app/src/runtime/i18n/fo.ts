@@ -815,7 +815,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Flyta dátur {{current}}",
   "toast.migration.progress.working.progress": "Flyta dátur {{current}}/{{total}}",
   "command.session.location.cycle": "Skift staðseting fyri setuna",
-  "dialog.provider.anthropic.note": "Beinleiðis atgongd til Claude-modellar við API-lykli",
+  "dialog.provider.anthropic.note": "Beinleiðis atgongd til Claude-modellar",
   "prompt.toast.uploading.percent": "{{percent}} %",
   "prompt.toast.uploading.cancelFile": "Ógilda uppsendingina av {{filename}}",
   "prompt.toast.uploadFailed.title": "Uppsending miseydnaðist",

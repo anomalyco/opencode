@@ -834,7 +834,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Migrarea datelor {{current}}",
   "toast.migration.progress.working.progress": "Migrarea datelor {{current}}/{{total}}",
   "command.session.location.cycle": "Schimbă locația sesiunii",
-  "dialog.provider.anthropic.note": "Acces direct la modelele Claude prin cheia API",
+  "dialog.provider.anthropic.note": "Acces direct la modelele Claude",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Anulează încărcarea fișierului {{filename}}",
   "prompt.toast.uploadFailed.title": "Încărcarea a eșuat",

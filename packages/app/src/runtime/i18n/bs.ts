@@ -891,7 +891,7 @@ export const dict = {
   "session.summary.mcp.notReady": "MCP server {{name}} nije spreman. Riješite njegovu vezu prije slanja upita.",
   "workspace.delete.location": "Lokacija",
   "command.session.location.cycle": "Promijeni lokaciju sesije",
-  "dialog.provider.anthropic.note": "Direktan pristup Claude modelima putem API ključa",
+  "dialog.provider.anthropic.note": "Direktan pristup Claude modelima",
   "prompt.toast.uploading.cancelFile": "Otkaži otpremanje datoteke {{filename}}",
   "prompt.toast.uploadFailed.title": "Otpremanje nije uspjelo",
   "prompt.toast.uploading.percent": "{{percent}}%",

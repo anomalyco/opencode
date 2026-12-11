@@ -70,7 +70,7 @@ export const dict = {
   "dialog.provider.opencode.note": "Claude, GPT, Gemini 등을 포함한 엄선된 모델",
   "dialog.provider.opencode.tagline": "신뢰할 수 있는 최적화 모델",
   "dialog.provider.opencodeGo.tagline": "모두를 위한 저렴한 구독",
-  "dialog.provider.anthropic.note": "API 키로 Claude 모델에 직접 액세스",
+  "dialog.provider.anthropic.note": "Claude 모델에 직접 액세스",
   "dialog.provider.copilot.note": "GitHub Copilot을 통한 코딩 지원용 AI 모델",
   "dialog.provider.openai.note": "빠르고 강력한 범용 AI 작업을 위한 GPT 모델",
   "dialog.provider.google.note": "빠르고 구조화된 응답을 위한 Gemini 모델",

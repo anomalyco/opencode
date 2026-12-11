@@ -910,7 +910,7 @@ export const dict = {
   "settings.workspaces.deleteWithoutSessions.confirm.many":
     "Это навсегда удалит {{count}} рабочих деревьев без связанных сессий.",
   "command.session.location.cycle": "Сменить расположение сеанса",
-  "dialog.provider.anthropic.note": "Прямой доступ к моделям Claude по API-ключу",
+  "dialog.provider.anthropic.note": "Прямой доступ к моделям Claude",
   "prompt.toast.uploading.cancelFile": "Отменить загрузку файла {{filename}}",
   "prompt.toast.uploadFailed.title": "Не удалось загрузить файл",
   "prompt.toast.uploading.percent": "{{percent}}%",

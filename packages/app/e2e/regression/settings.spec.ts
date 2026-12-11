@@ -2271,6 +2271,35 @@ test("providers: Back from a Claude Agent check started by Add account returns t
   held.release()
 })
 
+test("providers: Anthropic offers Claude Agent ahead of its API key, and Back returns to that choice", async ({
+  page,
+}) => {
+  const { settings } = await open(page, {
+    integrations: [
+      { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+      {
+        id: "claude-agent",
+        name: "Claude Agent",
+        methods: [{ id: "claude-login", type: "external", label: "Claude Agent" }],
+        connections: [],
+      },
+    ],
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.locator("[data-provider-id]")).toHaveAttribute("data-provider-id", "anthropic")
+
+  await dialog.locator('[data-provider-id="anthropic"]').click()
+  await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
+
+  await dialog.locator('[data-provider-id="claude-agent"]').click()
+  await expect(dialog.getByRole("textbox", { name: "Sign-in command", exact: true })).toBeVisible()
+  await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeVisible()
+})
+
 test("providers: Back from a Console connection without models returns to its sign-in methods", async ({
   page,
   context,
@@ -2414,9 +2443,7 @@ test("providers: a disconnect that finds no stored credentials keeps the provide
 })
 
 // Console sends a workspace without balance or invoicing its priced `opencode` models disabled, so only free ones list.
-for (const models of [
-  { paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } },
-]) {
+for (const models of [{ paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } }]) {
   const name = Object.values(models)[0].name
 
   test(`providers: a Console sign-in without Go or workspace connections lists ${name} at once`, async ({
@@ -2726,9 +2753,7 @@ test("models: a Console workspace's provider picked on Providers opens its colla
   await expect(settings.getByRole("switch", { name: "Managed Gemini", exact: true })).toBeVisible()
 })
 
-test("roles: experiment enables Roles page to assign a subagent model with effort and reset it", async ({
-  page,
-}) => {
+test("roles: experiment enables Roles page to assign a subagent model with effort and reset it", async ({ page }) => {
   const patches: unknown[] = []
 
   const { settings } = await open(page, {

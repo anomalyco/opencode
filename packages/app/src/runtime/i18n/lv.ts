@@ -834,7 +834,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Notiek datu migrēšana {{current}}",
   "toast.migration.progress.working.progress": "Notiek datu migrēšana {{current}}/{{total}}",
   "command.session.location.cycle": "Mainīt sesijas atrašanās vietu",
-  "dialog.provider.anthropic.note": "Tieša piekļuve Claude modeļiem, izmantojot API atslēgu",
+  "dialog.provider.anthropic.note": "Tieša piekļuve Claude modeļiem",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Atcelt faila {{filename}} augšupielādi",
   "prompt.toast.uploadFailed.title": "Augšupielāde neizdevās",

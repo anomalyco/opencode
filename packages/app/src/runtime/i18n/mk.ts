@@ -823,7 +823,7 @@ export const dict = {
     "MCP сервер {{name}} не е подготвен. Реши ја неговата врска пред да го испратиш прашањето.",
   "workspace.delete.location": "Локација",
   "command.session.location.cycle": "Смени ја локацијата на сесијата",
-  "dialog.provider.anthropic.note": "Директен пристап до моделите Claude преку API-клуч",
+  "dialog.provider.anthropic.note": "Директен пристап до моделите Claude",
   "prompt.toast.uploading.cancelFile": "Откажи го поставувањето на {{filename}}",
   "prompt.toast.uploadFailed.title": "Поставувањето не успеа",
   "prompt.toast.uploading.percent": "{{percent}}%",

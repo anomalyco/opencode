@@ -814,7 +814,7 @@ export const dict = {
   "session.summary.mcp.notReady": "MCP serweri {{name}} taýýar däl. Sorag ibermezden ozal birikmesini çözüň.",
   "workspace.delete.location": "Ýerleşiş",
   "command.session.location.cycle": "Sessiýanyň ýerleşýän ýerini üýtget",
-  "dialog.provider.anthropic.note": "API açary bilen Claude modellerine göni giriş",
+  "dialog.provider.anthropic.note": "Claude modellerine göni giriş",
   "prompt.toast.uploading.cancelFile": "{{filename}} faýlynyň ýüklenmegini ýatyr",
   "prompt.toast.uploadFailed.title": "Ýükleme şowsuz boldy",
   "prompt.toast.uploading.percent": "{{percent}}%",

@@ -809,7 +809,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Flutningur gagna {{current}}",
   "toast.migration.progress.working.progress": "Flytja gögn {{current}}/{{total}}",
   "command.session.location.cycle": "Skipta um staðsetningu setu",
-  "dialog.provider.anthropic.note": "Beinn aðgangur að Claude-líkönum með API-lykli",
+  "dialog.provider.anthropic.note": "Beinn aðgangur að Claude-líkönum",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Hætta við upphleðslu á {{filename}}",
   "prompt.toast.uploadFailed.title": "Upphleðsla mistókst",

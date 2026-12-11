@@ -143,7 +143,7 @@ export const dict = {
   "dialog.provider.opencode.note": "Model pilihan, termasuk Claude, GPT, Gemini, dan lainnya",
   "dialog.provider.opencode.tagline": "Model andal yang dioptimalkan",
   "dialog.provider.opencodeGo.tagline": "Langganan terjangkau untuk semua orang",
-  "dialog.provider.anthropic.note": "Akses langsung ke model Claude melalui kunci API",
+  "dialog.provider.anthropic.note": "Akses langsung ke model Claude",
   "dialog.provider.copilot.note": "Model AI untuk bantuan pengodean melalui GitHub Copilot",
   "dialog.provider.openai.note": "Model GPT untuk tugas AI umum yang cepat dan mumpuni",
   "dialog.provider.google.note": "Model Gemini untuk respons cepat dan terstruktur",

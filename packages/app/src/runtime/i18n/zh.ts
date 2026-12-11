@@ -163,7 +163,7 @@ export const dict = {
   "dialog.provider.opencode.note": "精选模型，包括 Claude、GPT、Gemini 等",
   "dialog.provider.opencode.tagline": "可靠的优化模型",
   "dialog.provider.opencodeGo.tagline": "适合所有人的低成本订阅",
-  "dialog.provider.anthropic.note": "通过 API 密钥直接使用 Claude 模型",
+  "dialog.provider.anthropic.note": "直接使用 Claude 模型",
   "dialog.provider.copilot.note": "通过 GitHub Copilot 使用辅助编程 AI 模型",
   "dialog.provider.openai.note": "适合快速处理各类 AI 任务的 GPT 模型",
   "dialog.provider.google.note": "可快速生成结构化回复的 Gemini 模型",

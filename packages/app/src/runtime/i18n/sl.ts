@@ -843,7 +843,7 @@ export const dict = {
     "MCP strežnik {{name}} ni pripravljen. Rešite njegovo povezavo pred pošiljanjem poziva.",
   "workspace.delete.location": "Lokacija",
   "command.session.location.cycle": "Zamenjaj lokacijo seje",
-  "dialog.provider.anthropic.note": "Neposreden dostop do modelov Claude s ključem API",
+  "dialog.provider.anthropic.note": "Neposreden dostop do modelov Claude",
   "prompt.toast.uploading.cancelFile": "Prekliči nalaganje datoteke {{filename}}",
   "prompt.toast.uploadFailed.title": "Nalaganje ni uspelo",
   "prompt.toast.uploading.percent": "{{percent}}%",

@@ -839,7 +839,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Μεταφορά δεδομένων {{current}}",
   "toast.migration.progress.working.progress": "Μεταφορά δεδομένων {{current}}/{{total}}",
   "command.session.location.cycle": "Εναλλαγή τοποθεσίας συνεδρίας",
-  "dialog.provider.anthropic.note": "Άμεση πρόσβαση στα μοντέλα Claude μέσω κλειδιού API",
+  "dialog.provider.anthropic.note": "Άμεση πρόσβαση στα μοντέλα Claude",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "Ακύρωση μεταφόρτωσης του {{filename}}",
   "prompt.toast.uploadFailed.title": "Η μεταφόρτωση απέτυχε",

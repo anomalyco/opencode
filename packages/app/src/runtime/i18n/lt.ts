@@ -839,7 +839,7 @@ export const dict = {
   "toast.migration.progress.working.current": "Perkeliami duomenys {{current}}",
   "toast.migration.progress.working.progress": "Perkeliami duomenys {{current}}/{{total}}",
   "command.session.location.cycle": "Keisti seanso vietą",
-  "dialog.provider.anthropic.note": "Tiesioginė prieiga prie „Claude“ modelių naudojant API raktą",
+  "dialog.provider.anthropic.note": "Tiesioginė prieiga prie „Claude“ modelių",
   "prompt.toast.uploading.percent": "{{percent}} %",
   "prompt.toast.uploading.cancelFile": "Atšaukti failo {{filename}} įkėlimą",
   "prompt.toast.uploadFailed.title": "Įkelti nepavyko",
