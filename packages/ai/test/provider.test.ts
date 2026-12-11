@@ -80,6 +80,36 @@ describe("Provider.make", () => {
     }),
   )
 
+  it.effect("rejects duplicate API names eagerly when defining a provider", () =>
+    Effect.sync(() => {
+      const sameKind = thrown(() =>
+        Provider.make({ id: "dup", apis: { language: [OpenAIChat.api, OpenAIChat.api] } }),
+      )
+      expect(sameKind).toBeInstanceOf(AIError)
+      expect((sameKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
+      expect((sameKind as AIError).message).toBe('dup defines duplicate API name "chat-completions"')
+
+      const crossKind = thrown(() =>
+        Provider.make({
+          id: "dup",
+          apis: {
+            language: Api.make({
+              name: "shared",
+              kind: "language",
+              stream: () => Stream.make({ type: "finish", reason: "stop" } as const),
+            }),
+            image: OpenAIImages.api,
+            // Force a same-name second API of another kind to prove uniqueness holds across kinds too.
+            decision: { ...SystemOne.api, name: "shared" },
+          },
+        }),
+      )
+      expect(crossKind).toBeInstanceOf(AIError)
+      expect((crossKind as AIError).reason).toBeInstanceOf(AIError.ProviderConfiguration)
+      expect((crossKind as AIError).message).toBe('dup defines duplicate API name "shared"')
+    }),
+  )
+
   it.effect("fails with an AIError instead of building a model on another kind's API", () =>
     Effect.sync(() => {
       // Untyped callers, such as JavaScript or config, can still name an API of another kind.

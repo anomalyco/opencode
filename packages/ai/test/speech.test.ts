@@ -275,4 +275,15 @@ describe("Speech", () => {
       expect(yield* ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )
+
+  it.effect("rejects non-positive or non-finite speech speeds before sending", () =>
+    Effect.gen(function* () {
+      for (const speed of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const generated = yield* Speech.generate({ model: openai, text: "Hi", speed }).pipe(Effect.flip)
+        const streamed = yield* Speech.stream({ model: openai, text: "Hi", speed }).pipe(Stream.runDrain, Effect.flip)
+        expect(generated.reason._tag).toBe("InvalidRequest")
+        expect(streamed.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid speech request reached the network")))),
+  )
 })

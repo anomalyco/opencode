@@ -39,6 +39,7 @@ import {
   type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
+  type ToolEntryInput,
 } from "./schema/index.js"
 import type {
   LLMLoopInput,
@@ -55,10 +56,12 @@ import {
   type TranscriptionRequest,
   type TranscriptionRequestInput,
 } from "./transcription.js"
-import { ToolFailure, build } from "./tool.js"
+import { ToolFailure, build, isTool, registerExecute } from "./tool.js"
 import type {
   NoExecute,
+  PromiseTool,
   PromiseToolExecute,
+  ToolExecute,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
@@ -212,23 +215,33 @@ const abortable = <A, E, R>(effect: Effect.Effect<A, E, R>, signal: AbortSignal 
 const make = (options: ClientOptions = {}) => {
   // Made on first use, so importing the default client makes no runtime.
   let made: ManagedRuntime.ManagedRuntime<Services, never> | undefined
+  let disposed = false
+  let disposing: Promise<void> | undefined
+  const disposedError = () => new AIError({ reason: new AIError.InvalidRequest({ message: "client is disposed" }) })
   const runtime = () => (made ??= ManagedRuntime.make(clientLayer(options)))
 
-  const dispose = async () => {
-    await made?.dispose()
+  const dispose = () => {
+    disposed = true
+    if (disposing !== undefined) return disposing
+    const target = made
+    made = undefined
+    disposing = target === undefined ? Promise.resolve() : target.dispose()
+    return disposing
   }
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime().runPromise(
-      abortable(scoped(effect, options?.middleware), options?.signal).pipe(
-        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
-      ),
-    )
+    disposed
+      ? Promise.reject(disposedError())
+      : runtime().runPromise(
+          abortable(scoped(effect, options?.middleware), options?.signal).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
+          ),
+        )
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
       Stream.unwrap(
-        runtime().contextEffect.pipe(
+        Effect.suspend(() => (disposed ? Effect.fail(disposedError()) : runtime().contextEffect)).pipe(
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
             const events = scoped(stream, options?.middleware)
@@ -267,7 +280,10 @@ const make = (options: ClientOptions = {}) => {
   >(
     input: PromiseLLMLoopInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
+  ): AsyncIterable<StreamEvent> => {
+    bindPromiseTools(input)
+    return iterate(Text.loop(input, { ...options, http: undefined }), options)
+  }
 
   /**
    * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
@@ -306,6 +322,7 @@ const make = (options: ClientOptions = {}) => {
     materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
     /** Read a file into an asset: sniffed media type, then the extension's. */
     file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
+      if (disposed) throw disposedError()
       const { readFile } = await import("node:fs/promises")
       return run(
         Effect.tryPromise({
@@ -322,6 +339,7 @@ const make = (options: ClientOptions = {}) => {
     },
     /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
     write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
+      if (disposed) throw disposedError()
       const { open, rename, rm } = await import("node:fs/promises")
       options?.signal?.throwIfAborted()
       const temporary = `${path}.${crypto.randomUUID()}.tmp`
@@ -535,13 +553,32 @@ export const tool = <
   const execute = config.execute
   return build<Input, Success, Result, Name, PromiseToolExecute<Input, Success>>(
     config,
-    execute &&
-      ((input, context) =>
-        Effect.tryPromise({
-          try: async (signal) => execute(input, { ...context, signal }),
-          catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error), error }),
-        })),
+    execute && promiseExecute(execute as PromiseExecuteFn),
   )
+}
+
+type PromiseExecuteFn = (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown
+
+const promiseExecute =
+  (execute: PromiseExecuteFn): ToolExecute<any, any> =>
+  (input, context) =>
+    Effect.tryPromise({
+      try: async (signal) => execute(input, { ...context, signal }),
+      catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error), error }),
+    })
+
+// Ensures spread copies with replaced `execute` or plain Promise tool objects receive `context.signal`.
+const bindPromiseTool = (entry: PromiseTool | ToolEntryInput) => {
+  if (!isTool(entry) || typeof entry.execute !== "function") return
+  registerExecute(entry.execute, promiseExecute(entry.execute as PromiseExecuteFn))
+}
+
+const bindPromiseTools = (input: PromiseLLMLoopInput) => {
+  input.tools?.forEach(bindPromiseTool)
+  if (!("messages" in input) || input.messages === undefined) return
+  input.messages.forEach((message) => {
+    if (message.role === "system" && message.tools?.add !== undefined) message.tools.add.forEach(bindPromiseTool)
+  })
 }
 
 /** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */

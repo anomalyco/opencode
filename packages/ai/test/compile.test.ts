@@ -152,33 +152,34 @@ describe("request option precedence", () => {
 
   it.effect("deduplicates tools within each namespace", () =>
     Effect.gen(function* () {
-      const prepared = yield* compileRequest(
-        ai.request({
-          model: languageModel({
-            id: "gpt-5.4",
-            provider: "openai",
-            api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
-          }),
-          prompt: "Hello",
-          tools: [
-            ToolDefinition.make({ name: "crm", description: "Top-level CRM tool", inputSchema: {} }),
-            ToolNamespace.make({
-              name: "crm",
-              description: "CRM tools",
-              tools: [
-                ToolDefinition.make({ name: "lookup", description: "old", inputSchema: {} }),
-                ToolDefinition.make({ name: "search", description: "search", inputSchema: {} }),
-                ToolDefinition.make({ name: "lookup", description: "new", inputSchema: {} }),
-              ],
-            }),
-            ToolNamespace.make({
-              name: "support",
-              description: "Support tools",
-              tools: [ToolDefinition.make({ name: "lookup", description: "support", inputSchema: {} })],
-            }),
-          ],
+      const request = ai.request({
+        model: languageModel({
+          id: "gpt-5.4",
+          provider: "openai",
+          api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
         }),
-      )
+        prompt: "Hello",
+      })
+      const prepared = yield* compileRequest({
+        ...request,
+        tools: [
+          ToolDefinition.make({ name: "crm", description: "Top-level CRM tool", inputSchema: {} }),
+          ToolNamespace.make({
+            name: "crm",
+            description: "CRM tools",
+            tools: [
+              ToolDefinition.make({ name: "lookup", description: "old", inputSchema: {} }),
+              ToolDefinition.make({ name: "search", description: "search", inputSchema: {} }),
+              ToolDefinition.make({ name: "lookup", description: "new", inputSchema: {} }),
+            ],
+          }),
+          ToolNamespace.make({
+            name: "support",
+            description: "Support tools",
+            tools: [ToolDefinition.make({ name: "lookup", description: "support", inputSchema: {} })],
+          }),
+        ],
+      })
 
       expect(prepared.body.tools).toEqual([
         {
