@@ -1,12 +1,31 @@
-//! A minimal zip writer for the archive's entries.
+//! Minimal PKZIP 2.0 deflated writer and timestamp helpers for `Export Logs`.
 
 use std::io::Write;
+
+/// `20261108T031502`: the UTC time without separators (`stamp()`).
+pub(super) fn stamp(iso: &str) -> String {
+    let prefix = &iso[..iso.floor_char_boundary(iso.len().min(19))];
+    let mut out = String::with_capacity(prefix.len());
+    for b in prefix.bytes() {
+        if b != b'-' && b != b':' {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// The UTC time `iso` as a zip entry's DOS time and date.
+pub(super) fn dos_time(iso: &str) -> [u16; 2] {
+    let n = |r: std::ops::Range<usize>| iso.get(r).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    let (y, mo, d, h, mi, s) =
+        (n(0..4).max(1980), n(5..7), n(8..10), n(11..13), n(14..16), n(17..19));
+    [h << 11 | mi << 5 | (s / 2), (y - 1980) << 9 | mo << 5 | d]
+}
 
 /// A zip writer for deflated entries (PKZIP 2.0, no data descriptors, so every unzipper and
 /// macOS Archive Utility read it).
 pub(super) struct Zip<W: Write> {
     out: W,
-    /// Every entry's DOS time and date.
     time: [u16; 2],
     at: u64,
     central: Vec<u8>,
@@ -18,8 +37,13 @@ impl<W: Write> Zip<W> {
         Zip { out, time, at: 0, central: Vec::new(), count: 0 }
     }
 
+    pub(super) fn bytes_written(&self) -> u64 {
+        self.at
+    }
+
     pub(super) fn add(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(data)?;
         let packed = enc.finish()?;
         let crc = crc32fast::hash(data);
@@ -29,8 +53,6 @@ impl<W: Write> Zip<W> {
             u32::try_from(data.len()).unwrap_or(u32::MAX),
         ];
         let time = self.time;
-        // Version 20, UTF-8 names (bit 11), deflate.
-        // Fixed-size header fields copy as slices (`extend_from_slice` memcpy, not per-byte `extend`).
         let common = |h: &mut Vec<u8>| {
             h.extend_from_slice(&20u16.to_le_bytes());
             h.extend_from_slice(&(1u16 << 11).to_le_bytes());
@@ -55,7 +77,6 @@ impl<W: Write> Zip<W> {
         c.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         c.extend_from_slice(&20u16.to_le_bytes());
         common(c);
-        // Comment length, disk, internal and external attributes.
         c.extend_from_slice(&[0u8; 10]);
         c.extend_from_slice(&offset.to_le_bytes());
         c.extend_from_slice(name);

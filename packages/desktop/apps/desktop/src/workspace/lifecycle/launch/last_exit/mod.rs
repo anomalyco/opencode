@@ -202,7 +202,7 @@ pub(super) fn decode_raw_fields(buf: &[u8; RECORD_BYTES]) -> Option<RawFields> {
     ))
 }
 
-fn decode_record(buf: &[u8; RECORD_BYTES], opened_home: bool) -> Option<(Previous, u64)> {
+pub(crate) fn decode_record(buf: &[u8; RECORD_BYTES], opened_home: bool) -> Option<(Previous, u64)> {
     let (tag, flags, code, pid, requested_bytes, avail_commit_bytes, seq, session_hash, consecutive) =
         decode_raw_fields(buf)?;
     let reason = match tag {
@@ -257,6 +257,8 @@ pub fn mark_restore_settled(_id: &str) {}
 pub fn set_active_session(_id: Option<&str>) {}
 #[cfg(target_arch = "wasm32")]
 pub fn poll_previous() -> PollPrevious { PollPrevious::Taken }
+#[cfg(target_arch = "wasm32")]
+pub fn peek_previous() -> Option<Previous> { None }
 #[cfg(target_arch = "wasm32")]
 pub fn poll_debug_drill() {}
 
@@ -570,6 +572,16 @@ mod imp {
         }
     }
 
+    /// Non-destructively returns the previous session's exit record once `<data>/last-exit.bin`
+    /// has been opened, without mutating `taken`. Used by `Export Logs`.
+    pub fn peek_previous() -> Option<Previous> {
+        let guard = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *guard {
+            State::Active { previous, .. } => Some(previous),
+            State::Unopened | State::Closed { .. } => None,
+        }
+    }
+
     fn is_blocked_by_peer(holds: Option<bool>) -> bool {
         holds == Some(false) || (holds.is_none() && opencode_storage::held_by_another_copy())
     }
@@ -743,5 +755,6 @@ mod imp {
 #[cfg(not(target_arch = "wasm32"))]
 pub use imp::{
     OomGuard, alloc_failed, init_hooks, mark_clean, mark_restore_settled, note_restoring_session,
-    poll_debug_drill, poll_previous, presented, set_active_session, take_skip_restore,
+    peek_previous, poll_debug_drill, poll_previous, presented, set_active_session,
+    take_skip_restore,
 };

@@ -1,8 +1,25 @@
-//! Export Logs, as Desktop's `writeDebugArchive` (`desktop/src/main/native/logging.ts`): a zip
-//! in the Downloads folder named `opencode-debug-<UTC stamp>.zip`, holding `manifest.json`,
-//! the last day's files from this app's logs (`desktop/`) and the local server's
-//! (`server-1/`), each cut to its last 50 MB, then shown selected in the file manager with
-//! toast feedback.
+//! Export Logs (`Help › Export Logs…`): writes a strictly anonymized `opencode-debug-<UTC>.zip`
+//! into Downloads containing always-on structured diagnostics (`perf.json`, `system.json`,
+//! `settings.json`, `plugins.json`, `servers.json`, `browser.json`, `crash.json`), redacted last-24h
+//! logs (`desktop/`, `server-N/`), and `manifest.json`, then reveals the archive
+//! in the OS file manager with toast feedback.
+
+#![forbid(unsafe_code)]
+
+#[cfg(not(target_arch = "wasm32"))]
+mod archive;
+#[cfg(not(target_arch = "wasm32"))]
+mod diagnostics;
+#[cfg(not(target_arch = "wasm32"))]
+mod perf_export;
+#[cfg(not(target_arch = "wasm32"))]
+mod trace_sanitize;
+#[cfg(not(target_arch = "wasm32"))]
+mod perf_v1;
+#[cfg(not(target_arch = "wasm32"))]
+mod redact;
+#[cfg(not(target_arch = "wasm32"))]
+mod zip;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -29,19 +46,14 @@ pub(crate) use web::{EXPORT_LOGS, poll};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    mod archive;
-    mod collect;
-    mod reveal;
-    mod zip;
-
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{self, TryRecvError};
 
     use opencode_i18n::t;
     use opencode_kernel::Slot;
 
-    use self::archive::write_archive;
-    use self::reveal::reveal;
+    use super::archive::{ExportInputs, write_archive};
+    use super::diagnostics;
     use crate::App;
     use crate::status_toast;
 
@@ -148,8 +160,8 @@ mod native {
     }
 
     impl App {
-        /// Writes the debug log archive off the app's thread, reveals it in the file manager,
-        /// and surfaces progress and completion (or any error) via status toasts.
+        /// Captures lightweight diagnostic snapshots on the UI thread, writes the anonymized debug
+        /// archive off-thread, reveals it in the file manager, and reports status via toasts.
         pub(crate) fn export_logs(&mut self) {
             let effect = step(self.kernel.slots.get_mut(&EXPORT_LOGS), Event::Request);
             match effect {
@@ -174,32 +186,35 @@ mod native {
                         return;
                     };
                     let now = *self.now_ms;
-                    let logs = crate::dirs::logs();
-                    let server_logs = server_log_roots();
-                    let engine_profile = self.workspace_panes.browser.host.engine_profile_dir();
+                    let iso = crate::motion_log::iso(now as f64);
+                    let bundle = diagnostics::capture(self, &iso);
+                    let inputs = ExportInputs {
+                        now,
+                        iso,
+                        attempt,
+                        downloads,
+                        data_dir: crate::dirs::data(),
+                        logs_dir: crate::dirs::logs(),
+                        home: crate::dirs::home(),
+                        bundle,
+                    };
                     let waker = (*self.waker).clone();
                     let (tx, rx) = mpsc::channel();
-                    let spawn = std::thread::Builder::new().name("export-logs".into()).spawn(move || {
-                        let result = write_archive(
-                            now,
-                            attempt,
-                            &downloads,
-                            logs.as_deref(),
-                            &server_logs,
-                            engine_profile.as_deref(),
-                        );
-                        match &result {
-                            Ok(path) => reveal(path),
-                            Err(e) => eprintln!("export logs: {e}"),
-                        }
-                        drop(tx.send(Outcome {
-                            attempt,
-                            result: result.map_err(|e| e.to_string()),
-                        }));
-                        if let Some(waker) = waker {
-                            waker();
-                        }
-                    });
+                    let spawn =
+                        std::thread::Builder::new().name("export-logs".into()).spawn(move || {
+                            let result = write_archive(inputs);
+                            match &result {
+                                Ok(path) => reveal(path),
+                                Err(e) => eprintln!("export logs: {e}"),
+                            }
+                            drop(tx.send(Outcome {
+                                attempt,
+                                result: result.map_err(|e| e.to_string()),
+                            }));
+                            if let Some(waker) = waker {
+                                waker();
+                            }
+                        });
                     match spawn {
                         Ok(_) => {
                             let waiting_toast =
@@ -282,13 +297,45 @@ mod native {
         }
     }
 
-    /// The local server's log folder (`serverLogRoots`): `~/.local/share/opencode/log`.
-    fn server_log_roots() -> Vec<PathBuf> {
-        let home = crate::dirs::home();
-        if home.is_empty() {
-            return Vec::new();
+    /// Shows `file` selected in the system's file manager (`shell.showItemInFolder`).
+    fn reveal(file: &Path) {
+        let path_str = file.to_string_lossy();
+        if harness_log::record("reveal", &[("path", &path_str)]) {
+            return;
         }
-        vec![Path::new(&home).join(".local").join("share").join("opencode").join("log")]
+        if crate::headless() || crate::dirs::rooted() {
+            eprintln!("export logs: wrote {}", file.display());
+            return;
+        }
+        if let Err(e) = harness_log::reveal(&path_str) {
+            eprintln!("export logs: shell reveal failed ({e}), trying fallback");
+            reveal_fallback(file);
+        }
+    }
+
+    /// Fallback reveal when `harness_log::reveal` declines a redirected/junction Downloads path.
+    fn reveal_fallback(file: &Path) {
+        #[cfg(target_os = "windows")]
+        let spawned = {
+            use std::os::windows::process::CommandExt;
+            let s = file.to_string_lossy();
+            if s.contains(['"', '\0', '\r', '\n']) {
+                eprintln!("export logs: reveal fallback refused unsafe path");
+                return;
+            }
+            std::process::Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{s}\""))
+                .spawn()
+        };
+        #[cfg(target_os = "macos")]
+        let spawned =
+            std::process::Command::new("/usr/bin/open").args(["-R", "--"]).arg(file).spawn();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let spawned =
+            std::process::Command::new("xdg-open").arg(file.parent().unwrap_or(file)).spawn();
+        if let Err(e) = spawned {
+            eprintln!("export logs: reveal: {e}");
+        }
     }
 }
 
