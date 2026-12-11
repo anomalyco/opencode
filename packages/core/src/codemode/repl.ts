@@ -1346,10 +1346,11 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.orDie)
               if (row !== undefined) {
                 const tracked = makeStore(input.db, undefined)
-                const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
                 const current = row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
+                // Rows from another mode or build are discarded below, so don't pay to decompress them.
+                const raw = current ? yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option) : undefined
                 const restored =
-                  raw._tag === "Some" && current
+                  raw?._tag === "Some"
                     ? yield* input.runtime.experimental
                         .restore(raw.value, { extensions: input.extensions, store: tracked.store })
                         .pipe(Effect.result)
