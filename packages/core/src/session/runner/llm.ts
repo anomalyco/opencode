@@ -42,7 +42,7 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
-import { MAX_STEPS_PROMPT } from "./max-steps.js"
+import { maxStepsPrompt } from "./max-steps.js"
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -305,6 +305,11 @@ const layer = Layer.effect(
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+        const endsTurnTool =
+          (yield* flags.enabled("codemode_agents")) &&
+          CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
+            ? CodeModeAgents.OUTPUT_TOOL
+            : undefined
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
@@ -321,10 +326,10 @@ const layer = Layer.effect(
             tools: loaded.tools,
             system: transcript.system,
             messages: stepLimitReached
-              ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
+              ? [...transcript.messages, Message.assistant(maxStepsPrompt(endsTurnTool))]
               : transcript.messages,
-            // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached ? "none" : undefined,
+            // Keep tool definitions and tool choice on the final Step to preserve the provider's cached prefix; the
+            // step attempt enforces the limit instead.
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -341,11 +346,6 @@ const layer = Layer.effect(
             })),
           )
         const activeCwd = yield* cwd.current(sessionID)
-        const endsTurnTool =
-          (yield* flags.enabled("codemode_agents")) &&
-          CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
-            ? CodeModeAgents.OUTPUT_TOOL
-            : undefined
         const outcome = yield* steps
           .attempt({
             isLocationClosed: lifecycle.isClosed,
@@ -363,6 +363,7 @@ const layer = Layer.effect(
               executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
+            stepLimitReached,
             retryAttempt,
             retry: (cause, error, proposed) =>
               retry.decide({

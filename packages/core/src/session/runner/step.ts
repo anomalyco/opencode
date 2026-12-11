@@ -59,6 +59,8 @@ interface Input {
   readonly recoverContinuation: boolean
   /** A tool whose successful call ends this turn without another model step. */
   readonly endsTurnTool?: string
+  /** The agent's last allowed step: only `endsTurnTool` may run, and the turn does not continue. */
+  readonly stepLimitReached?: boolean
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
@@ -126,7 +128,10 @@ export const make = Effect.gen(function* () {
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
     const executeTool = (call: ToolCall, cancel: Cancel) => {
-      if (input.prepared.request.toolChoice?.type === "none")
+      if (
+        input.prepared.request.toolChoice?.type === "none" ||
+        (input.stepLimitReached === true && call.name !== input.endsTurnTool)
+      )
         return new Tool.Error({ message: "Tools are disabled after the maximum agent steps" })
       return input.prepared.executeTool({
         sessionID: input.sessionID,
@@ -429,7 +434,10 @@ export const make = Effect.gen(function* () {
         if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation =
-          !endsTurn && input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
+          !endsTurn &&
+          input.prepared.request.toolChoice?.type !== "none" &&
+          input.stepLimitReached !== true &&
+          record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
         return Outcome.Completed({ needsContinuation })
       }),
