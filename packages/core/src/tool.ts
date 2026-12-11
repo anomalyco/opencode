@@ -36,6 +36,7 @@ import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import type { CodeModeAgents } from "./codemode/agents.js"
+import type { CodeModeGenerate } from "./codemode/generate.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeRepl } from "./codemode/repl.js"
@@ -106,6 +107,8 @@ export interface SnapshotOptions {
   readonly api?: Context.Context<CodeModeTool.Api>
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
+  /** What runs Code Mode's generation DSL with `mode.generate`. */
+  readonly generate?: CodeModeGenerate.Interface
   readonly tools?: Policy
 }
 
@@ -668,6 +671,7 @@ const layer = Layer.effect(
                   services: options?.services,
                   api: options?.api,
                   agents: options?.agents,
+                  generate: options?.generate,
                   durable: durableRunner(reachable, reachable),
                   handoff,
                   db: database?.db,

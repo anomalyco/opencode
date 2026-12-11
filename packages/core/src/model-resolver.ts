@@ -6,6 +6,7 @@ import {
   type LanguageModel,
   type DecisionModel,
   type ImageModel,
+  type TranscriptionModel,
   type VideoModel,
   AIError,
   ProviderID,
@@ -161,6 +162,8 @@ export interface Interface {
   readonly resolveVideo: (ref: Ref) => Effect.Effect<VideoModel | undefined, MediaError>
   /** An enabled decision model by ref, or undefined when no decision model has that ref. */
   readonly resolveDecision: (ref: Ref) => Effect.Effect<DecisionModel | undefined, MediaError>
+  /** An enabled transcription model by ref, or undefined when no transcription model has that ref. */
+  readonly resolveTranscription: (ref: Ref) => Effect.Effect<TranscriptionModel | undefined, MediaError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelResolver") {}
@@ -406,10 +409,10 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   return { resolved: { ...resolved, compatibility }, configured, module, settings }
 })
 
-type MediaModel = ImageModel | VideoModel | DecisionModel
+type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel
 
 /**
- * Builds an image, video or decision model from its catalog package. The entrypoint (`providers/<P>/images`) exports
+ * Builds an image, video, decision or transcription model from its catalog package. The entrypoint (`providers/<P>/images`) exports
  * the same `model(modelID, settings)` as chat; a package that returns another kind of model cannot serve this type.
  */
 const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <Runtime extends MediaModel>(
@@ -697,6 +700,9 @@ export const layer = Layer.effect(
       }),
       resolveDecision: Effect.fn("ModelResolver.resolveDecision")(function* (ref) {
         return yield* loadMedia(ref, "decision")
+      }),
+      resolveTranscription: Effect.fn("ModelResolver.resolveTranscription")(function* (ref) {
+        return yield* loadMedia(ref, "transcription")
       }),
     })
   }),

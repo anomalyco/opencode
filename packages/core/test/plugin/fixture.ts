@@ -19,6 +19,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Form } from "@opencode/core/form"
+import { CodeModeGenerate } from "@opencode/core/codemode/generate"
 import { Generate } from "@opencode/core/generate"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Identity } from "@opencode/core/identity"
@@ -80,6 +81,7 @@ const generateLayer = Layer.succeed(
     text: () => Effect.succeed(""),
     image: () => Effect.die("unused"),
     decisions: () => Effect.die("unused"),
+    transcription: () => Effect.die("unused"),
     video: {
       start: () => Effect.die("unused"),
       status: () => Effect.die("unused"),
@@ -130,6 +132,7 @@ export const makePluginTestLayer = (
       Bus.node,
       Form.node,
       Generate.node,
+      CodeModeGenerate.node,
       LayerNodePlatform.httpClient,
       Plugin.node,
       Agent.node,

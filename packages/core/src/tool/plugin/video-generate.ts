@@ -4,10 +4,11 @@ import path from "path"
 import { Media, ToolFailure, VideoAspectRatio } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
-import type { VideoID } from "@opencode/schema/generate"
+import { type VideoCompleted, VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
+import { CodeModeGenerate } from "../../codemode/generate.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -85,6 +86,16 @@ export const Input = Schema.Struct({
 
 export const Output = Schema.String
 
+// What a Code Mode `generate.video()` call keeps across a suspend, to wait for its job and save it where it asked.
+const ScriptVideo = Schema.Struct({
+  id: VideoID,
+  path: Schema.String,
+  model: Schema.String,
+  base: Schema.optionalKey(Environment.Place),
+  authorizedExternal: Schema.Array(Schema.String),
+})
+const decodeScriptVideo = Schema.decodeUnknownEffect(ScriptVideo)
+
 /** The completion notice for a background video job, tagged with its job ID like `<background-result kind="image" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
   return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
@@ -97,6 +108,64 @@ export interface TrackAuthorization {
   readonly base: Environment.Place
   readonly authorizedExternal: ReadonlySet<string>
 }
+
+/**
+ * Copies a finished video job's files from the blob store into the workspace, streamed so a video is never held in
+ * memory. With an authorization, each write is checked as the request's own was.
+ */
+export const saveVideos = Effect.fnUntraced(function* (input: {
+  readonly blobs: BlobStore.Interface
+  readonly files: Environment.Files
+  readonly blobIDs: VideoCompleted["blobs"]
+  readonly path: string
+  readonly authorization?: TrackAuthorization
+}) {
+  const auth = input.authorization
+  // The copy is a workspace write, streamed so a video is never held in memory.
+  const files = yield* Effect.forEach(input.blobIDs, (blob, index) =>
+    Effect.gen(function* () {
+      const file = VideoGeneration.videoPath(input.path, index)
+      const saved = auth
+        ? yield* Effect.gen(function* () {
+            const actual = yield* auth.access.resolve({
+              path: file,
+              base: auth.base,
+              kind: "file",
+            })
+            if (actual.externalDirectory) {
+              yield* auth.authorizedExternal.has(actual.externalDirectory.resource)
+                ? auth.permission.assertNotDenied({
+                    action: "external_directory",
+                    resources: [actual.externalDirectory.resource],
+                    ...Permission.invocation(auth.context),
+                  })
+                : auth.access.authorizeExternal([actual], auth.context)
+            }
+            const replaces =
+              index > 0 &&
+              (yield* input.files.stat(actual.absolute).pipe(
+                Effect.as(true),
+                Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+              ))
+            const request = {
+              action: "edit",
+              resources: [actual.resource],
+              ...Permission.invocation(auth.context),
+            }
+            yield* replaces
+              ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
+              : auth.permission.assertNotDenied(request)
+            return actual.absolute
+          })
+        : file
+      const content = yield* input.blobs.content(blob.id)
+      yield* input.files.write(saved, new Uint8Array())
+      yield* content.pipe(Stream.runForEach((chunk) => input.files.append(saved, chunk)))
+      return saved
+    }),
+  )
+  return files
+})
 
 /**
  * Wait for a video the server is generating, then copy each of its videos from the blob store into the workspace, as a
@@ -121,49 +190,7 @@ export const track = Effect.fnUntraced(function* (input: {
   const run = Effect.gen(function* () {
     const job = yield* input.videos.wait(input.videoID)
     if (job.status === "error") return yield* Effect.fail(new Error(job.error))
-    // The copy is a workspace write, streamed so a video is never held in memory.
-    const files = yield* Effect.forEach(job.blobs, (blob, index) =>
-      Effect.gen(function* () {
-        const file = VideoGeneration.videoPath(input.path, index)
-        const saved = auth
-          ? yield* Effect.gen(function* () {
-              const actual = yield* auth.access.resolve({
-                path: file,
-                base: auth.base,
-                kind: "file",
-              })
-              if (actual.externalDirectory) {
-                yield* auth.authorizedExternal.has(actual.externalDirectory.resource)
-                  ? auth.permission.assertNotDenied({
-                      action: "external_directory",
-                      resources: [actual.externalDirectory.resource],
-                      ...Permission.invocation(auth.context),
-                    })
-                  : auth.access.authorizeExternal([actual], auth.context)
-              }
-              const replaces =
-                index > 0 &&
-                (yield* input.files.stat(actual.absolute).pipe(
-                  Effect.as(true),
-                  Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                ))
-              const request = {
-                action: "edit",
-                resources: [actual.resource],
-                ...Permission.invocation(auth.context),
-              }
-              yield* replaces
-                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                : auth.permission.assertNotDenied(request)
-              return actual.absolute
-            })
-          : file
-        const content = yield* input.blobs.content(blob.id)
-        yield* input.files.write(saved, new Uint8Array())
-        yield* content.pipe(Stream.runForEach((chunk) => input.files.append(saved, chunk)))
-        return saved
-      }),
-    )
+    const files = yield* saveVideos({ ...input, blobIDs: job.blobs })
     return files.length === 1
       ? `Video request finished. Saved video: ${files[0]}.`
       : `Video request finished. Saved ${files.length} videos: ${files.join(", ")}.`
@@ -331,6 +358,160 @@ export const Plugin = {
     )
     enabled = yield* wanted
 
+    // Resolves the model and target, asks for everything the request needs and submits it; the wait runs after.
+    const prepare = Effect.fn("VideoGenerateTool.prepare")(function* (
+      input: typeof Input.Type,
+      context: FileAccess.Invocation,
+    ) {
+      const model = yield* resolveModel(input.model, context.sessionID)
+      const ref = `${model.providerID}/${model.id}`
+      if (input.aspect !== undefined && !Schema.is(VideoAspectRatio)(input.aspect))
+        return yield* new ToolFailure({
+          message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
+        })
+      const aspect = input.aspect
+      const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
+      const base = target ? FileAccess.parent(target) : undefined
+      const sibling =
+        target && base
+          ? yield* access.resolve({
+              path: VideoGeneration.videoPath(target.absolute, 1),
+              base,
+              kind: "file",
+            })
+          : undefined
+
+      yield* permission.assert({
+        action: name,
+        resources: [ref],
+        save: ["*"],
+        metadata: { ...input, model: ref },
+        ...Permission.invocation(context),
+      })
+      if (target && sibling) {
+        yield* access.authorizeExternal([target, sibling], context)
+        yield* permission.assert({
+          action: "edit",
+          resources: [target.resource],
+          save: [FileAccess.always(target)],
+          ...Permission.invocation(context),
+        })
+      }
+      const start = input.start ? yield* readFrame(input.start, context) : undefined
+      const end = input.end ? yield* readFrame(input.end, context) : undefined
+      const references = input.references
+        ? yield* Effect.forEach(input.references, (reference) =>
+            readMedia(reference, context, ["image", "video", "audio"]),
+          )
+        : undefined
+
+      // Submitting runs in the foreground so a rejected request fails the call; the wait runs as a job.
+      const started = yield* videos.start(
+        {
+          model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
+          prompt: input.prompt,
+          start,
+          end,
+          references,
+          duration: input.duration,
+          aspect,
+          resolution: input.resolution,
+          sound: input.sound,
+        },
+        {
+          location: (yield* sessions.get(context.sessionID)).location,
+          sessionID: context.sessionID,
+          ...(target ? { name: target.environment.path.basename(target.absolute) } : {}),
+        },
+      )
+      const id = started.id
+      const file = target?.absolute ?? path.join(global.tmp, "videos", context.sessionID, `${id}.mp4`)
+      return {
+        id,
+        file,
+        ref,
+        files: target?.environment.files ?? environment.files,
+        ...(target && sibling && base
+          ? {
+              authorization: {
+                access,
+                permission,
+                context,
+                base,
+                authorizedExternal: new Set(FileAccess.externalDirectoryRequest([target, sibling])?.resources),
+              },
+            }
+          : {}),
+      }
+    })
+
+    if (yield* CodeModeGenerate.enabled) {
+      const generators = yield* CodeModeGenerate.Service
+      yield* generators.register("video", {
+        permission: name,
+        models: (sessionID) =>
+          Effect.gen(function* () {
+            if (videoGenerate(loaded.entries) === false) return []
+            const available = yield* models.available(["video"])
+            const preferred = yield* resolveModel(undefined, sessionID).pipe(Effect.orElseSucceed(() => undefined))
+            return [...(preferred ? [preferred] : []), ...available.filter((model) => model !== preferred)].map(
+              (model) => ({
+                id: `${model.providerID}/${model.id}`,
+                name: model.name,
+                accepts: model.capabilities.input.filter((item) => item !== "text"),
+                variants: model.variants.map((variant) => variant.id),
+              }),
+            )
+          }),
+        start: (input, execution) =>
+          Effect.gen(function* () {
+            if (videoGenerate(loaded.entries) === false)
+              return yield* new ToolFailure({ message: "Video generation is turned off." })
+            const { image, ...rest } = input
+            const prepared = yield* prepare({ ...rest, ...(image === undefined ? {} : { start: image }) }, execution)
+            return {
+              id: prepared.id,
+              path: prepared.file,
+              model: prepared.ref,
+              ...(prepared.authorization ? { base: prepared.authorization.base } : {}),
+              authorizedExternal: [...(prepared.authorization?.authorizedExternal ?? [])],
+            }
+          }).pipe(Effect.mapError(toolFailure("Unable to generate video"))),
+        wait: (raw, execution) =>
+          Effect.gen(function* () {
+            const data = yield* decodeScriptVideo(raw)
+            const job = yield* videos.wait(data.id)
+            if (job.status === "error") return yield* Effect.fail(new Error(job.error))
+            const target = data.base
+              ? yield* access.resolve({ path: data.path, base: data.base, kind: "file" })
+              : undefined
+            const files = yield* saveVideos({
+              blobs,
+              files: target?.environment.files ?? environment.files,
+              blobIDs: job.blobs,
+              path: data.path,
+              ...(data.base
+                ? {
+                    authorization: {
+                      access,
+                      permission,
+                      context: execution,
+                      base: data.base,
+                      authorizedExternal: new Set(data.authorizedExternal),
+                    },
+                  }
+                : {}),
+            })
+            return { path: files[0]!, ...(files.length > 1 ? { paths: files } : {}), model: data.model }
+          }).pipe(Effect.mapError(toolFailure("Unable to generate video"))),
+        cancel: (raw) =>
+          decodeScriptVideo(raw).pipe(
+            Effect.flatMap((data) => videos.cancel(data.id)),
+            Effect.ignore,
+          ),
+      })
+    }
+
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled || videoGenerate(loaded.entries) === false) return
@@ -342,102 +523,30 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const model = yield* resolveModel(input.model, context.sessionID)
-              const ref = `${model.providerID}/${model.id}`
-              if (input.aspect !== undefined && !Schema.is(VideoAspectRatio)(input.aspect))
-                return yield* new ToolFailure({
-                  message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
-                })
-              const aspect = input.aspect
-              const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
-              const base = target ? FileAccess.parent(target) : undefined
-              const sibling =
-                target && base
-                  ? yield* access.resolve({
-                      path: VideoGeneration.videoPath(target.absolute, 1),
-                      base,
-                      kind: "file",
-                    })
-                  : undefined
-
-              yield* permission.assert({
-                action: name,
-                resources: [ref],
-                save: ["*"],
-                metadata: { ...input, model: ref },
-                ...Permission.invocation(context),
-              })
-              if (target && sibling) {
-                yield* access.authorizeExternal([target, sibling], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
-              }
-              const start = input.start ? yield* readFrame(input.start, context) : undefined
-              const end = input.end ? yield* readFrame(input.end, context) : undefined
-              const references = input.references
-                ? yield* Effect.forEach(input.references, (reference) =>
-                    readMedia(reference, context, ["image", "video", "audio"]),
-                  )
-                : undefined
-
-              // Submitting runs in the foreground so a rejected request fails the call; the wait runs as a job.
-              const started = yield* videos.start(
-                {
-                  model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
-                  prompt: input.prompt,
-                  start,
-                  end,
-                  references,
-                  duration: input.duration,
-                  aspect,
-                  resolution: input.resolution,
-                  sound: input.sound,
-                },
-                {
-                  location: (yield* sessions.get(context.sessionID)).location,
-                  sessionID: context.sessionID,
-                  ...(target ? { name: target.environment.path.basename(target.absolute) } : {}),
-                },
-              )
-              const id = started.id
-              const file = target?.absolute ?? path.join(global.tmp, "videos", context.sessionID, `${id}.mp4`)
+              const prepared = yield* prepare(input, context)
               yield* track({
                 jobs,
                 sessions,
                 videos,
                 blobs,
-                files: target?.environment.files ?? environment.files,
+                files: prepared.files,
                 scope,
                 notificationID: SessionMessage.ID.create(),
                 sessionID: context.sessionID,
-                videoID: id,
-                path: file,
+                videoID: prepared.id,
+                path: prepared.file,
                 title: input.prompt,
-                ...(target && sibling && base
-                  ? {
-                      authorization: {
-                        access,
-                        permission,
-                        context,
-                        base,
-                        authorizedExternal: new Set(FileAccess.externalDirectoryRequest([target, sibling])?.resources),
-                      },
-                    }
-                  : {}),
+                ...(prepared.authorization ? { authorization: prepared.authorization } : {}),
               })
               return {
                 output: [
                   // The model is named only when the tool picked it.
-                  `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
+                  `Video job ${prepared.id} started in the background${input.model ? "" : ` with ${prepared.ref}`}. It will be saved to ${prepared.file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",
                 ].join("\n"),
-                metadata: { path: file, model: ref, jobID: id },
+                metadata: { path: prepared.file, model: prepared.ref, jobID: prepared.id },
               }
             }).pipe(Effect.mapError(toolFailure("Unable to generate video"))),
         })

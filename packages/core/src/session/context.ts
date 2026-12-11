@@ -7,6 +7,7 @@ import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
+import { CodeModeGenerate } from "../codemode/generate.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
@@ -129,6 +130,7 @@ const layer = Layer.effect(
     const services = yield* CodeModeTool.services
     const api = yield* CodeModeApi.Service
     const agentRunner = yield* CodeModeAgents.Service
+    const generators = yield* CodeModeGenerate.Service
     const websearch = yield* WebSearch.Service
     const signatures = yield* ThinkingSignature.Service
 
@@ -185,29 +187,43 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, opencodeApi, agentsFlag, agentsImplementation] =
-        yield* Effect.all(
-          [
-            models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
-            websearch.available(),
-            flags.enabled("full_codemode"),
-            flags.enabled("codemode_repl"),
-            flags.enabled("opencode_api"),
-            flags.enabled("codemode_agents"),
-            agentRunner.current,
-          ],
-          { concurrency: "unbounded" },
-        )
+      const [
+        selected,
+        hasWebSearch,
+        fullCodeMode,
+        replFlag,
+        opencodeApi,
+        agentsFlag,
+        agentsImplementation,
+        generateFlag,
+        generateImplementations,
+      ] = yield* Effect.all(
+        [
+          models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
+          websearch.available(),
+          flags.enabled("full_codemode"),
+          flags.enabled("codemode_repl"),
+          flags.enabled("opencode_api"),
+          flags.enabled("codemode_agents"),
+          agentRunner.current,
+          flags.enabled("codemode_generate"),
+          generators.current,
+        ],
+        { concurrency: "unbounded" },
+      )
       // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
       const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const generate = full && generateFlag
       const mode = {
         full,
         agents: codeModeAgents,
+        ...(generate ? { generate } : {}),
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
+      const modelPolicy = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -217,9 +233,27 @@ const layer = Layer.effect(
           environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
-        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        generate: generators,
+        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy. The generation
+        // DSL stands in for the tools it replaces once their capability is registered.
+        tools: generate
+          ? {
+              ...modelPolicy,
+              hidden: new Set([
+                ...modelPolicy.hidden,
+                ...Object.entries(CodeModeGenerate.replaces).flatMap(([name, capability]) =>
+                  generateImplementations[capability] === undefined ? [] : [name],
+                ),
+              ]),
+            }
+          : modelPolicy,
       })
+      const generateCatalog =
+        generate && tools.codeModeCatalog !== undefined
+          ? yield* CodeModeGenerate.catalog(generateImplementations, session.id, (action) =>
+              Permission.Policy.isActionDenied(policy, action),
+            )
+          : undefined
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -247,6 +281,7 @@ const layer = Layer.effect(
             codeModeAgents && tools.codeModeCatalog !== undefined,
             !Permission.Policy.isActionDenied(policy, "subagent"),
           ),
+          CodeModeGenerate.instructions(generateCatalog),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -260,7 +295,7 @@ const layer = Layer.effect(
           AgentInstructions.make(agent.info),
         ]),
         tools,
-        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
+        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode) } : {}),
       }
     })
 
@@ -318,6 +353,7 @@ export const node = makeLocationNode({
     BlobStore.node,
     CodeModeAgents.node,
     CodeModeApi.node,
+    CodeModeGenerate.node,
     Model.node,
     Database.node,
     Environment.node,

@@ -41,6 +41,7 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
+import { CodeModeGenerate } from "./generate.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
@@ -152,11 +153,13 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 
 /**
  * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
- * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
+ * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm(), and `generate`
+ * (`codemode_generate`, only with `full`) adds the generation DSL.
  */
 export type Mode = {
   readonly full: boolean
   readonly agents: boolean
+  readonly generate?: boolean
   readonly repl?: boolean
   readonly subagent?: boolean
 }
@@ -202,8 +205,9 @@ const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
   ...(mode.full ? [CodeModePath.extension, CodeModeBun.extension] : []),
   ...(mode.agents ? [CodeModeAgents.extension] : []),
+  ...(mode.full && mode.generate ? [CodeModeGenerate.extension] : []),
 ]
-const extensions = runExtensions({ full: true, agents: true })
+const extensions = runExtensions({ full: true, agents: true, generate: true })
 
 const executionServices = (
   context: ToolContext,
@@ -212,6 +216,7 @@ const executionServices = (
   services?: Context.Context<Services>,
   api?: Context.Context<Api>,
   agents?: CodeModeAgents.Interface,
+  generate?: CodeModeGenerate.Interface,
   runID?: string,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
@@ -220,6 +225,7 @@ const executionServices = (
       CodeModeAgents.Service,
       (mode.agents && agents) || CodeModeAgents.unavailable,
     ).pipe(
+      Context.add(CodeModeGenerate.Service, (mode.full && mode.generate && generate) || CodeModeGenerate.unavailable),
       Context.add(CodeModeExecution.Service, { ...context, signal, ...(runID === undefined ? {} : { runID }) }),
       Context.add(Permission.Service, permission),
     ),
@@ -268,7 +274,12 @@ export const FullInput = Schema.Struct({
   }),
 })
 
-type RunServices = Run | CodeModeExecution.Service | Permission.Service | CodeModeAgents.Service
+type RunServices =
+  | Run
+  | CodeModeExecution.Service
+  | Permission.Service
+  | CodeModeAgents.Service
+  | CodeModeGenerate.Service
 
 type Settled = { output: typeof ExecuteOutput.Type; content: Array<Content>; metadata: Metadata }
 
@@ -648,6 +659,8 @@ export const create = (options: {
   readonly api?: Context.Context<Api>
   /** What runs agent() and llm() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
+  /** What runs the generation DSL with `mode.generate`. */
+  readonly generate?: CodeModeGenerate.Interface
   /** The registry's runner for durable tools; without it, calling one fails. */
   readonly durable?: Durable
   /** The process's handoff signal: while a handoff is in flight, no new full script starts. */
@@ -857,6 +870,7 @@ export const create = (options: {
               options.services,
               options.api,
               options.agents,
+              options.generate,
               runID,
             ),
           ),
@@ -979,7 +993,7 @@ export const create = (options: {
               runID,
               runtime: runtime(options.inventory),
               extensions: selected,
-              modeKey: CodeModeRepl.modeKey(options.mode.agents),
+              modeKey: CodeModeRepl.modeKey(options.mode),
               location,
               subagent: options.mode.subagent,
               state: bytes,
@@ -1027,7 +1041,7 @@ export const create = (options: {
               runID,
               runtime: runtime(options.inventory),
               extensions: runExtensions(options.mode),
-              modeKey: CodeModeRepl.modeKey(options.mode.agents),
+              modeKey: CodeModeRepl.modeKey(options.mode),
               location,
               subagent: options.mode.subagent,
               code: blocks.code,
@@ -1165,6 +1179,15 @@ function progressHooks(
             tool: call.name,
             status: "running",
             input: CodeModeAgents.display(call.name, call.args),
+          })
+        case "generate.image":
+        case "generate.video":
+        case "generate.transcription":
+        case "classify":
+          return start(call, {
+            tool: call.name,
+            status: "running",
+            input: CodeModeGenerate.display(call.name, call.args),
           })
         default:
           if (call.extension === "bun")

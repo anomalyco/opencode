@@ -16,11 +16,17 @@ import {
   ScoreQuestion,
 } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
+import { isRecord } from "@opencode/util/record"
 import { Effect, Schema, SchemaGetter, Stream, Struct } from "effect"
 import { toolFailure, withoutDescriptions } from "../runtime.js"
+import { CodeModeGenerate } from "../../codemode/generate.js"
+import { FileAccess } from "../../file-access.js"
+import { Mime } from "../../mime.js"
+import { Permission } from "../../permission.js"
 import { SessionSchema } from "../../session/schema.js"
 
 export const name = "classify"
+export const MAX_FILE_BYTES = 20 * 1024 * 1024
 
 export const description = [
   "A fast classifier: labels content, answers yes/no and rates on a scale, with probabilities instead of text. It can't reason or write.",
@@ -124,6 +130,72 @@ export const Plugin = {
       return model
     })
 
+    if (yield* CodeModeGenerate.enabled) {
+      const access = yield* FileAccess.Service
+      const permission = yield* Permission.Service
+      const generators = yield* CodeModeGenerate.Service
+
+      const readFile = Effect.fn("ClassifyTool.readFile")(function* (source: string, context: FileAccess.Invocation) {
+        const target = yield* access.authorizeRead(source, context)
+        const info = yield* target.environment.files
+          .stat(target.absolute)
+          .pipe(
+            Effect.catchTag("Environment.NotFound", () => new ToolFailure({ message: `File not found: ${source}` })),
+          )
+        if (info.size > MAX_FILE_BYTES) return yield* new ToolFailure({ message: `${source} is larger than 20 MiB.` })
+        const bytes = (yield* target.environment.files.read(target.absolute)).bytes
+        const mime = Mime.detectMedia(bytes)
+        if (!mime) return yield* new ToolFailure({ message: `${source} is not an image, audio, video or PDF file.` })
+        return {
+          type: "file" as const,
+          data: Buffer.from(bytes).toString("base64"),
+          mime,
+          name: target.environment.path.basename(target.absolute),
+        }
+      })
+
+      yield* generators.register("classify", {
+        permission: name,
+        models: (sessionID) =>
+          Effect.gen(function* () {
+            const models = yield* available.pipe(Effect.orElseSucceed(() => []))
+            const preferred = yield* resolveModel(undefined, sessionID).pipe(Effect.orElseSucceed(() => undefined))
+            return [...(preferred ? [preferred] : []), ...models.filter((model) => model !== preferred)].map(
+              (model) => ({
+                id: `${model.providerID}/${model.id}`,
+                name: model.name,
+                accepts: model.capabilities.input.filter((item) => item !== "text"),
+                variants: model.variants.map((variant) => variant.id),
+              }),
+            )
+          }),
+        run: (call, execution) =>
+          Effect.gen(function* () {
+            const model = yield* resolveModel(call.model, execution.sessionID)
+            const ref = `${model.providerID}/${model.id}`
+            yield* permission.assertNotDenied({ action: name, resources: [ref], ...Permission.invocation(execution) })
+            // In a script, an item is text, `{ file: path }`, a part or a JSON object, alone or in an array.
+            const items = Array.isArray(call.input) ? call.input : [call.input]
+            const input = yield* Effect.forEach(items, (item) => {
+              if (typeof item === "string") return Effect.succeed({ type: "text" as const, text: item })
+              if (isRecord(item) && typeof item.file === "string" && Object.keys(item).length === 1)
+                return readFile(item.file, execution)
+              if (isPart(item)) return Effect.succeed(item)
+              return Effect.succeed({ type: "json" as const, value: item as Schema.Json })
+            })
+            const decoded = yield* Schema.decodeUnknownEffect(Input.fields.questions)(questions(call.questions)).pipe(
+              Effect.mapError((error) => new ToolFailure({ message: `Invalid questions: ${error.message}` })),
+            )
+            const result = yield* ctx.experimental.generate.decisions({
+              model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
+              input,
+              questions: decoded,
+            })
+            return Object.fromEntries(result.answers.map(({ name, ...answer }) => [name, answer]))
+          }).pipe(Effect.mapError(toolFailure("Unable to classify"))),
+      })
+    }
+
     // Registered only while a decision model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.
     const wanted = available.pipe(
@@ -177,6 +249,23 @@ export const Plugin = {
       })
       .pipe(Effect.orDie)
   }),
+}
+
+// Choices and levels may be written as plain values in a script, as `choices: ["bug", "billing"]`.
+function questions(value: unknown) {
+  if (!Array.isArray(value)) return value
+  return value.map((question) => {
+    if (!isRecord(question)) return question
+    return {
+      ...question,
+      ...(Array.isArray(question.choices)
+        ? { choices: question.choices.map((choice) => (isRecord(choice) ? choice : { value: choice })) }
+        : {}),
+      ...(Array.isArray(question.levels)
+        ? { levels: question.levels.map((level) => (isRecord(level) ? level : { label: level })) }
+        : {}),
+    }
+  })
 }
 
 // One line per answer, with other options only when they're close: "area: payments 0.94 (ui 0.31)".

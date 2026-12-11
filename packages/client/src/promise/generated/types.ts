@@ -3071,6 +3071,7 @@ export type ConfigEntry =
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean
+          codemode_generate?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean

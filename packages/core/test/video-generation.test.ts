@@ -56,6 +56,7 @@ const app = (dir: string, state: State) =>
               text: () => Effect.die("unused"),
               image: () => Effect.die("unused"),
               decisions: () => Effect.die("unused"),
+              transcription: () => Effect.die("unused"),
               video: {
                 start: () => Effect.sync(() => ({ id: `remote_${++state.submitted}` })),
                 status: (_, remote) => Effect.sync(() => state.status.get(remote) ?? { status: "running" }),

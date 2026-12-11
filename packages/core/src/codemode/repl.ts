@@ -43,7 +43,8 @@ function currentBuildId(): string {
 }
 
 /** Stable identifier for the Code Mode REPL extension profile. */
-export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
+export const modeKey = (mode: { readonly agents: boolean; readonly generate?: boolean }) =>
+  `full:${mode.agents ? "agents" : "plain"}${mode.generate ? "+generate" : ""}`
 const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
 const decompress = (bytes: Uint8Array) => zstdDecompressSync(bytes)
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")

@@ -4,11 +4,13 @@ import path from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
+import type { ImageAspect } from "@opencode/schema/generate"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
 import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
+import { CodeModeGenerate } from "../../codemode/generate.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -257,6 +259,184 @@ export const Plugin = {
     )
     enabled = yield* wanted
 
+    // Resolves the model and target, and asks for everything a request needs; `run` then makes and saves the image.
+    const prepare = Effect.fn("ImageGenerateTool.prepare")(function* (
+      input: {
+        readonly prompt: string
+        readonly images?: ReadonlyArray<string>
+        readonly model?: string
+        readonly path?: string
+        readonly aspect?: ImageAspect
+      },
+      context: FileAccess.Invocation,
+    ) {
+      const resolved = yield* resolveModel(input.model, context.sessionID, input.images !== undefined)
+      const model = resolved.model
+      const variant = resolved.variant
+      const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
+      const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
+      // The extension the image is saved with follows its real format, whatever the requested path ends in.
+      const stem = target
+        ? target.absolute.slice(0, target.absolute.length - target.environment.path.extname(target.absolute).length)
+        : path.join(global.tmp, "images", context.sessionID, `image_${Identifier.create(false)}`)
+      const base = target ? FileAccess.parent(target) : undefined
+      const stemProbe = target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
+      const files = target?.environment.files ?? environment.files
+
+      yield* permission.assert({
+        action: name,
+        resources: [ref],
+        save: ["*"],
+        metadata: { ...input, model: ref },
+        ...Permission.invocation(context),
+      })
+      if (target && stemProbe) {
+        yield* access.authorizeExternal([target, stemProbe], context)
+        yield* permission.assert({
+          action: "edit",
+          resources: [target.resource],
+          save: [FileAccess.always(target)],
+          ...Permission.invocation(context),
+        })
+      }
+      const images = input.images
+        ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
+        : undefined
+
+      // Everything that needs the user or can fail fast happened above; the paid call runs after.
+      const run = Effect.gen(function* () {
+        const result = yield* generate
+          .image({
+            model: Model.Ref.make({
+              providerID: model.providerID,
+              id: model.id,
+              ...(variant ? { variant } : {}),
+            }),
+            prompt: input.prompt,
+            n: 1,
+            ...(images ? { images } : {}),
+            ...(input.aspect ? { aspect: input.aspect } : {}),
+          })
+          .pipe(
+            Effect.timeoutOrElse({
+              duration: GENERATE_TIMEOUT,
+              orElse: () => Effect.fail(new Error("Image generation timed out after 30 minutes.")),
+            }),
+          )
+        if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
+        const outputs = result.images.map((image, index) => {
+          const bytes = Buffer.from(image.data, "base64")
+          const mime = Mime.detectMedia(bytes)
+          return {
+            bytes,
+            file: VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index),
+          }
+        })
+        const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
+          // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+          // call finishes, and ask before replacing a different existing file.
+          const saved = target
+            ? yield* Effect.gen(function* () {
+                const changed = file !== target.absolute
+                const actual = changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                if (actual.externalDirectory) {
+                  yield* permission.assertNotDenied({
+                    action: "external_directory",
+                    resources: [actual.externalDirectory.resource],
+                    ...Permission.invocation(context),
+                  })
+                }
+                const replaces =
+                  changed &&
+                  (yield* files.stat(actual.absolute).pipe(
+                    Effect.as(true),
+                    Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                  ))
+                const request = {
+                  action: "edit",
+                  resources: [actual.resource],
+                  ...Permission.invocation(context),
+                }
+                yield* replaces
+                  ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                  : permission.assertNotDenied(request)
+                return actual.absolute
+              })
+            : file
+          yield* files.write(saved, bytes)
+          return saved
+        })
+        // The first image failing fails the request; a later one stops saving and keeps what was saved.
+        const written = [yield* save(outputs[0]!.file, outputs[0]!.bytes)]
+        let failed: { file: string; reason: string } | undefined
+        for (const output of outputs.slice(1)) {
+          const saved = yield* Effect.result(save(output.file, output.bytes))
+          if (Result.isFailure(saved)) {
+            const error = saved.failure
+            // A file error keeps its reason in its cause.
+            const cause = error instanceof Environment.Failed ? error.cause : error
+            failed = { file: output.file, reason: cause instanceof Error ? cause.message : String(cause) }
+            break
+          }
+          written.push(saved.success)
+        }
+        const text = [
+          failed
+            ? `Saved ${written.length} of ${outputs.length} images: ${written.join(", ")} (${ref}); stopped at ${failed.file}: ${failed.reason}.`
+            : written.length === 1
+              ? `Image request finished. Saved image: ${written[0]} (${ref}).`
+              : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
+          ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
+          failed
+            ? `Use the read tool on the saved ${written.length === 1 ? "path to view the image" : "paths to view the images"}.`
+            : written.length === 1
+              ? "Use the read tool on this path to view the image."
+              : "Use the read tool on these paths to view the images.",
+        ].join("\n")
+        return { written, text }
+      }).pipe(
+        // A background job keeps this text, so a restart can still deliver the outcome.
+        Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),
+      )
+      return { ref, stem, note: resolved.note, run }
+    })
+
+    if (yield* CodeModeGenerate.enabled) {
+      const generators = yield* CodeModeGenerate.Service
+      yield* generators.register("image", {
+        permission: name,
+        models: (sessionID) =>
+          Effect.gen(function* () {
+            if (imageGenerate(loaded.entries) === false) return []
+            const available = yield* models.available(["image"])
+            const preferred = yield* resolveModel(undefined, sessionID, false).pipe(
+              Effect.map((resolved) => resolved.model),
+              Effect.orElseSucceed(() => undefined),
+            )
+            return [...(preferred ? [preferred] : []), ...available.filter((model) => model !== preferred)].map(
+              (model) => ({
+                id: `${model.providerID}/${model.id}`,
+                name: model.name,
+                accepts: acceptsImages(model) ? ["image"] : [],
+                variants: model.variants.map((variant) => variant.id),
+              }),
+            )
+          }),
+        run: (input, execution) =>
+          Effect.gen(function* () {
+            if (imageGenerate(loaded.entries) === false)
+              return yield* new ToolFailure({ message: "Image generation is turned off." })
+            const prepared = yield* prepare(input, execution)
+            const result = yield* prepared.run
+            return {
+              path: result.written[0]!,
+              ...(result.written.length > 1 ? { paths: result.written } : {}),
+              model: prepared.ref,
+            }
+          }).pipe(Effect.mapError(toolFailure("Unable to generate image"))),
+      })
+    }
+
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled || imageGenerate(loaded.entries) === false) return
@@ -268,137 +448,7 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const resolved = yield* resolveModel(input.model, context.sessionID, input.images !== undefined)
-              const model = resolved.model
-              const variant = resolved.variant
-              const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
-              const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
-              // The extension the image is saved with follows its real format, whatever the requested path ends in.
-              const stem = target
-                ? target.absolute.slice(
-                    0,
-                    target.absolute.length - target.environment.path.extname(target.absolute).length,
-                  )
-                : path.join(global.tmp, "images", context.sessionID, `image_${Identifier.create(false)}`)
-              const base = target ? FileAccess.parent(target) : undefined
-              const stemProbe =
-                target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
-              const files = target?.environment.files ?? environment.files
-
-              yield* permission.assert({
-                action: name,
-                resources: [ref],
-                save: ["*"],
-                metadata: { ...input, model: ref },
-                ...Permission.invocation(context),
-              })
-              if (target && stemProbe) {
-                yield* access.authorizeExternal([target, stemProbe], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
-              }
-              const images = input.images
-                ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
-                : undefined
-
-              // Everything that needs the user or can fail fast happened above; the paid call runs as a background job.
-              const run = Effect.gen(function* () {
-                const result = yield* generate
-                  .image({
-                    model: Model.Ref.make({
-                      providerID: model.providerID,
-                      id: model.id,
-                      ...(variant ? { variant } : {}),
-                    }),
-                    prompt: input.prompt,
-                    n: 1,
-                    ...(images ? { images } : {}),
-                  })
-                  .pipe(
-                    Effect.timeoutOrElse({
-                      duration: GENERATE_TIMEOUT,
-                      orElse: () => Effect.fail(new Error("Image generation timed out after 30 minutes.")),
-                    }),
-                  )
-                if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
-                const outputs = result.images.map((image, index) => {
-                  const bytes = Buffer.from(image.data, "base64")
-                  const mime = Mime.detectMedia(bytes)
-                  return {
-                    bytes,
-                    file: VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index),
-                  }
-                })
-                const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
-                  // The edit prompt covered the requested path. Re-check deny rules before writing once the background
-                  // call finishes, and ask before replacing a different existing file.
-                  const saved = target
-                    ? yield* Effect.gen(function* () {
-                        const changed = file !== target.absolute
-                        const actual =
-                          changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
-                        if (actual.externalDirectory) {
-                          yield* permission.assertNotDenied({
-                            action: "external_directory",
-                            resources: [actual.externalDirectory.resource],
-                            ...Permission.invocation(context),
-                          })
-                        }
-                        const replaces =
-                          changed &&
-                          (yield* files.stat(actual.absolute).pipe(
-                            Effect.as(true),
-                            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                          ))
-                        const request = {
-                          action: "edit",
-                          resources: [actual.resource],
-                          ...Permission.invocation(context),
-                        }
-                        yield* replaces
-                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                          : permission.assertNotDenied(request)
-                        return actual.absolute
-                      })
-                    : file
-                  yield* files.write(saved, bytes)
-                  return saved
-                })
-                // The first image failing fails the request; a later one stops saving and keeps what was saved.
-                const written = [yield* save(outputs[0]!.file, outputs[0]!.bytes)]
-                let failed: { file: string; reason: string } | undefined
-                for (const output of outputs.slice(1)) {
-                  const saved = yield* Effect.result(save(output.file, output.bytes))
-                  if (Result.isFailure(saved)) {
-                    const error = saved.failure
-                    // A file error keeps its reason in its cause.
-                    const cause = error instanceof Environment.Failed ? error.cause : error
-                    failed = { file: output.file, reason: cause instanceof Error ? cause.message : String(cause) }
-                    break
-                  }
-                  written.push(saved.success)
-                }
-                return [
-                  failed
-                    ? `Saved ${written.length} of ${outputs.length} images: ${written.join(", ")} (${ref}); stopped at ${failed.file}: ${failed.reason}.`
-                    : written.length === 1
-                      ? `Image request finished. Saved image: ${written[0]} (${ref}).`
-                      : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
-                  ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
-                  failed
-                    ? `Use the read tool on the saved ${written.length === 1 ? "path to view the image" : "paths to view the images"}.`
-                    : written.length === 1
-                      ? "Use the read tool on this path to view the image."
-                      : "Use the read tool on these paths to view the images.",
-                ].join("\n")
-              }).pipe(
-                // The job keeps this text, so a restart can still deliver the outcome.
-                Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),
-              )
+              const prepared = yield* prepare(input, context)
               const id = `image_${Identifier.create(false)}`
               const notificationID = SessionMessage.ID.create()
               yield* jobs.start({
@@ -406,20 +456,20 @@ export const Plugin = {
                 notificationID,
                 type: name,
                 title: input.prompt,
-                metadata: { sessionID: context.sessionID, path: stem, model: ref },
-                recovery: { kind: "image", sessionID: context.sessionID, path: stem, model: ref },
+                metadata: { sessionID: context.sessionID, path: prepared.stem, model: prepared.ref },
+                recovery: { kind: "image", sessionID: context.sessionID, path: prepared.stem, model: prepared.ref },
                 background: true,
-                run,
+                run: prepared.run.pipe(Effect.map((result) => result.text)),
               })
-              yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
+              yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: prepared.stem })
               return {
                 output: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
+                  `Image job ${id} started in the background with ${prepared.ref}. It will be saved as ${prepared.stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${prepared.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",
                 ].join("\n"),
-                metadata: { path: stem, model: ref, jobID: id },
+                metadata: { path: prepared.stem, model: prepared.ref, jobID: id },
               }
             }).pipe(Effect.mapError(toolFailure("Unable to generate image"))),
         })
