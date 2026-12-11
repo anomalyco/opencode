@@ -30,7 +30,8 @@ for await (const event of ai.stream(ai.request(input))) {
 ```
 
 `ai` sends requests with `globalThis.fetch`. `AI.make` builds a client with its own `fetch` and client-wide
-`middleware`; timeouts and polling intervals are milliseconds:
+`middleware`; timeouts and polling intervals are milliseconds. `dispose()` (or `await using`) is only needed when the
+client owns a WebSocket pool (`webSocket: true`), and is harmless otherwise:
 
 ```ts
 import { AI } from "@opencode/ai"
@@ -43,7 +44,6 @@ const client = AI.make({
   },
 })
 await client.text({ model: provider.model("gpt-4o-mini"), prompt: "Hello", http: { timeout: 30_000 } })
-await client.dispose()
 ```
 
 The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces and methods, returning `Effect` or
@@ -1737,9 +1737,9 @@ Pass `webSocket: { session }` in a call's options. The client decides where sock
 ```ts
 import { AI, WebSocket } from "@opencode/ai"
 
-// 1. The client owns a pool, closed by dispose(). Sockets stay open until then,
+// 1. The client owns a pool, closed by `await using` or `dispose()`. Sockets stay open until then,
 //    so long-lived clients that see many sessions should use a pool (2) and close sessions
-const client = AI.make({ webSocket: true })
+await using client = AI.make({ webSocket: true })
 await client.generate({ model, messages }, { webSocket: { session: "chat-123" } })
 
 // 2. A pool you create, configure and close

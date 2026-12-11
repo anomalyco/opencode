@@ -135,6 +135,10 @@ const executor = (seen: Array<string>, requested?: (url: string) => void) =>
 describe("AI promise client", () => {
   test("the default client has no dispose to kill its shared runtime", () => {
     expect("dispose" in ai).toBe(false)
+    expect(Symbol.asyncDispose in ai).toBe(false)
+    // @ts-expect-error The default client cannot be disposed with `await using`.
+    const disposable: AsyncDisposable = ai
+    void disposable
   })
 
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
@@ -793,5 +797,55 @@ describe("AI promise client", () => {
     expect(typeof ai.image.generate).toBe("function")
     expect(typeof ai.video.start).toBe("function")
     expect(typeof ai.speech.generate).toBe("function")
+  })
+
+  test("await using closes the client's own WebSocket pool when the block exits", async () => {
+    const state = { opens: 0, closes: 0 }
+    const closed = Promise.withResolvers<void>()
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, server) => (server.upgrade(request) ? undefined : new Response("upgrade", { status: 426 })),
+      websocket: {
+        open: () => void state.opens++,
+        close: () => {
+          state.closes++
+          closed.resolve()
+        },
+        message: (socket) => {
+          const item = { type: "message", id: "msg_1", role: "assistant", status: "completed" }
+          const frames = [
+            { type: "response.created", response: { id: "resp_1" } },
+            { type: "response.output_item.added", output_index: 0, item },
+            { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "Hi" },
+            {
+              type: "response.output_item.done",
+              output_index: 0,
+              item: { ...item, content: [{ type: "output_text", text: "Hi" }] },
+            },
+            { type: "response.completed", response: { id: "resp_1", status: "completed" } },
+          ]
+          frames.forEach((frame) => socket.send(JSON.stringify(frame)))
+        },
+      },
+    })
+    try {
+      const model = OpenAI.openai({ apiKey: "test", baseURL: server.url.toString() }).model("gpt-5.3-codex")
+      {
+        await using client = AI.make({
+          fetch: handlerFetch(() => Effect.die("unexpected HTTP")),
+          webSocket: true,
+        })
+        const response = await client.generate({ model, prompt: "hi" }, { webSocket: { session: "chat" } })
+        expect(Message.text(response.message)).toBe("Hi")
+        expect(state.opens).toBe(1)
+        expect(state.closes).toBe(0)
+      }
+      await closed.promise
+      expect(state.opens).toBe(1)
+      expect(state.closes).toBe(1)
+    } finally {
+      await server.stop(true)
+    }
   })
 })
