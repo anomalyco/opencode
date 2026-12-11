@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "c4581d760b",
-  "post_1114_commit_count": 1856,
-  "post_1114_in_ledger": 557,
+  "rune_desktop_head": "5352dcb00a",
+  "post_1114_commit_count": 1860,
+  "post_1114_in_ledger": 561,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 578,
+  "total_ledger_rows": 582,
   "status_counts": {
     "have it": 406,
-    "not applicable": 165,
+    "not applicable": 169,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15948,6 +15948,128 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Upstream monorepo CI and codegen wiring only: installs the Rust toolchain in .github/workflows/check-test.yml, adds packages/cli-rs/script/generate-api.ts and the generate:api script in packages/cli-rs/package.json, chains packages/client/package.json generate and check:generated to regenerate and diff packages/cli-rs generated API/flag/plugin files, and updates root AGENTS.md; zero watched desktop or UI packages touched and zero runtime, protocol, or schema behavior changed. Rune desktop is a standalone Rust workspace without packages/client or packages/cli-rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-558",
+      "window": "post-1120",
+      "pr": 70003,
+      "sha": "42457bb01f",
+      "title": "feat: ship LiteLLM and company sign-in",
+      "merged": "2026-12-11",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/core/src/config/plugin/identity.ts",
+        "packages/core/src/config/plugin/provider.ts",
+        "packages/core/src/identity.ts",
+        "packages/core/src/mcp/index.ts",
+        "packages/core/src/plugin/provider/litellm.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Removes the experimental server-side litellm and identities feature flags so LiteLLM provider sign-in and shared company sign-in identities are always enabled on the server, regenerating OpenAPI, TypeScript client, and cli-rs flag types and updating enterprise and provider docs.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side provider and identity flag removal only (packages/core/src/{config/plugin/{identity,provider},identity,mcp/index,plugin/provider/{kong,litellm,portkey}}.ts + core tests), removal of the experimental litellm and identities server flags from packages/schema/src/{config,config/flag,config/provider,mcp}.ts (neither was a UI flag), regenerated 2-line flag removals in packages/protocol/openapi.json, packages/client/src/promise/generated/types.ts, and packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts}, plus enterprise/provider docs and specs; zero watched desktop or UI packages touched. Rune desktop already ported the Connect and Settings > Providers company sign-in identity UI in #3017 (UP-520), stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to litellm across apps/, crates/, features/, or plugins/, and renders /api/integration auth methods and /api/provider models dynamically from the server with no client-side litellm or identities flag gate.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-559",
+      "window": "post-1120",
+      "pr": 70057,
+      "sha": "7e445a4722",
+      "title": "fix(app): fall back to Monday when the locale is invalid",
+      "merged": "2026-12-11",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/view.ts"
+      ],
+      "summary": "Wraps new Intl.Locale(locale) in a try/catch helper inside localeWeekStart so Linux webviews reporting \"\", \"C\", \"C.UTF-8\", or \"en_US\" fall back to Monday instead of throwing a RangeError in Group by Date.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Web/Electron JavaScript Intl.Locale RangeError guard only (packages/app/src/shell/navigation/view.ts:635-647 + view.test.ts:501-503), follow-up to opencode#69418 (Group by Date in New navigation, pending in open PR #3717). Rune desktop never invokes JavaScript Intl.Locale at runtime across apps/, crates/, features/, or plugins/ (apps/web/boot.js parses navigator.languages with plain string splitting, and crates/opencode-i18n uses compiled CLDR data plus rune_i18n::system_languages()). On dev, Group by Date is not yet merged, and open PR #3717's crates/opencode-i18n/src/date.rs::week_start() extracts a 2-letter ASCII region subtag via infallible split(['-', '_']).skip(1).find(...) with region.map_or(1, ...) so empty, POSIX (C, C.UTF-8), or unrecognized tags never panic and fall back to Monday (1).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-560",
+      "window": "post-1120",
+      "pr": 68726,
+      "sha": "6eefd4e929",
+      "title": "feat(server): add experimental transcription generate route",
+      "merged": "2026-12-11",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "plugin",
+        "protocol",
+        "schema",
+        "server"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/generate.ts",
+        "packages/protocol/openapi.json",
+        "packages/schema/src/generate.ts",
+        "packages/server/src/handlers/generate.ts",
+        "packages/core/src/generate.ts",
+        "packages/core/src/model-resolver.ts",
+        "packages/plugin/src/promise/adapter.ts",
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Adds the server-side POST /api/experimental/generate/transcription endpoint, Generate.TranscriptionRequest/Result schemas, core transcription execution and model resolution, plugin promise adapter wiring, and regenerated OpenAPI, TypeScript client, and cli-rs API types.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side experimental generate route (POST /api/experimental/generate/transcription in packages/protocol/src/groups/generate.ts, packages/schema/src/generate.ts, packages/server/src/handlers/generate.ts, packages/core/src/{generate,model-resolver,plugin/host}.ts), plugin promise adapter exposure (packages/plugin/src/promise/adapter.ts), and regenerated OpenAPI, TypeScript client, and cli-rs API types (+ tests and plugin docs) only; zero watched desktop or UI packages touched. Neither official packages/app/ nor Rune desktop calls /api/experimental/generate/* routes (Rune dictation uses local Hex via crates/hex-client and features/dictation, with zero references to /api/experimental/generate across apps/, crates/, features/, or plugins/).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-561",
+      "window": "post-1120",
+      "pr": 70099,
+      "sha": "7a437abac0",
+      "title": "feat: ship Kong AI Gateway provider",
+      "merged": "2026-12-11",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/provider/kong.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Removes the experimental server-side kong feature flag so the Kong AI Gateway provider plugin is always enabled on the server, regenerating OpenAPI, TypeScript client, and cli-rs flag types and updating enterprise and provider docs.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side provider plugin flag removal only (packages/core/src/plugin/provider/kong.ts + provider-kong.test.ts), removal of the experimental kong server flag from packages/schema/src/config/flag.ts (not a UI flag), 1-line generated flag removals in packages/protocol/openapi.json, packages/client/src/promise/generated/types.ts, and packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts}, plus enterprise and provider docs (services/site/src/docs/content/{enterprise,providers}.mdx); zero watched desktop or UI packages touched (follows UP-544 #69097). Rune desktop stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> (apps/desktop/src/session/meta/flags.rs) with zero references to kong across Rust sources in apps/, crates/, features/, or plugins/, and connects providers dynamically from /api/integration and /api/provider with no client-side kong gate.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
