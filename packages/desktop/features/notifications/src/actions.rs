@@ -195,7 +195,7 @@ pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> 
         }
         _ => return Outcome::Open,
     }
-    crate::answered(host, request);
+    crate::answered_click(host, request);
     Outcome::Answered
 }
 

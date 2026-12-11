@@ -456,7 +456,7 @@ impl App {
                 let resolved = old.max(incoming);
                 let changed = resolved != old;
                 if changed {
-                    self.write_session_meta_at(idx, |s| s.viewed = resolved);
+                    crate::session_viewed::set_viewed_at(self, idx, resolved);
                 }
                 if incoming.is_some() && !rune::Tracked::untracked(&self.sessions)[idx].unread() {
                     let root = self.root_of(sid).to_owned();

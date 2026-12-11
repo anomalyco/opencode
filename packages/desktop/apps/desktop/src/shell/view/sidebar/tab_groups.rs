@@ -538,11 +538,31 @@ fn current_list_top(s: &App) -> Option<f32> {
     s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow().get("list").map(|r| r[1])
 }
 
-fn dispatch_drag(s: &mut App, d: &Drag, down_source: impl FnOnce() -> drag::Source, tx: &mut Tx) {
-    if !tg::state(s).filter.text.trim().is_empty() { return; }
+fn dispatch_drag(
+    s: &mut App,
+    d: &Drag,
+    down_source: impl FnOnce() -> drag::Source,
+    selected_on_down: Option<String>,
+    tx: &mut Tx,
+) {
+    if !tg::state(s).filter.text.trim().is_empty() {
+        if d.phase == Phase::Down
+            && let Some(uid) = selected_on_down
+        {
+            tg::drag_step(s, drag::Event::SelectedOnDown { uid }, tx);
+        } else if d.phase == Phase::Up && d.cancelled() {
+            tg::drag_step(s, drag::Event::Cancel, tx);
+        }
+        return;
+    }
     let now = *s.clock;
     let event = match d.phase {
-        Phase::Down => drag::Event::Down { source: down_source(), touch: session_view::style::touch_controls(), list_top: current_list_top(s) },
+        Phase::Down => drag::Event::Down {
+            source: down_source(),
+            touch: session_view::style::touch_controls(),
+            list_top: current_list_top(s),
+            selected_on_down,
+        },
         Phase::Move => drag_move(s, d, now),
         Phase::Up if d.cancelled() => drag::Event::Cancel,
         Phase::Up => drag::Event::Up,
@@ -551,7 +571,7 @@ fn dispatch_drag(s: &mut App, d: &Drag, down_source: impl FnOnce() -> drag::Sour
 }
 
 fn header_drag(s: &mut App, key: &str, d: &mut Drag, tx: &mut Tx) {
-    dispatch_drag(s, d, || drag::Source::Group { group_key: key.to_owned() }, tx);
+    dispatch_drag(s, d, || drag::Source::Group { group_key: key.to_owned() }, None, tx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -560,13 +580,16 @@ fn tab_drag(s: &mut App, tkey: &str, uid: &str, tab_index: usize, group_key: Opt
         return;
     }
     // Mouse-down selects tabs immediately on desktop (`ours.md` §5.8), before any drag starts.
-    if d.phase == Phase::Down && !session_view::style::touch_controls() && s.current_tab().as_deref() != Some(uid) {
+    let selected_on_down = if d.phase == Phase::Down && !session_view::style::touch_controls() && s.current_tab().as_deref() != Some(uid) {
         s.select_tab(uid, tx);
-    }
+        Some(uid.to_owned())
+    } else {
+        None
+    };
     if tg::handle_tab_tear(s, uid, tab_index, d, tx) {
         return;
     }
-    dispatch_drag(s, d, || drag::Source::Tab { tab_key: tkey.to_owned(), group_key, manual_id }, tx);
+    dispatch_drag(s, d, || drag::Source::Tab { tab_key: tkey.to_owned(), group_key, manual_id }, selected_on_down, tx);
 }
 
 fn measure_geometry(s: &App) -> Option<drag::Geometry> {

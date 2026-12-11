@@ -41,6 +41,7 @@ impl CachedSessionSweep {
         self.rows.clear();
         self.unique_ids = false;
         self.list_hash = 0;
+        ROUTED_PAYLOAD_CACHE.with_borrow_mut(|slot| *slot = None);
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -60,7 +61,7 @@ impl CachedSessionSweep {
 /// Inputs of `session_version`. A change outside the transcript can affect several rows
 /// (in particular a running child's ancestors or its family's cost). Cell identity matters
 /// as well as version: checking out a server swaps its cells into the window.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionInputs {
     server: opencode_kit::servers::ServerKey,
     shared: [Stamp; 10],
@@ -73,11 +74,12 @@ impl SessionInputs {
     fn read(app: &App) -> Self {
         let slots = &app.kernel.slots;
         let transcript = Stamp::of(&app.transcripts);
+        let (sessions_id, sessions_ver) = crate::session_viewed::sessions_version_excluding_viewed(app);
         Self {
             // Polling a parked server checks out and restores these cells within one turn.
             server: crate::servers::runtime::active(app).clone(),
             shared: [
-                Stamp::of(&app.sessions),
+                Stamp(sessions_id, sessions_ver),
                 Stamp::of(&app.projects),
                 Stamp::of(&app.running),
                 Stamp::of(&app.inboxes),
@@ -104,6 +106,64 @@ impl SessionInputs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RoutedVersionKey {
+    route: Stamp,
+    lineage: (u64, u64),
+}
+
+struct CachedRoutedPayload {
+    route: Stamp,
+    inputs: SessionInputs,
+    payload: Data,
+}
+
+thread_local! {
+    /// Per-poll UI-thread memo for `Sessions.RoutedChanged` version across all running VMs.
+    static ROUTED_VERSION_CACHE: std::cell::Cell<Option<(RoutedVersionKey, u64)>> =
+        const { std::cell::Cell::new(None) };
+    /// Per-poll UI-thread memo for `Sessions.RoutedChanged` payload so `session_data(app, id)`
+    /// is built once per route change rather than once per subscribed plugin VM.
+    static ROUTED_PAYLOAD_CACHE: std::cell::RefCell<Option<CachedRoutedPayload>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn routed_changed_version(app: &App) -> u64 {
+    let key = RoutedVersionKey {
+        route: Stamp::of(&app.route),
+        lineage: crate::session_cost::sessions_lineage_version(app),
+    };
+    if let Some((prev, ver)) = ROUTED_VERSION_CACHE.get()
+        && prev == key
+    {
+        return ver;
+    }
+    let id = app.active_session_id();
+    let ver = hash((id, id.and_then(|id| app.session(id).map(|s| s.directory.as_str()))));
+    ROUTED_VERSION_CACHE.set(Some((key, ver)));
+    ver
+}
+
+fn routed_changed_payload(app: &App) -> Data {
+    let Some(id) = app.active_session_id() else {
+        return Data::Nil;
+    };
+    let route = Stamp::of(&app.route);
+    let inputs = SessionInputs::read(app);
+    if let Some(hit) = ROUTED_PAYLOAD_CACHE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|c| c.route == route && c.inputs == inputs)
+            .map(|c| c.payload.clone())
+    }) {
+        return hit;
+    }
+    let payload = session_data(app, id);
+    ROUTED_PAYLOAD_CACHE.with_borrow_mut(|slot| {
+        *slot = Some(CachedRoutedPayload { route, inputs, payload: payload.clone() });
+    });
+    payload
+}
+
 fn editor_index(name: &str, suffix: &str) -> Option<usize> {
     name.strip_prefix("editor.")
         .and_then(|s| s.strip_suffix(suffix))
@@ -117,10 +177,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
     match name {
         // The routed session, whether its data has loaded, and its directory (so `session.moved`
         // notifies plugins without subscribing to bulk `Sessions.Changed` sweeps).
-        "Sessions.RoutedChanged" => {
-            let id = app.active_session_id();
-            Some(hash((id, id.and_then(|id| app.session(id).map(|s| s.directory.as_str())))))
-        }
+        "Sessions.RoutedChanged" => Some(routed_changed_version(app)),
         "Models.Changed" => Some(super::session::models_version(app)),
         "Composer.PickerChanged" => Some(hash(app.composer_ext.pickers.open().map(crate::pickers::Kind::key))),
         "Composer.TextChanged" => {
@@ -193,7 +250,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
 /// Payload fired when [`observe_version`] moved for signal `name` of plugin `plugin`.
 fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
     match name {
-        "Sessions.RoutedChanged" => app.active_session_id().map_or(Data::Nil, |id| session_data(app, id)),
+        "Sessions.RoutedChanged" => routed_changed_payload(app),
         "Composer.PickerChanged" => app
             .composer_ext
             .pickers

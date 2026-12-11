@@ -46,6 +46,16 @@ pub fn generation() -> u64 {
     (PROVIDER.get().map_or(DEFAULT_PROVIDER, |p| *p).generation)()
 }
 
+/// Cache key pairing whether a host [`ToolsProvider`] is configured with its generation counter,
+/// so `DEFAULT_PROVIDER`'s generation `0` never collides with a host provider configured after
+/// the first reconcile.
+pub(super) fn catalog_key() -> (bool, u64) {
+    match PROVIDER.get() {
+        Some(p) => (true, (p.generation)()),
+        None => (false, (DEFAULT_PROVIDER.generation)()),
+    }
+}
+
 /// Lazily loads `catalog()` and its remote-filtered variant at most once per reconcile, avoiding
 /// both allocations on no-op reconciles and sharing `Arc<[McpTool]>` across connections.
 #[derive(Default)]

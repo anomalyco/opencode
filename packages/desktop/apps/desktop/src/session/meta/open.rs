@@ -224,6 +224,7 @@ impl App {
             self,
             &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
         );
+        let left_settings = self.settings_open();
         self.close_settings();
         if self.can_reveal_outside()
             && let Some(dir) = self.session(id).map(|s| s.directory.clone())
@@ -245,7 +246,7 @@ impl App {
                 && self.pages.has_pool()
                 && !self.pages.has_pending_or_ready(id)
             {
-                self.open_now_mode(id, mode, tx);
+                self.open_with_mode(id, OpenCommit::Settle, mode, left_settings, tx);
                 self.open_page(id, tx);
                 self.poll_open(tx);
             } else {
@@ -269,7 +270,7 @@ impl App {
             self.begin_open_mode(id, mode, tx);
         } else {
             *self.opening = None;
-            self.open_now_mode(id, mode, tx);
+            self.open_with_mode(id, OpenCommit::Settle, mode, left_settings, tx);
             self.open_page(id, tx);
             // Its place comes back now if its row is here, else when a page brings it.
             self.land_place(id, tx);
@@ -315,23 +316,32 @@ impl App {
 
     /// Commits the input destination immediately, settling incoming layout and flights.
     pub(crate) fn open_now(&mut self, id: &str, tx: &mut Tx) {
-        self.open_with_mode(id, OpenCommit::Settle, OpenMode::Immediate, tx);
+        self.open_with_mode(id, OpenCommit::Settle, OpenMode::Immediate, false, tx);
     }
 
     pub(crate) fn open_now_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
-        self.open_with_mode(id, OpenCommit::Settle, mode, tx);
+        self.open_with_mode(id, OpenCommit::Settle, mode, false, tx);
     }
 
     /// Like [`Self::open_now`], choosing whether to settle (`Settle`, for tab/session switches) or
     /// preserve the caller's launch/send motion (`KeepMotion`, for `Route::Draft` first-message sends).
     pub(crate) fn open_with(&mut self, id: &str, commit: OpenCommit, tx: &mut Tx) {
-        self.open_with_mode(id, commit, OpenMode::Immediate, tx);
+        self.open_with_mode(id, commit, OpenMode::Immediate, false, tx);
     }
 
-    fn open_with_mode(&mut self, id: &str, commit: OpenCommit, mode: OpenMode, tx: &mut Tx) {
+    fn open_with_mode(
+        &mut self,
+        id: &str,
+        commit: OpenCommit,
+        mode: OpenMode,
+        left_settings: bool,
+        tx: &mut Tx,
+    ) {
+        let target_route = Route::here(id.to_owned());
+        let route_changed = *rune::Tracked::untracked(&self.route) != target_route;
         // What the session's screen draws from plugins is there in its first frame
         // (dormant `goal` wakes after `*self.route` commits `id`, or on `RapidRepeat` settle).
-        if *self.route != Route::here(id.to_owned()) {
+        if route_changed || left_settings {
             crate::plugin_host::dormant::wake_for_route(self, id);
         }
         crate::telemetry::committed(id, false);
@@ -342,12 +352,11 @@ impl App {
         if *self.kernel.slots.untracked(&crate::todos::TODO_OPEN) {
             *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
         }
-        if self.route != Route::here(id.to_owned()) {
+        if route_changed {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
+            *self.route = target_route;
         }
-        let route_changed = *self.route != Route::here(id.to_owned());
-        *self.route = Route::here(id.to_owned());
         self.pages.set_active(Some(id));
         crate::narrow::follow_route(self, tx);
         crate::session_state::opened(self, id, tx);

@@ -7,7 +7,7 @@ use super::history::{self, push_undo};
 use super::{
     Color, ManualGroup, Mode, Rename, RenameEffect, RenameEvent, canonicalize_now, drag,
     effective_mode, groups_for, layout, model, on, remember_auto, reorder, state, state_mut,
-    tab_key, tab_keys, update,
+    tab_key, tab_keys, untracked, update,
 };
 use crate::App;
 use crate::tabs::Tab;
@@ -144,7 +144,7 @@ pub fn set_mode(s: &mut App, mode: Mode) {
 
 pub fn drag_step(s: &mut App, event: drag::Event, tx: &mut Tx) {
     match drag::step(&mut state_mut(s).drag, event) {
-        drag::Effect::None | drag::Effect::Click => {}
+        drag::Effect::None | drag::Effect::Click | drag::Effect::SwallowClick => {}
         drag::Effect::Redraw { wake_after } => {
             tx.animated();
             if let Some(d) = wake_after { tx.wake_after(d); }
@@ -211,13 +211,18 @@ pub fn handle_tab_tear(s: &mut App, uid: &str, tab_index: usize, d: &rune::Drag,
 
 pub fn header_press(s: &mut App, key: &str, tx: &mut Tx) {
     tx.instant();
-    if drag::step(&mut state_mut(s).drag, drag::Event::Press) == drag::Effect::Click {
+    if drag::step(&mut state_mut(s).drag, drag::Event::Press(None)) == drag::Effect::Click {
         toggle_collapsed(s, key);
     }
 }
 
 pub fn tab_press(s: &mut App, uid: &str, tx: &mut Tx) {
-    if drag::step(&mut state_mut(s).drag, drag::Event::Press) == drag::Effect::Click {
+    let effect = if matches!(untracked(s).drag, drag::State::Idle) {
+        drag::Effect::Click
+    } else {
+        drag::step(&mut state_mut(s).drag, drag::Event::Press(Some(uid.to_owned())))
+    };
+    if effect == drag::Effect::Click {
         s.select_tab(uid, tx);
     }
 }

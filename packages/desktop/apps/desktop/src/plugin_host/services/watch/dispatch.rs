@@ -88,8 +88,9 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             }
             if name == "Sessions.Changed" {
                 let inputs = SessionInputs::read(app);
-                let previous = half.sessions_read.replace(Some(inputs.clone()));
+                let previous = half.sessions_read.take();
                 if previous.as_ref().is_some_and(|p| p.same_effective(&inputs)) {
+                    half.sessions_read.set(Some(inputs));
                     continue;
                 }
                 let edited = previous
@@ -129,6 +130,7 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                         to_fire.push((name.clone(), session_data(app, &id)));
                     }
                 }
+                half.sessions_read.set(Some(inputs));
                 continue;
             }
             // Each page whose address, title or loading moved, or that closed, by its id.

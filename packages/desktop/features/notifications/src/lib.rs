@@ -19,8 +19,8 @@ mod extensions;
 pub mod host;
 pub mod plugin;
 
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker};
@@ -39,6 +39,9 @@ pub use opencode_runtime::{NotifyKind, NotifyKind as Kind, NotifyKinds, NotifyKi
 pub const CAP: usize = 40;
 /// Permission requests already posted, so a repeated `permission.asked` doesn't post twice.
 const ASKED: usize = 500;
+/// Maximum OS notification IDs remembered as already cleared so repeated `seen` / `answered`
+/// calls avoid redundant synchronous OS removal RPCs while still clearing pre-restart toasts once.
+const CLEARED_OS_CAP: usize = 1024;
 
 /// One notification to post: what it says and the session a click opens.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +121,44 @@ pub(crate) static CLICKS: Mutex<Vec<rune_notify::Click>> = Mutex::new(Vec::new()
 /// Every window's waker, so a click wakes the one it's for.
 static WAKERS: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
 
+/// Bounded set of OS notification IDs already confirmed cleared in this process (via
+/// `sink.remove` or never posted since the last clear), avoiding redundant synchronous OS
+/// removal RPCs on repeated `seen` / `answered` calls while still clearing pre-restart toasts on
+/// first view.
+#[derive(Default)]
+struct ClearedOsIds {
+    set: HashSet<Arc<str>>,
+    order: VecDeque<Arc<str>>,
+}
+
+impl ClearedOsIds {
+    /// Marks `id` as cleared. Returns `true` when `id` was not yet in the cleared set (caller
+    /// should issue one OS removal), or `false` when already cleared.
+    fn mark_cleared(&mut self, id: &str) -> bool {
+        if self.set.contains(id) {
+            return false;
+        }
+        while self.set.len() >= CLEARED_OS_CAP {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.set.remove(&oldest);
+        }
+        let owned: Arc<str> = Arc::from(id);
+        self.set.insert(Arc::clone(&owned));
+        self.order.push_back(owned);
+        true
+    }
+
+    /// Removes `id` from the cleared set when a new OS notification with that ID is posted or
+    /// clicked so the next clear issues an OS removal.
+    fn forget(&mut self, id: &str) {
+        if self.set.remove(id) {
+            self.order.retain(|existing| &**existing != id);
+        }
+    }
+}
+
 /// What every window and every server's events share, as Desktop's one `NotificationCoordinator`
 /// for all its servers (`shell/notifications/coordinator.ts`, `runtime/server/runtime.tsx:55`):
 /// the requests already posted, claimed as `<server>\0<request id>`, and the notifications
@@ -127,6 +168,8 @@ pub struct Coordinator {
     /// Posted ids, oldest first, with the server they're from.
     shown: VecDeque<(String, String)>,
     asked: VecDeque<String>,
+    /// Bounded set of OS notification IDs already cleared in this process.
+    cleared_os: ClearedOsIds,
     /// Browser-extension toasts, oldest first: `(os id, extension id, its notification id, the
     /// window whose engine posted it)`. Kept apart from `shown` so an extension can never push one
     /// of OpenCode's own toasts out.
@@ -188,7 +231,9 @@ impl Notifier {
                 && let Some((oldest, _)) = c.shown.pop_front()
             {
                 sink.remove(&oldest);
+                c.cleared_os.mark_cleared(&oldest);
             }
+            c.cleared_os.forget(&note.id);
             sink.post(&note, server);
             c.shown.push_back((note.id, server.to_owned()));
         });
@@ -200,29 +245,50 @@ impl Notifier {
             return;
         };
         COORDINATOR.with_borrow_mut(|c| {
-            let before = c.shown.len() + c.ext_shown.len() + c.plugin_shown.len();
+            let shown_before = c.shown.len();
+            let other_before = c.ext_shown.len() + c.plugin_shown.len();
             c.shown.retain(|(shown, _)| shown != id);
             c.ext_shown.retain(|(shown, ..)| shown != id);
             c.plugin_shown.retain(|(shown, ..)| shown != id);
-            if c.shown.len() + c.ext_shown.len() + c.plugin_shown.len() != before {
+            let removed_shown = c.shown.len() != shown_before;
+            let removed_other = c.ext_shown.len() + c.plugin_shown.len() != other_before;
+            if removed_shown || removed_other {
                 sink.remove(id);
+                if removed_shown {
+                    c.cleared_os.mark_cleared(id);
+                }
             }
         });
     }
 
     /// Removes notification `id` from this process's coordinator and asks the OS notification
-    /// center to clear any delivered or pending copy with that identifier (even when delivered by
-    /// a previous run, evicted from `shown`, or delivered asynchronously after an earlier clear).
+    /// center to clear any delivered or pending copy at most once per unposted ID (clearing any
+    /// pre-restart toast on first view, then skipping redundant synchronous OS RPCs until another
+    /// notification with `id` is posted).
     fn remove_delivered(&mut self, id: &str) {
         let SinkState::Ready(sink) = &mut self.state else {
             return;
         };
-        COORDINATOR.with_borrow_mut(|c| {
+        let needs_os_remove = COORDINATOR.with_borrow_mut(|c| {
+            let before = c.shown.len() + c.ext_shown.len() + c.plugin_shown.len();
             c.shown.retain(|(shown, _)| shown != id);
             c.ext_shown.retain(|(shown, ..)| shown != id);
             c.plugin_shown.retain(|(shown, ..)| shown != id);
+            let was_shown = c.shown.len() + c.ext_shown.len() + c.plugin_shown.len() != before;
+            let newly_cleared = c.cleared_os.mark_cleared(id);
+            was_shown || newly_cleared
         });
-        sink.remove(id);
+        if needs_os_remove {
+            sink.remove(id);
+        }
+    }
+
+    /// Unconditionally removes `id` from the OS notification center (used when a toast click
+    /// proves a copy is still present in the OS list), then marks `id` cleared so subsequent
+    /// `seen` calls on the same open remain O(1) no-ops.
+    fn force_remove_delivered(&mut self, id: &str) {
+        COORDINATOR.with_borrow_mut(|c| c.cleared_os.forget(id));
+        self.remove_delivered(id);
     }
 }
 
@@ -243,7 +309,23 @@ pub fn answered(host: &mut dyn NotificationsHost, id: &str) {
         return;
     }
     ensure_sink(host);
+    if !host.notifier().shows() {
+        return;
+    }
     host.notifier_mut().remove_delivered(&format!("req-{id}"));
+}
+
+/// Like [`answered`], for an actionable toast button click that proves `req-{id}` is still
+/// present in the OS notification list (symmetric with `run-` click dismissal in [`poll`]).
+pub(crate) fn answered_click(host: &mut dyn NotificationsHost, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    ensure_sink(host);
+    if !host.notifier().shows() {
+        return;
+    }
+    host.notifier_mut().force_remove_delivered(&format!("req-{id}"));
 }
 
 /// A session's run notification goes once the session has been looked at.
@@ -252,6 +334,9 @@ pub fn seen(host: &mut dyn NotificationsHost, session: &str) {
         return;
     }
     ensure_sink(host);
+    if !host.notifier().shows() {
+        return;
+    }
     host.notifier_mut().remove_delivered(&format!("run-{session}"));
 }
 
@@ -262,6 +347,9 @@ pub fn seen_if_shown(host: &mut dyn NotificationsHost, session: &str) {
         return;
     }
     ensure_sink(host);
+    if !host.notifier().shows() {
+        return;
+    }
     host.notifier_mut().take_out(&format!("run-{session}"));
 }
 
@@ -352,7 +440,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
             continue;
         }
         if click.id.starts_with("run-") {
-            host.notifier_mut().remove_delivered(&click.id);
+            host.notifier_mut().force_remove_delivered(&click.id);
         }
         if host.is_live() {
             host.activate_window(click.activation_token());

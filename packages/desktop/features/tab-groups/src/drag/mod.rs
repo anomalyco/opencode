@@ -168,20 +168,38 @@ pub struct Active {
 pub enum State {
     #[default]
     Idle,
-    Pending { source: Source, touch: bool, press_top: Option<f32> },
+    Pending {
+        source: Source,
+        touch: bool,
+        press_top: Option<f32>,
+        /// Tab UID already selected on `Phase::Down`, so releasing without dragging swallows
+        /// only that press gesture's trailing `Press`.
+        selected_on_down: Option<String>,
+    },
     /// Boxed to keep `State` compact (`clippy::large_enum_variant`).
     Dragging(Box<Active>),
     /// Trailing click suppression right after a drag ends (`suppress-click`).
     Dropped,
+    /// Trailing click suppression after `Phase::Down` already selected tab `uid` and released
+    /// without starting a drag.
+    SelectedOnDown { uid: String },
 }
 
 pub enum Event {
-    Down { source: Source, touch: bool, list_top: Option<f32> },
+    Down {
+        source: Source,
+        touch: bool,
+        list_top: Option<f32>,
+        selected_on_down: Option<String>,
+    },
+    /// Records that `Phase::Down` already selected tab `uid` when drag reordering is disabled
+    /// (e.g. active filter), so the trailing `Press` on `uid` is still swallowed.
+    SelectedOnDown { uid: String },
     Move { x: f32, y: f32, dx: f32, dy: f32, list_top: Option<f32>, geometry: Option<Geometry>, now: f64 },
     Tick { now: f64 },
     Up,
     Cancel,
-    Press,
+    Press(Option<String>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -189,6 +207,7 @@ pub enum Effect {
     None,
     Redraw { wake_after: Option<Duration> },
     Click,
+    SwallowClick,
     Commit { blocks: Vec<Block>, intent: Intent },
 }
 
@@ -278,17 +297,27 @@ impl State {
 
 pub fn step(state: &mut State, event: Event) -> Effect {
     match (std::mem::take(state), event) {
-        (State::Idle | State::Dropped | State::Pending { .. }, Event::Down { source, touch, list_top }) => {
-            *state = State::Pending { source, touch, press_top: list_top };
+        (
+            State::Idle | State::Dropped | State::Pending { .. } | State::SelectedOnDown { .. },
+            Event::Down { source, touch, list_top, selected_on_down },
+        ) => {
+            *state = State::Pending { source, touch, press_top: list_top, selected_on_down };
             Effect::None
         }
-        (State::Pending { source, touch, press_top }, Event::Move { x, y, dx, dy, geometry, now, .. }) => {
+        (
+            State::Idle | State::Dropped | State::Pending { .. } | State::SelectedOnDown { .. },
+            Event::SelectedOnDown { uid },
+        ) => {
+            *state = State::SelectedOnDown { uid };
+            Effect::None
+        }
+        (State::Pending { source, touch, press_top, selected_on_down }, Event::Move { x, y, dx, dy, geometry, now, .. }) => {
             if dx.hypot(dy) < slop(touch) {
-                *state = State::Pending { source, touch, press_top };
+                *state = State::Pending { source, touch, press_top, selected_on_down };
                 return Effect::None;
             }
             let Some(geometry) = geometry else {
-                *state = State::Pending { source, touch, press_top };
+                *state = State::Pending { source, touch, press_top, selected_on_down };
                 return Effect::None;
             };
             let top = geometry.list_top;
@@ -343,8 +372,22 @@ pub fn step(state: &mut State, event: Event) -> Effect {
             }
         }
         (State::Dragging(_), Event::Cancel) => Effect::Redraw { wake_after: None },
-        (State::Idle | State::Pending { .. }, Event::Press) => Effect::Click,
-        (State::Dropped, Event::Press) => Effect::None,
+        (State::Pending { selected_on_down: Some(uid), .. }, Event::Up) => {
+            *state = State::SelectedOnDown { uid };
+            Effect::None
+        }
+        (State::SelectedOnDown { uid }, Event::Up) => {
+            *state = State::SelectedOnDown { uid };
+            Effect::None
+        }
+        (State::SelectedOnDown { .. }, Event::Cancel) => Effect::None,
+        (
+            State::SelectedOnDown { uid: prev } | State::Pending { selected_on_down: Some(prev), .. },
+            Event::Press(Some(cur)),
+        ) if prev == cur => Effect::SwallowClick,
+        (State::SelectedOnDown { .. }, Event::Press(_)) => Effect::Click,
+        (State::Idle | State::Pending { .. }, Event::Press(_)) => Effect::Click,
+        (State::Dropped, Event::Press(_)) => Effect::SwallowClick,
         (State::Pending { .. }, Event::Up | Event::Cancel) => Effect::None,
         (s, _) => {
             *state = s;

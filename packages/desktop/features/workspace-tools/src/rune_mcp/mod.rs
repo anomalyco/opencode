@@ -206,8 +206,10 @@ struct HubInner {
     /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
     /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
     browser_rpc_attached: FxHashMap<(u64, EndpointKey), BTreeSet<String>>,
-    /// The plugin tools generation the open connections listed (`tools::generation`).
-    tools_generation: u64,
+    /// `(provider_configured, tools::generation())` the open connections and `catalog` listed.
+    tools_key: (bool, u64),
+    /// Cached tool catalog (and lazy remote-filtered slice) for `tools_key`.
+    catalog: tools::LazyCatalog,
     reconnect_min: Duration,
     reconnect_max: Duration,
     unsupported_retry: Duration,
@@ -230,7 +232,8 @@ impl RuneMcpHub {
                 connections: FxHashMap::default(),
                 router: RouterState::Stopped,
                 browser_rpc_attached: FxHashMap::default(),
-                tools_generation: tools::generation(),
+                tools_key: tools::catalog_key(),
+                catalog: tools::LazyCatalog::default(),
                 reconnect_min,
                 reconnect_max,
                 unsupported_retry,
@@ -324,7 +327,7 @@ impl RuneMcpHub {
             }
             let needs_reconcile = !dropped.is_empty()
                 || parked_changed
-                || inner.tools_generation != tools::generation()
+                || inner.tools_key != tools::catalog_key()
                 || inner.windows.get(&(window_id, key.clone())).is_none_or(|prev| {
                     prev.runtime.is_sidecar() != entry.runtime.is_sidecar()
                         || prev.server.as_ref().map(Server::is_local) != entry.server.as_ref().map(Server::is_local)
@@ -385,9 +388,11 @@ impl RuneMcpHub {
         }
 
         let mut removed = Vec::new();
-        let generation = tools::generation();
-        let retool = std::mem::replace(&mut inner.tools_generation, generation) != generation;
-        let mut catalog = tools::LazyCatalog::default();
+        let tools_key = tools::catalog_key();
+        let retool = std::mem::replace(&mut inner.tools_key, tools_key) != tools_key;
+        if retool {
+            inner.catalog = tools::LazyCatalog::default();
+        }
         // Drop local-only `browser_*`, `knobs_*`, and `settings_*` tools from `tools/list` on
         // remote servers (same-machine security boundary). Keep `browser_*` listed on local servers
         // so unattached sessions (unopened tabs, subagents, failed attaches) can fall back to them,
@@ -405,7 +410,7 @@ impl RuneMcpHub {
             }
             let want_suppressed = suppress_for(&k.0);
             if retool || *was_suppressed != want_suppressed {
-                if conn.set_tools(catalog.get(want_suppressed)) {
+                if conn.set_tools(inner.catalog.get(want_suppressed)) {
                     *was_suppressed = want_suppressed;
                 } else {
                     stale.push(k.clone());
@@ -429,7 +434,8 @@ impl RuneMcpHub {
             let call_tx = inner.router.ensure_running(hub);
 
             let suppress = suppress_for(&key.0);
-            let mut opts = ClientMcpOptions::new(MCP_NAME, dir, catalog.get(suppress)).with_instructions(MCP_INSTRUCTIONS);
+            let mut opts =
+                ClientMcpOptions::new(MCP_NAME, dir, inner.catalog.get(suppress)).with_instructions(MCP_INSTRUCTIONS);
             let fast_local = srv.is_local() && inner.reconnect_min == RECONNECT_MIN && inner.reconnect_max == RECONNECT_MAX;
             opts.reconnect_min = if fast_local { Duration::from_millis(150) } else { inner.reconnect_min };
             opts.reconnect_max = if fast_local { Duration::from_secs(2) } else { inner.reconnect_max };
