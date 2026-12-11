@@ -1459,6 +1459,42 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("reports the provider's upstream charge for an OpenRouter BYOK reply", () =>
+    Effect.gen(function* () {
+      const cost = (billed: object) =>
+        ai.generate(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({ content: "Hello" }, "stop"),
+                usageChunk({ prompt_tokens: 5, completion_tokens: 2, ...billed }),
+              ),
+            ),
+          ),
+          Effect.map((response) => response.usage?.cost),
+        )
+      const upstream = (upstream_inference_cost: unknown) => ({ cost_details: { upstream_inference_cost } })
+
+      // OpenRouter bills no fee, so the provider's charge is the whole cost.
+      expect(yield* cost({ cost: 0, is_byok: true, ...upstream(0.000104) })).toEqual({
+        usd: 0.000104,
+        source: "provider",
+      })
+      // The fee OpenRouter does charge is added to the provider's charge.
+      const fee = yield* cost({ cost: 0.00001, is_byok: true, ...upstream(0.000104) })
+      expect(fee?.usd).toBeCloseTo(0.000114, 12)
+      expect(fee?.source).toBe("provider")
+      // A reply that is not BYOK already includes the upstream charge in `cost`.
+      expect(yield* cost({ cost: 0, is_byok: false, ...upstream(0.000104) })).toEqual({ usd: 0, source: "provider" })
+      expect(yield* cost({ cost: 0.5, ...upstream(0.5) })).toEqual({ usd: 0.5, source: "provider" })
+      // A BYOK reply with no usable upstream charge keeps the plain `cost`.
+      for (const malformed of [null, -0.000104, "0.000104"])
+        expect(yield* cost({ cost: 0, is_byok: true, ...upstream(malformed) })).toEqual({ usd: 0, source: "provider" })
+      expect(yield* cost({ cost: 0, is_byok: true })).toEqual({ usd: 0, source: "provider" })
+      expect(yield* cost({ cost: 0, is_byok: "true", ...upstream(0.000104) })).toEqual({ usd: 0, source: "provider" })
+    }),
+  )
+
   it.effect("reads top-level reasoning tokens whether or not completion tokens include them", () =>
     Effect.gen(function* () {
       const generate = (usage: object) =>
