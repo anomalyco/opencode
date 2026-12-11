@@ -2,26 +2,26 @@
   "generated_at": "2026-12-11",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "a5a7be1af8be85e526d7b370452a1a4e1b28b9bd",
+  "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2b432b3db5",
-  "post_1114_commit_count": 1849,
-  "post_1114_in_ledger": 556,
-  "post_1114_skipped": 1293,
+  "rune_desktop_head": "c4581d760b",
+  "post_1114_commit_count": 1856,
+  "post_1114_in_ledger": 557,
+  "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
     "ci-bench-deps": 51,
-    "docs-site-data": 176,
+    "docs-site-data": 177,
     "tui-only": 59,
     "cli-acp-only": 134,
-    "server-core-ai-codemode-internal": 755
+    "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 577,
+  "total_ledger_rows": 578,
   "status_counts": {
     "have it": 406,
-    "not applicable": 164,
+    "not applicable": 165,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -15920,6 +15920,34 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "[verified-hunks] Server-side core credential-scoped provider-state replay filtering only: records optional credentialID on resolved models and emitted Step.Started / Compaction.Ended events and gates native provider-state replay (text, reasoning, tool-call/result native metadata and native compaction windows) via SessionHistory.sameCredential in packages/core/src/{model-resolver.ts:124-125,596-604,625,session/{compaction.ts:983,context.ts:280,generate.ts:96,history.ts:4,32-42,88-90,116-117,message-updater.ts:228,262,459,model-request.ts:139,runner/{llm.ts:161,model.ts:65,78,publish-stream-event.ts:4,27,145,step.ts:102,to-llm-message.ts:12,220-230,259,271,286,301,331,378,427-429}},plugin/skill/opencode/api/session/{context.md:19,21,message.md:31,33}} (+ core tests), adds optional credentialID in packages/schema/src/session-{event.ts:342,641,message.ts:6,231-232,281-282}, packages/protocol/openapi.json:29014-29016,29257-29259,33954-33956,35972-35974, packages/client/src/{effect/api/api.ts:29,1009,1364,promise/generated/types.ts:104-105,1356,1765,1968,3282,solid/data.ts:1161,1184,1474,1488} (+ solid-compaction.test.ts:112,126), and packages/cli-rs/crates/{api-types/src/types.rs:1361-1362,1649-1650,1700-1701,4149-4150,4579-4580,plugin/src/{pipe/compat.js:1-7,script/opencode-plugin.d.ts:3235,3634,3698,4079},store/src/messages.rs:820,842,1228}; zero watched desktop or UI packages touched (packages/core/src/session/message-updater.ts matched only on filename substring 'updater'), and neither official packages/app/ nor packages/session-ui/ reads credentialID on session or compaction messages. Rune desktop has zero references to credentialID, credential_id, or CredentialID across apps/, crates/, features/, and plugins/ and delegates credential management to server HTTP endpoints (crates/opencode-kit/src/integration.rs:486-498) while never running LLM inference or replaying native provider state; zero wire-decoding structs use serde(deny_unknown_fields) (used only in crates/opencode-plugin-spec/src/codegen/model.rs). HTTP message decoding ignores credentialID cleanly in EnvVisitor::visit_map (crates/opencode-kit/src/model/parse/wire/envelope.rs:55-77,94-135), parse_message/assistant_of (crates/opencode-kit/src/model/parse/mod.rs:144-160,170,175-213), and Compaction::parse (crates/opencode-kit/src/model/compaction.rs:34-48); SSE handlers for session.step.started (crates/opencode-kit/src/model/transcript.rs:423-458, apps/desktop/src/session/composer/go_limit/mod.rs:275-276, apps/desktop/src/session/events/mod.rs:354,600, apps/desktop/src/tick.rs:587, features/subagents/src/marks.rs:111) and session.compaction.ended (crates/opencode-kit/src/model/transcript.rs:685-689, crates/opencode-kit/src/model/compaction.rs:52-63,70-100, apps/desktop/src/session/events/edits/classify.rs:21, apps/desktop/src/session/pages/shown.rs:109) plus plugins/context/analyze.js:504-513,564-565 read only explicit keys and ignore credentialID. Independently verified against dev 2b432b3db5.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-557",
+      "window": "post-1120",
+      "pr": 69578,
+      "sha": "237a5d661f",
+      "title": "ci(client): regenerate and check the Rust client's API files with the TS client",
+      "merged": "2026-12-11",
+      "packages": [
+        ".github",
+        "cli-rs",
+        "client"
+      ],
+      "main_files": [
+        ".github/workflows/check-test.yml",
+        "AGENTS.md",
+        "packages/cli-rs/package.json",
+        "packages/cli-rs/script/generate-api.ts",
+        "packages/client/package.json"
+      ],
+      "summary": "Wires packages/client generate and check:generated scripts (and CI check-test.yml) to also invoke packages/cli-rs generate:api and verify generated Rust cli-rs API, flag, and plugin files alongside the TypeScript client, documenting the rustfmt requirement in AGENTS.md.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Upstream monorepo CI and codegen wiring only: installs the Rust toolchain in .github/workflows/check-test.yml, adds packages/cli-rs/script/generate-api.ts and the generate:api script in packages/cli-rs/package.json, chains packages/client/package.json generate and check:generated to regenerate and diff packages/cli-rs generated API/flag/plugin files, and updates root AGENTS.md; zero watched desktop or UI packages touched and zero runtime, protocol, or schema behavior changed. Rune desktop is a standalone Rust workspace without packages/client or packages/cli-rs.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
