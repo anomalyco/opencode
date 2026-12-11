@@ -498,6 +498,10 @@ describe("navigationView", () => {
     expect(localeWeekStart("de-DE")).toBe(1)
   })
 
+  test("localeWeekStart falls back to Monday for a locale Intl rejects", () => {
+    expect(["", "C", "C.UTF-8", "en_US"].map(localeWeekStart)).toEqual([1, 1, 1, 1])
+  })
+
   test("familyRequests only gives roots their family's requests with Subagents off", () => {
     const sessions = [
       session("root"),
