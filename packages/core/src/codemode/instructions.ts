@@ -22,7 +22,10 @@ export function render(catalog: CodeModeCatalog.Catalog) {
 }
 
 const standalone = (block: CodeModeCatalog.Block) =>
-  block._tag === "other" || (block._tag === "tool" && block.path.length === 1)
+  block._tag === "other" ||
+  block._tag === "unlisted" ||
+  block._tag === "more" ||
+  (block._tag === "tool" && block.path.length === 1)
 
 // Changed and new blocks are sent as they are and removed ones by name, so the model ends up with exactly the blocks
 // a fresh catalog shows. A changed header or an empty side restates the whole catalog instead.
@@ -38,21 +41,41 @@ export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatal
   // A gone namespace takes the blocks under it along.
   const gone = removed.flatMap((block) => (block._tag === "namespace" ? [block.path.join(".")] : []))
   const kept = removed.filter(
-    (block) => block._tag === "other" || !gone.some((name) => block.path.join(".").startsWith(`${name}.`)),
+    (block) => block._tag === "other" || block._tag === "more" || !gone.some((name) => block.path.join(".").startsWith(`${name}.`)),
   )
   // Sent on their own, outside the namespace they sit under.
   const listed = (tag: "tool" | "namespace") =>
     upserted.flatMap((block) =>
       block._tag === tag ? [block.path.length === 1 ? block.text : block.text.replace(/^ {2}/gm, "")] : [],
     )
-  const names = (tag: "tool" | "namespace", show: (path: string) => string) =>
+  const names = (tag: "tool" | "namespace" | "unlisted", show: (path: string) => string) =>
     kept.flatMap((block) => (block._tag === tag ? [show(block.path.join("."))] : [])).join(", ")
+  const heading = current.blocks.find((block) => block._tag === "other")
+  // Other tools are restated under their heading; with the heading gone, every line under it went too.
+  const others = upserted.filter(
+    (block) => block._tag === "unlisted" || block._tag === "other" || block._tag === "more",
+  )
+  const unlisted = heading === undefined ? "" : names("unlisted", toolExpression)
   const parts = [
     "Code Mode catalog updated.",
     ...section("Added or updated tools (replaces any earlier signature):", listed("tool").join("\n")),
     ...section("Added or updated namespaces (replaces any earlier entry):", listed("namespace").join("\n")),
-    ...upserted.flatMap((block) => (block._tag === "other" ? [block.text] : [])),
-    ...(kept.some((block) => block._tag === "other") ? ["Standalone tools without signatures: none."] : []),
+    ...(heading === undefined || others.length === 0
+      ? []
+      : [
+          [
+            heading.text,
+            ...others.flatMap((block) => (block._tag === "unlisted" ? [block.text] : [])),
+            ...others.flatMap((block) => (block._tag === "more" ? [block.text] : [])),
+          ].join("\n"),
+        ]),
+    ...(heading !== undefined && kept.some((block) => block._tag === "more")
+      ? ["Every other tool is listed now."]
+      : []),
+    ...(heading === undefined && kept.some((block) => block._tag === "other")
+      ? ["No other tools are listed now."]
+      : []),
+    ...section("No longer listed (search before calling; the tool may be gone):", unlisted, " ", "."),
     ...section(
       "Signatures removed (search before calling; the tool may be gone):",
       names("tool", toolExpression),

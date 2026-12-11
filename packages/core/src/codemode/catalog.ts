@@ -1,6 +1,7 @@
 export * as CodeModeCatalog from "./catalog.js"
 
-import { searchSignature } from "@opencode/codemode"
+import { searchSignature, toolExpression } from "@opencode/codemode"
+import { Token } from "../util/token.js"
 import { Schema, SchemaGetter } from "effect"
 
 export type Tool = {
@@ -29,8 +30,12 @@ const Path = Schema.Array(Schema.String)
 const Block = Schema.Union([
   Schema.TaggedStruct("tool", { path: Path, text: Schema.String }),
   Schema.TaggedStruct("namespace", { path: Path, text: Schema.String }),
-  // Names the top-level tools listed without signatures.
+  // A top-level tool listed without its signature, under the `other` heading.
+  Schema.TaggedStruct("unlisted", { path: Path, text: Schema.String }),
+  // The heading over the top-level tools listed without signatures.
   Schema.TaggedStruct("other", { text: Schema.String }),
+  // Ends that list when some didn't fit.
+  Schema.TaggedStruct("more", { text: Schema.String }),
 ])
 export type Block = typeof Block.Type
 
@@ -43,8 +48,14 @@ const Rendered = Schema.Struct({ header: Schema.String, blocks: Schema.Array(Blo
  */
 export type Catalog = typeof Rendered.Type
 
-/** Identifies a block across catalogs: an update replaces or retracts blocks by key. */
-export const key = (block: Block) => (block._tag === "other" ? "other" : `${block._tag}:${block.path.join(".")}`)
+/**
+ * Identifies a block across catalogs: an update replaces or retracts blocks by key. A top-level tool has one key whether
+ * it's listed with its signature or without, so pinning or unpinning it replaces its line.
+ */
+export const key = (block: Block) =>
+  block._tag === "other" || block._tag === "more"
+    ? block._tag
+    : `${block._tag === "unlisted" ? "tool" : block._tag}:${block.path.join(".")}`
 
 // prettier-ignore
 export const header = `# Code Mode
@@ -62,12 +73,7 @@ export function build(inventory: Inventory): Catalog {
     header,
     blocks: [
       ...tools.flatMap((tool) => (tool.pinned ? [listing("tool", [tool.name], tool.signature, tool.description)] : [])),
-      ...other(
-        tools
-          .filter((tool) => !tool.pinned)
-          .toSorted((left, right) => (left.order ?? 0) - (right.order ?? 0))
-          .map((tool) => tool.name),
-      ),
+      ...other(tools.filter((tool) => !tool.pinned).toSorted((left, right) => (left.order ?? 0) - (right.order ?? 0))),
       ...entries.flatMap((entry) => (entry.type === "namespace" ? namespaceBlocks(entry, []) : [])),
     ],
   })
@@ -128,20 +134,37 @@ function listing(
   return { _tag: tag, path, text: path.length === 1 ? text : text.replace(/^/gm, "  ") }
 }
 
-// The first in registration order, so OpenCode's own stay ahead of the cap, shown sorted by name so a change in load
-// order alone changes nothing. About 4-7 tokens a name: at most ~700 tokens however many top-level tools there are, and
-// adding or removing a tool past the cap changes nothing.
-const NAMES = 100
+// Listed in registration order, so OpenCode's own come first, until the next line would pass the budget; shown sorted by
+// name so a change in load order alone changes nothing. Each line has the first sentence of the tool's description,
+// which is what gets models to use it instead of working around it. Past the budget one fixed line says more exist,
+// with no count, so adding or removing a tool that doesn't fit changes nothing.
+const BUDGET = 2_000
 
-function other(unpinned: ReadonlyArray<string>): ReadonlyArray<Block> {
+function other(
+  unpinned: ReadonlyArray<{ readonly name: string; readonly description?: string }>,
+): ReadonlyArray<Block> {
   if (unpinned.length === 0) return []
-  const names = unpinned.slice(0, NAMES).toSorted().join(", ")
+  const shown: Array<{ readonly name: string; readonly text: string }> = []
+  let total = 0
+  for (const tool of unpinned) {
+    const sentence = sentenceOf(tool.description ?? "")
+    const text = `- ${toolExpression(tool.name)}${sentence === "" ? "" : ` // ${sentence}`}`
+    total += Token.estimate(text)
+    if (total > BUDGET) break
+    shown.push({ name: tool.name, text })
+  }
   return [
-    {
-      _tag: "other",
-      text: `Standalone tools without signatures (call \`search(...)\` first): ${names}${unpinned.length > NAMES ? ", and more" : ""}.`,
-    },
+    { _tag: "other", text: "Other tools (look up the signature with `search(...)` before calling):" },
+    ...shown.toSorted(byName).map((line): Block => ({ _tag: "unlisted", path: [line.name], text: line.text })),
+    ...(shown.length === unpinned.length
+      ? []
+      : [{ _tag: "more" as const, text: "More tools aren't listed here: find them with `search(...)`." }]),
   ]
+}
+
+function sentenceOf(description: string) {
+  const first = description.trim().split("\n")[0]?.trim() ?? ""
+  return /^.*?[.!?](?=\s|$)/.exec(first)?.[0] ?? first
 }
 
 const byName = (left: { readonly name: string }, right: { readonly name: string }) =>
@@ -178,7 +201,7 @@ function fromLegacy(legacy: typeof Legacy.Type): Catalog {
       ...other(
         legacy.namespaces
           .filter((namespace) => single(namespace) && namespace.entries.length === 0)
-          .map((namespace) => namespace.name),
+          .map((namespace) => ({ name: namespace.name, description: namespace.description })),
       ),
       ...legacy.namespaces
         .filter((namespace) => !single(namespace))

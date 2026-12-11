@@ -58,7 +58,7 @@ const world = [
 ]
 
 describe("CodeModeCatalog.build", () => {
-  test("lists tools with signatures, standalone tools by name, and namespaces with their descriptions", () => {
+  test("lists tools with signatures, other top-level tools with a sentence each, and namespaces with their descriptions", () => {
     expect(listing(render(world))).toBe(
       [
         "## Tools",
@@ -66,7 +66,9 @@ describe("CodeModeCatalog.build", () => {
         "- tools.read({",
         "  id: string,",
         "}): Promise<string> // Read a file.",
-        "Standalone tools without signatures (call `search(...)` first): approve_alert, generate_image.",
+        "Other tools (look up the signature with `search(...)` before calling):",
+        "- tools.approve_alert // Approve an alert.",
+        "- tools.generate_image // Generate an image.",
         "",
         "## Namespaces",
         "",
@@ -98,24 +100,36 @@ describe("CodeModeCatalog.build", () => {
     )
   })
 
-  test("names at most 100 standalone tools, so changes past them send nothing", () => {
+  test("lists other top-level tools up to a size budget, so changes past it send nothing", () => {
     const many = Array.from({ length: 1_000 }, (_, index) =>
-      tool(`plugin_${String(index).padStart(4, "0")}`, "Plugin."),
+      tool(`plugin_${String(index).padStart(4, "0")}`, "Plugin. It does things."),
     )
-    const line = listing(render(many))
-    expect(
-      line.startsWith(
-        "## Tools\n\nStandalone tools without signatures (call `search(...)` first): plugin_0000, plugin_0001,",
-      ),
-    ).toBe(true)
-    expect(line.endsWith("plugin_0099, and more.")).toBe(true)
-    expect(line).not.toContain("plugin_0100")
+    const lines = listing(render(many)).split("\n")
+    expect(lines.slice(0, 4)).toEqual([
+      "## Tools",
+      "",
+      "Other tools (look up the signature with `search(...)` before calling):",
+      "- tools.plugin_0000 // Plugin.",
+    ])
+    expect(lines.at(-1)).toBe("More tools aren't listed here: find them with `search(...)`.")
+    // About 2,000 tokens of lines, at 4 characters a token.
+    const shown = lines.filter((line) => line.startsWith("- tools."))
+    expect(shown.join("").length / 4).toBeLessThanOrEqual(2_000)
+    expect(shown.length).toBeLessThan(1_000)
     expect(update(many, [...many, tool("plugin_9999", "Plugin.")])).toBeUndefined()
     expect(update(many, many.slice(0, -1))).toBeUndefined()
+    // The marker comes and goes only when the list stops or starts fitting.
+    const fitting = many.slice(0, shown.length)
+    expect(update(fitting, many)).toBe(
+      "Code Mode catalog updated.\n\n" +
+        "Other tools (look up the signature with `search(...)` before calling):\n" +
+        "More tools aren't listed here: find them with `search(...)`.",
+    )
+    expect(update(many, fitting)).toBe("Code Mode catalog updated.\n\nEvery other tool is listed now.")
   })
 
-  test("keeps the first-registered standalone tools within the cap, named in an order that doesn't depend on load order", () => {
-    const plugins = Array.from({ length: 100 }, (_, index) => ({
+  test("keeps the first-registered other top-level tools within the budget, in an order that doesn't depend on load order", () => {
+    const plugins = Array.from({ length: 400 }, (_, index) => ({
       ...tool(`a_plugin_${String(index).padStart(3, "0")}`, "Plugin."),
       order: 10 + index,
     }))
@@ -123,10 +137,11 @@ describe("CodeModeCatalog.build", () => {
       { ...tool("generate_image", "Generate an image."), order: 1 },
       { ...tool("cd", "Change directory."), order: 0 },
     ]
-    const line = listing(render([...plugins, ...builtins]))
-    expect(line).toContain("a_plugin_097, cd, generate_image, and more.")
-    expect(line).not.toContain("a_plugin_098")
-    // Under the cap, plugins loading in another order sends nothing. Past it, a new order can change which names fit.
+    const text = listing(render([...plugins, ...builtins]))
+    expect(text).toContain("- tools.cd // Change directory.\n- tools.generate_image // Generate an image.")
+    expect(text).toContain("More tools aren't listed here")
+    expect(text).not.toContain("a_plugin_399")
+    // Within the budget, plugins loading in another order sends nothing. Past it, a new order can change which fit.
     const few = [...plugins.slice(0, 50), ...builtins]
     expect(
       update(
@@ -174,7 +189,8 @@ describe("CodeModeCatalog.build", () => {
         "  path: string,",
         "}) // Read.",
         "  // More.",
-        "Standalone tools without signatures (call `search(...)` first): classify.",
+        "Other tools (look up the signature with `search(...)` before calling):",
+        "- tools.classify",
         "",
         "## Namespaces",
         "",
@@ -211,7 +227,8 @@ describe("CodeModeInstructions.update", () => {
         "Manage OpenCode.",
       ),
       namespace("linear", [tool("issue", "Get an issue.")]),
-      tool("cd", "Change directory."),
+      tool("cd", "Change directory. It loads AGENTS.md."),
+      tool("generate_image", "Generate or edit an image."),
     ]
     expect(update(world, current)).toBe(
       [
@@ -223,7 +240,7 @@ describe("CodeModeInstructions.update", () => {
           "}): Promise<string> // List models.",
         ].join("\n"),
         "Added or updated namespaces (replaces any earlier entry):\n- linear\n- opencode // Manage OpenCode.",
-        "Standalone tools without signatures (call `search(...)` first): approve_alert, cd, generate_image.",
+        "Other tools (look up the signature with `search(...)` before calling):\n- tools.cd // Change directory.\n- tools.generate_image // Generate or edit an image.",
       ].join("\n\n"),
     )
   })
@@ -256,11 +273,12 @@ describe("CodeModeInstructions.update", () => {
     expect(update(world, [pinned("read", "Read a file."), ...current])).toBe(
       "Code Mode catalog updated.\n\nNamespaces no longer available (do not call): `opencode`.",
     )
-    expect(update(world, [tool("read", "Read a file."), ...current])).toBe(
+    // Unpinning a top-level tool replaces its line; removing an unlisted one names it.
+    expect(update(world, [tool("read", "Read a file."), ...current.slice(1)])).toBe(
       [
         "Code Mode catalog updated.",
-        "Standalone tools without signatures (call `search(...)` first): approve_alert, generate_image, read.",
-        "Signatures removed (search before calling; the tool may be gone): tools.read.",
+        "Other tools (look up the signature with `search(...)` before calling):\n- tools.read // Read a file.",
+        "No longer listed (search before calling; the tool may be gone): tools.approve_alert.",
         "Namespaces no longer available (do not call): `opencode`.",
       ].join("\n\n"),
     )
@@ -287,7 +305,7 @@ describe("CodeModeInstructions.update", () => {
         world,
         world.filter((entry) => entry.type === "namespace"),
       ),
-    ).toContain("Standalone tools without signatures: none.")
+    ).toContain("No other tools are listed now.")
   })
 
   test("restates the whole catalog when its header changed or either side is empty", () => {
@@ -305,9 +323,10 @@ describe("CodeModeInstructions.update", () => {
 type Belief = Map<string, string>
 
 function keyOf(line: string) {
-  const tool = /^ {0,2}- (tools(?:\.[\w$]+|\["[^"]+"\])+)\(/.exec(line)?.[1]
+  const tool = /^ {0,2}- (tools(?:\.[\w$]+|\["[^"]+"\])+)(?:\(| \/\/|$)/.exec(line)?.[1]
   if (tool !== undefined) return `tool:${path(tool)}`
-  if (line.startsWith("Standalone tools without signatures (call")) return "other"
+  if (line.startsWith("Other tools (look up")) return "other"
+  if (line.startsWith("More tools aren't listed here")) return "more"
   const name = /^ {0,2}- ([\w.-]+)(?: \/\/| \(|$)/.exec(line)?.[1]
   if (name !== undefined) return `namespace:${name}`
   throw new Error(`not a listing: ${line}`)
@@ -317,7 +336,10 @@ function path(expression: string) {
   return [...expression.matchAll(/\.([\w$]+)|\["([^"]+)"\]/g)].map((match) => match[1] ?? match[2]).join(".")
 }
 
-const starts = (line: string) => /^ {0,2}- /.test(line) || line.startsWith("Standalone tools without signatures (call")
+const starts = (line: string) =>
+  /^ {0,2}- /.test(line) || line.startsWith("Other tools (look up") || line.startsWith("More tools aren't listed here")
+// A top-level tool listed without its signature.
+const unlisted = (text: string) => /^- tools(?:\.[\w$]+|\["[^"]+"\])+(?: \/\/|$)/.test(text)
 
 function blocks(lines: ReadonlyArray<string>, indented: boolean) {
   const result: Array<[string, string]> = []
@@ -329,7 +351,9 @@ function blocks(lines: ReadonlyArray<string>, indented: boolean) {
   // Updates send nested blocks one level up; the catalog shows them under their namespace.
   return result.map(([key, text]): [string, string] => [
     key,
-    !indented && key !== "other" && key.slice(key.indexOf(":") + 1).includes(".") ? text.replace(/^/gm, "  ") : text,
+    !indented && key !== "other" && key !== "more" && key.slice(key.indexOf(":") + 1).includes(".")
+      ? text.replace(/^/gm, "  ")
+      : text,
   ])
 }
 
@@ -347,8 +371,14 @@ function read(belief: Belief, text: string) {
   for (const paragraph of text.split("\n\n")) {
     const [first = "", ...rest] = paragraph.split("\n")
     if (first.startsWith("Added or updated")) for (const [key, block] of blocks(rest, false)) belief.set(key, block)
-    if (first.startsWith("Standalone tools without signatures (call")) belief.set("other", paragraph)
-    if (first === "Standalone tools without signatures: none.") belief.delete("other")
+    if (first.startsWith("Other tools (look up"))
+      for (const [key, block] of blocks(paragraph.split("\n"), false)) belief.set(key, block)
+    if (first === "No other tools are listed now.")
+      for (const [key, block] of [...belief])
+        if (key === "other" || key === "more" || unlisted(block)) belief.delete(key)
+    if (first === "Every other tool is listed now.") belief.delete("more")
+    if (first.startsWith("No longer listed ("))
+      for (const match of first.matchAll(/tools(?:\.[\w$]+|\["[^"]+"\])+/g)) belief.delete(`tool:${path(match[0])}`)
     if (first.startsWith("Signatures removed"))
       for (const match of first.matchAll(/tools(?:\.[\w$]+|\["[^"]+"\])+/g)) belief.delete(`tool:${path(match[0])}`)
     if (first.startsWith("Namespaces no longer available"))
@@ -368,14 +398,16 @@ const sorted = (belief: Belief) => [...belief].toSorted(([left], [right]) => (le
 /**
  * The catalog's spec. For seeded random sequences of inventory changes (top-level and namespaced tools added, removed,
  * renamed, pinned, unpinned, or with a new signature or description; namespaces and nested namespaces added, removed or
- * redescribed; bursts past the name cap; an empty catalog; a header change; a client detaching and attaching again
+ * redescribed; bursts past the size budget; an empty catalog; a header change; a client detaching and attaching again
  * between two steps), at every step:
  * 1. Reading the baseline and every update gives exactly the blocks a fresh render shows.
  * 2. Rendering is readable back into the blocks it came from.
  * 3. An update says something exactly when something visible changed.
  * 4. Only pinned tools are shown with a signature.
  * 5. A namespace is marked exactly when it shows some of its tools but not all.
- * 6. Fewer than 10% of updates restate the whole catalog.
+ * 6. The "more tools" line shows exactly when some unpinned top-level tools aren't listed, and the listed ones stay
+ *    within about 2,000 tokens.
+ * 7. Fewer than 10% of updates restate the whole catalog.
  */
 test("catalog updates match a fresh catalog", () => {
   // A small deterministic PRNG keeps failures reproducible from the printed seed.
@@ -425,7 +457,7 @@ test("catalog updates match a fresh catalog", () => {
         : []),
       ...markers(nested, `${parent}${key}.`),
     ])
-  const counts = { replacements: 0, updates: 0, steps: 0 }
+  const counts = { replacements: 0, updates: 0, steps: 0, overBudget: 0 }
   for (const seed of Array.from({ length: 300 }, (_, index) => index + 1)) {
     const next = random(seed)
     const pick = <A>(items: ReadonlyArray<A>) => items[Math.floor(next() * items.length)]!
@@ -505,7 +537,11 @@ test("catalog updates match a fresh catalog", () => {
       }
       if (change === "burst")
         for (const index of Array.from({ length: 50 }, (_, item) => item))
-          root.tools.set(`burst_${step}_${index}`, { version: 0, pinned: false, description: "Burst." })
+          root.tools.set(`burst_${step}_${index}`, {
+            version: 0,
+            pinned: false,
+            description: `Burst ${"tool ".repeat(60)}.`,
+          })
       if (change === "clear" && next() < 0.3) {
         root.tools.clear()
         root.nested.clear()
@@ -516,9 +552,14 @@ test("catalog updates match a fresh catalog", () => {
       const detached = change === "detach" ? root.nested.get(top) : undefined
       if (detached !== undefined) root.nested.delete(top)
 
-      const snapshot = () => ({ current: build(), expected: signatures(root, ""), marked: markers(root, "") })
+      const snapshot = () => ({
+        current: build(),
+        expected: signatures(root, ""),
+        marked: markers(root, ""),
+        unpinned: [...root.tools.values()].filter((item) => !item.pinned).length,
+      })
       const steps = detached === undefined ? [snapshot()] : [snapshot(), (root.nested.set(top, detached), snapshot())]
-      for (const { current, expected, marked } of steps) {
+      for (const { current, expected, marked, unpinned } of steps) {
         const context = `seed ${seed}, step ${step}, ${change} ${top}.${name}`
         const text = CodeModeInstructions.update(previous, current)
         const same =
@@ -545,6 +586,11 @@ test("catalog updates match a fresh catalog", () => {
           context,
           blocks: sorted(new Map(current.blocks.map((block) => [CodeModeCatalog.key(block), block.text]))),
         })
+        const others = rendered.split("\n").filter((line) => /^- tools\S* \/\/ /.test(line) && !line.includes("("))
+        const more = rendered.includes("More tools aren't listed here")
+        expect({ context, more }).toEqual({ context, more: others.length < unpinned })
+        expect(others.join("").length / 4).toBeLessThanOrEqual(2_000)
+        if (more) counts.overBudget += 1
         // Only pinned tools are shown with a signature.
         for (const [name, hidden] of marked) {
           const line = rendered
@@ -564,4 +610,6 @@ test("catalog updates match a fresh catalog", () => {
   }
   // Most updates must be deltas; a replacement restates everything and would hide a missing delta.
   expect(counts.replacements / counts.updates).toBeLessThan(0.1)
+  // Bursts take the list past its budget in a good share of steps.
+  expect(counts.overBudget).toBeGreaterThan(counts.steps / 10)
 })
