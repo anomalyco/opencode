@@ -555,7 +555,7 @@ describe("Session.create", () => {
     }),
   )
 
-  liveIt.live("inherits location and project from an existing parent, and refuses once its folder is gone", () =>
+  liveIt.live("inherits location from an existing parent, and refuses once its folder is gone", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
         const main = AbsolutePath.make(path.join(directory, "repo"))
@@ -570,7 +570,7 @@ describe("Session.create", () => {
         const parent = yield* session.create({ location: ref })
         const child = yield* session.create({ parentID: parent.id, title: "child" })
 
-        expect(child).toMatchObject({ parentID: parent.id, location: ref, projectID: parent.projectID })
+        expect(child).toMatchObject({ parentID: parent.id, location: ref })
 
         // Removed outside opencode, so the parent still points at it.
         yield* Effect.promise(() => fs.rm(worktree, { recursive: true, force: true }))

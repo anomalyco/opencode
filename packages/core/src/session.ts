@@ -330,15 +330,7 @@ const layer = Layer.effect(
         const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
-        // A child stays in its parent's project rather than re-resolving one from the shared folder.
-        const project = parent
-          ? { id: parent.projectID, subpath: parent.subpath }
-          : yield* projects.resolve(location.directory).pipe(
-              Effect.map((project) => ({
-                id: project.id,
-                subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
-              })),
-            )
+        const project = yield* projects.resolve(location.directory)
         const projected = yield* bus
           .publish(
             SessionEvent.Created,
@@ -349,7 +341,7 @@ const layer = Layer.effect(
               projectID: project.id,
               parentID: input.parentID,
               location,
-              subpath: project.subpath,
+              subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
               title: input.title,
               agent: input.agent,
               // Children inherit metadata and permissions the way they inherit
