@@ -33,7 +33,11 @@ export const resolve = (api: Auth.Authentication | undefined, source: AuthSource
 export const resolveApiKey = (source: AuthSource, key?: ApiKeyInput): Effect.Effect<string | undefined, AIError> => {
   const credential = apiKeyCredential(source, key)
   if (credential === undefined) return Effect.succeed(undefined)
-  return credential.load.pipe(Effect.map(Secret.value), Effect.mapError(Auth.toAIError))
+  return credential.load.pipe(
+    Effect.map(Secret.value),
+    Effect.catchTag("MissingCredentialError", () => Effect.succeed(undefined)),
+    Effect.mapError(Auth.toAIError),
+  )
 }
 
 const failing = (message: string) =>

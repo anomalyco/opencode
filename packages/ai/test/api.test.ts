@@ -327,13 +327,12 @@ describe("Api.make", () => {
       }),
     )
 
-    it.effect("reads env defaults and fails with Authentication when missing", () =>
+    it.effect("reads env defaults and passes undefined when unset", () =>
       Effect.gen(function* () {
         expect(
           yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" }), { CUSTOM_FALLBACK_KEY: "sk-env" }),
         ).toBe("sk-env")
-        const missing = yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" })).pipe(Effect.flip)
-        expect(missing.reason).toMatchObject({ _tag: "Authentication", message: "CUSTOM_FALLBACK_KEY is not set" })
+        expect(yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" }))).toBeUndefined()
       }),
     )
 
