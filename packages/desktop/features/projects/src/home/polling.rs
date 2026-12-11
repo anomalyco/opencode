@@ -209,7 +209,17 @@ fn slot(timer: Timer) -> usize {
 
 /// What the session list shows (`selectHomeSessionsListView`).
 pub fn list_view(host: &dyn ProjectsHost) -> home_load::ListView {
-    host.home_state().load.list_view(!host.sessions().is_empty())
+    let view = host.home_state().load.list_view(!host.sessions().is_empty());
+    // Before the first `poll` steps `home_load` out of `Idle` (e.g. Frame 0 on web startup or the
+    // first frame returning to Home), treat a live focused server whose first reads haven't landed
+    // yet as loading rather than flashing the empty state.
+    if matches!(host.home_state().load, home_load::State::Idle { .. }) && host.is_live() && !host.is_offline() {
+        let key = server(host);
+        if !host.is_server_connected(&key) && !host.lists_saved_sessions(&key) {
+            return home_load::ListView::Loading { skeleton: false };
+        }
+    }
+    view
 }
 
 /// The list's Retry: probe the servers, and read the list again.

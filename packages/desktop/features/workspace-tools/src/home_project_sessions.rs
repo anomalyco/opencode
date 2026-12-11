@@ -315,6 +315,11 @@ impl ProjectSessions {
         self.state.sessions_for(scope)
     }
 
+    /// True while an initial fetch for `scope` is in flight with no sessions cached yet.
+    pub fn is_loading(&self, scope: &str) -> bool {
+        self.loading_scope() == Some(scope)
+    }
+
     /// Whether this cache currently tracks or holds sessions for `server`.
     pub fn affects(&self, server: &ServerKey) -> bool {
         self.state.target().is_some_and(|t| t.server == *server)
@@ -412,7 +417,7 @@ impl ProjectSessions {
     }
 
     /// Polls in-flight results and syncs the target to the currently selected Home project.
-    /// Returns `true` when loaded sessions changed.
+    /// Returns `true` when loaded sessions or loading state changed.
     pub fn poll(&mut self, target: Option<Target>, connected: bool, server: Option<Server>) -> bool {
         let fetched = self.fetch.take();
         self.poll_with(fetched, target, connected, server)
@@ -426,6 +431,7 @@ impl ProjectSessions {
         connected: bool,
         server: Option<Server>,
     ) -> bool {
+        let before_loading = self.loading_scope().map(str::to_owned);
         let mut changed = false;
         if let Some((attempt, sessions)) = fetched {
             let before_len = self.current_len();
@@ -444,7 +450,14 @@ impl ProjectSessions {
                 }
             }
         }
-        changed
+        changed || before_loading.as_deref() != self.loading_scope()
+    }
+
+    fn loading_scope(&self) -> Option<&str> {
+        match &self.state {
+            State::Loading { target, .. } => Some(target.scope.as_str()),
+            _ => None,
+        }
     }
 
     fn current_len(&self) -> Option<usize> {

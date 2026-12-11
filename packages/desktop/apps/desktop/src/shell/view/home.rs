@@ -277,10 +277,20 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         }
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
-    if count == 0 && filtering && !s.home_search_loading() {
-        let query = s.search.text.trim();
-        list = list.child(text(t!("home.sessions.search.noResults", query = query)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));
-    } else if count == 0 && !crate::launch::waiting(s) {
+    let project_loading = selected.is_some() && {
+        let (scope, _) = crate::home_search::HomeSearchHost::home_search_scope(s);
+        s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.is_loading(&scope)
+    };
+    let waiting = crate::launch::waiting(s)
+        || (s.live()
+            && !crate::launch::offline(s)
+            && !matches!(s.launch.phase(crate::projects::home::server(s).as_str()), Some(crate::launch::Phase::Connected)));
+    if count == 0 && filtering {
+        if !s.home_search_loading() {
+            let query = s.search.text.trim();
+            list = list.child(text(t!("home.sessions.search.noResults", query = query)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));
+        }
+    } else if count == 0 && !waiting && !project_loading {
         list = list.child(empty(p, can_create));
     }
     // The focused server's list phase (`load-machine.ts`): placeholder rows while it connects, a

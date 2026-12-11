@@ -348,7 +348,8 @@ fn target(s: &App) -> Start<'_> {
     let server = runtime::active(s);
     let home = s.kernel.slots.get(&crate::projects::HOME_STATE);
     let view = home.servers.iter().find(|v| v.key == *server);
-    if view.is_some_and(|v| v.failed() || v.sign_in_required()) { return Start::Reconnect; }
+    let offline = s.live() && s.launch.phase(server.as_str()).is_some_and(crate::launch::Phase::offline);
+    if view.is_some_and(|v| v.failed() || v.sign_in_required()) || offline { return Start::Reconnect; }
     let preferred = home.last_project.as_ref().filter(|(key, _)| key == server);
     if let Some(p) = preferred
         .and_then(|(_, dir)| {

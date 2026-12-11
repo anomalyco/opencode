@@ -434,6 +434,16 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let bleed = cfg!(target_arch = "wasm32") && s.sidebar_shown_w() == 0.0 && win_w == 0.0 && dock.is_none() && !bottom.visible && !right.visible;
     let safe = session_view::style::safe_area();
     let [_, inset_r, inset_b, inset_l] = if bleed { safe } else { [0.0; 4] };
+    // Its own ground runs under the insets; its controls stay clear of them. While an on-screen
+    // keyboard covers the bottom, collapse home-indicator bleed and lift the shell flush above it.
+    let kb = opencode_ui::style::keyboard_inset();
+    let bar_inset_b = (inset_b - kb).max(0.0);
+    let kb_clear = (kb - (safe[2] - inset_b)).max(0.0);
+    let touch_bar = composer::touch::bar(s, p).map(|bar| {
+        bar.pl(8.0 + inset_l).pr(8.0 + inset_r).min_h(57.0 + bar_inset_b).h(57.0 + bar_inset_b).pb(bar_inset_b)
+    });
+    let panel_bleed_bottom = bleed && s.narrow() && touch_bar.is_none() && !bottom.visible && !chrome().bottom && inset_b > 0.0;
+    let (panel_inset_x, panel_mb, panel_pb) = if panel_bleed_bottom { (0.0, 0.0, bar_inset_b) } else { (inset, 8.0 + chrome().foot(), 0.0) };
     // A layout switch moves the panel, the sidebar and every tab on GLIDE, with the panel on top:
     // the tabs slide under its edges between the titlebar and the sidebar rather than over the
     // page. The titlebar row comes and goes at once, and below the panel while it does.
@@ -484,8 +494,9 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // the side region's flight by layout in Desktop too, on whole device pixels. Under a phone's
     // side insets the frame reaches the screen's edge and the page (`panel`) sits inside them.
     let surface = |frame: El| {
-        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(inset).mt(chrome().top()).mr(inset).mb(8.0 + chrome().foot())
-            .radius(10.0).fill(p.bg_base).elevate(p.raised).clip_soft(0.0);
+        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(panel_inset_x).mt(chrome().top()).mr(panel_inset_x).mb(panel_mb)
+            .fill(p.bg_base).elevate(p.raised).clip_soft(0.0);
+        let frame = if panel_bleed_bottom { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
         if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
     let page = scope_draft_exit(s, col()
@@ -519,8 +530,8 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
             Route::Draft(_) => draft_region(s, p, panel_sz),
         } })
         .child(crate::dropzone::overlay(s, p, panel_sz)));
-    let panel = if inset_l + inset_r > 0.0 {
-        surface(col().key("panel-frame").pl(inset_l).pr(inset_r)).child(page.grow(1.0).w_full().min_h(0.0))
+    let panel = if inset_l + inset_r + inset_b > 0.0 {
+        surface(col().key("panel-frame").pl(inset_l).pr(inset_r).pb(panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
         surface(page)
     };
@@ -590,15 +601,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    // Its own ground runs under the insets; its controls stay clear of them. While an on-screen
-    // keyboard covers the bottom, collapse home-indicator bleed and lift the shell flush above it.
-    let kb = opencode_ui::style::keyboard_inset();
-    let bar_inset_b = (inset_b - kb).max(0.0);
-    let kb_clear = (kb - (safe[2] - inset_b)).max(0.0);
-    let touch_bar = composer::touch::bar(s, p).map(|bar| {
-        bar.pl(8.0 + inset_l).pr(8.0 + inset_r).min_h(57.0 + bar_inset_b).h(57.0 + bar_inset_b).pb(bar_inset_b)
-    });
-    let foot_clear = if touch_bar.is_none() { inset_b.max(kb_clear) } else { kb_clear };
+    let foot_clear = if touch_bar.is_none() && !panel_bleed_bottom { inset_b.max(kb_clear) } else { kb_clear };
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
@@ -638,10 +641,11 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     if !cfg!(target_arch = "wasm32") {
         return window;
     }
+    let web_pad = if panel_bleed_bottom { 0.0 } else { 1.0 };
     let web_shell = el().key("web-shell").clip_soft(0.0).child(window);
-    // Inside the safe area, or out under its side and bottom insets to 1 pt from the screen's edge.
-    let web_shell = if inset_l + inset_r + inset_b > 0.0 { web_shell.pin(Some(1.0 - inset_l), Some(1.0), Some(1.0 - inset_r), Some(1.0 - inset_b)) } else { web_shell.w_full().h_full() };
-    let web_root = el().key("web-root").w_full().h_full().padding(1.0).child(web_shell);
+    // Inside the safe area, or out under its side and bottom insets (flush on bleeding edges).
+    let web_shell = if inset_l + inset_r + inset_b > 0.0 { web_shell.pin(Some(web_pad - inset_l), Some(1.0), Some(web_pad - inset_r), Some(web_pad - inset_b)) } else { web_shell.w_full().h_full() };
+    let web_root = el().key("web-root").w_full().h_full().pt(1.0).pr(web_pad).pb(web_pad).pl(web_pad).child(web_shell);
     if p.bg_deep.a < 1.0 { web_root.fill(p.bg_deep) } else { web_root }
 }
 

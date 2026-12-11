@@ -156,7 +156,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         .collect();
     if !ungrouped.is_empty() {
         body = body.child(sized_strip(s, p, "nav-tabs-ungrouped", &ungrouped));
-    } else if doc.groups.is_empty() && pins::visible_items(s).is_empty() {
+    } else if doc.groups.is_empty() && pins::visible_items(s).is_empty() && !(s.live() && crate::launch::waiting(s)) {
         body = body.child(
             row().key("nav-tabs-empty").w_full().py(24.0).center().child(text(t!("navigation.empty.title")).font(GROUP_HEAD).color(p.faint)),
         );

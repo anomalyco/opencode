@@ -167,7 +167,7 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
             .child(virtual_list(p, "recent-tabs", here.clone(), lines, false, false, ROW_H + ROW_GAP));
         list = list.child(group);
     }
-    if drafts.is_empty() && pinned.is_empty() && recent.is_empty() && !more {
+    if drafts.is_empty() && pinned.is_empty() && recent.is_empty() && !more && !(s.live() && crate::launch::waiting(s)) {
         list = list.child(text(t!("sidebar.recent.empty")).key("recent-empty").font(UI).color(p.faint).px(6.0).py(8.0));
     }
     let viewport = col().grow(1.0).shrink().min_h(0.0);
@@ -382,7 +382,7 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
         }
         let est = if view.metadata { TWO_LINE_H + ROW_GAP } else { ROW_H + ROW_GAP };
         list = list.child(virtual_list(p, "sidebar-recent-groups", here, lines, true, hide_avatars, est).pb(10.0));
-    } else if drafts.is_empty() && crate::tabs::pins::state(s).doc.items.is_empty() {
+    } else if drafts.is_empty() && crate::tabs::pins::state(s).doc.items.is_empty() && !(s.live() && crate::launch::waiting(s)) {
         list = list.child(text(t!("sidebar.recent.empty")).key("recent-empty").font(UI).color(p.faint).px(6.0).py(8.0));
     }
     let viewport = col().grow(1.0).shrink().min_h(0.0);
