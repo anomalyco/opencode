@@ -47,9 +47,14 @@ impl Job {
             let Some(mode) = self.ctl.mode() else { break };
             self.pace_thread(mode, false, &low);
             let installed = installer::installed();
-            if mode == Mode::Launch && installed.is_some() {
+            if mode == Mode::Launch && let Some(engine) = installed.as_ref() {
                 rune::marks::mark("browser.engine.probe.installed");
                 self.ctl.end(EngineStatus::Installed);
+                if let Some(version) = engine.version
+                    && installer::pin_active_version(root, version).is_ok()
+                {
+                    installer::remove_old(root, version);
+                }
                 break;
             }
             if mode != Mode::Urgent && let Some(reason) = background::pause_reason(mode == Mode::Update) {
@@ -103,14 +108,15 @@ impl Job {
                 Ok(()) => {
                     rune::marks::mark("browser.engine.installed");
                     log(&format!("browser engine {} installed in {} µs", release.version, started.elapsed().as_micros()));
-                    if mode != Mode::Update {
+                    if mode != Mode::Update && installer::pin_active_version(root, release.version).is_ok() {
                         installer::remove_old(root, release.version);
+                    } else {
+                        installer::sweep_partials(root);
                     }
-                    installer::sweep_partials(root);
                     let quiet = self.ctl.mode().filter(|&now| now != Mode::Urgent);
                     self.ctl.end(EngineStatus::Installed);
                     if let Some(quiet) = quiet && let Some(engine) = installer::installed() {
-                        self.warm(&engine.bin, quiet);
+                        self.warm(root, &engine, quiet);
                     }
                     break;
                 }
@@ -159,7 +165,7 @@ impl Job {
         }
     }
 
-    fn warm(&self, bin: &Path, mode: Mode) {
+    fn warm(&self, root: &Path, engine: &installer::Installed, mode: Mode) {
         let asked = Instant::now();
         loop {
             if mode == Mode::Launch && self.ctl.engine_starts() {
@@ -173,8 +179,17 @@ impl Job {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
+        // Hold a shared version lock across the warm-up process so a concurrent cleaner cannot
+        // rename the folder out from under the spawned binary.
+        let _pin = match engine.version {
+            Some(version) => match installer::pin_version_guard(root, version) {
+                Ok(guard) => Some(guard),
+                Err(why) => return log(&format!("browser engine: not warmed (couldn't lock {version}: {why})")),
+            },
+            None => None,
+        };
         let started = Instant::now();
-        let mut command = std::process::Command::new(bin);
+        let mut command = std::process::Command::new(&engine.bin);
         command
             .arg("--print-cef-dir")
             .stdin(std::process::Stdio::null())

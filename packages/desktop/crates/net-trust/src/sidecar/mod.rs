@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
@@ -14,8 +13,6 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(25);
 pub const BODY_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// Maximum sidecar release-index manifest size read into memory (1 MiB).
 pub const MAX_INDEX_BYTES: u64 = 1 << 20;
-
-static TRASH_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// How a sidecar archive earns its install.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,152 +266,8 @@ pub fn url_host(url: &str) -> String {
     rest.split(['/', '?', '#']).next().unwrap_or_default().to_owned()
 }
 
-/// True when `path` itself is a symlink or (on Windows) any reparse point such as a junction.
-pub fn is_reparse_or_symlink(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        meta.file_attributes() & 0x0400 != 0
-    }
-    #[cfg(not(windows))]
-    false
-}
-
-/// True when any path in `paths` is a symlink or Windows reparse point.
-pub fn any_reparse_or_symlink(paths: &[&Path]) -> bool {
-    paths.iter().any(|p| is_reparse_or_symlink(p))
-}
-
-/// True when `path` is a regular file and not a symlink or Windows reparse point.
-pub fn is_plain_file(path: &Path) -> bool {
-    !is_reparse_or_symlink(path) && path.is_file()
-}
-
-/// Whether an I/O write error indicates a full disk or exceeded quota.
-pub fn is_storage_full(err: &std::io::Error) -> bool {
-    // ERROR_HANDLE_DISK_FULL (39), ERROR_DISK_FULL (112); ENOSPC (28), EDQUOT (69 macOS / 122 Linux).
-    #[cfg(windows)]
-    let full = matches!(err.raw_os_error(), Some(39 | 112));
-    #[cfg(target_os = "macos")]
-    let full = matches!(err.raw_os_error(), Some(28 | 69));
-    #[cfg(target_os = "linux")]
-    let full = matches!(err.raw_os_error(), Some(28 | 122));
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    let full = false;
-    full || err.kind() == ErrorKind::StorageFull
-}
-
-/// Lists direct child entries in `root` whose UTF-8 file name parses via `parse`.
-pub fn scan_dir_versions<T>(root: &Path, parse: impl Fn(&str) -> Option<T>) -> Vec<T> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
-    entries.flatten().filter_map(|e| e.file_name().to_str().and_then(&parse)).collect()
-}
-
-/// Versions in `versions` eligible for removal while retaining `keep`, anything newer than `keep`,
-/// and the newest installed version of every other revision.
-pub fn removable_versions<V: Copy + Ord>(versions: &[V], keep: V, rev: impl Fn(V) -> u32) -> Vec<V> {
-    let keep_rev = rev(keep);
-    versions
-        .iter()
-        .copied()
-        .filter(|&v| {
-            let r = rev(v);
-            v < keep && (r == keep_rev || versions.iter().copied().filter(|&o| rev(o) == r).max() != Some(v))
-        })
-        .collect()
-}
-
-/// Moves `dir` aside to `root/.<name>.old-<pid>-<seq>` and deletes it. Windows refuses the rename
-/// while files inside are open, leaving any running sidecar intact.
-pub fn move_dir_to_trash(root: &Path, dir: &Path, name: &str) {
-    let seq = TRASH_SEQ.fetch_add(1, Ordering::Relaxed);
-    let trash = root.join(format!(".{name}.old-{}-{seq}", std::process::id()));
-    if std::fs::rename(dir, &trash).is_ok() {
-        std::fs::remove_dir_all(&trash).ok();
-    }
-}
-
-/// Removes `root/<name>` safely without following symlinks or Windows junctions.
-pub fn discard_dir_to_trash(root: &Path, name: &str) {
-    let dir = root.join(name);
-    let Ok(meta) = std::fs::symlink_metadata(&dir) else { return };
-    if is_reparse_or_symlink(&dir) {
-        return;
-    }
-    if !meta.is_dir() {
-        std::fs::remove_file(&dir).ok();
-        return;
-    }
-    move_dir_to_trash(root, &dir, name);
-}
-
-/// Removes dead `.<ver>.staging-<pid>-<seq>` and `.<ver>.old-<pid>[-<seq>]` folders under `root`
-/// whose owning process has exited. Never follows symlinks or Windows junctions.
-pub fn sweep_dead_staging_dirs(root: &Path, valid_ver: impl Fn(&str) -> bool, pid_alive: impl Fn(u32) -> bool) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let pid = name.strip_prefix('.').and_then(|name| {
-            let (ver, pid) = if let Some((ver, rest)) = name.split_once(".staging-") {
-                let (pid, seq) = rest.split_once('-')?;
-                seq.parse::<u64>().ok()?;
-                (ver, pid)
-            } else {
-                let (ver, rest) = name.split_once(".old-")?;
-                let pid = match rest.split_once('-') {
-                    Some((pid, seq)) => {
-                        seq.parse::<u64>().ok()?;
-                        pid
-                    }
-                    None => rest,
-                };
-                (ver, pid)
-            };
-            valid_ver(ver).then_some(())?;
-            pid.parse::<u32>().ok()
-        });
-        if pid.is_some_and(|pid| pid != std::process::id() && !pid_alive(pid)) {
-            let path = entry.path();
-            if !is_reparse_or_symlink(&path) {
-                std::fs::remove_dir_all(path).ok();
-            }
-        }
-    }
-}
-
-/// Removes stale partial downloads (`.<ver>-<16 hex>.part`) older than `max_age` under `root`.
-/// Holds an exclusive file lock while unlinking so active downloads in other processes stay safe,
-/// and never follows symlinks or Windows junctions.
-pub fn sweep_stale_part_files(root: &Path, max_age: Duration, valid_ver: impl Fn(&str) -> bool) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let ours = name
-            .to_str()
-            .and_then(|name| name.strip_prefix('.')?.strip_suffix(".part")?.rsplit_once('-'))
-            .is_some_and(|(ver, hash)| {
-                valid_ver(ver) && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            });
-        let path = entry.path();
-        let stale = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= max_age));
-        if !ours || !stale || is_reparse_or_symlink(&path) {
-            continue;
-        }
-        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
-        // Removed while the lock is held, so no download starts on it in between.
-        if file.try_lock().is_ok() {
-            std::fs::remove_file(&path).ok();
-        }
-    }
-}
+mod fs;
+pub use fs::*;
 
 /// HTTP statuses that mean a proxy, filter, or server refused the download.
 pub fn blocked_http_status(code: u16) -> bool {

@@ -10,6 +10,7 @@ mod electron;
 pub(crate) mod folders;
 mod location;
 mod process;
+pub(crate) mod ready;
 mod receipt;
 mod registry;
 mod scheme;
@@ -17,6 +18,12 @@ mod shortcut;
 
 pub use location::InstallLocation;
 pub use process::{close_running, file_sha256, raw_command_line, running_under};
+pub use ready::{
+    LEGACY_READY_GRACE, ReadyOwner, ReadySweepContext, StageReceipt, bundle_version,
+    clear_stage_receipt, is_superseded_version, parse_ready_owner, process_gone, read_stage_receipt,
+    should_retire_legacy_staged, should_retire_ready, stage_receipt_path, strip_prefix_ci,
+    write_stage_receipt,
+};
 pub use receipt::{RECEIPT, has_receipt, installed_by_setup, write_receipt};
 use scheme::{SchemeWrite, may_write_scheme, same_path};
 
@@ -181,14 +188,53 @@ fn clear_notifications(p: &Product) -> bool {
     ToastNotificationManager::History().and_then(|h| h.ClearWithId(&id)).is_ok()
 }
 
-/// Removes `dir` and everything in it, retrying while a scanner or an exiting process still
-/// holds a file. True once it's gone.
+fn clear_readonly_tree(root: &Path) {
+    use std::os::windows::fs::MetadataExt as _;
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else { continue };
+        if depth > 32 || meta.file_type().is_symlink() || meta.file_attributes() & 0x0400 != 0 {
+            continue;
+        }
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            std::fs::set_permissions(&dir, perms).ok();
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
+            if m.file_type().is_symlink() || m.file_attributes() & 0x0400 != 0 {
+                continue;
+            }
+            let mut p = m.permissions();
+            if p.readonly() {
+                p.set_readonly(false);
+                std::fs::set_permissions(&path, p).ok();
+            }
+            if m.is_dir() {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+}
+
+/// Removes `dir` and everything in it, clearing Windows read-only attributes and retrying while a
+/// scanner or an exiting process still holds a file. True once it's gone.
 pub fn remove_dir(dir: &Path) -> bool {
+    let mut cleared = false;
     for _ in 0..40 {
         match std::fs::remove_dir_all(dir) {
             Ok(()) => return true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+            Err(_) => {
+                if !cleared {
+                    clear_readonly_tree(dir);
+                    cleared = true;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
     }
     false

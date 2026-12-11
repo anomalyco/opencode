@@ -230,12 +230,41 @@ impl BrowserHost {
             let Some(profile) = profile else {
                 return link.set(EngineStatus::Failed(Fault::Dirs(installer::NO_DIRS).into()));
             };
-            let Some(engine) = installer::installed() else {
-                if start == Start::Only {
-                    return link.set(EngineStatus::NotInstalled);
+            // Acquire and hold the shared version lock before spawning so a concurrent cleaner
+            // cannot rename the selected folder; retry once if a cleaner just superseded it.
+            let mut attempt = 0;
+            let engine = loop {
+                let Some(candidate) = installer::installed() else {
+                    if start == Start::Only {
+                        return link.set(EngineStatus::NotInstalled);
+                    }
+                    // The launch's quiet download, when it runs, is the one this page joins.
+                    return prefetch.start(Mode::Urgent, &link.shared, link.waker.clone());
+                };
+                let Some(version) = candidate.version else {
+                    break candidate;
+                };
+                let Some(root) = installer::try_engines_root() else {
+                    return link.set(EngineStatus::Failed(Fault::Dirs(installer::NO_DIRS).into()));
+                };
+                match installer::pin_active_version(&root, version) {
+                    Ok(()) => break candidate,
+                    Err(_) if attempt == 0 => {
+                        attempt += 1;
+                    }
+                    Err(why) => {
+                        crate::engine_log::log(
+                            link.profile.as_deref(),
+                            &format!("gen={generation} pin-failed version={version}: {why}"),
+                        );
+                        if start == Start::Only {
+                            return link.set(EngineStatus::Installed);
+                        }
+                        return link.set(EngineStatus::Failed(
+                            Fault::Launch(format!("couldn't lock browser engine {version}: {why}")).into(),
+                        ));
+                    }
                 }
-                // The launch's quiet download, when it runs, is the one this page joins.
-                return prefetch.start(Mode::Urgent, &link.shared, link.waker.clone());
             };
             rune::marks::mark("browser.engine.spawn");
             spawn_and_attach(&engine, &sock, &profile, mach_service, &link);

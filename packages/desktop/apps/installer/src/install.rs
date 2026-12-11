@@ -235,8 +235,8 @@ pub fn install(p: &Product, location: &InstallLocation, desktop_shortcut: bool, 
     if let Err(e) = prestage::cleanup(root) {
         log(&format!("preload cleanup: {e}"));
     }
-    // A version the updater staged for the install it replaced would go back in on the next restart.
-    win_install::remove_dir(&beside(root, "staged"));
+    // Conservatively sweep superseded updater stages beside `root` now that `p.version()` is installed.
+    sweep_superseded_updater_bundles(root, p.version());
     // Other channels retain their best-effort receipt; the updater repairs it from registration.
     if !stable && let Err(e) = win_install::write_receipt(root) {
         log(&e);
@@ -421,6 +421,40 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
         std::thread::sleep(Duration::from_millis(250));
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+/// Conservatively removes superseded `.<folder>.ready-*` and legacy `.<folder>.staged` updater
+/// bundles beside `root` using `win_install`'s shared ownership and version checks.
+fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
+    let Some(parent) = root.parent() else { return };
+    let folder = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if folder.is_empty() {
+        return;
+    }
+    // Respect any active staged-update receipt beside `root` rather than bypassing receipt protection.
+    let active_receipt = win_install::read_stage_receipt(root);
+    let ctx = win_install::ReadySweepContext {
+        current_version: installed_version,
+        keep_ready: active_receipt.as_ref().map(|r| (r.dir.as_str(), r.version.as_str())),
+        self_pid: std::process::id(),
+    };
+    let staged = format!(".{folder}.staged");
+    let ready_prefix = format!(".{folder}.ready-");
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let retire = if let Some(rest) = win_install::strip_prefix_ci(&name, &ready_prefix) {
+            win_install::should_retire_ready(&name, &path, rest, &ctx)
+        } else if name.eq_ignore_ascii_case(&staged) {
+            win_install::should_retire_legacy_staged(&name, &path, &ctx)
+        } else {
+            false
+        };
+        if retire {
+            win_install::remove_dir(&path);
+        }
+    }
 }
 
 /// `<parent>\.<folder>.<what>`, beside the install as the updater keeps its folders.

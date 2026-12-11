@@ -39,11 +39,11 @@ use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
-        ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_NOT_SUPPORTED_ON_DAX,
-        ERROR_RM_DISCONNECTED, ERROR_RM_NOT_ACTIVE, ERROR_TRANSACTED_MAPPING_UNSUPPORTED_REMOTE,
-        ERROR_TRANSACTIONAL_OPEN_NOT_ALLOWED, ERROR_TRANSACTIONMANAGER_NOT_FOUND,
-        ERROR_TRANSACTIONMANAGER_NOT_ONLINE, ERROR_TRANSACTIONS_UNSUPPORTED_REMOTE, GENERIC_WRITE,
-        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_NOT_SUPPORTED_ON_DAX,
+        ERROR_RM_DISCONNECTED, ERROR_RM_NOT_ACTIVE, ERROR_SHARING_VIOLATION,
+        ERROR_TRANSACTED_MAPPING_UNSUPPORTED_REMOTE, ERROR_TRANSACTIONAL_OPEN_NOT_ALLOWED,
+        ERROR_TRANSACTIONMANAGER_NOT_FOUND, ERROR_TRANSACTIONMANAGER_NOT_ONLINE,
+        ERROR_TRANSACTIONS_UNSUPPORTED_REMOTE, GENERIC_WRITE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     },
     Storage::FileSystem::*,
     System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
@@ -302,6 +302,30 @@ fn retire_plain(old: &Path) -> io::Result<()> {
     unlink_node(None, old, true)
 }
 
+fn is_transient_lock(err: &io::Error) -> bool {
+    err.raw_os_error()
+        .and_then(|c| u32::try_from(c).ok())
+        .is_some_and(|code| matches!(code, ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+}
+
+/// Retires `old`, treating an already-absent folder as success and briefly retrying transient
+/// sharing/lock violations (e.g. an antivirus scan finishing on a staged file).
+pub(crate) fn retire_retrying(old: &Path) -> io::Result<Mode> {
+    const TRIES: usize = 3;
+    let mut attempt = 0;
+    loop {
+        match retire(old) {
+            Ok(mode) => return Ok(mode),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Mode::Plain),
+            Err(e) if attempt + 1 < TRIES && is_transient_lock(&e) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn open_plain(path: &Path, access: u32, share: u32) -> io::Result<OwnedHandle> {
     // SAFETY: NUL-terminated path; `FILE_FLAG_OPEN_REPARSE_POINT` refuses following links/junctions
     // and `FILE_FLAG_BACKUP_SEMANTICS` allows opening directories directly by handle.
@@ -338,6 +362,30 @@ fn handle_attrs(h: &OwnedHandle) -> io::Result<u32> {
     Ok(unsafe { info.assume_init().dwFileAttributes })
 }
 
+fn clear_readonly(h: &OwnedHandle, attrs: u32) -> io::Result<()> {
+    if attrs & FILE_ATTRIBUTE_READONLY == 0 {
+        return Ok(());
+    }
+    let next = attrs & !FILE_ATTRIBUTE_READONLY;
+    // `FILE_BASIC_INFO::FileAttributes == 0` means "leave attributes unchanged".
+    let info = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: if next == 0 { FILE_ATTRIBUTE_NORMAL } else { next },
+    };
+    // SAFETY: valid open handle with `FILE_WRITE_ATTRIBUTES` access and sized `FILE_BASIC_INFO`.
+    check(unsafe {
+        SetFileInformationByHandle(
+            h.as_raw_handle(),
+            FileBasicInfo,
+            (&raw const info).cast(),
+            mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    })
+}
+
 fn mark_delete(h: &OwnedHandle) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: valid open handle with `DELETE` access and correctly sized `FILE_DISPOSITION_INFO`.
@@ -345,7 +393,7 @@ fn mark_delete(h: &OwnedHandle) -> io::Result<()> {
         SetFileInformationByHandle(
             h.as_raw_handle(),
             FileDispositionInfo,
-            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            (&raw const info).cast(),
             mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
         )
     })
@@ -414,10 +462,15 @@ fn read_dir_handle(h: &OwnedHandle) -> io::Result<Vec<OsString>> {
 /// At `is_root`, `opencode-desktop.exe` is first opened with exclusive `GENERIC_WRITE | DELETE`
 /// (share `0`) and deleted before any sibling asset so a mapped executable fails fast intact.
 fn unlink_node(tx: Option<&Transaction>, path: &Path, is_root: bool) -> io::Result<()> {
-    let h = open_node(tx, path, DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+    let base_access = DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
+    let h = open_node(tx, path, base_access | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .or_else(|e| if e.kind() == io::ErrorKind::PermissionDenied { open_node(tx, path, base_access, FILE_SHARE_READ | FILE_SHARE_WRITE) } else { Err(e) })?;
     let attrs = handle_attrs(&h)?;
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::other("not following an update reparse point"));
+    }
+    if attrs & FILE_ATTRIBUTE_READONLY != 0 {
+        clear_readonly(&h, attrs)?;
     }
     if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 {
         mark_delete(&h)?;
@@ -425,7 +478,25 @@ fn unlink_node(tx: Option<&Transaction>, path: &Path, is_root: bool) -> io::Resu
     }
     if is_root {
         let exe = path.join(super::EXE);
-        match open_node(tx, &exe, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0) {
+        let exe_open = open_node(tx, &exe, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0).or_else(|e| {
+            if e.kind() != io::ErrorKind::PermissionDenied {
+                return Err(e);
+            }
+            // A read-only executable refuses `GENERIC_WRITE`; clear the attribute on a share-0
+            // handle (still refusing mapped images) before retrying exclusive delete.
+            let attr_h = open_node(tx, &exe, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, 0)?;
+            let exe_attrs = handle_attrs(&attr_h)?;
+            if exe_attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::Error::other("not following an update reparse point"));
+            }
+            if exe_attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                return Err(io::Error::other("update executable path is a directory"));
+            }
+            clear_readonly(&attr_h, exe_attrs)?;
+            drop(attr_h);
+            open_node(tx, &exe, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0)
+        });
+        match exe_open {
             Ok(exe_h) => {
                 let exe_attrs = handle_attrs(&exe_h)?;
                 if exe_attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

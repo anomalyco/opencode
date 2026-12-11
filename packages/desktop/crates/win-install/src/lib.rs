@@ -26,6 +26,14 @@ mod win;
 
 pub use product::{EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID, default_name, side_by_side};
 #[cfg(target_os = "windows")]
-pub use win::{Identity, InstallLocation, RECEIPT, close_running, file_sha256, has_receipt, installed_by_setup, write_receipt, default_root, installed_root, other_installs, refresh, register, raw_command_line, remove_dir, repair_scheme, running_under, settle_identity, unregister};
+pub use win::{
+    Identity, InstallLocation, LEGACY_READY_GRACE, RECEIPT, ReadyOwner, ReadySweepContext,
+    StageReceipt, bundle_version, clear_stage_receipt, close_running, default_root, file_sha256,
+    has_receipt, installed_by_setup, installed_root, is_superseded_version, other_installs,
+    parse_ready_owner, process_gone, raw_command_line, read_stage_receipt, refresh, register,
+    remove_dir, repair_scheme, running_under, settle_identity, should_retire_legacy_staged,
+    should_retire_ready, stage_receipt_path, strip_prefix_ci, unregister, write_receipt,
+    write_stage_receipt,
+};
 #[cfg(target_os = "windows")]
 pub use win::folders::{documents, downloads, local_app_data, protected_folders, roaming_app_data};

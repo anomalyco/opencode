@@ -238,6 +238,9 @@ struct Plan {
 fn plan(root: &Path, caches: bool, delete_data: bool) -> Plan {
     let exe = root.join(win_install::EXE);
     let mut plan = Plan { delete: std::iter::once(root.to_owned()).chain(updater_folders(root)).collect(), ..Plan::default() };
+    if let Some(receipt) = win_install::stage_receipt_path(root).filter(|p| p.exists() && !is_link(p)) {
+        plan.files.push(receipt);
+    }
     // The browser engine's folder is shared by every app with a browser pane: only this
     // install's socket, and with its data its browser profile, are its own.
     if let Some(engine) = crate::dirs::engine() {

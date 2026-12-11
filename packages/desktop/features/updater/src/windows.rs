@@ -35,6 +35,9 @@
 
 pub(super) mod bundle;
 pub(super) mod receipt;
+mod sweep;
+
+pub(super) use sweep::sweep_post_apply;
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -112,8 +115,11 @@ pub fn platform(exe: &Path, version: &str, build_channel: &str, updates: PathBuf
     }
     let root = exe.parent()?.to_path_buf();
     let owned = owned(&root, &trust);
-    sweep(&root, &updates);
+    if !root.join(EXE).is_file() {
+        sweep::repair_interrupted(&root);
+    }
     let _ = receipt::at(&root);
+    sweep::sweep(&root, &updates, version, None);
     let facts = Facts { version: version.to_owned(), channel: feed::feed_channel(), service, updates };
     let args = rune::tooling::without_relaunch_drops(std::env::args_os().skip(1).collect());
     Some(Windows { engine: Engine::new(facts), version: version.to_owned(), root, trust, owned, staged: Mutex::new(None), args })
@@ -175,6 +181,15 @@ impl Platform for Windows {
     }
 
     fn check(&self) -> Result<Option<super::machine::Target>, String> {
+        // Re-sweep on checks too so bundles deferred while a post-update helper was still
+        // retiring `.old-*` at launch (or transiently locked by a scanner) are reclaimed.
+        let active_staged = self.staged.lock().ok().and_then(|s| s.as_ref().map(|st| (st.dir.clone(), st.version.clone())));
+        sweep::sweep(
+            &self.root,
+            &self.engine.facts.updates,
+            &self.version,
+            active_staged.as_ref().map(|(d, v)| (d.as_path(), v.as_str())),
+        );
         // A racing launch can own the workspace on the old image. That process must never
         // replace the newer tree it is no longer running from, even on an offline check.
         if let Some(installed) = receipt::at(&self.root)
@@ -199,9 +214,13 @@ impl Platform for Windows {
         if let Some((sha256, staged_dir)) = matched_staged {
             self.verify_quick(&staged_dir)?;
             first_start(&staged_dir.join(EXE));
+            let (keep, keep_ver) = (staged_dir.clone(), found.version.clone());
             let previous = self.staged.lock().unwrap_or_else(|e| e.into_inner()).replace(Staged { version: found.version, sha256, dir: staged_dir });
-            // The guard is gone by now, so the old `Staged` drops outside the mutex.
-            drop(previous);
+            // Retire any superseded stage from earlier in this session outside the mutex.
+            if let Some(prev) = previous && prev.dir != keep {
+                bundle::retire_retrying(&prev.dir).ok();
+            }
+            sweep::sweep(&self.root, &self.engine.facts.updates, &self.version, Some((&keep, &keep_ver)));
             return Ok(());
         }
         // Only the path is read under the guard; the disk `stat` runs once the mutex is free.
@@ -228,8 +247,12 @@ impl Platform for Windows {
             })
         })?;
         log(&format!("updater: {} staged in {}", staged.version, staged.dir.display()));
+        let (keep, keep_ver) = (staged.dir.clone(), staged.version.clone());
         let previous = self.staged.lock().ok().and_then(|mut slot| slot.replace(staged));
-        drop(previous);
+        if let Some(prev) = previous && prev.dir != keep {
+            bundle::retire_retrying(&prev.dir).ok();
+        }
+        sweep::sweep(&self.root, &self.engine.facts.updates, &self.version, Some((&keep, &keep_ver)));
         Ok(())
     }
 
@@ -302,7 +325,10 @@ impl Windows {
                 return Err(format!("could not stage the update: stage path {} already exists", dest.display()));
             }
             std::fs::rename(&app, &dest).map_err(|e| format!("could not stage the update: {e}"))?;
-            receipt::stage(&dest, version, &target.sha256)?;
+            if let Err(e) = receipt::stage(&self.root, &dest, version, &target.sha256) {
+                bundle::retire_retrying(&dest).ok();
+                return Err(e);
+            }
             flush(&dest);
             first_start(&dest.join(EXE));
             Ok(Staged { version: version.to_owned(), sha256: target.sha256.clone(), dir: dest })
@@ -596,106 +622,6 @@ fn binaries(dir: &Path, out: &mut Vec<PathBuf>) {
             }
         }
     }
-}
-
-/// Clears what an earlier update left: the previous version's folder, unfinished unpacks and
-/// downloads, and the helper's links or copies.
-fn sweep(root: &Path, updates: &Path) {
-    let mut root_intact = root.join(EXE).is_file();
-    if !root_intact && repair_interrupted(root) {
-        root_intact = root.join(EXE).is_file();
-    }
-    let mut helper_running = false;
-    if let Ok(entries) = std::fs::read_dir(updates) {
-        for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n.strip_prefix("download-").and_then(parse_pid_prefix).is_some_and(bundle::process_gone) {
-                std::fs::remove_dir_all(e.path()).ok();
-            } else if let Some(rest) = n.strip_prefix("opencode-update-helper-") {
-                // A helper's copy can't be removed while it runs. A hard-linked helper can (its
-                // file has another name, the staged executable's), so the app it waits on, the
-                // pid in its name, stands for it, and its link stays until that app is gone.
-                let waiting = rest.strip_suffix(".exe").and_then(|pid| pid.parse::<u32>().ok()).is_some_and(|pid| pid != std::process::id() && !bundle::process_gone(pid));
-                if waiting || std::fs::remove_file(e.path()).is_err() {
-                    helper_running = true;
-                }
-            }
-        }
-    }
-    let name = dir_name(root);
-    let keep_ready = receipt::staged()
-        .and_then(|st| st.staged_path(root).file_name().map(|n| n.to_string_lossy().into_owned()));
-    if let Some(parent) = root.parent()
-        && let Ok(entries) = std::fs::read_dir(parent)
-    {
-        let (old_prefix, staging_prefix, ready_prefix) = (format!(".{name}.old-"), format!(".{name}.staging-"), format!(".{name}.ready-"));
-        let entries: Vec<(String, PathBuf)> = entries.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
-        let swap_in_progress = entries
-            .iter()
-            .any(|(n, _)| n.strip_prefix(&old_prefix).and_then(|pid| pid.parse::<u32>().ok()).is_some_and(|pid| !bundle::process_gone(pid)));
-        for (n, path) in &entries {
-            if root_intact && n.strip_prefix(&old_prefix).and_then(|p| p.parse::<u32>().ok()).is_some_and(bundle::process_gone)
-                || n.strip_prefix(&staging_prefix).and_then(parse_pid_prefix).is_some_and(bundle::process_gone)
-            {
-                // A locked image does not protect the assets beside it. Never remove even one
-                // entry on a refusal; another launch tries again. Stages belong to their helper.
-                bundle::retire(path).ok();
-            } else if root_intact
-                && !swap_in_progress
-                && !helper_running
-                && let Some(rest) = n.strip_prefix(&ready_prefix)
-                && keep_ready.as_deref().is_none_or(|k| !k.eq_ignore_ascii_case(n))
-            {
-                // Reclaim orphaned `.ready-*` folders from skipped releases (matching official
-                // `installer.nsh:152-215` `removeStagedUpdates`), keeping any stage owned by a
-                // still-living process (including another profile sharing this install root).
-                let live_owner = rest.split_once('-').and_then(|(_, tail)| parse_pid_prefix(tail))
-                    .is_some_and(|pid| pid == std::process::id() || !bundle::process_gone(pid));
-                if !live_owner {
-                    bundle::retire(path).ok();
-                }
-            }
-        }
-    }
-}
-
-/// If a non-transacted helper was killed in the window after moving `root` to `.old-<pid>` and
-/// before placing the verified stage, restore `root` from the verified stage (or `.old-<pid>`)
-/// once that helper PID is gone, before any `.old-*` retirement can run.
-fn repair_interrupted(root: &Path) -> bool {
-    if root.exists() {
-        return false;
-    }
-    let Some(parent) = root.parent() else { return false };
-    let name = dir_name(root);
-    let Ok(entries) = std::fs::read_dir(parent) else { return false };
-    let old_prefix = format!(".{name}.old-");
-    let mut dead_old: Option<PathBuf> = None;
-    for e in entries.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if let Some(pid) = n.strip_prefix(&old_prefix).and_then(|p| p.parse::<u32>().ok())
-            && bundle::process_gone(pid)
-        {
-            let path = e.path();
-            if path.join(EXE).is_file() {
-                dead_old = Some(path);
-                break;
-            }
-        }
-    }
-    let Some(old) = dead_old else { return false };
-    if let Some(st) = receipt::staged() {
-        let staged_dir = st.staged_path(root);
-        if bundle::matches_id(&staged_dir, &st.bundle) && std::fs::rename(&staged_dir, root).is_ok() {
-            log(&format!("updater: completed interrupted swap of {} into {}", st.version, root.display()));
-            return true;
-        }
-    }
-    if std::fs::rename(&old, root).is_ok() {
-        log(&format!("updater: restored {} from {}", root.display(), old.display()));
-        return true;
-    }
-    false
 }
 
 fn log(message: &str) {
