@@ -18,7 +18,6 @@ use crate::redactor::{RedactOptions, Redactor};
 /// Configuration for [`CassetteTransport`].
 #[derive(Clone, Default)]
 pub struct ReplayOptions {
-    pub directory: Option<PathBuf>,
     pub redact: RedactOptions,
     pub matcher: Option<RequestMatcher>,
     /// Optional byte chunk size used to split replayed response bodies for incremental framing tests.
@@ -29,6 +28,7 @@ pub struct ReplayOptions {
 #[derive(Clone)]
 pub struct CassetteTransport {
     name: String,
+    source: Option<(PathBuf, [u8; 32])>,
     interactions: Arc<Vec<HttpInteraction>>,
     used: Arc<Mutex<HashSet<usize>>>,
     attempted: Arc<Mutex<bool>>,
@@ -41,15 +41,16 @@ impl CassetteTransport {
     /// Load a cassette by relative name (without `.json`) from `packages/ai/test/fixtures/recordings/`.
     pub fn load(name: impl Into<String>, options: ReplayOptions) -> Result<Self, String> {
         let name = name.into();
-        let dir = options.directory.unwrap_or_else(crate::fixtures_dir);
-        let cassette = crate::load_cassette(&dir, &name)?;
-        Ok(Self::from_cassette(
+        let loaded = crate::load_cassette(&name)?;
+        let mut transport = Self::from_cassette(
             name,
-            cassette,
+            loaded.cassette,
             options.redact,
             options.matcher,
             options.chunk_size,
-        ))
+        );
+        transport.source = Some((loaded.path, loaded.sha256));
+        Ok(transport)
     }
 
     pub fn from_cassette(
@@ -69,6 +70,7 @@ impl CassetteTransport {
             .collect();
         Self {
             name: name.into(),
+            source: None,
             interactions: Arc::new(interactions),
             used: Arc::new(Mutex::new(HashSet::new())),
             attempted: Arc::new(Mutex::new(false)),
@@ -78,8 +80,14 @@ impl CassetteTransport {
         }
     }
 
-    /// Assert that every recorded HTTP interaction in the cassette was consumed.
+    /// Assert that every recorded HTTP interaction in the cassette was consumed and the source
+    /// recording file on disk is bit-for-bit unchanged.
     pub fn assert_exhausted(&self) {
+        if let Some((path, expected_sha256)) = &self.source
+            && let Err(err) = crate::verify_cassette_unchanged(path, expected_sha256)
+        {
+            panic!("{err}");
+        }
         let used = self.used.lock().expect("replay lock").len();
         let attempted = *self.attempted.lock().expect("attempted lock");
         if used == 0 && attempted {
