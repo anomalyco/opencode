@@ -19,6 +19,7 @@ import { Npm } from "@opencode/util/npm"
 import { ServerFetch } from "./fetch"
 import { MachinesFlag } from "./handlers/machine"
 import { SessionAssetFlag } from "./handlers/session-asset"
+import { AssetThumb } from "./handlers/session-asset-thumb"
 import type { ServerOptions } from "./options"
 import { withoutParentSpan } from "./request-tracing"
 import { createRoutes } from "./routes"
@@ -178,6 +179,7 @@ export function replacements(options: Options): LayerNode.Replacements {
     // sockets never boots the config Location or arms `LocationActivity`'s idle-sweep timer.
     MachinesFlag.node.replace(MachinesFlag.inline(options.config?.content)),
     SessionAssetFlag.node.replace(SessionAssetFlag.inline(options.config?.content)),
+    AssetThumb.node.replace(AssetThumb.unsupportedLayer),
     Workspace.node.replace(
       Workspace.configured({
         keepWarm: 0,
