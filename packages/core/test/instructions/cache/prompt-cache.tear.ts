@@ -60,8 +60,8 @@ interface Tracked {
   toolsChanged: boolean
   /** A process restarted since the last step. */
   restarted: boolean
-  /** The session this one was forked from and the prompt it was forked before, until its first step. */
-  forkedFrom?: { readonly parent: number; readonly before: string }
+  /** The parent's last request when this session was forked, and the prompt it was forked before, until its first step. */
+  forkedFrom?: { readonly last?: Recorded; readonly before: string }
   noticesSeen: number
 }
 
@@ -239,7 +239,7 @@ class Model {
         const id = await this.app.fork(parent.id, before)
         await this.addSession(id, parent.prompts.slice(0, action.at))
         const child = this.sessions.at(-1)!
-        child.forkedFrom = { parent: action.session, before }
+        child.forkedFrom = { last: parent.last, before }
         // The fork starts from the parent's instructions at the boundary: updates the parent got after it may be sent.
         const copied = new Set((await this.app.notices(id)).map((notice) => notice.seq))
         for (const notice of await this.app.notices(parent.id))
@@ -282,7 +282,7 @@ class Model {
     const issues: Issue[] = []
     const busts: string[] = []
     const fork = session.forkedFrom
-    const previous = fork ? this.sessions[fork.parent]!.last : session.last
+    const previous = fork ? fork.last : session.last
     if (!previous) return { issues, busts }
     const keep = fork
       ? indexOfPrompt(previous, fork.before)
