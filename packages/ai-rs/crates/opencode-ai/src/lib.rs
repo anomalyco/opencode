@@ -25,11 +25,15 @@ pub mod schema;
 pub mod secret;
 pub mod transport;
 
-/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::converse()`, ...).
+/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::converse()`, `apis::gemini()`, ...).
 pub mod apis {
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "amazon-bedrock")]
     pub use crate::protocols::bedrock_converse::api as converse;
+    #[cfg(feature = "google")]
+    pub use crate::protocols::gemini::api as gemini;
+    #[cfg(feature = "google")]
+    pub use crate::protocols::google_interactions::api as google_interactions;
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
@@ -146,7 +150,7 @@ pub use media::decision::{
 pub use media::embedding::{
     EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
 };
-pub use provider::{AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
+pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
     AudioMeter, EventStream, FinishEvent, ImageMeter, StreamEvent, TextResponse, Usage, UsageCost,
     UsageCostSource, UsageFlow, VideoMeter,

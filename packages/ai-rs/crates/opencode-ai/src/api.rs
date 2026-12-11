@@ -13,9 +13,11 @@ use crate::error::Result;
 use crate::provider::AuthSource;
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, NativeOptions, TimeoutConfig, ToolUpdateKind,
+    Capabilities, Compatibility, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
+    ToolUpdateKind,
 };
 use crate::schema::request::Request;
+use crate::schema::tools::ToolEntry;
 use crate::transport::{BoxFuture, ExecutedResponse, HttpRequest, RequestExecutor};
 
 /// Modality served by an [`Api`].
@@ -46,17 +48,22 @@ pub struct CompiledRequest {
 
 /// Pure wire protocol implemented by every built-in language API (`openai_chat`, `openai_responses`,
 /// `anthropic_messages`, `gemini`, `bedrock_converse`, etc.).
-pub trait LanguageProtocol: Send + Sync {
+pub trait LanguageProtocol: Send + Sync + 'static {
     /// Stable protocol identifier (e.g. `"openai-chat"`, `"openai-responses"`, `"anthropic-messages"`).
     fn id(&self) -> &'static str;
 
     /// Default endpoint path appended to `base_url` (e.g. `"/chat/completions"`).
     fn path(&self) -> &'static str;
 
+    /// Dynamic endpoint path computed from the request (defaults to [`Self::path`]).
+    fn path_for(&self, _request: &Request) -> Cow<'static, str> {
+        Cow::Borrowed(self.path())
+    }
+
     /// Compute the endpoint path for a specific encoded request body.
     ///
     /// Protocols whose path embeds request fields (such as Bedrock Converse's
-    /// `/model/{modelId}/converse-stream`) override this; all other protocols inherit [`Self::path`].
+    /// `/model/{modelId}/converse-stream`) override this; all other protocols inherit [`Self::path_for`].
     fn request_path(&self, request: &Request, _body: &Map<String, Value>) -> String {
         self.path_for(request).into_owned()
     }
@@ -70,17 +77,12 @@ pub trait LanguageProtocol: Send + Sync {
         None
     }
 
-    /// Dynamic endpoint path computed from the request (defaults to [`Self::path`]).
-    fn path_for(&self, _request: &Request) -> Cow<'static, str> {
-        Cow::Borrowed(self.path())
-    }
-
     /// Fixed headers every host on this protocol requires (e.g. `anthropic-version`).
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
 
-    /// Dynamic headers computed after body encoding (e.g. `anthropic-beta` merging).
+    /// Dynamic headers computed after body encoding (e.g. `anthropic-beta` merging or Vertex service tier).
     fn extra_headers(
         &self,
         _request: &Request,
@@ -88,6 +90,11 @@ pub trait LanguageProtocol: Send + Sync {
         _existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
         BTreeMap::new()
+    }
+
+    /// Default tool JSON Schema sanitizer for every model on this protocol unless overridden.
+    fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
+        None
     }
 
     /// Whether this protocol lowers mid-conversation `Message::effort(...)` markers natively.
@@ -100,8 +107,13 @@ pub trait LanguageProtocol: Send + Sync {
         &[]
     }
 
-    /// Whether a tool update marker at `index` can be emitted in place on this protocol.
+    /// Whether a tool-update marker at `index` in `request.messages` can be emitted in place.
     fn tool_update_placeable(&self, _request: &Request, _index: usize) -> bool {
+        true
+    }
+
+    /// Whether a specific tool entry can be added or removed in place.
+    fn tool_update_declarable(&self, _tool: &ToolEntry) -> bool {
         true
     }
 
@@ -112,7 +124,7 @@ pub trait LanguageProtocol: Send + Sync {
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream;
 
     /// Execute a compiled request over HTTP (or a protocol-specific stateful transport such as
-    /// Anthropic message threads) and return its decoded [`EventStream`].
+    /// Anthropic message threads or Gemini/Interactions continuation) and return its decoded [`EventStream`].
     fn execute_stream<'a>(
         &'a self,
         request: &'a Request,

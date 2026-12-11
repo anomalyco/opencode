@@ -267,6 +267,11 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
         }
         let native = first_turn.is_some_and(|ft| index > ft)
             && kinds.iter().all(|k| supported.contains(k))
+            && change
+                .add
+                .iter()
+                .chain(removed.iter())
+                .all(|t| protocol.tool_update_declarable(t))
             && protocol.tool_update_placeable(&request, index);
         for name in added_names {
             declared.insert(name.to_owned());

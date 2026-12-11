@@ -1,13 +1,18 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Number, Value};
 
 use crate::error::{AiError, Result};
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::tools::{ToolDefinition, ToolEntry};
+use crate::schema::media::MediaAsset;
+use crate::schema::messages::{Message, SystemPart, ToolResultPart};
+use crate::schema::options::{NativeMetadata, NativeOptions, ToolSchemaSanitizer, deep_merge_json};
+use crate::schema::request::Request;
+use crate::schema::tools::{ToolDefinition, ToolEntry, ToolNamespace, ToolResultValue};
 
 /// Merge unknown `native` keys under the protocol-encoded request body (`Protocol.withNative`).
 ///
@@ -73,6 +78,409 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
     let mut out = Vec::new();
     walk(entries, None, &mut out);
     out
+}
+
+/// Project every tool schema in `request.tools` and `Message::System.tools` through
+/// `objectRoot` and the selected model/protocol sanitizer (`ToolSchemaProjection` in TS).
+pub(crate) fn project_tool_schemas(
+    request: &mut Request,
+    protocol_sanitizer: Option<ToolSchemaSanitizer>,
+) {
+    let model_id = request.model.id();
+    let sanitizer = request
+        .model
+        .compatibility()
+        .sanitizer
+        .or(protocol_sanitizer)
+        .or_else(|| {
+            let lower = model_id.to_ascii_lowercase();
+            if lower.contains("gemini") {
+                Some(ToolSchemaSanitizer::Gemini)
+            } else if lower.contains("kimi") {
+                Some(ToolSchemaSanitizer::Moonshot)
+            } else {
+                None
+            }
+        });
+
+    let project_entries = |entries: Vec<ToolEntry>| -> Vec<ToolEntry> {
+        entries
+            .into_iter()
+            .map(|e| project_tool_entry(e, sanitizer))
+            .collect()
+    };
+
+    if !request.tools.is_empty() {
+        let tools = std::mem::take(&mut request.tools);
+        request.tools = project_entries(tools);
+    }
+    for msg in &mut request.messages {
+        if let Message::System(sys) = msg
+            && let Some(changes) = &mut sys.tools
+            && !changes.add.is_empty()
+        {
+            let add = std::mem::take(&mut changes.add);
+            changes.add = project_entries(add);
+        }
+    }
+}
+
+fn project_tool_entry(entry: ToolEntry, sanitizer: Option<ToolSchemaSanitizer>) -> ToolEntry {
+    match entry {
+        ToolEntry::Tool(mut def) => {
+            def.input_schema = project_schema(&def.input_schema, sanitizer);
+            ToolEntry::Tool(def)
+        }
+        ToolEntry::Namespace(ns) => ToolEntry::Namespace(ToolNamespace {
+            name: ns.name,
+            description: ns.description,
+            tools: ns
+                .tools
+                .into_iter()
+                .map(|t| project_tool_entry(t, sanitizer))
+                .collect(),
+        }),
+    }
+}
+
+fn project_schema(
+    schema: &Map<String, Value>,
+    sanitizer: Option<ToolSchemaSanitizer>,
+) -> Map<String, Value> {
+    match sanitizer {
+        Some(ToolSchemaSanitizer::Gemini) => gemini_json_schema_normalize(&object_root(schema)),
+        Some(ToolSchemaSanitizer::Moonshot) => moonshot_json_schema_normalize(&object_root(schema)),
+        Some(ToolSchemaSanitizer::None) | None => schema.clone(),
+    }
+}
+
+fn object_root(schema: &Map<String, Value>) -> Map<String, Value> {
+    let type_ok = schema.get("type").is_none()
+        || schema.get("type").and_then(Value::as_str) == Some("object");
+    if type_ok
+        && let Some(Value::Object(not)) = schema.get("not")
+        && not.len() == 1
+        && not.get("type").and_then(Value::as_str) == Some("null")
+    {
+        let mut out = Map::new();
+        out.insert("type".into(), Value::String("object".into()));
+        for (k, v) in schema {
+            if k != "not" {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        return out;
+    }
+    if schema.contains_key("type") {
+        return schema.clone();
+    }
+    if let Some(Value::Array(any_of)) = schema.get("anyOf")
+        && any_of.iter().any(|branch| {
+            branch.as_object().is_some_and(|o| {
+                o.len() == 1 && o.get("type").and_then(Value::as_str) == Some("object")
+            })
+        })
+    {
+        let mut out = Map::new();
+        out.insert("type".into(), Value::String("object".into()));
+        for (k, v) in schema {
+            if k != "anyOf" {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        return out;
+    }
+    let mut out = Map::new();
+    out.insert("type".into(), Value::String("object".into()));
+    for (k, v) in schema {
+        out.insert(k.clone(), v.clone());
+    }
+    out
+}
+
+const SCHEMA_MAPS: &[&str] = &[
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependencies",
+];
+const SCHEMA_VALUES: &[&str] = &["const", "default", "enum", "examples", "dependentRequired"];
+
+/// Port of `GeminiJsonSchema.normalize` (`packages/ai/src/protocols/utils/gemini-json-schema.ts`).
+pub(crate) fn gemini_json_schema_normalize(schema: &Map<String, Value>) -> Map<String, Value> {
+    fn normalize_node(value: &Value) -> Value {
+        match value {
+            Value::Array(arr) => Value::Array(arr.iter().map(normalize_node).collect()),
+            Value::Object(obj) => {
+                let properties = obj.get("properties").and_then(Value::as_object);
+                let excl_min_true =
+                    obj.get("exclusiveMinimum").and_then(Value::as_bool) == Some(true);
+                let excl_max_true =
+                    obj.get("exclusiveMaximum").and_then(Value::as_bool) == Some(true);
+                let items_is_array = obj.get("items").is_some_and(Value::is_array);
+                let mut out = Map::new();
+                for (key, val) in obj {
+                    if SCHEMA_VALUES.contains(&key.as_str()) {
+                        out.insert(key.clone(), val.clone());
+                        continue;
+                    }
+                    if SCHEMA_MAPS.contains(&key.as_str())
+                        && let Some(map) = val.as_object()
+                    {
+                        let mapped = map
+                            .iter()
+                            .map(|(k, v)| (k.clone(), normalize_node(v)))
+                            .collect();
+                        out.insert(key.clone(), Value::Object(mapped));
+                        continue;
+                    }
+                    if key == "required"
+                        && let Some(props) = properties
+                        && let Some(arr) = val.as_array()
+                    {
+                        let filtered: Vec<Value> = arr
+                            .iter()
+                            .filter(|item| {
+                                item.as_str().is_some_and(|name| props.contains_key(name))
+                            })
+                            .cloned()
+                            .collect();
+                        out.insert(key.clone(), Value::Array(filtered));
+                        continue;
+                    }
+                    if key == "exclusiveMinimum"
+                        && let Some(b) = val.as_bool()
+                    {
+                        if b && let Some(min) = obj.get("minimum").filter(|v| v.is_number()) {
+                            out.insert(key.clone(), min.clone());
+                        }
+                        continue;
+                    }
+                    if key == "exclusiveMaximum"
+                        && let Some(b) = val.as_bool()
+                    {
+                        if b && let Some(max) = obj.get("maximum").filter(|v| v.is_number()) {
+                            out.insert(key.clone(), max.clone());
+                        }
+                        continue;
+                    }
+                    if key == "minimum" && excl_min_true {
+                        continue;
+                    }
+                    if key == "maximum" && excl_max_true {
+                        continue;
+                    }
+                    if key == "items"
+                        && let Some(arr) = val.as_array()
+                    {
+                        out.insert(
+                            "prefixItems".into(),
+                            Value::Array(arr.iter().map(normalize_node).collect()),
+                        );
+                        continue;
+                    }
+                    if key == "additionalItems" && items_is_array {
+                        out.insert("items".into(), normalize_node(val));
+                        continue;
+                    }
+                    out.insert(key.clone(), normalize_node(val));
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn cut_loops(value: &Value, target: &str, safe: bool) -> Value {
+        match value {
+            Value::Array(arr) => Value::Array(
+                arr.iter()
+                    .map(|item| cut_loops(item, target, safe))
+                    .collect(),
+            ),
+            Value::Object(obj) => {
+                if obj.get("$ref").and_then(Value::as_str) == Some(target) && !safe {
+                    return Value::Object(Map::new());
+                }
+                let required: Vec<&str> = obj
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let min_items_gt_zero = obj
+                    .get("minItems")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|n| n > 0.0);
+                let mut out = Map::new();
+                for (key, val) in obj {
+                    if SCHEMA_VALUES.contains(&key.as_str()) {
+                        out.insert(key.clone(), val.clone());
+                    } else if key == "items" {
+                        out.insert(
+                            key.clone(),
+                            cut_loops(val, target, safe || !min_items_gt_zero),
+                        );
+                    } else if key == "properties"
+                        && let Some(props) = val.as_object()
+                    {
+                        let mapped = props
+                            .iter()
+                            .map(|(name, child)| {
+                                let child_safe = safe || !required.contains(&name.as_str());
+                                (name.clone(), cut_loops(child, target, child_safe))
+                            })
+                            .collect();
+                        out.insert(key.clone(), Value::Object(mapped));
+                    } else if SCHEMA_MAPS.contains(&key.as_str())
+                        && let Some(map) = val.as_object()
+                    {
+                        let mapped = map
+                            .iter()
+                            .map(|(k, child)| (k.clone(), cut_loops(child, target, safe)))
+                            .collect();
+                        out.insert(key.clone(), Value::Object(mapped));
+                    } else {
+                        out.insert(key.clone(), cut_loops(val, target, safe));
+                    }
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    let normalized = normalize_node(&Value::Object(schema.clone()));
+    let Value::Object(mut obj) = normalized else {
+        return Map::new();
+    };
+    for key in ["$defs", "definitions"] {
+        if let Some(Value::Object(defs)) = obj.get(key).cloned() {
+            let cut: Map<String, Value> = defs
+                .iter()
+                .map(|(name, def)| {
+                    let target = format!("#/{key}/{name}");
+                    (name.clone(), cut_loops(def, &target, false))
+                })
+                .collect();
+            obj.insert(key.into(), Value::Object(cut));
+        }
+    }
+    match cut_loops(&Value::Object(obj), "#", false) {
+        Value::Object(result) => result,
+        _ => Map::new(),
+    }
+}
+
+fn moonshot_json_schema_normalize(schema: &Map<String, Value>) -> Map<String, Value> {
+    fn enum_type(values: &[Value]) -> Option<Value> {
+        let mut types: Vec<&'static str> = Vec::new();
+        for v in values {
+            let t = match v {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            };
+            if !types.contains(&t) {
+                types.push(t);
+            }
+        }
+        if types.len() == 1 {
+            return Some(Value::String(types[0].into()));
+        }
+        if types.len() == 2 && types.contains(&"null") {
+            let non_null = types.into_iter().find(|t| *t != "null")?;
+            return Some(Value::Array(vec![
+                Value::String(non_null.into()),
+                Value::String("null".into()),
+            ]));
+        }
+        None
+    }
+
+    fn tuple_items(items: &[Value]) -> Value {
+        let mut projected = items.iter().map(node);
+        let Some(first) = projected.next() else {
+            return Value::Object(Map::new());
+        };
+        let rest: Vec<Value> = projected.collect();
+        if rest.is_empty() {
+            return first;
+        }
+        let mut all = Vec::with_capacity(rest.len() + 1);
+        all.push(first);
+        all.extend(rest);
+        let mut m = Map::new();
+        m.insert("anyOf".into(), Value::Array(all));
+        Value::Object(m)
+    }
+
+    fn node(value: &Value) -> Value {
+        match value {
+            Value::Array(arr) => Value::Array(arr.iter().map(node).collect()),
+            Value::Object(obj) => {
+                if let Some(r) = obj.get("$ref").and_then(Value::as_str) {
+                    let mut m = Map::new();
+                    m.insert("$ref".into(), Value::String(r.to_owned()));
+                    return Value::Object(m);
+                }
+                let mut out = Map::new();
+                if !obj.contains_key("type")
+                    && let Some(arr) = obj.get("enum").and_then(Value::as_array)
+                    && let Some(t) = enum_type(arr)
+                {
+                    out.insert("type".into(), t);
+                }
+                let has_prefix_items = obj.get("prefixItems").is_some_and(Value::is_array);
+                for (key, val) in obj {
+                    if SCHEMA_VALUES.contains(&key.as_str()) {
+                        out.insert(key.clone(), val.clone());
+                    } else if SCHEMA_MAPS.contains(&key.as_str())
+                        && let Some(map) = val.as_object()
+                    {
+                        let mapped = map.iter().map(|(k, v)| (k.clone(), node(v))).collect();
+                        out.insert(key.clone(), Value::Object(mapped));
+                    } else if key == "items" {
+                        if has_prefix_items {
+                            continue;
+                        }
+                        if let Some(arr) = val.as_array() {
+                            out.insert("items".into(), tuple_items(arr));
+                        } else {
+                            out.insert("items".into(), node(val));
+                        }
+                    } else if key == "prefixItems" {
+                        if let Some(arr) = val.as_array() {
+                            let mut combined = arr.clone();
+                            match obj.get("items") {
+                                Some(item @ Value::Object(_)) => combined.push(item.clone()),
+                                Some(Value::Array(rest)) => combined.extend(rest.iter().cloned()),
+                                _ => {}
+                            }
+                            out.insert("items".into(), tuple_items(&combined));
+                        } else if !obj.contains_key("items") {
+                            out.insert("items".into(), Value::Object(Map::new()));
+                        }
+                    } else if key == "unevaluatedItems" {
+                        continue;
+                    } else {
+                        out.insert(key.clone(), node(val));
+                    }
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
+    match node(&Value::Object(schema.clone())) {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
 }
 
 /// Join `base_url` and `path` cleanly and append `query` parameters.
@@ -363,4 +771,87 @@ pub fn openai_default_options(model_id: &str) -> NativeOptions {
         );
     }
     map
+}
+
+/// Wrap chronological system update parts in `<system-update>` with XML-escaped body text.
+pub(crate) fn wrap_system_update(parts: &[SystemPart]) -> String {
+    crate::protocols::prepare::wrap_system_update(parts)
+}
+
+/// Cap an explicit thinking budget at half the output limit while preserving smaller/sentinel values.
+pub(crate) fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum: i64) -> i64 {
+    let Some(max) = max_tokens else {
+        return budget;
+    };
+    let half = (max / 2).min(i64::MAX as u64) as i64;
+    if budget <= half {
+        return budget;
+    }
+    minimum.max(half)
+}
+
+/// Format a non-content [`ToolResultPart`] as wire text (matching `ProviderShared.toolResultText`).
+pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
+    match &part.result {
+        ToolResultValue::Text { value } | ToolResultValue::Error { value } => match value {
+            Value::String(s) => s.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        },
+        ToolResultValue::Json { value } => {
+            serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
+        }
+        ToolResultValue::Content { .. } => String::new(),
+    }
+}
+
+/// Convert a [`crate::schema::tools::ToolResultContentPart::File`] into a [`MediaAsset`],
+/// preserving `gs://` video URIs as Google provider references and honoring declared MIME types.
+pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> MediaAsset {
+    if let Some(b64) = data {
+        return MediaAsset::base64(b64, mime);
+    }
+    let Some(uri) = uri else {
+        return MediaAsset::base64("", mime);
+    };
+    if mime.to_ascii_lowercase().starts_with("video/") && uri.starts_with("gs://") {
+        return MediaAsset::provider_ref("google", uri, mime);
+    }
+    if let Some(parsed) = MediaAsset::from_data_url(uri) {
+        return MediaAsset::base64(parsed.inline_base64().unwrap_or_default(), mime);
+    }
+    if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("gs://") {
+        return MediaAsset::url(uri, mime);
+    }
+    MediaAsset::base64(uri, mime)
+}
+
+/// Finish reasons for which Gemini / Interactions stop output on safety or policy grounds.
+pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
+    matches!(
+        reason,
+        "IMAGE_SAFETY"
+            | "RECITATION"
+            | "SAFETY"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "SPII"
+            | "MODEL_ARMOR"
+            | "IMAGE_PROHIBITED_CONTENT"
+            | "IMAGE_RECITATION"
+            | "LANGUAGE"
+    )
+}
+
+static TOOL_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Generate a globally unique fallback tool-call ID (`tool_<hex>`) matching TS `/^tool_[0-9a-zA-Z]+$/`.
+pub(crate) fn generate_tool_call_id() -> String {
+    let seq = TOOL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h1 = std::collections::hash_map::RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    let a = h1.finish();
+    let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
+    h2.write_u64(a ^ seq.rotate_left(17));
+    let b = h2.finish();
+    format!("tool_{a:016x}{b:016x}")
 }

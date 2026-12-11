@@ -308,7 +308,7 @@ pub struct SystemMessage {
     pub content: Vec<SystemPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<EffortPart>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolChanges>,
 }
 
