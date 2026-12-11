@@ -1034,11 +1034,11 @@ const resolveItem = (
 
 // Registered output slots are authoritative for `item_id` routing, and items
 // are resolved here so everything downstream can rely on `item.id`.
-export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => ({
-  ...input,
-  item_id: input.item_id === undefined ? undefined : outputItemID(state, input),
-  item: input.item ? resolveItem(state, input.item, input.output_index) : input.item,
-})
+export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => {
+  const item_id = input.item_id === undefined ? undefined : outputItemID(state, input)
+  if (!input.item && item_id === input.item_id) return input as NormalizedEvent
+  return { ...input, item_id, item: input.item ? resolveItem(state, input.item, input.output_index) : input.item }
+}
 
 const startReasoningSummaryPart = (state: ParserState, itemID: string, index: number): StepResult => {
   const item = state.reasoningItems[itemID]
@@ -1088,11 +1088,13 @@ export const onReasoningDelta = (state: ParserState, event: Event, itemID: strin
   const [started, emitted] = startReasoningSummaryPart(state, itemID, index)
   const current = started.reasoningItems[itemID]
   if (!current) return [started, emitted]
-  const events: StreamEvent[] = [...emitted]
+  const events: StreamEvent[] = emitted.length === 0 ? [] : [...emitted]
+  const lifecycle = Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta)
+  if (current.deltaIndexes.has(index)) return [lifecycle === started.lifecycle ? started : { ...started, lifecycle }, events]
   return [
     {
       ...started,
-      lifecycle: Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta),
+      lifecycle,
       reasoningItems: {
         ...started.reasoningItems,
         [itemID]: { ...current, deltaIndexes: new Set([...current.deltaIndexes, index]) },
