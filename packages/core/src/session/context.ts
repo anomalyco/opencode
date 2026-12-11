@@ -277,7 +277,7 @@ const layer = Layer.effect(
         db,
         selection.session.id,
         selection.instructions,
-        model.ref,
+        model,
       )
       const messages = history.entries.map((entry) => entry.message)
       return {

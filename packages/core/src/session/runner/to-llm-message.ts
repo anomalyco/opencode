@@ -9,6 +9,7 @@ import {
   type NativeMetadata,
   TextPart,
 } from "@opencode/ai/effect"
+import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
@@ -216,9 +217,16 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadataKey: string) => {
+const assistant = (
+  message: SessionMessage.Assistant,
+  model: Model.Ref,
+  metadataKey: string,
+  credentialID: Credential.ID | undefined,
+) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
+  // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
+  const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
@@ -248,7 +256,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
         {
           type: "text",
           text: item.text,
-          native: sameModel && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
+          native: canReplay && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
         },
       ]
     // Let the destination adapter handle readable reasoning after a model/provider switch.
@@ -260,7 +268,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
           .some((after) => after.type === "tool" || (after.type === "text" && after.text.trim() !== ""))
       )
         return []
-      return sameModel
+      return canReplay
         ? [
             {
               type: "reasoning",
@@ -275,7 +283,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined)
+    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
@@ -290,7 +298,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
   })
   const results = items
     .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .map((item) => toolResult(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined))
+    .map((item) => toolResult(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
@@ -320,6 +328,7 @@ function toLLMMessage(
   model: Model.Ref,
   metadataKey: string,
   paths?: AttachmentPaths,
+  credentialID?: Credential.ID,
 ): Message[] {
   switch (message.type) {
     case "agent-switched":
@@ -366,7 +375,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey)
+      return assistant(message, model, metadataKey, credentialID)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -415,4 +424,6 @@ export const toLLMMessages = (
   model: Model.Ref,
   metadataKey: string = model.providerID,
   paths?: AttachmentPaths,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths))
+  /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
+  credentialID?: Credential.ID,
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))

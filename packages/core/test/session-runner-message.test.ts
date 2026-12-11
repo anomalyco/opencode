@@ -3,6 +3,7 @@ import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Credential } from "@opencode/schema/credential"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@opencode/schema/prompt"
 import { Skill } from "@opencode/schema/skill"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
@@ -1364,6 +1365,41 @@ Earlier work
     ])
   })
 
+  test("drops reasoning provider state after a credential switch but keeps it when either credential is unknown", () => {
+    const first = Credential.ID.make("cred_first")
+    const lower = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
+      toLLMMessages(
+        [
+          SessionMessage.Assistant.make({
+            id: id("assistant-credential"),
+            type: "assistant",
+            agent: build,
+            model,
+            credentialID: recorded,
+            content: [
+              SessionMessage.AssistantReasoning.make({
+                type: "reasoning",
+                text: "Visible thought",
+                native: { signature: "sig" },
+              }),
+            ],
+            finish: "stop",
+            time: { created, completed: created },
+          }),
+        ],
+        model,
+        undefined,
+        undefined,
+        current,
+      )[0]?.content
+    const native = { provider: { signature: "sig" } }
+
+    expect(lower(first, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    // A step recorded before credentials were, and a request served by an environment key.
+    expect(lower(undefined, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, undefined)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, Credential.ID.make("cred_second"))).toEqual([{ type: "reasoning", text: "Visible thought" }])
+  })
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
       [
