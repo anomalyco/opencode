@@ -122,7 +122,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages.at(-1)).toMatchObject({
         role: "tool",
         tool_call_id: "call_1",
-        content: [{ type: "text", text: '"Done"', cache_control: { type: "ephemeral" } }],
+        content: [{ type: "text", text: "Done", cache_control: { type: "ephemeral" } }],
       })
     }),
   )
@@ -243,7 +243,7 @@ describe("OpenRouter", () => {
         },
         {
           role: "tool",
-          content: [{ type: "text", text: '"Done"', cache_control: { type: "ephemeral", ttl: "1h" } }],
+          content: [{ type: "text", text: "Done", cache_control: { type: "ephemeral", ttl: "1h" } }],
         },
       ])
     }),

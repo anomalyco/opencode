@@ -208,6 +208,36 @@ describe("AI tools", () => {
     }),
   )
 
+  it.effect("keeps empty toModelOutput arrays as empty content instead of falling back to raw output", () =>
+    Effect.gen(function* () {
+      const redactedObject = tool({
+        name: "redacted_object",
+        description: "Hide structured output.",
+        input: Schema.Struct({}),
+        output: Schema.Struct({ secret: Schema.String }),
+        execute: () => Effect.succeed({ secret: "top-secret" }),
+        toModelOutput: () => [],
+      })
+      const redactedText = tool({
+        name: "redacted_text",
+        description: "Hide string output.",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("top-secret"),
+        toModelOutput: () => [],
+      })
+
+      expect(
+        (yield* ToolRuntime.dispatch([redactedObject], StreamEvent.toolCall({ id: "c1", name: "redacted_object", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
+      expect(
+        (yield* ToolRuntime.dispatch([redactedText], StreamEvent.toolCall({ id: "c2", name: "redacted_text", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
+    }),
+  )
+
   it.effect("preserves provider metadata on dispatched tool results", () =>
     Effect.gen(function* () {
       const text = tool({

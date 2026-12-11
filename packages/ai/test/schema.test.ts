@@ -121,6 +121,14 @@ describe("ToolResultValue", () => {
       }),
     ).toBe(true)
   })
+
+  test("defaults strings to text and non-strings to json unless overridden", () => {
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 22 })).toEqual({ type: "json", value: { temperature: 22 } })
+    expect(ToolResultValue.make(42)).toEqual({ type: "json", value: 42 })
+    expect(ToolResultValue.make(null)).toEqual({ type: "json", value: null })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
+  })
 })
 
 describe("AI.Usage", () => {

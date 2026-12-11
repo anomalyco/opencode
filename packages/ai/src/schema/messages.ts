@@ -348,6 +348,7 @@ export namespace Message {
   > & { readonly tools?: ToolChangesInput }
   export type UserInput = RoleInput<ConstructorParameters<typeof UserMessage>[0], UserContentInput>
   export type AssistantInput = RoleInput<ConstructorParameters<typeof AssistantMessage>[0], AssistantContentInput>
+  export type ToolResultInput = ToolResultPart | Parameters<typeof ToolResultPart.make>[0]
   export type ToolInput = RoleInput<
     ConstructorParameters<typeof ToolMessage>[0],
     ToolResultPart | ReadonlyArray<ToolResultPart>
@@ -365,6 +366,10 @@ const messageSchema = Schema.Union([
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
 ): input is ReadonlyArray<Part> => Array.isArray(input)
+
+const isToolResults = (
+  input: Message.ToolResultInput | ReadonlyArray<Message.ToolResultInput>,
+): input is ReadonlyArray<Message.ToolResultInput> => Array.isArray(input)
 
 const content = <Part extends { readonly type: string }>(
   input: string | Part | ReadonlyArray<Part>,
@@ -442,8 +447,13 @@ export const Message = withStatics(messageSchema, {
    * so `ai.loop` can run an executable tool added here.
    */
   tools: (input: ToolChangesInput) => ({ role: "system" as const, content: [], tools: input }),
-  tool: (result: ToolResultPart | Parameters<typeof ToolResultPart.make>[0]) =>
-    make({ role: "tool", content: ["type" in result ? result : ToolResultPart.make(result)] }),
+  tool: (result: Message.ToolResultInput | ReadonlyArray<Message.ToolResultInput>) =>
+    make({
+      role: "tool",
+      content: (isToolResults(result) ? result : [result]).map((item) =>
+        "type" in item ? item : ToolResultPart.make(item),
+      ),
+    }),
 })
 
 const toolChanges = (input: ToolChangesInput): ToolChanges => ({

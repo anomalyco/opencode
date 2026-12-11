@@ -191,7 +191,7 @@ A tool with `async: true` may answer after the model moves on. On OpenAI Respons
 const messages = [
   Message.user("Check the weather for Paris. Meanwhile, plan my day."),
   first.message, // calls get_weather
-  Message.tool({ id: call.id, name: call.name, result: "Started.", resultType: "text", running: true }),
+  Message.tool({ id: call.id, name: call.name, result: "Started.", running: true }),
 ]
 const second = await ai.generate({ model, tools: [get_weather], messages }) // the model keeps working
 messages.push(second.message, Message.tool({ id: call.id, name: call.name, result: "22°C and clear" }))
@@ -1599,7 +1599,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.text` / `ai.object`** — run one model call from plain input (no `tools`, never a built `LLMRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete answer: its text, or the value decoded from `schema`; see [Outcomes](#outcomes).
 - **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
 - **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, `finish`, and `object` with `schema`).
-- **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model.
+- **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model. `Message.tool(...)` takes one result or an array of results; string results default to text and other values to JSON unless `resultType` is set.
 - **`provider.model(id)`** — the one way to get a language model: from a provider (`openai(...)`, a package path's `model`, or your own `Provider.make(...)`). The model is a plain record; change it with a spread.
 - **`ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — tool-related constructors from the canonical schema model.
 - **`StreamEvent`** — the discriminated union of stream events; narrow with `event.type === "text-delta"` or a `switch` on `type`.
