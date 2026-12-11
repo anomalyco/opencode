@@ -373,7 +373,6 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
 
 #[tokio::test]
 async fn stream_emits_raw_events_when_include_raw_is_enabled() {
-    use futures_util::StreamExt;
     let (client, transport) = client_for(
         "openai-compatible-chat/togetherai-streams-text",
         ReplayOptions::default(),

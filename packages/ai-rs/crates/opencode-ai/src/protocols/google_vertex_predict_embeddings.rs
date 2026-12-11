@@ -94,15 +94,17 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
             match value {
                 EmbeddingValue::Text(s) => contents.push(s.as_str()),
                 EmbeddingValue::Media(_) => {
-                    return Err(AiError::new(AiErrorReason::Unsupported {
-                        message: format!(
+                    return Err(AiError::new(
+                        AiErrorReason::Unsupported {
+                            operation: "embedding.media".into(),
+                            provider: Some(request.model.provider().to_owned()),
+                            route: Some(request.model.api().name().to_owned()),
+                        },
+                        format!(
                             "{} on Vertex :predict embeds text only; use gemini-embedding-2 for media values",
                             request.model.id()
                         ),
-                        operation: "embedding.media".into(),
-                        provider: Some(request.model.provider().to_owned()),
-                        route: Some(request.model.api().name().to_owned()),
-                    }));
+                    ));
                 }
             }
         }

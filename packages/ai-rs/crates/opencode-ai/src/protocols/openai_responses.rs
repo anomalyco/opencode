@@ -237,70 +237,7 @@ impl<'de> Deserialize<'de> for TextVerbosity {
     }
 }
 
-/// Service tier.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ServiceTier {
-    /// Auto variant.
-    Auto,
-    /// Default variant.
-    Default,
-    /// Flex variant.
-    Flex,
-    /// Priority variant.
-    Priority,
-    /// Scale variant.
-    Scale,
-    /// Fast variant.
-    Fast,
-    /// Ultrafast variant.
-    Ultrafast,
-    /// Other variant.
-    Other(String),
-}
-
-impl ServiceTier {
-    /// Return the canonical string representation.
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Auto => "auto",
-            Self::Default => "default",
-            Self::Flex => "flex",
-            Self::Priority => "priority",
-            Self::Scale => "scale",
-            Self::Fast => "fast",
-            Self::Ultrafast => "ultrafast",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl From<&str> for ServiceTier {
-    fn from(s: &str) -> Self {
-        match s {
-            "auto" => Self::Auto,
-            "default" => Self::Default,
-            "flex" => Self::Flex,
-            "priority" => Self::Priority,
-            "scale" => Self::Scale,
-            "fast" => Self::Fast,
-            "ultrafast" => Self::Ultrafast,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-}
-
-impl Serialize for ServiceTier {
-    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for ServiceTier {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        String::deserialize(d).map(|s| Self::from(s.as_str()))
-    }
-}
+pub use crate::schema::options::ServiceTier;
 
 /// Truncation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -517,9 +454,9 @@ impl OpenAiResponsesOptions {
         self
     }
 
-    /// Set service tier.
-    pub fn service_tier(mut self, tier: ServiceTier) -> Self {
-        self.service_tier = Some(tier);
+    /// Set OpenAI Responses service tier.
+    pub fn service_tier(mut self, tier: impl Into<ServiceTier>) -> Self {
+        self.service_tier = Some(tier.into());
         self
     }
 
@@ -1641,8 +1578,7 @@ pub(crate) fn lower_conversation(
                                 .provider
                                 .as_deref()
                                 .is_some_and(|p| p == request.model.provider());
-                            let Some(encrypted) =
-                                cp.encrypted.as_deref().filter(|_| provider_matches)
+                            let Some(encrypted) = cp.encrypted_data().filter(|_| provider_matches)
                             else {
                                 return Err(AiError::invalid_request(
                                     "Compaction state must be replayed to its originating provider and API",
@@ -1989,13 +1925,12 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
     );
     body.insert("input".into(), Value::Array(input));
     insert_generation_fields(&mut body, &updated_req, &options, true, true);
-    apply_openai_request_ttl(
-        updated_req
-            .cache
-            .as_ref()
-            .and_then(crate::schema::options::CachePolicy::ttl),
-        &mut body,
-    );
+    let ttl = updated_req
+        .cache
+        .as_ref()
+        .and_then(crate::schema::options::CachePolicy::ttl)
+        .map(crate::schema::options::format_cache_ttl);
+    apply_openai_request_ttl(ttl.as_deref(), &mut body);
 
     if let Some(edits) = management {
         body.insert("context_management".into(), Value::Array(edits));
@@ -3682,17 +3617,18 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         && status.is_none();
 
     if is_bare_error {
-        return AiError::new(AiErrorReason::Provider {
+        return AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
             message,
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        });
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None));
     }
 
-    AiError::new(classify_provider_failure(ProviderFailureInput {
+    classify_provider_failure(ProviderFailureInput {
         message,
         status,
         raw_body: Some(body.to_owned()),
@@ -3700,7 +3636,7 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         http: None,
         retry_after_ms: None,
         rate_limit: None,
-    }))
+    })
 }
 
 fn decode_sse_stream(
@@ -3743,14 +3679,13 @@ fn decode_sse_stream(
                     None => {
                         ended = true;
                         if !parser.is_finished() {
-                            let err = AiError::new(AiErrorReason::Provider {
-                                message: "The provider response ended unexpectedly.".into(),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            });
+                            let err = AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                "The provider response ended unexpectedly.",
+                            );
                             return Some((Err(err), (sse, parser, pending, ended)));
                         }
                         return None;
@@ -3819,14 +3754,13 @@ pub(crate) fn decode_ws_frame_stream(
                         ended = true;
                         if !parser.is_finished() {
                             commit.take();
-                            let err = AiError::new(AiErrorReason::Provider {
-                                message: "The provider response ended unexpectedly.".into(),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            });
+                            let err = AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                "The provider response ended unexpectedly.",
+                            );
                             return Some((Err(err), (frames, parser, pending, commit, ended)));
                         }
                         if let Some(c) = commit.take() {
@@ -4183,22 +4117,23 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
 
 fn rejected_observation(error: AiError, recovery: NetworkRecovery) -> ChannelObservation {
     let message = error.message().to_owned();
-    let body = error.reason().body().map(str::to_owned);
-    let http = error.reason().http().cloned();
+    let body = error.body().map(str::to_owned);
+    let http = error.http().cloned();
     ChannelObservation::Rejected {
         recovery,
-        error: AiError::new(AiErrorReason::Network {
+        error: AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Receive),
+                delivery: Some(NetworkDelivery::Rejected),
+                recovery: Some(recovery),
+            },
             message,
-            body,
-            http,
-            code: None,
-            transport: TransportType::Websocket,
-            operation: TransportOperation::Read,
-            url: None,
-            phase: Some(NetworkPhase::Receive),
-            delivery: Some(NetworkDelivery::Rejected),
-            recovery: Some(recovery),
-        }),
+        )
+        .with_body(body)
+        .with_http(http),
     }
 }
 

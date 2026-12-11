@@ -349,6 +349,11 @@ impl TranscriptionEventStream {
         }
     }
 
+    /// Pull the next [`TranscriptionEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<TranscriptionEvent>> {
+        self.inner.next().await
+    }
+
     /// Set collect response.
     pub async fn collect_response(mut self) -> Result<TranscriptionResponse> {
         let mut events = Vec::new();
@@ -947,8 +952,8 @@ impl<'a> TranscriptionClient<'a> {
         .await?;
         let http_ctx = response.http_context();
         let raw_stream = protocol.decode_stream(&resolved, mode, &meta, response);
-        let mapped = raw_stream
-            .map(move |item| item.map_err(|err| err.with_http_if_missing(http_ctx.clone())));
+        let mapped =
+            raw_stream.map(move |item| item.map_err(|err| err.with_http_context(http_ctx.clone())));
         Ok(TranscriptionEventStream::new(mapped))
     }
 

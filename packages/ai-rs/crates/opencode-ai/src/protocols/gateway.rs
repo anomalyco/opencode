@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
 use crate::api::LanguageProtocol;

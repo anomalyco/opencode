@@ -53,7 +53,7 @@ pub struct OpenAiChatOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Wire option `metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
@@ -95,7 +95,7 @@ impl OpenAiChatOptions {
     }
 
     /// Set `service_tier`.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
@@ -856,7 +856,7 @@ pub struct XaiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Wire option `text_verbosity`.
     #[serde(
         rename = "textVerbosity",
@@ -959,7 +959,7 @@ pub struct OpenRouterOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Wire option `text_verbosity`.
     #[serde(
         rename = "textVerbosity",

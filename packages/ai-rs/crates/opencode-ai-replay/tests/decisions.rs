@@ -1338,7 +1338,7 @@ async fn reports_google_decisions_safety_blocks_as_content_policy_errors() {
         ))
         .await
         .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
 }
 
 #[tokio::test]

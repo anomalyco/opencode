@@ -585,7 +585,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
                 Some(other) => Some(other.clone()),
                 None => Some(CacheMessagesPolicy::Tail(1)),
             },
-            ttl.clone(),
+            *ttl,
         ),
     };
 
@@ -615,7 +615,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
     }
 
     let hint = match ttl {
-        Some(ttl) => CacheHint::ephemeral_with_ttl(ttl),
+        Some(ttl) => CacheHint::ephemeral().ttl(ttl),
         None => CacheHint::ephemeral(),
     };
     let mut budget = cap.saturating_sub(count_hints(&request));

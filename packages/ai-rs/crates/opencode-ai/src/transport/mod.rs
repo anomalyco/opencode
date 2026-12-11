@@ -392,15 +392,15 @@ async fn await_with_phase_timeout<T>(
                     TimeoutScope::Total => "Request timed out",
                     TimeoutScope::Poll => "Poll timed out",
                 };
-                return Err(AiError::new(AiErrorReason::Timeout {
-                    message: format!("{label} after {timeout_ms}ms"),
-                    body: None,
-                    http: None,
-                    scope: Some(scope),
-                    timeout_ms: Some(timeout_ms),
-                    operation: Some(operation),
-                    url: Some(url.to_owned()),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::Timeout {
+                        scope: Some(scope),
+                        timeout: Some(std::time::Duration::from_millis(timeout_ms)),
+                        operation: Some(operation),
+                        url: Some(url.to_owned()),
+                    },
+                    format!("{label} after {timeout_ms}ms"),
+                ));
             }
         },
         None => fut.await,
@@ -411,28 +411,28 @@ async fn await_with_phase_timeout<T>(
 
 fn map_transport_error(err: TransportError, operation: TransportOperation, url: &str) -> AiError {
     if err.is_timeout {
-        return AiError::new(AiErrorReason::Timeout {
-            message: err.message,
-            body: None,
-            http: None,
-            scope: None,
-            timeout_ms: None,
-            operation: Some(operation),
-            url: Some(url.to_owned()),
-        });
+        return AiError::new(
+            AiErrorReason::Timeout {
+                scope: None,
+                timeout: None,
+                operation: Some(operation),
+                url: Some(url.to_owned()),
+            },
+            err.message,
+        );
     }
-    AiError::new(AiErrorReason::Network {
-        message: err.message,
-        body: None,
-        http: None,
-        code: err.code,
-        transport: TransportType::Http,
-        operation,
-        url: Some(url.to_owned()),
-        phase: None,
-        delivery: None,
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Http,
+            operation,
+            url: Some(url.to_owned()),
+            phase: None,
+            delivery: None,
+            recovery: None,
+        },
+        err.message,
+    )
+    .with_code(err.code)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -461,15 +461,15 @@ struct TimedBody {
 
 impl TimedBody {
     fn timeout_error(&self, scope: TimeoutScope, timeout_ms: u64) -> AiError {
-        AiError::new(AiErrorReason::Timeout {
-            message: format!("Stream timed out after {timeout_ms}ms"),
-            body: None,
-            http: None,
-            scope: Some(scope),
-            timeout_ms: Some(timeout_ms),
-            operation: Some(TransportOperation::Read),
-            url: Some(self.url.clone()),
-        })
+        AiError::new(
+            AiErrorReason::Timeout {
+                scope: Some(scope),
+                timeout: Some(std::time::Duration::from_millis(timeout_ms)),
+                operation: Some(TransportOperation::Read),
+                url: Some(self.url.clone()),
+            },
+            format!("Stream timed out after {timeout_ms}ms"),
+        )
     }
 
     fn next_deadline(&self) -> Option<(Instant, TimeoutScope, u64)> {
@@ -603,7 +603,7 @@ async fn failed_response(
         headers,
     });
 
-    AiError::new(classify_provider_failure(ProviderFailureInput {
+    classify_provider_failure(ProviderFailureInput {
         message,
         status: Some(status),
         raw_body,
@@ -611,7 +611,7 @@ async fn failed_response(
         http,
         retry_after_ms,
         rate_limit,
-    }))
+    })
 }
 
 fn format_provider_message(method: &str, url: &str, status: u16, body: Option<&str>) -> String {

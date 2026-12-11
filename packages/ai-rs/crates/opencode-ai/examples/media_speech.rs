@@ -2,7 +2,6 @@
 
 #[cfg(all(feature = "speech", feature = "openai"))]
 mod example {
-    use futures_util::StreamExt;
     use opencode_ai::providers::openai;
     use opencode_ai::{Client, Result, SpeechEvent, SpeechRequest};
 

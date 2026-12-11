@@ -340,11 +340,14 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 }
                 let mut xai = Map::new();
                 if let Some(aspect) = &request.aspect {
-                    xai.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                    xai.insert(
+                        "aspect_ratio".into(),
+                        Value::String(aspect.as_str().to_owned()),
+                    );
                 }
-                if let Some(res) =
-                    crate::protocols::xai_images::resolution(request.resolution.as_deref())
-                {
+                if let Some(res) = crate::protocols::xai_images::resolution(
+                    request.resolution.as_ref().map(|r| r.as_str()),
+                ) {
                     xai.insert("resolution".into(), Value::String(res.to_owned()));
                 }
                 let mut provider_options = Map::new();

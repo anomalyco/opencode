@@ -858,7 +858,7 @@ async fn vertex_interactions_classifies_failed_interactions_by_reported_errors()
             .await
             .unwrap_err();
         let tag = match err.reason() {
-            AiErrorReason::Authentication { .. } => "Authentication",
+            AiErrorReason::Authentication => "Authentication",
             AiErrorReason::QuotaExceeded { .. } => "QuotaExceeded",
             AiErrorReason::Provider { .. } => "Provider",
             other => panic!("unexpected reason {other:?}"),

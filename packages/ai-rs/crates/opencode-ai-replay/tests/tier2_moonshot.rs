@@ -298,10 +298,8 @@ fn moonshot_validates_native_chat_thinking_options() {
     let err = client
         .compile_request(&Request::prompt(model, "Hello"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::InvalidRequest { message, .. } if message.contains("keep")
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(err.message().contains("keep"));
 }
 
 #[test]

@@ -438,9 +438,9 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         err.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(5000),
+            timeout: Some(d),
             ..
-        }
+        } if *d == Duration::from_millis(5000)
     ));
     assert!(err.message().contains("gen_1"));
     assert!(!err.is_retryable());
@@ -473,9 +473,9 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         err2.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(1),
+            timeout: Some(d),
             ..
-        }
+        } if *d == Duration::from_millis(1)
     ));
     assert!(!err2.is_retryable());
 }
@@ -1445,7 +1445,7 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
         .unwrap_err();
     assert_eq!(err404.status(), Some(404));
     assert!(err404.message().contains("file expired"));
-    assert!(err404.reason().body().is_some());
+    assert!(err404.body().is_some());
 
     // File reading & atomic write
     let dir =

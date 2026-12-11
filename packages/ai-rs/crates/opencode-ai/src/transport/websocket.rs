@@ -1471,8 +1471,8 @@ impl WebSocketPool {
                         }
                         Err(err) => {
                             let (phase, code) = match err.reason() {
-                                AiErrorReason::Network { phase, code, .. } => {
-                                    (*phase, code.clone())
+                                AiErrorReason::Network { phase, .. } => {
+                                    (*phase, err.code().map(str::to_owned))
                                 }
                                 _ => (None, None),
                             };
@@ -1641,13 +1641,8 @@ impl WebSocketPool {
             {
                 Ok(sock) => sock,
                 Err(err) => {
-                    let is_owner_closed = matches!(
-                        err.reason(),
-                        AiErrorReason::Network {
-                            code: Some(c),
-                            ..
-                        } if c == "owner-closed"
-                    );
+                    let is_owner_closed = matches!(err.reason(), AiErrorReason::Network { .. })
+                        && err.code() == Some("owner-closed");
                     if is_owner_closed {
                         drop(permit);
                         return Err(err);
@@ -2243,11 +2238,10 @@ impl Stream for PooledExchangeStream {
                                 let is_1009_rejected = matches!(
                                     err.reason(),
                                     AiErrorReason::Network {
-                                        code: Some(c),
                                         delivery: Some(NetworkDelivery::Rejected),
                                         ..
-                                    } if c == "1009"
-                                );
+                                    }
+                                ) && err.code() == Some("1009");
                                 if is_1009_rejected
                                     && state.pool.settings.fallback != WebSocketFallback::Never
                                     && state.fallback.is_some()
@@ -2433,11 +2427,10 @@ async fn pooled_next_step(
             let is_1009_rejected = matches!(
                 err.reason(),
                 AiErrorReason::Network {
-                    code: Some(c),
                     delivery: Some(NetworkDelivery::Rejected),
                     ..
-                } if c == "1009"
-            );
+                }
+            ) && err.code() == Some("1009");
             state.settle_async().await;
             if is_1009_rejected
                 && state.pool.settings.fallback != WebSocketFallback::Never
@@ -2674,7 +2667,9 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
                     }
                     Err(err) => {
                         let (phase, code) = match err.reason() {
-                            AiErrorReason::Network { phase, code, .. } => (*phase, code.clone()),
+                            AiErrorReason::Network { phase, .. } => {
+                                (*phase, err.code().map(str::to_owned))
+                            }
                             _ => (None, None),
                         };
                         let delivery = match state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).active_delivery() {
@@ -2768,18 +2763,19 @@ pub(crate) fn ws_transport_error(
     delivery: Option<NetworkDelivery>,
     body: Option<String>,
 ) -> AiError {
-    AiError::new(AiErrorReason::Network {
-        message: message.into(),
-        body,
-        http: None,
-        code: code.map(str::to_owned),
-        transport: TransportType::Websocket,
-        operation,
-        url: url.map(str::to_owned),
-        phase,
-        delivery,
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Websocket,
+            operation,
+            url: url.map(str::to_owned),
+            phase,
+            delivery,
+            recovery: None,
+        },
+        message.into(),
+    )
+    .with_body(body)
+    .with_code(code.map(str::to_owned))
 }
 
 fn ws_read_error(
@@ -2816,32 +2812,38 @@ fn annotate_ws_error(
     new_phase: NetworkPhase,
     new_delivery: NetworkDelivery,
 ) -> AiError {
+    let message = error.message().to_owned();
+    let body = error.body().map(str::to_owned);
+    let http = error.http().cloned();
+    let code = error.code().map(str::to_owned);
     let partial = error.partial().cloned();
     match error.into_reason() {
         AiErrorReason::Network {
-            message,
-            body,
-            http,
-            code,
             transport,
             operation,
             url,
             recovery,
             ..
-        } => AiError::new(AiErrorReason::Network {
+        } => AiError::new(
+            AiErrorReason::Network {
+                transport,
+                operation,
+                url,
+                phase: Some(new_phase),
+                delivery: Some(new_delivery),
+                recovery,
+            },
             message,
-            body,
-            http,
-            code,
-            transport,
-            operation,
-            url,
-            phase: Some(new_phase),
-            delivery: Some(new_delivery),
-            recovery,
-        })
+        )
+        .with_body(body)
+        .with_http(http)
+        .with_code(code)
         .with_partial(partial),
-        other => AiError::new(other).with_partial(partial),
+        other => AiError::new(other, message)
+            .with_body(body)
+            .with_http(http)
+            .with_code(code)
+            .with_partial(partial),
     }
 }
 
@@ -2849,148 +2851,19 @@ fn attach_http_if_missing(error: AiError, http: Option<&HttpContext>) -> AiError
     let Some(ctx) = http else {
         return error;
     };
-    if error.reason().http().is_some() {
-        return error;
-    }
-    let partial = error.partial().cloned();
-    let updated = match error.into_reason() {
-        AiErrorReason::Network {
-            message,
-            body,
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-            ..
-        } => AiErrorReason::Network {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-        },
-        AiErrorReason::Provider {
-            message,
-            body,
-            code,
-            problem,
-            retry_after_ms,
-            ..
-        } => AiErrorReason::Provider {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            problem,
-            retry_after_ms,
-        },
-        AiErrorReason::InvalidOutput {
-            message,
-            body,
-            code,
-            route,
-            ..
-        } => AiErrorReason::InvalidOutput {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            route,
-        },
-        AiErrorReason::InvalidRequest {
-            message,
-            body,
-            code,
-            parameter,
-            ..
-        } => AiErrorReason::InvalidRequest {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            parameter,
-        },
-        AiErrorReason::RateLimit {
-            message,
-            body,
-            code,
-            retry_after_ms,
-            rate_limit,
-            ..
-        } => AiErrorReason::RateLimit {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            retry_after_ms,
-            rate_limit,
-        },
-        AiErrorReason::Authentication {
-            message,
-            body,
-            code,
-            ..
-        } => AiErrorReason::Authentication {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-        },
-        other => other,
-    };
-    AiError::new(updated).with_partial(partial)
+    error.with_http_context(ctx.clone())
 }
 
 fn attach_body_if_missing(error: AiError, frame: &str) -> AiError {
-    let partial = error.partial().cloned();
-    let updated = match error.into_reason() {
-        AiErrorReason::InvalidOutput {
-            message,
-            body,
-            http,
-            code,
-            route,
-        } => AiErrorReason::InvalidOutput {
-            message,
-            body: body.or_else(|| Some(frame.to_owned())),
-            http,
-            code,
-            route,
-        },
-        AiErrorReason::Network {
-            message,
-            body,
-            http,
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-        } => AiErrorReason::Network {
-            message,
-            body: body.or_else(|| Some(frame.to_owned())),
-            http,
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-        },
-        other => other,
-    };
-    AiError::new(updated).with_partial(partial)
+    if error.body().is_some()
+        || !matches!(
+            error.reason(),
+            AiErrorReason::InvalidOutput { .. } | AiErrorReason::Network { .. }
+        )
+    {
+        return error;
+    }
+    error.with_body(Some(frame.to_owned()))
 }
 
 // =============================================================================
@@ -3299,22 +3172,24 @@ mod live {
                 .body()
                 .as_ref()
                 .map(|b| String::from_utf8_lossy(b).into_owned());
-            return AiError::new(AiErrorReason::Network {
-                message: format!("Failed to open WebSocket: HTTP {status}"),
-                body,
-                http: Some(HttpContext {
-                    url: url.to_owned(),
-                    status,
-                    headers,
-                }),
-                code: Some(status.to_string()),
-                transport: TransportType::Websocket,
-                operation: TransportOperation::Request,
-                url: Some(url.to_owned()),
-                phase: Some(NetworkPhase::Connect),
-                delivery: Some(NetworkDelivery::NotSent),
-                recovery: None,
-            });
+            return AiError::new(
+                AiErrorReason::Network {
+                    transport: TransportType::Websocket,
+                    operation: TransportOperation::Request,
+                    url: Some(url.to_owned()),
+                    phase: Some(NetworkPhase::Connect),
+                    delivery: Some(NetworkDelivery::NotSent),
+                    recovery: None,
+                },
+                format!("Failed to open WebSocket: HTTP {status}"),
+            )
+            .with_body(body)
+            .with_http(Some(HttpContext {
+                url: url.to_owned(),
+                status,
+                headers,
+            }))
+            .with_code(Some(status.to_string()));
         }
         ws_transport_error(
             format!("Failed to open WebSocket: {err}"),

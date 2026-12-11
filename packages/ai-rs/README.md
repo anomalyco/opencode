@@ -76,8 +76,8 @@ while let Some(event) = stream.next().await {
 
 <!-- example: basics_stream#collect -->
 ```rust
-// `collect` folds the events of `stream` into one `TextResponse` instead.
-let result = client.collect(client.stream(request).await?).await?;
+// `collect_response` folds the events of `stream` into one `TextResponse` instead.
+let result = client.stream(request).await?.collect_response().await?;
 let _ = result.message.text();
 ```
 
@@ -139,7 +139,7 @@ let request = Request::messages(openai::OpenAi::from_env().model("gpt-5.4-mini")
     .cache(CachePolicy::Custom(CachePolicyObject {
         tools: Some(false),
         messages: Some(CacheMessagesPolicy::Tail(2)),
-        ttl: Some("1h".into()),
+        ttl: Some(std::time::Duration::from_secs(3600)),
         ..Default::default()
     }));
 ```
@@ -220,15 +220,13 @@ let phased = client
 
 <!-- example: tools_loop#loop -->
 ```rust
-let weather = Tool::typed(
-    "weather",
-    "Get the current temperature for a city.",
-    |input: WeatherInput, _ctx| async move {
+let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
+    .output_schema::<WeatherOutput>()
+    .execute(|input, _ctx| async move {
         Ok(WeatherOutput {
             celsius: if input.city == "Paris" { 18 } else { 25 },
         })
-    },
-);
+    });
 
 let mut events = client
     .agent_loop(
@@ -265,23 +263,17 @@ let _history = &result.messages; // each step's assistant message and tool resul
 <!-- example: tools_schemas#schemas -->
 ```rust
 // Typed tools derive their JSON Schema automatically via `schemars::JsonSchema`.
-let convert = Tool::typed(
-    "convert",
-    "Convert an amount between currencies.",
-    |input: ConvertInput, _ctx| async move {
+let convert = Tool::typed::<ConvertInput>("convert", "Convert an amount between currencies.")
+    .execute(|input, _ctx| async move {
         let converted = input.amount * 0.9;
         Ok(if converted.fract() == 0.0 {
             json!(converted as i64)
         } else {
             json!(converted)
         })
-    },
-);
-let rate = Tool::typed(
-    "rate",
-    "Get an exchange rate.",
-    |_input: RateInput, _ctx| async move { Ok(0.9_f64) },
-);
+    });
+let rate = Tool::typed::<RateInput>("rate", "Get an exchange rate.")
+    .execute(|_input, _ctx| async move { Ok(0.9_f64) });
 // A raw JSON Schema, such as an MCP tool's: arguments arrive as `serde_json::Value`.
 let holidays = Tool::raw(
     "holidays",
@@ -292,7 +284,7 @@ let holidays = Tool::raw(
         "required": ["country"]
     }),
 )
-.with_execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
+.execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
 
 let answer = client
     .agent_loop(
@@ -310,7 +302,7 @@ A tool constructed with `Tool::typed_decl` has no `execute` handler: the SDK dec
 ```rust
 // A tool without `execute` is only described to the model; you run its calls yourself.
 let lookup =
-    Tool::typed_decl::<OrderLookup>("lookup_order", "Look up an order's status by ID.");
+    Tool::typed::<OrderLookup>("lookup_order", "Look up an order's status by ID.").build();
 let mut messages = vec![Message::user("Where is order A-17?")];
 
 // Force the tool on the first call.
@@ -344,11 +336,12 @@ A tool with one required string field can set `with_freeform(...)` (`Freeform::t
 <!-- example: tools_freeform#freeform -->
 ```rust
 // The model writes `expression` as raw text matching the grammar instead of JSON arguments.
-let calculate = Tool::typed_decl::<ExpressionInput>(
+let calculate = Tool::typed::<ExpressionInput>(
     "calculate",
     "Evaluate an arithmetic expression such as 12*7.",
 )
-.with_freeform(Freeform::regex("^[0-9+*/() -]+$"))?;
+.freeform(Freeform::regex("^[0-9+*/() -]+$"))?
+.build();
 
 let response = client
     .generate(
@@ -373,11 +366,12 @@ Tools marked `.with_async(true)` can reply with `.running(true)` while the model
 <!-- example: tools_async_tools#async-tools -->
 ```rust
 // Models with `capabilities.tools.async` take async tools: a call can answer later while the model keeps working.
-let weather = Tool::typed_decl::<WeatherInput>(
+let weather = Tool::typed::<WeatherInput>(
     "get_weather",
     "Look up the weather for a city. Slow: the result arrives later.",
 )
-.with_async(true);
+.is_async(true)
+.build();
 let system =
     "Start the weather lookup, then answer the rest without waiting. Never invent the weather.";
 let build_req = |messages: Vec<Message>| {
@@ -464,16 +458,19 @@ Every failure is a single `AiError` wrapping a 17-variant `AiErrorReason` enum (
 
 <!-- example: errors_reasons#reasons -->
 ```rust
-// Every failure is an `AiError`; `err.reason()` is a tagged enum carrying that failure's fields.
+// Every failure is an `AiError`; shared diagnostics live once on `err` while `err.reason()` is minimal.
 let describe = |err: &AiError| match err.reason() {
-    AiErrorReason::RateLimit { retry_after_ms, .. } => {
-        format!("retry in {}ms", retry_after_ms.unwrap_or(1000))
+    AiErrorReason::RateLimit { retry_after, .. } => {
+        format!(
+            "retry in {:?}",
+            retry_after.unwrap_or(std::time::Duration::from_secs(1))
+        )
     }
-    AiErrorReason::InvalidRequest { http, code, .. } => {
-        format!("rejected: {:?} {:?}", http.as_ref().map(|h| h.status), code) // e.g. Some(404) Some("model_not_found")
+    AiErrorReason::InvalidRequest { .. } => {
+        format!("rejected: {:?} {:?}", err.status(), err.code()) // e.g. Some(404) Some("model_not_found")
     }
-    AiErrorReason::Authentication { .. } => {
-        format!("bad credentials: {:?}", err.status()) // .status(), .code(), .retry_after_ms() read the reason
+    AiErrorReason::Authentication => {
+        format!("bad credentials: {:?}", err.status()) // .status(), .code(), .retry_after(), .http(), .body()
     }
     other => format!("{other:?}"),
 };
@@ -729,7 +726,7 @@ let response = client
         )
         .aspect("16:9")
         .resolution("480p")
-        .duration(2.0),
+        .duration(Duration::from_secs(2)),
     )
     .poll(
         PollConfig::new()
@@ -753,7 +750,7 @@ let job = client
         )
         .aspect("16:9")
         .resolution("480p")
-        .duration(2.0),
+        .duration(Duration::from_secs(2)),
     )
     .await?;
 // Store job.id with the provider and model ID; reading it back after a restart is the same call.

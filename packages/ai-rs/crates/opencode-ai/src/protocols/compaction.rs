@@ -239,13 +239,15 @@ async fn execute_endpoint_compaction(
 
     let invalid = |msg: &str| {
         let code = reported_code(Some(&text), Some(&http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: Some(text.clone()),
-            http: Some(http_ctx.clone()),
-            code,
-            route: Some(request.model.api().name().to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(request.model.api().name().to_owned()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(Some(text.clone()))
+        .with_http(Some(http_ctx.clone()))
+        .with_code(code)
     };
 
     let parsed: Value =
@@ -722,13 +724,15 @@ impl CheckpointCollector {
     }
 
     fn invalid(&self, msg: &str, body: Option<&str>, http: Option<&HttpContext>) -> AiError {
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: body.map(str::to_owned),
-            http: http.cloned(),
-            code: reported_code(body, http),
-            route: Some(self.route.clone()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.route.clone()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(body.map(str::to_owned))
+        .with_http(http.cloned())
+        .with_code(reported_code(body, http))
     }
 
     fn eof_error(&self, http: Option<&HttpContext>) -> AiError {
@@ -809,7 +813,7 @@ impl CheckpointCollector {
         };
 
         if let Some(existing) = self.checkpoints.get(&item_id) {
-            if existing.encrypted.as_deref() != Some(encrypted) {
+            if existing.encrypted_data() != Some(encrypted) {
                 return Err(self.invalid(
                     "Compaction output changed after completion",
                     Some(raw_frame),

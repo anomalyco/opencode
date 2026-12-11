@@ -26,7 +26,7 @@ mod example {
                 )
                 .aspect("16:9")
                 .resolution("480p")
-                .duration(2.0),
+                .duration(Duration::from_secs(2)),
             )
             .poll(
                 PollConfig::new()

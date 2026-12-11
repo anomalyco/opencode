@@ -228,13 +228,14 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         }
 
         let ratio = if content.len() == 1
-            && (request.aspect.is_none() || request.aspect.as_deref() == Some("auto"))
+            && (request.aspect.is_none()
+                || request.aspect.as_ref().map(|a| a.as_str()) == Some("auto"))
         {
             Some("16:9".to_owned())
-        } else if request.aspect.as_deref() == Some("auto") {
+        } else if request.aspect.as_ref().map(|a| a.as_str()) == Some("auto") {
             Some("adaptive".to_owned())
         } else {
-            request.aspect.clone()
+            request.aspect.as_ref().map(|a| a.as_str().to_owned())
         };
 
         let mut body = Map::new();
@@ -244,10 +245,13 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         );
         body.insert("content".into(), Value::Array(content));
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.to_ascii_uppercase()));
+            body.insert(
+                "resolution".into(),
+                Value::String(res.as_str().to_ascii_uppercase()),
+            );
         }
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }

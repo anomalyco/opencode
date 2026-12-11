@@ -302,18 +302,18 @@ async fn run_pool(
 }
 
 fn refused_err() -> AiError {
-    AiError::new(AiErrorReason::Network {
-        message: "refused".into(),
-        body: None,
-        http: None,
-        code: Some("ECONNREFUSED".into()),
-        transport: TransportType::Websocket,
-        operation: TransportOperation::Request,
-        url: None,
-        phase: Some(NetworkPhase::Connect),
-        delivery: Some(NetworkDelivery::NotSent),
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Websocket,
+            operation: TransportOperation::Request,
+            url: None,
+            phase: Some(NetworkPhase::Connect),
+            delivery: Some(NetworkDelivery::NotSent),
+            recovery: None,
+        },
+        "refused",
+    )
+    .with_code(Some("ECONNREFUSED".into()))
 }
 
 // =============================================================================
@@ -473,18 +473,17 @@ async fn retries_rejected_continuation_in_full_on_new_socket() {
                 Some(checkpoints.clone()),
                 Some(Box::new(move |_| ChannelObservation::Rejected {
                     recovery,
-                    error: AiError::new(AiErrorReason::Network {
-                        message: "rejected".into(),
-                        body: None,
-                        http: None,
-                        code: None,
-                        transport: TransportType::Websocket,
-                        operation: TransportOperation::Read,
-                        url: None,
-                        phase: Some(NetworkPhase::Receive),
-                        delivery: Some(NetworkDelivery::Rejected),
-                        recovery: Some(recovery),
-                    }),
+                    error: AiError::new(
+                        AiErrorReason::Network {
+                            transport: TransportType::Websocket,
+                            operation: TransportOperation::Read,
+                            url: None,
+                            phase: Some(NetworkPhase::Receive),
+                            delivery: Some(NetworkDelivery::Rejected),
+                            recovery: Some(recovery),
+                        },
+                        "rejected",
+                    ),
                 })),
             ),
             None,
@@ -757,18 +756,20 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
         )
         .await
         .unwrap();
-    conn.opened.lock().unwrap()[0].push_err(AiError::new(AiErrorReason::Network {
-        message: "WebSocket closed with code 1009".into(),
-        body: None,
-        http: None,
-        code: Some("1009".into()),
-        transport: TransportType::Websocket,
-        operation: TransportOperation::Read,
-        url: None,
-        phase: Some(NetworkPhase::Close),
-        delivery: None,
-        recovery: None,
-    }));
+    conn.opened.lock().unwrap()[0].push_err(
+        AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Close),
+                delivery: None,
+                recovery: None,
+            },
+            "WebSocket closed with code 1009",
+        )
+        .with_code(Some("1009".into())),
+    );
     let got = exec.frames.next().await.unwrap().unwrap();
     assert_eq!(got, "fallback:huge");
     // Sticky: next call also uses HTTP without opening another socket.
@@ -842,18 +843,20 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
             )
             .await
             .unwrap();
-        conn4.opened.lock().unwrap()[i].push_err(AiError::new(AiErrorReason::Network {
-            message: "socket died".into(),
-            body: None,
-            http: None,
-            code: Some("1006".into()),
-            transport: TransportType::Websocket,
-            operation: TransportOperation::Read,
-            url: None,
-            phase: Some(NetworkPhase::Close),
-            delivery: None,
-            recovery: None,
-        }));
+        conn4.opened.lock().unwrap()[i].push_err(
+            AiError::new(
+                AiErrorReason::Network {
+                    transport: TransportType::Websocket,
+                    operation: TransportOperation::Read,
+                    url: None,
+                    phase: Some(NetworkPhase::Close),
+                    delivery: None,
+                    recovery: None,
+                },
+                "socket died",
+            )
+            .with_code(Some("1006".into())),
+        );
         assert!(exec.frames.next().await.unwrap().is_err());
     }
     // 6th call falls back directly to HTTP!
@@ -1166,18 +1169,18 @@ async fn serializes_concurrent_calls_commits_only_on_outer_completion_and_expose
         connect_delay: None,
         connect_error: None,
         send_error: Some(Arc::new(|| {
-            AiError::new(AiErrorReason::Network {
-                message: "not open".into(),
-                body: None,
-                http: None,
-                code: Some("closed".into()),
-                transport: TransportType::Websocket,
-                operation: TransportOperation::Write,
-                url: None,
-                phase: Some(NetworkPhase::Send),
-                delivery: Some(NetworkDelivery::NotSent),
-                recovery: None,
-            })
+            AiError::new(
+                AiErrorReason::Network {
+                    transport: TransportType::Websocket,
+                    operation: TransportOperation::Write,
+                    url: None,
+                    phase: Some(NetworkPhase::Send),
+                    delivery: Some(NetworkDelivery::NotSent),
+                    recovery: None,
+                },
+                "not open",
+            )
+            .with_code(Some("closed".into()))
         })),
         http_meta: None,
     });

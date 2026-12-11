@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::openai::{
     self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, ReasoningContext,
     ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
@@ -117,7 +116,7 @@ async fn error_frames_untyped_envelopes_and_classification() {
         .await
         .unwrap_err();
     assert!(err.message().contains("upstream overloaded"));
-    assert!(err.reason().body().is_some());
+    assert!(err.body().is_some());
 
     // Bare `{ "type": "error" }` classifies as Provider Internal rather than crashing.
     let client = client_sse(vec![json!({ "type": "error" })]);
@@ -448,7 +447,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let req = Request::prompt(model.clone(), "hello")
         .affinity("a".repeat(80)) // clamped to 64 chars
         .cache(CachePolicy::Custom(opencode_ai::CachePolicyObject {
-            ttl: Some("24h".into()),
+            ttl: Some(std::time::Duration::from_secs(86_400)),
             ..Default::default()
         }))
         .provider_options(
@@ -494,7 +493,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         .compile_request(
             &Request::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
                 opencode_ai::CachePolicyObject {
-                    ttl: Some("1h".into()),
+                    ttl: Some(std::time::Duration::from_secs(3_600)),
                     ..Default::default()
                 },
             )),

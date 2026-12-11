@@ -122,14 +122,16 @@ fn parse_status(
                 .error
                 .as_deref()
                 .map_or_else(String::new, |e| format!(": {e}"));
-            let err = AiError::new(AiErrorReason::Provider {
-                message: format!("AssemblyAI transcription failed{suffix}"),
-                body: Some(raw.to_owned()),
-                http: Some(http.clone()),
-                code: reported_code(Some(raw), Some(http)),
-                problem: ProviderProblem::Internal,
-                retry_after_ms: None,
-            });
+            let err = AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Internal,
+                    retry_after: None,
+                },
+                format!("AssemblyAI transcription failed{suffix}"),
+            )
+            .with_body(Some(raw.to_owned()))
+            .with_http(Some(http.clone()))
+            .with_code(reported_code(Some(raw), Some(http)));
             Ok(JobStatus::Failed { error: err })
         }
         other => Err(AiError::invalid_output(
@@ -137,7 +139,7 @@ fn parse_status(
             format!("AssemblyAI reported an unknown job status: {other:?}"),
             Some(raw.to_owned()),
         )
-        .with_http_if_missing(http.clone())),
+        .with_http_context(http.clone())),
     }
 }
 
@@ -206,7 +208,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                     format!("AssemblyAI returned an invalid upload response: {err}"),
                     Some(raw),
                 )
-                .with_http_if_missing(http)
+                .with_http_context(http)
             })?;
             request.audio = MediaAsset::url(uploaded.upload_url, request.audio.media_type.clone());
             Ok(request)
@@ -266,7 +268,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                     format!("AssemblyAI returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
             let status = parse_status(&route_id, &transcript, &raw, &http)?;
             Ok(StartedJob {
@@ -295,7 +297,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                     format!("AssemblyAI returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
             parse_status(&route_id, &transcript, &raw, &http)
         })
@@ -321,40 +323,49 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                     format!("AssemblyAI returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
             let status = parse_status(&route_id, &transcript, &raw, &http)?;
             match status {
                 JobStatus::Completed => {}
                 JobStatus::Failed { error } => return Err(error),
                 JobStatus::Running { .. } => {
-                    return Err(AiError::new(AiErrorReason::JobIncomplete {
-                        message: format!(
-                            "AssemblyAI generation {job_id} has not finished; await it before reading the result"
-                        ),
-                        state: JobIncompleteState::Running,
-                        job_id,
-                        body: Some(raw),
-                        http: Some(http),
-                    }));
+                    let msg = format!(
+                        "AssemblyAI generation {job_id} has not finished; await it before reading the result"
+                    );
+                    return Err(AiError::new(
+                        AiErrorReason::JobIncomplete {
+                            state: JobIncompleteState::Running,
+                            job_id,
+                        },
+                        msg,
+                    )
+                    .with_body(Some(raw))
+                    .with_http(Some(http)));
                 }
                 JobStatus::Cancelled => {
-                    return Err(AiError::new(AiErrorReason::JobIncomplete {
-                        message: format!("AssemblyAI generation {job_id} was cancelled"),
-                        state: JobIncompleteState::Cancelled,
-                        job_id,
-                        body: Some(raw),
-                        http: Some(http),
-                    }));
+                    let msg = format!("AssemblyAI generation {job_id} was cancelled");
+                    return Err(AiError::new(
+                        AiErrorReason::JobIncomplete {
+                            state: JobIncompleteState::Cancelled,
+                            job_id,
+                        },
+                        msg,
+                    )
+                    .with_body(Some(raw))
+                    .with_http(Some(http)));
                 }
                 JobStatus::Expired => {
-                    return Err(AiError::new(AiErrorReason::JobIncomplete {
-                        message: format!("AssemblyAI generation {job_id} expired"),
-                        state: JobIncompleteState::Expired,
-                        job_id,
-                        body: Some(raw),
-                        http: Some(http),
-                    }));
+                    let msg = format!("AssemblyAI generation {job_id} expired");
+                    return Err(AiError::new(
+                        AiErrorReason::JobIncomplete {
+                            state: JobIncompleteState::Expired,
+                            job_id,
+                        },
+                        msg,
+                    )
+                    .with_body(Some(raw))
+                    .with_http(Some(http)));
                 }
             }
 

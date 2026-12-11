@@ -281,12 +281,8 @@ impl AuthSource {
 }
 
 fn missing_auth_error(provider: &str, message: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::Authentication {
-        message: message.into(),
-        body: None,
-        http: None,
-        code: Some(format!("missing_{provider}_api_key")),
-    })
+    AiError::new(AiErrorReason::Authentication, message.into())
+        .with_code(Some(format!("missing_{provider}_api_key")))
 }
 
 /// Optional per-model overrides passed to [`Provider::try_model_with`].
@@ -788,10 +784,12 @@ impl Provider {
             .get(&kind)
             .filter(|l| !l.is_empty())
             .ok_or_else(|| {
-                AiError::new(AiErrorReason::ProviderConfiguration {
-                    message: format!("Provider `{}` does not serve any `{kind:?}` API", self.id),
-                    provider: self.id.clone(),
-                })
+                AiError::new(
+                    AiErrorReason::ProviderConfiguration {
+                        provider: self.id.clone(),
+                    },
+                    format!("Provider `{}` does not serve any `{kind:?}` API", self.id),
+                )
             })?;
 
         let id: ModelId = model_id;
@@ -802,13 +800,12 @@ impl Provider {
                     .find(|a| a.name() == name)
                     .cloned()
                     .ok_or_else(|| {
-                        AiError::new(AiErrorReason::ProviderConfiguration {
-                            message: format!(
-                                "Provider `{}` does not serve a `{name}` API",
-                                self.id
-                            ),
-                            provider: self.id.clone(),
-                        })
+                        AiError::new(
+                            AiErrorReason::ProviderConfiguration {
+                                provider: self.id.clone(),
+                            },
+                            format!("Provider `{}` does not serve a `{name}` API", self.id),
+                        )
                     })?;
                 (definition, found)
             }
@@ -888,10 +885,12 @@ impl Provider {
         deep_merge_json(&mut native_defaults, definition.native_defaults);
 
         if let Some(msg) = &api.overrides.config_error {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: msg.clone(),
-                provider: self.id.clone(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: self.id.clone(),
+                },
+                msg.clone(),
+            ));
         }
         let base_url = match (&self.base_url_override, &api.overrides.base_url_fn) {
             (Some(explicit), _) => Some(explicit.clone()),
@@ -1130,14 +1129,11 @@ impl ProviderBuilder {
         for apis in self.apis.values() {
             for api in apis {
                 if !seen.insert(api.name().to_owned()) {
-                    return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                        message: format!(
-                            "{} defines duplicate API name \"{}\"",
-                            self.id,
-                            api.name()
-                        ),
-                        provider: self.id,
-                    }));
+                    let msg = format!("{} defines duplicate API name \"{}\"", self.id, api.name());
+                    return Err(AiError::new(
+                        AiErrorReason::ProviderConfiguration { provider: self.id },
+                        msg,
+                    ));
                 }
             }
         }

@@ -700,7 +700,11 @@ impl Stream for HangAfterStream {
 }
 
 fn clone_ai_error(err: &AiError) -> AiError {
-    AiError::new(err.reason().clone()).with_partial(err.partial().cloned())
+    AiError::new(err.reason().clone(), err.message())
+        .with_body(err.body().map(str::to_owned))
+        .with_http(err.http().cloned())
+        .with_code(err.code().map(str::to_owned))
+        .with_partial(err.partial().cloned())
 }
 type TransformRequestFn = Arc<dyn Fn(Request) -> Request + Send + Sync>;
 type ResponderFn = Arc<dyn Fn(&Request) -> TestResponse + Send + Sync>;

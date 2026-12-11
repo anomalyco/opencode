@@ -13,7 +13,6 @@ use crate::{
     ToolResultPart, ToolResultValue, Transport, TransportError,
 };
 use bytes::Bytes;
-use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
 const BETA: &str = anthropic_threads::BETA;

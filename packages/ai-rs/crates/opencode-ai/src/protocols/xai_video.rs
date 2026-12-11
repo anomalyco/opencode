@@ -155,17 +155,20 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             body.insert("reference_audios".into(), Value::Array(audios));
         }
         if let Some(d) = request.duration
-            && let Some(num) = json_number_f64(d)
+            && let Some(num) = json_number_f64(d.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && !(aspect == "auto" && request.start.is_some())
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));

@@ -961,8 +961,8 @@ impl CacheControlBudget {
         self.remaining -= 1;
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("ephemeral".into()));
-        if let Some(ttl) = &hint.ttl {
-            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        if let Some(ttl) = hint.ttl_wire() {
+            obj.insert("ttl".into(), Value::String(ttl));
         }
         Some(Value::Object(obj))
     }
@@ -988,10 +988,10 @@ pub(crate) fn gateway_cache(
 }
 
 /// Requested cache lifetime for routes that send it as a request-level option instead of inline markers.
-pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<&str> {
-    use crate::schema::options::CachePolicy;
+pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<String> {
+    use crate::schema::options::{CachePolicy, format_cache_ttl};
     match request.cache.as_ref()? {
-        CachePolicy::Custom(obj) => obj.ttl.as_deref(),
+        CachePolicy::Custom(obj) => obj.ttl.map(format_cache_ttl),
         CachePolicy::Auto | CachePolicy::None => None,
     }
 }

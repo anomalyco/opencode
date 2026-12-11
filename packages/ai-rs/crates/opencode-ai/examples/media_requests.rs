@@ -21,7 +21,7 @@ fn build_requests() -> Vec<ApiKind> {
         xai::Xai::from_env().video("grok-imagine-video-1.5"),
         "A red balloon",
     )
-    .duration(2.0);
+    .duration(std::time::Duration::from_secs(2));
     let embedding = EmbeddingRequest::new(provider.embedding("text-embedding-3-small"), ["hello"]);
     let decision = DecisionRequest::new(
         provider.decision("gpt-6-luna"),

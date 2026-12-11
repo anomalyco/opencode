@@ -12,7 +12,6 @@ use std::error::Error as StdError;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     alibaba, azure,
     cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
@@ -154,8 +153,8 @@ async fn retains_response_body_http_and_decode_cause_across_image_providers() {
                 err.reason()
             );
             assert!(err.message().contains("invalid response"));
-            assert_eq!(err.reason().body(), Some(*raw_body));
-            let http = err.reason().http().unwrap();
+            assert_eq!(err.body(), Some(*raw_body));
+            let http = err.http().unwrap();
             assert_eq!(http.status, 200);
             assert_eq!(
                 http.headers.get("x-image-trace").map(String::as_str),
@@ -468,7 +467,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .await
         .unwrap();
     let err = s1.next().await.unwrap().unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
     assert!(err.message().contains("rejected by the safety system"));
 
     let mut s2 = c_sse
@@ -918,14 +917,14 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
         .generate(ImageRequest::new(g_model.clone(), "x"))
         .await
         .unwrap_err();
-    assert!(matches!(e1.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(e1.reason(), AiErrorReason::ContentFilter));
     assert!(e1.message().contains("finish reasons: IMAGE_SAFETY"));
     let e2 = c_err
         .image()
         .generate(ImageRequest::new(g_model.clone(), "x"))
         .await
         .unwrap_err();
-    assert!(matches!(e2.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(e2.reason(), AiErrorReason::ContentFilter));
     assert!(e2.message().contains("PROHIBITED_CONTENT"));
     let e3 = c_err
         .image()
@@ -1027,10 +1026,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
         .generate(ImageRequest::new(model.clone(), "x"))
         .await
         .unwrap_err();
-    assert!(matches!(
-        all_mod.reason(),
-        AiErrorReason::ContentFilter { .. }
-    ));
+    assert!(matches!(all_mod.reason(), AiErrorReason::ContentFilter));
     // 4. Partially withheld -> remaining images + warning
     let partial = client
         .image()
@@ -1679,9 +1675,9 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
             .unwrap_err();
         let actual = match err.reason() {
             AiErrorReason::RateLimit { .. } => "RateLimit",
-            AiErrorReason::Authentication { .. } => "Authentication",
+            AiErrorReason::Authentication => "Authentication",
             AiErrorReason::QuotaExceeded { .. } => "QuotaExceeded",
-            AiErrorReason::ContentFilter { .. } => "ContentFilter",
+            AiErrorReason::ContentFilter => "ContentFilter",
             AiErrorReason::InvalidRequest { .. } => "InvalidRequest",
             AiErrorReason::Provider { .. } => "Provider",
             other => panic!("unexpected {other:?}"),
@@ -1714,7 +1710,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
             .await
             .unwrap_err()
             .reason(),
-        AiErrorReason::ContentFilter { .. }
+        AiErrorReason::ContentFilter
     ));
     assert!(matches!(
         c_blk

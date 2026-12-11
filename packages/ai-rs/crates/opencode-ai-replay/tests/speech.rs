@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::SpeechEventStream;
 use opencode_ai::providers::{
     cartesia, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible,
@@ -966,9 +965,8 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         .collect_response()
         .await
         .unwrap_err();
-    assert!(
-        matches!(err.reason(), AiErrorReason::InvalidOutput { body: Some(b), .. } if b == &bad_frame)
-    );
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+    assert_eq!(err.body(), Some(bad_frame.as_str()));
     assert_eq!(err.status(), Some(200));
 
     // 3. Cartesia SSE error frame
@@ -995,9 +993,8 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         .collect_response()
         .await
         .unwrap_err();
-    assert!(
-        matches!(err.reason(), AiErrorReason::InvalidRequest { body: Some(b), .. } if b == &cartesia_error)
-    );
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert_eq!(err.body(), Some(cartesia_error.as_str()));
     assert_eq!(
         err.message(),
         "Cartesia stream failed (Invalid model): Nope"
@@ -1025,9 +1022,8 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         .generate(SpeechRequest::new(goog, "Hi"))
         .await
         .unwrap_err();
-    assert!(
-        matches!(err.reason(), AiErrorReason::ContentFilter { body: Some(b), .. } if b == &blocked)
-    );
+    assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
+    assert_eq!(err.body(), Some(blocked.as_str()));
 }
 
 #[tokio::test]

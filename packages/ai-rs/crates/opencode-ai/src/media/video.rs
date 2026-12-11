@@ -42,12 +42,12 @@ pub struct VideoRequest {
     pub end: Option<MediaAsset>,
     /// Images, videos, or audio that guide the subject or style without pinning a frame.
     pub references: Vec<MediaAsset>,
-    /// Output length in seconds (must be finite and > 0).
-    pub duration: Option<f64>,
-    /// `WIDTH:HEIGHT` aspect ratio, or `"auto"` to follow the input image.
-    pub aspect: Option<String>,
-    /// Output resolution (e.g. `"480p"`, `"720p"`, `"1080p"`, `"4k"`, or provider-specific).
-    pub resolution: Option<String>,
+    /// Output video length (must be > 0).
+    pub duration: Option<std::time::Duration>,
+    /// `WIDTH:HEIGHT` aspect ratio, or [`crate::AspectRatio::Auto`] to follow the input image.
+    pub aspect: Option<crate::schema::options::AspectRatio>,
+    /// Output resolution (e.g. [`crate::Resolution::P720`], [`crate::Resolution::K4`], or provider-specific).
+    pub resolution: Option<crate::schema::options::Resolution>,
     /// Whether the video has a generated soundtrack.
     pub sound: Option<bool>,
     /// Typed, protocol-validated per-provider video options.
@@ -126,20 +126,20 @@ impl VideoRequest {
         Ok(self)
     }
 
-    /// Set duration.
-    pub fn duration(mut self, seconds: f64) -> Self {
-        self.duration = Some(seconds);
+    /// Set the desired video length.
+    pub fn duration(mut self, duration: std::time::Duration) -> Self {
+        self.duration = Some(duration);
         self
     }
 
-    /// Set aspect.
-    pub fn aspect(mut self, aspect: impl Into<String>) -> Self {
+    /// Set the desired output aspect ratio.
+    pub fn aspect(mut self, aspect: impl Into<crate::schema::options::AspectRatio>) -> Self {
         self.aspect = Some(aspect.into());
         self
     }
 
-    /// Set resolution.
-    pub fn resolution(mut self, resolution: impl Into<String>) -> Self {
+    /// Set the desired output resolution tier.
+    pub fn resolution(mut self, resolution: impl Into<crate::schema::options::Resolution>) -> Self {
         self.resolution = Some(resolution.into());
         self
     }
@@ -234,6 +234,11 @@ impl VideoEventStream {
         }
     }
 
+    /// Pull the next [`VideoEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<VideoEvent>> {
+        self.inner.next().await
+    }
+
     /// Consume the stream and fold its events into a [`VideoResponse`].
     pub async fn collect_response(mut self) -> Result<VideoResponse> {
         let mut events = Vec::new();
@@ -259,14 +264,13 @@ pub(crate) fn collect_video_response(events: &[VideoEvent]) -> Result<VideoRespo
         _ => None,
     });
     let Some((usage, native)) = finish else {
-        return Err(AiError::new(AiErrorReason::Provider {
-            message: "The video stream completed without a finish event".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::IncompleteStream,
-            retry_after_ms: None,
-        }));
+        return Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                retry_after: None,
+            },
+            "The video stream completed without a finish event",
+        ));
     };
     let videos = events
         .iter()
@@ -524,16 +528,18 @@ impl<'a> VideoClient<'a> {
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,
-            None => Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            None => Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "video.cancel".into(),
+                    provider: Some(model.provider().to_owned()),
+                    route: Some(model.api().name().to_owned()),
+                },
+                format!(
                     "{}/{} has no way to cancel a video generation",
                     model.provider(),
                     model.api().name()
                 ),
-                operation: "video.cancel".into(),
-                provider: Some(model.provider().to_owned()),
-                route: Some(model.api().name().to_owned()),
-            })),
+            )),
         }
     }
 
@@ -724,15 +730,15 @@ fn validate_video_request(request: &VideoRequest) -> Result<()> {
         )));
     }
     if let Some(duration) = request.duration
-        && (!duration.is_finite() || duration <= 0.0)
+        && duration.is_zero()
     {
-        return Err(AiError::invalid_request(format!(
-            "Video duration must be a positive finite number of seconds, got {duration}"
-        )));
+        return Err(AiError::invalid_request(
+            "Video duration must be greater than zero",
+        ));
     }
     if let Some(aspect) = &request.aspect
         && aspect != "auto"
-        && !is_valid_aspect_ratio(aspect)
+        && !is_valid_aspect_ratio(aspect.as_str())
     {
         return Err(AiError::invalid_request(format!(
             "Invalid video aspect ratio `{aspect}`; expected `WIDTH:HEIGHT` or `auto`"

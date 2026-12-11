@@ -73,7 +73,7 @@ pub struct GroqOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// User.
     pub user: Option<String>,
@@ -98,8 +98,8 @@ impl GroqOptions {
         self
     }
 
-    /// Set service tier.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Groq service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
@@ -124,7 +124,7 @@ impl From<GroqOptions> for NativeOptions {
             map.insert("parallelToolCalls".into(), Value::Bool(v));
         }
         if let Some(v) = opts.service_tier {
-            map.insert("serviceTier".into(), Value::String(v));
+            map.insert("serviceTier".into(), Value::String(v.as_str().to_owned()));
         }
         if let Some(v) = opts.user {
             map.insert("user".into(), Value::String(v));

@@ -243,15 +243,17 @@ fn encode_media_part(
         MediaKind::Video => "video",
         _ if lower_mime == "application/pdf" => "document",
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "decision.media".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "{NAME} takes images, audio, video and PDFs; got {}",
                     asset.media_type
                 ),
-                operation: "decision.media".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 

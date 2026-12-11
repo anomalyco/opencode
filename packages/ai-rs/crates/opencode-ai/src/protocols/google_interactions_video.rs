@@ -290,13 +290,22 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
         if let Some(aspect) = &request.aspect
             && aspect != "auto"
         {
-            rf.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            rf.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
-            rf.insert("resolution".into(), Value::String(res.to_ascii_lowercase()));
+            rf.insert(
+                "resolution".into(),
+                Value::String(res.as_str().to_ascii_lowercase()),
+            );
         }
         if let Some(dur) = request.duration {
-            rf.insert("duration".into(), Value::String(format_seconds_tag(dur)));
+            rf.insert(
+                "duration".into(),
+                Value::String(format_seconds_tag(dur.as_secs_f64())),
+            );
         }
 
         let frames = request.start.is_some() || request.end.is_some();

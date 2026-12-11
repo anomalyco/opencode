@@ -358,37 +358,25 @@ impl ToolResultPart {
     }
 }
 
-fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
+/// Typed payload of a [`CompactionPart`], making dual/invalid compaction states unrepresentable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompactionContent {
+    /// Encrypted compaction checkpoint (e.g. OpenAI Responses `/compact` or trigger).
+    Encrypted(String),
+    /// Plaintext summary compaction (`Some(text)` on success, `None` for Anthropic's failed `null` compaction).
+    Summary(Option<String>),
 }
 
-/// Message content part representing compaction.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Compaction checkpoint part carried on assistant messages and stream events.
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompactionPart {
-    /// Canonical provider identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Originating provider identifier for replay validation.
     pub provider: Option<ProviderId>,
-    /// Unique identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional provider-assigned compaction item ID.
     pub id: Option<String>,
-    /// Anthropic compaction text: `Some(Some(summary))` on success, `Some(None)` on failed compaction (`null`).
-    #[serde(
-        default,
-        deserialize_with = "deserialize_nullable_string",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub text: Option<Option<String>>,
-    /// Summary.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    /// Opaque provider-encrypted payload preserved for stateless replay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub encrypted: Option<String>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Typed compaction payload (encrypted checkpoint or plaintext summary).
+    pub content: CompactionContent,
+    /// Optional provider-native metadata.
     pub native: Option<NativeMetadata>,
 }
 
@@ -402,9 +390,7 @@ impl CompactionPart {
         Self {
             provider: Some(provider.into()),
             id,
-            text: None,
-            summary: None,
-            encrypted: Some(encrypted.into()),
+            content: CompactionContent::Encrypted(encrypted.into()),
             native: None,
         }
     }
@@ -418,17 +404,98 @@ impl CompactionPart {
         Self {
             provider: Some(provider.into()),
             id,
-            text: Some(summary.clone()),
-            summary,
-            encrypted: None,
+            content: CompactionContent::Summary(summary),
             native: None,
         }
     }
 
-    /// Verify this checkpoint carries a valid, non-ambiguous representation
-    /// (cannot carry both `encrypted` and `summary`/`text`).
-    pub fn has_valid_representation(&self) -> bool {
-        !(self.encrypted.is_some() && (self.summary.is_some() || self.text.is_some()))
+    /// Return the encrypted checkpoint payload when this part is [`CompactionContent::Encrypted`].
+    pub fn encrypted_data(&self) -> Option<&str> {
+        match &self.content {
+            CompactionContent::Encrypted(s) => Some(s),
+            CompactionContent::Summary(_) => None,
+        }
+    }
+
+    /// Return the summary text (`Some(Some(text))` on success, `Some(None)` on failed `null`
+    /// compaction) when this part is [`CompactionContent::Summary`].
+    pub fn summary_text(&self) -> Option<Option<&str>> {
+        match &self.content {
+            CompactionContent::Summary(opt) => Some(opt.as_deref()),
+            CompactionContent::Encrypted(_) => None,
+        }
+    }
+}
+
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireCompactionPart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    text: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encrypted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<NativeMetadata>,
+}
+
+impl Serialize for CompactionPart {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (text, summary, encrypted) = match &self.content {
+            CompactionContent::Encrypted(e) => (None, None, Some(e.clone())),
+            CompactionContent::Summary(s) => (Some(s.clone()), s.clone(), None),
+        };
+        WireCompactionPart {
+            provider: self.provider.clone(),
+            id: self.id.clone(),
+            text,
+            summary,
+            encrypted,
+            native: self.native.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactionPart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireCompactionPart::deserialize(deserializer)?;
+        let content = match (wire.encrypted, wire.summary, wire.text) {
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    "CompactionPart cannot carry both `encrypted` and `summary`/`text`",
+                ));
+            }
+            (Some(enc), None, None) => CompactionContent::Encrypted(enc),
+            (None, Some(s), _) => CompactionContent::Summary(Some(s)),
+            (None, None, Some(t)) => CompactionContent::Summary(t),
+            (None, None, None) => {
+                return Err(serde::de::Error::custom(
+                    "CompactionPart must carry `encrypted`, `summary`, or `text`",
+                ));
+            }
+        };
+        Ok(Self {
+            provider: wire.provider,
+            id: wire.id,
+            content,
+            native: wire.native,
+        })
     }
 }
 

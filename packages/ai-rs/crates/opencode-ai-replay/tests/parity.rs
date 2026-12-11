@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{google_vertex, openai, xai};
 use opencode_ai::schema::events::{TextDeltaEvent, TextEndEvent, TextStartEvent};
 use opencode_ai::testing::{
@@ -181,14 +180,13 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
     let llm = TestLLM::new();
     let client = llm.client();
 
-    let failure = AiError::new(AiErrorReason::Provider {
-        message: "Overloaded".into(),
-        body: None,
-        http: None,
-        code: None,
-        problem: ProviderProblem::Internal,
-        retry_after_ms: None,
-    });
+    let failure = AiError::new(
+        AiErrorReason::Provider {
+            problem: ProviderProblem::Internal,
+            retry_after: None,
+        },
+        "Overloaded",
+    );
     llm.push(TestLLM::fail_after(
         failure,
         [StreamEvent::TextDelta(TextDeltaEvent {
@@ -219,9 +217,8 @@ async fn test_llm_fail_after_hang_after_and_tool_loop() {
     );
 
     // Scripted tool call + real tool execution via loop_stream.
-    let weather = Tool::typed::<City, _, _, _>("weather", "Get weather", |input, _| async move {
-        Ok(format!("{}: 18C", input.city))
-    });
+    let weather = Tool::typed::<City>("weather", "Get weather")
+        .execute(|input, _| async move { Ok(format!("{}: 18C", input.city)) });
     llm.push_many([
         TestLLM::tool_call("call-1", "weather", json!({ "city": "Paris" })),
         TestLLM::complete(

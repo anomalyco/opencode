@@ -16,11 +16,12 @@ struct WeatherInput {
 pub async fn run(client: &Client, model: Model) -> Result<String> {
     // #region async-tools
     // Models with `capabilities.tools.async` take async tools: a call can answer later while the model keeps working.
-    let weather = Tool::typed_decl::<WeatherInput>(
+    let weather = Tool::typed::<WeatherInput>(
         "get_weather",
         "Look up the weather for a city. Slow: the result arrives later.",
     )
-    .with_async(true);
+    .is_async(true)
+    .build();
     let system =
         "Start the weather lookup, then answer the rest without waiting. Never invent the weather.";
     let build_req = |messages: Vec<Message>| {

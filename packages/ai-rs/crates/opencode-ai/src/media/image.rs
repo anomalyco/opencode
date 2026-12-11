@@ -41,10 +41,10 @@ pub struct ImageRequest {
     pub images: Vec<MediaAsset>,
     /// Number of outputs to generate.
     pub n: Option<NonZeroU32>,
-    /// Requested aspect ratio (for example `16:9` or `1:1`).
-    pub aspect: Option<String>,
-    /// Requested resolution tier (for example `1K`, `2K`, `720p`).
-    pub resolution: Option<String>,
+    /// Target output aspect ratio.
+    pub aspect: Option<crate::schema::options::AspectRatio>,
+    /// Target output resolution tier.
+    pub resolution: Option<crate::schema::options::Resolution>,
     /// Typed, protocol-validated per-provider image options.
     pub provider_options: Option<ImageProviderOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
@@ -108,14 +108,14 @@ impl ImageRequest {
         Ok(self)
     }
 
-    /// Set aspect.
-    pub fn aspect(mut self, aspect: impl Into<String>) -> Self {
+    /// Set the desired output aspect ratio.
+    pub fn aspect(mut self, aspect: impl Into<crate::schema::options::AspectRatio>) -> Self {
         self.aspect = Some(aspect.into());
         self
     }
 
-    /// Set resolution.
-    pub fn resolution(mut self, resolution: impl Into<String>) -> Self {
+    /// Set the desired output resolution tier.
+    pub fn resolution(mut self, resolution: impl Into<crate::schema::options::Resolution>) -> Self {
         self.resolution = Some(resolution.into());
         self
     }
@@ -218,6 +218,11 @@ impl ImageEventStream {
         }
     }
 
+    /// Pull the next [`ImageEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<ImageEvent>> {
+        self.inner.next().await
+    }
+
     /// Consume the stream and fold its events into an [`ImageResponse`].
     pub async fn collect_response(mut self) -> Result<ImageResponse> {
         let mut events = Vec::new();
@@ -245,14 +250,13 @@ pub(crate) fn collect_image_response(events: &[ImageEvent]) -> Result<ImageRespo
         _ => None,
     });
     let Some((usage, native, warnings)) = finish else {
-        return Err(AiError::new(AiErrorReason::Provider {
-            message: "The image stream completed without a finish event".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::IncompleteStream,
-            retry_after_ms: None,
-        }));
+        return Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                retry_after: None,
+            },
+            "The image stream completed without a finish event",
+        ));
     };
     let images = events
         .iter()
@@ -571,16 +575,18 @@ impl<'a> ImageClient<'a> {
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,
-            None => Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            None => Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "image.cancel".into(),
+                    provider: Some(model.provider().to_owned()),
+                    route: Some(model.api().name().to_owned()),
+                },
+                format!(
                     "{}/{} has no way to cancel an image generation",
                     model.provider(),
                     model.api().name()
                 ),
-                operation: "image.cancel".into(),
-                provider: Some(model.provider().to_owned()),
-                route: Some(model.api().name().to_owned()),
-            })),
+            )),
         }
     }
 
@@ -787,7 +793,7 @@ fn image_protocol(model: &Model) -> Result<Arc<dyn ImageRouteProtocol>> {
 
 fn validate_image_request(request: &ImageRequest) -> Result<()> {
     if let Some(aspect) = &request.aspect
-        && !is_valid_aspect_ratio(aspect)
+        && !is_valid_aspect_ratio(aspect.as_str())
     {
         return Err(AiError::invalid_request(format!(
             "Invalid image aspect ratio `{aspect}`; expected `WIDTH:HEIGHT`"
