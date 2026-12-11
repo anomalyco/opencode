@@ -500,6 +500,7 @@ function ProviderPicker(props: {
                           class="flex min-h-8 w-full items-center gap-2 rounded-md py-1.5 ps-2 pe-2 text-left text-[13px] leading-5 tracking-[-0.04px] hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 disabled:pointer-events-none"
                           classList={{ "bg-v2-overlay-simple-overlay-hover": store.active === provider.id }}
                           onMouseEnter={() => setStore("active", provider.id)}
+                          onFocus={() => setStore("active", provider.id)}
                           disabled={disabled(provider)}
                           onClick={() => connect(provider.id)}
                         >

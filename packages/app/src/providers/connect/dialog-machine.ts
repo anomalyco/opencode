@@ -402,7 +402,8 @@ function crumbs(state: ProviderDialogState, target: ProviderBackTarget | undefin
 
   return [
     { kind: "root", target: state.standalone ? undefined : "picker" },
-    ...(state.group ? [{ kind: "group", target: "group" } as const] : []),
+    // The provider's own sign-in is picked from its group, so the provider crumb already names it.
+    ...(state.group && state.group !== state.provider ? [{ kind: "group", target: "group" } as const] : []),
     { kind: "provider", target: target === "picker" || target === "group" ? undefined : target },
   ]
 }
@@ -497,8 +498,6 @@ function back(state: ProviderState): ProviderDialogTransition {
   if (!target || !("connect" in step)) return unchanged(state)
 
   if (target === "picker") return toPicker(state)
-
-  if (target === "group") return toPicker(state, state.group)
 
   const result = transitionProviderConnect(step.connect, { type: "back" })
 

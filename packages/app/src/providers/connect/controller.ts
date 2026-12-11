@@ -642,13 +642,12 @@ export function createProviderDialogController(options: {
 
       return id ? serverAccounts(id).toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id)) : []
     },
-    select: (id: string) => {
-      const state = machine()
-
-      if (state.status === "picker" && state.group !== id && grouped(id))
-        return dispatch({ type: "group.selected", provider: id })
-      dispatch({ type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) })
-    },
+    select: (id: string) =>
+      dispatch(
+        view().group !== id && grouped(id)
+          ? { type: "group.selected", provider: id }
+          : { type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) },
+      ),
     input: (event: ProviderConnectEvent) => dispatch({ type: "connect.input", event }),
     rename: accountActions.rename,
     navigate: (target: ProviderBackTarget) => dispatch({ type: "navigate", target }),

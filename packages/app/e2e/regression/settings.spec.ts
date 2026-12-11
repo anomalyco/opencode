@@ -2299,7 +2299,14 @@ test("providers: Anthropic offers Claude Agent ahead of its API key, and Back re
   await page.keyboard.press("Enter")
   await expect(dialog.getByRole("textbox", { name: "Sign-in command", exact: true })).toBeVisible()
   await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
-  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeVisible()
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
+
+  // Enter follows the focus to the second row, whose step names Anthropic once.
+  await page.keyboard.press("Tab")
+  await expect(dialog.locator('[data-provider-id="anthropic"]')).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(dialog.getByPlaceholder("API key")).toBeVisible()
+  await expect(dialog.getByRole("navigation").getByText("Anthropic", { exact: true })).toHaveCount(1)
 })
 
 test("providers: Back from a Console connection without models returns to its sign-in methods", async ({
@@ -2445,7 +2452,9 @@ test("providers: a disconnect that finds no stored credentials keeps the provide
 })
 
 // Console sends a workspace without balance or invoicing its priced `opencode` models disabled, so only free ones list.
-for (const models of [{ paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } }]) {
+for (const models of [
+  { paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } },
+]) {
   const name = Object.values(models)[0].name
 
   test(`providers: a Console sign-in without Go or workspace connections lists ${name} at once`, async ({
@@ -2755,7 +2764,9 @@ test("models: a Console workspace's provider picked on Providers opens its colla
   await expect(settings.getByRole("switch", { name: "Managed Gemini", exact: true })).toBeVisible()
 })
 
-test("roles: experiment enables Roles page to assign a subagent model with effort and reset it", async ({ page }) => {
+test("roles: experiment enables Roles page to assign a subagent model with effort and reset it", async ({
+  page,
+}) => {
   const patches: unknown[] = []
 
   const { settings } = await open(page, {

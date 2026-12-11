@@ -693,6 +693,13 @@ test("a provider picked from a group goes back to the group, and the root crumb 
   const back = replay([goBack(picked.state)], picked.state)
   expect(selectProviderDialogView(back.state)).toMatchObject({ frame: "picker", group: "anthropic" })
 
+  // The group's own sign-in is named once.
+  const own = replay([selected("anthropic", true)], back.state)
+  expect(selectProviderDialogView(own.state).crumbs).toEqual([
+    { kind: "root", target: "picker" },
+    { kind: "provider", target: undefined },
+  ])
+
   const root = replay([{ type: "navigate", target: "picker" }], back.state)
   expect(selectProviderDialogView(root.state).group).toBeUndefined()
 })
