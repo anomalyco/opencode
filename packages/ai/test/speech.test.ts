@@ -107,6 +107,30 @@ describe("Speech", () => {
     }),
   )
 
+  it.effect("reports no usage for blank or negative usage headers", () =>
+    Effect.gen(function* () {
+      const usage = (header: string, value: string) =>
+        layer((input) =>
+          Effect.succeed(input.respond("\u0001\u0002", { headers: { "content-type": "audio/mpeg", [header]: value } })),
+        )
+      const values = ["", "   ", "-5", "12"]
+      const deepgramUsage = yield* Effect.forEach(values, (value) =>
+        Speech.generate({ model: deepgram, text: "Hi" }).pipe(
+          Effect.map((response) => response.usage),
+          Effect.provide(usage("dg-char-count", value)),
+        ),
+      )
+      const elevenlabsUsage = yield* Effect.forEach(values, (value) =>
+        Speech.generate({ model: elevenlabs, text: "Hi", voice }).pipe(
+          Effect.map((response) => response.usage),
+          Effect.provide(usage("character-cost", value)),
+        ),
+      )
+      expect(deepgramUsage).toEqual([undefined, undefined, undefined, { experimental: { inputCharacters: 12 } }])
+      expect(elevenlabsUsage).toEqual([undefined, undefined, undefined, { experimental: { planCredits: 12 } }])
+    }),
+  )
+
   it.effect("rejects raw PCM for Gemini 3.8 unary requests before sending", () =>
     Effect.gen(function* () {
       const errors = yield* Effect.all(
