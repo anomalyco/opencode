@@ -253,8 +253,32 @@ const limited = <A, E, R, A2, E2, R2>(
   )
 }
 
-/** What an update can change that a run in progress also writes or depends on. */
-const definition = (row: Row) => [row.trigger, row.action, row.state, row.expires_at]
+/**
+ * What a run that read `row` writes once an update landed meanwhile (`current`). The run still counts, but what the
+ * update changed wins: a new trigger keeps its own schedule and cursor, new state is kept, and a new trigger or expiry
+ * decides whether the automation is done. Anything else the run advances as usual, so its slot never runs again.
+ */
+const afterUpdate = (row: Row, current: Row, values: Partial<Row>, now: number) => {
+  const moved = !isDeepStrictEqual(current.trigger, row.trigger)
+  const write = {
+    ...values,
+    ...(moved && { next_due_at: undefined, event_position: undefined }),
+    ...(!isDeepStrictEqual(current.state, row.state) && { state: undefined }),
+  }
+  const reexpired = current.expires_at !== row.expires_at
+  if (moved || current.trigger.type === "event")
+    return values.status === "done" && (moved || reexpired) ? { ...write, status: undefined } : write
+  if (!reexpired) return write
+  // Only the expiry changed: the run used its slot, and the new expiry decides whether another follows.
+  if (values.status === "done") {
+    const next = following(current, now)
+    return finished(current, next) ? write : { ...write, status: undefined, next_due_at: next }
+  }
+  const next = values.next_due_at ?? undefined
+  return next !== undefined && finished(current, next)
+    ? { ...write, status: "done" as const, next_due_at: null }
+    : write
+}
 
 /** What create and update validate: create's input, where an update may also pass false to remove an expiry or timeout. */
 type PrepareInput = Omit<CreateInput, "expires" | "timeout"> & {
@@ -435,13 +459,11 @@ const layer = Layer.effect(
       values: Partial<Row>,
       options?: { readonly evenIfPaused: boolean },
     ) {
-      // An update since `row` was read wins: the run still counts, but the new definition keeps its schedule and state.
       const current = yield* find(row.id).pipe(Effect.catchTag("Automation.NotFoundError", () => Effect.undefined))
-      const { next_due_at, state, event_position, ...rest } = values
       const write =
-        current === undefined || isDeepStrictEqual(definition(current), definition(row))
+        current === undefined
           ? values
-          : { ...rest, status: values.status === "done" ? undefined : values.status }
+          : afterUpdate(row, current, values, values.time_updated ?? (yield* Clock.currentTimeMillis))
       return yield* db
         .update(AutomationTable)
         .set(write)
@@ -1400,7 +1422,14 @@ const layer = Layer.effect(
         kept && previous.trigger.type === "at"
           ? { trigger: previous.trigger, due: previous.next_due_at }
           : yield* firstDue(input.trigger, input.action, zone, now)
-      const due = kept ? previous.next_due_at : first.due
+      // A finished repeating automation given a new expiry starts again at its next slot.
+      const restarted =
+        kept &&
+        previous.status === "done" &&
+        previous.next_due_at === null &&
+        input.expires !== undefined &&
+        previous.trigger.type !== "at"
+      const due = kept && !restarted ? previous.next_due_at : first.due
       // An update leaves out what it keeps and passes false for what it removes.
       const expires = input.expires
       const expiresAt =
