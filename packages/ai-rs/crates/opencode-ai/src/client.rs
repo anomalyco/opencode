@@ -88,7 +88,13 @@ impl Client {
                     "Custom language APIs do not expose a compiled HTTP request",
                 ));
             }
-            #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
+            #[cfg(any(
+                feature = "embedding",
+                feature = "decision",
+                feature = "experimental",
+                feature = "speech",
+                feature = "transcription"
+            ))]
             _ => {
                 return Err(AiError::unsupported(
                     "compile_request",
@@ -122,7 +128,13 @@ impl Client {
                     .execute_stream(&resolved, compiled, &self.executor, timeouts, &options)
                     .await
             }
-            #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
+            #[cfg(any(
+                feature = "embedding",
+                feature = "decision",
+                feature = "experimental",
+                feature = "speech",
+                feature = "transcription"
+            ))]
             _ => Err(AiError::unsupported(
                 "stream",
                 format!(
@@ -170,6 +182,8 @@ impl Client {
                     "Model stopped early with reason `{:?}`",
                     response.finish.reason
                 ),
+                body: None,
+                http: None,
                 finish: response.finish,
             })
             .with_partial(Some(crate::schema::finish::PartialResponse { text })));
@@ -220,7 +234,179 @@ impl Client {
         crate::media::decision::execute_decision(&self.executor, request, options).await
     }
 
-    #[cfg(feature = "experimental")]
+    /// Speech generation operations (`generate`, `stream`).
+    #[cfg(feature = "speech")]
+    pub fn speech(&self) -> crate::media::speech::SpeechClient<'_> {
+        crate::media::speech::SpeechClient::new(self)
+    }
+
+    /// Transcription operations (`generate`, `stream`, `start`, `status`, `result`, `cancel`).
+    #[cfg(feature = "transcription")]
+    pub fn transcription(&self) -> crate::media::transcription::TranscriptionClient<'_> {
+        crate::media::transcription::TranscriptionClient::new(self)
+    }
+
+    /// Read a local media file into a [`MediaAsset`](crate::schema::media::MediaAsset), sniffing its
+    /// media type from magic bytes then its path extension.
+    pub async fn file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<crate::schema::media::MediaAsset> {
+        let path = path.as_ref().to_path_buf();
+        tokio::task::spawn_blocking(move || crate::schema::media::MediaAsset::from_file(path))
+            .await
+            .map_err(|err| AiError::invalid_request(format!("Failed to read media file: {err}")))?
+    }
+
+    /// Materialize a [`MediaAsset`](crate::schema::media::MediaAsset) into owned bytes, downloading
+    /// `url` sources through this client's HTTP executor.
+    pub async fn bytes(&self, asset: &crate::schema::media::MediaAsset) -> Result<Bytes> {
+        match &asset.source {
+            crate::schema::media::MediaSource::Bytes { data } => Ok(data.clone()),
+            crate::schema::media::MediaSource::Base64 { .. } => asset.inline_bytes("media"),
+            crate::schema::media::MediaSource::Url { url } => {
+                let req = HttpRequest::new("GET", url.clone());
+                let res = self
+                    .executor
+                    .execute(req, crate::schema::options::TimeoutConfig::default(), &[])
+                    .await?;
+                res.bytes().await
+            }
+            crate::schema::media::MediaSource::Ref { provider, id } => {
+                Err(AiError::invalid_request(format!(
+                    "Cannot materialize provider ref {provider}:{id}"
+                )))
+            }
+        }
+    }
+
+    /// Write a [`MediaAsset`](crate::schema::media::MediaAsset) atomically to `path` via a sibling
+    /// temporary file so a failed download leaves an existing file intact. `Url` assets stream
+    /// chunk-by-chunk to disk without buffering the whole download in memory.
+    pub async fn write(
+        &self,
+        asset: &crate::schema::media::MediaAsset,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<()> {
+        use futures_util::StreamExt;
+        use std::io::Write;
+
+        let path = path.as_ref().to_path_buf();
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_name = format!(
+            "{}.{pid}.{nanos}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("opencode-media")
+        );
+        let temp_path = path.with_file_name(temp_name);
+
+        match &asset.source {
+            crate::schema::media::MediaSource::Url { url } => {
+                let req = HttpRequest::new("GET", url.clone());
+                let mut res = self
+                    .executor
+                    .execute(req, crate::schema::options::TimeoutConfig::default(), &[])
+                    .await?;
+                let temp_for_create = temp_path.clone();
+                let path_display = path.display().to_string();
+                let mut file = tokio::task::spawn_blocking(move || {
+                    std::fs::File::create(&temp_for_create).map_err(|err| {
+                        AiError::invalid_request(format!(
+                            "Failed to write media file {path_display}: {err}"
+                        ))
+                    })
+                })
+                .await
+                .map_err(|err| {
+                    AiError::invalid_request(format!("Failed to write media file: {err}"))
+                })??;
+
+                while let Some(item) = res.body.next().await {
+                    let chunk = match item {
+                        Ok(c) => c,
+                        Err(err) => {
+                            drop(file);
+                            let _ = std::fs::remove_file(&temp_path);
+                            return Err(err);
+                        }
+                    };
+                    let path_display = path.display().to_string();
+                    let write_res = tokio::task::spawn_blocking(move || {
+                        let res = file.write_all(&chunk).map_err(|err| {
+                            AiError::invalid_request(format!(
+                                "Failed to write media file {path_display}: {err}"
+                            ))
+                        });
+                        (file, res)
+                    })
+                    .await;
+                    match write_res {
+                        Ok((returned_file, Ok(()))) => file = returned_file,
+                        Ok((returned_file, Err(err))) => {
+                            drop(returned_file);
+                            let _ = std::fs::remove_file(&temp_path);
+                            return Err(err);
+                        }
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&temp_path);
+                            return Err(AiError::invalid_request(format!(
+                                "Failed to write media file: {err}"
+                            )));
+                        }
+                    }
+                }
+                drop(file);
+                tokio::task::spawn_blocking(move || {
+                    if let Err(err) = std::fs::rename(&temp_path, &path) {
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(AiError::invalid_request(format!(
+                            "Failed to write media file {}: {err}",
+                            path.display()
+                        )));
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|err| {
+                    AiError::invalid_request(format!("Failed to write media file: {err}"))
+                })?
+            }
+            _ => {
+                let data = self.bytes(asset).await?;
+                tokio::task::spawn_blocking(move || {
+                    std::fs::write(&temp_path, &data).map_err(|err| {
+                        AiError::invalid_request(format!(
+                            "Failed to write media file {}: {err}",
+                            path.display()
+                        ))
+                    })?;
+                    if let Err(err) = std::fs::rename(&temp_path, &path) {
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(AiError::invalid_request(format!(
+                            "Failed to write media file {}: {err}",
+                            path.display()
+                        )));
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|err| {
+                    AiError::invalid_request(format!("Failed to write media file: {err}"))
+                })?
+            }
+        }
+    }
+
+    #[cfg(any(
+        feature = "experimental",
+        feature = "speech",
+        feature = "transcription"
+    ))]
     pub(crate) fn executor(&self) -> &RequestExecutor {
         &self.executor
     }

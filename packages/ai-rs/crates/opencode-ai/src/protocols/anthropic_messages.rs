@@ -1477,6 +1477,8 @@ fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Resu
                 media_type: mime.to_owned(),
                 source: parsed.source,
                 expires_at: None,
+                info: None,
+                native: None,
             });
         }
         return Ok(MediaAsset::url(u, mime));

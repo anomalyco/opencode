@@ -255,6 +255,10 @@ pub(crate) enum ApiImpl {
     Decision(Arc<dyn DecisionProtocol>),
     #[cfg(feature = "experimental")]
     Extraction(Arc<dyn ExtractionProtocol>),
+    #[cfg(feature = "speech")]
+    Speech(Arc<dyn crate::media::speech::SpeechProtocol>),
+    #[cfg(feature = "transcription")]
+    Transcription(Arc<dyn crate::media::transcription::TranscriptionProtocol>),
 }
 
 /// Dynamic per-model native defaults resolver attached to an [`Api`] (e.g. GPT-5 defaults on Azure/Mantle).
@@ -381,6 +385,34 @@ impl Api {
             kind: ApiKind::Extraction,
             overrides: ApiOverrides::default(),
             implementation: ApiImpl::Extraction(protocol),
+        }
+    }
+
+    /// Construct a speech API backed by a [`SpeechProtocol`](crate::media::speech::SpeechProtocol).
+    #[cfg(feature = "speech")]
+    pub(crate) fn speech(
+        name: impl Into<String>,
+        protocol: Arc<dyn crate::media::speech::SpeechProtocol>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            kind: ApiKind::Speech,
+            overrides: ApiOverrides::default(),
+            implementation: ApiImpl::Speech(protocol),
+        }
+    }
+
+    /// Construct a transcription API backed by a [`TranscriptionProtocol`](crate::media::transcription::TranscriptionProtocol).
+    #[cfg(feature = "transcription")]
+    pub(crate) fn transcription(
+        name: impl Into<String>,
+        protocol: Arc<dyn crate::media::transcription::TranscriptionProtocol>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            kind: ApiKind::Transcription,
+            overrides: ApiOverrides::default(),
+            implementation: ApiImpl::Transcription(protocol),
         }
     }
 

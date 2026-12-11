@@ -23,7 +23,7 @@ use crate::transport::{HttpRequest, RequestExecutor};
 const BATCH_CONCURRENCY: usize = 4;
 
 /// One value to embed: text, or a media asset for hosts with multimodal embedding APIs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EmbeddingValue {
     Text(String),

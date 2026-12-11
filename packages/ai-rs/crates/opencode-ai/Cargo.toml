@@ -23,14 +23,18 @@ default = [
   "amazon-bedrock",
   "anthropic",
   "anthropic-compatible",
+  "assemblyai",
   "azure",
+  "cartesia",
   "cerebras",
   "cloudflare-ai-gateway",
   "cloudflare-workers-ai",
   "cohere",
+  "deepgram",
   "deepinfra",
   "deepseek",
   "digitalocean",
+  "elevenlabs",
   "fireworks",
   "google",
   "google-vertex",
@@ -39,6 +43,7 @@ default = [
   "minimax",
   "mistral",
   "moonshot",
+  "openai",
   "openai-compatible",
   "opencode",
   "openrouter",
@@ -50,6 +55,8 @@ default = [
   "zai-coding-plan",
   "embedding",
   "decision",
+  "speech",
+  "transcription",
 ]
 
 # Transport & TLS
@@ -68,21 +75,27 @@ websocket = []
 decision = []
 embedding = []
 experimental = []
+speech = []
+transcription = []
 
 # Protocols & Providers (parallel PRs add one feature per provider/protocol)
 alibaba = []
 amazon-bedrock = ["dep:ring", "anthropic", "openai-compatible"]
 anthropic = []
 anthropic-compatible = []
+assemblyai = ["transcription"]
 azure = ["anthropic", "openai-compatible"]
 baseten = ["openai-compatible", "decision"]
+cartesia = ["speech"]
 cerebras = []
 cloudflare-ai-gateway = []
 cloudflare-workers-ai = []
 cohere = []
+deepgram = ["speech", "transcription"]
 deepinfra = []
 deepseek = []
 digitalocean = []
+elevenlabs = ["speech", "transcription"]
 fireworks = []
 google = []
 google-vertex = ["google", "openai-compatible"]
@@ -91,6 +104,7 @@ meta = []
 minimax = []
 mistral = []
 moonshot = []
+openai = []
 openai-compatible = []
 opencode = ["anthropic", "openai-compatible"]
 openrouter = []
