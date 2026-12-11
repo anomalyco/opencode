@@ -215,8 +215,8 @@ fn clear_active(host: &mut dyn ConnectHost, tx: &mut Tx) {
     }
 }
 
-fn set_active_on_hover(host: &mut dyn ConnectHost, id: &str, inside: bool, tx: &mut Tx) {
-    if inside && let Some(o) = host.connect_mut().dialog_mut() {
+fn set_active(host: &mut dyn ConnectHost, id: &str, active: bool, tx: &mut Tx) {
+    if active && let Some(o) = host.connect_mut().dialog_mut() {
         tx.instant();
         o.active = Some(id.to_owned());
     }
@@ -447,8 +447,9 @@ fn provider_row<H: ConnectHost + 'static>(p: &Pal, r: &Row, active: bool) -> El 
     if r.disabled {
         return base;
     }
-    let (id, hover_id) = (r.id.clone(), r.id.clone());
-    base.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| set_active_on_hover(s, &hover_id, inside, tx))
+    let (id, hover_id, focus_id) = (r.id.clone(), r.id.clone(), r.id.clone());
+    base.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| set_active(s, &hover_id, inside, tx))
+        .on_focus_change(move |s: &mut H, focused, tx: &mut Tx| set_active(s, &focus_id, focused, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &id, tx))
 }
 

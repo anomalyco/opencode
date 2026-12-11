@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Имконоти {{account}}",
   "dialog.provider.accounts.remove": "Хориҷ кардан",
   "dialog.provider.accounts.removeConfirm": "{{account}} хориҷ карда шавад?",
-  "dialog.provider.anthropic.note": "Дастрасии мустақим ба моделҳои Claude тавассути калиди API",
+  "dialog.provider.anthropic.note": "Дастрасии мустақим ба моделҳои Claude",
   "dialog.provider.connected": "Пайваст",
   "dialog.provider.connections.count.one": "{{count}} пайваст",
   "dialog.provider.connections.count.other": "{{count}} пайваст",

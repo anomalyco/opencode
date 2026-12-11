@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}} ရွေးချယ်စရာများ",
   "dialog.provider.accounts.remove": "ဖယ်ရှားရန်",
   "dialog.provider.accounts.removeConfirm": "{{account}} ကို ဖယ်ရှားမလား။",
-  "dialog.provider.anthropic.note": "API သော့ဖြင့် Claude မော်ဒယ်များကို တိုက်ရိုက်အသုံးပြုနိုင်သည်",
+  "dialog.provider.anthropic.note": "Claude မော်ဒယ်များကို တိုက်ရိုက်အသုံးပြုနိုင်သည်",
   "dialog.provider.connected": "ချိတ်ဆက်ထားသည်",
   "dialog.provider.connections.count.one": "ချိတ်ဆက်မှု {{count}} ခု",
   "dialog.provider.connections.count.other": "ချိတ်ဆက်မှု {{count}} ခု",

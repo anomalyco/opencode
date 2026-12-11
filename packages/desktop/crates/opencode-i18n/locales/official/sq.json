@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Opsionet e {{account}}",
   "dialog.provider.accounts.remove": "Hiq",
   "dialog.provider.accounts.removeConfirm": "Të hiqet {{account}}?",
-  "dialog.provider.anthropic.note": "Qasje e drejtpërdrejtë te modelet Claude përmes çelësit API",
+  "dialog.provider.anthropic.note": "Qasje e drejtpërdrejtë te modelet Claude",
   "dialog.provider.connected": "I lidhur",
   "dialog.provider.connections.count.one": "{{count}} lidhje",
   "dialog.provider.connections.count.other": "{{count}} lidhje",

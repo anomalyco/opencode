@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}}-ի ընտրանքներ",
   "dialog.provider.accounts.remove": "Հեռացնել",
   "dialog.provider.accounts.removeConfirm": "Հեռացնե՞լ {{account}}-ը",
-  "dialog.provider.anthropic.note": "Ուղղակի հասանելիություն Claude մոդելներին API բանալիով",
+  "dialog.provider.anthropic.note": "Ուղղակի հասանելիություն Claude մոդելներին",
   "dialog.provider.connected": "Միացված է",
   "dialog.provider.connections.count.one": "{{count}} միացում",
   "dialog.provider.connections.count.other": "{{count}} միացում",

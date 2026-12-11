@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Alternativer for {{account}}",
   "dialog.provider.accounts.remove": "Fjern",
   "dialog.provider.accounts.removeConfirm": "Fjerne {{account}}?",
-  "dialog.provider.anthropic.note": "Direkte tilgang til Claude-modeller via API-nøkkel",
+  "dialog.provider.anthropic.note": "Direkte tilgang til Claude-modeller",
   "dialog.provider.connected": "Tilkoblet",
   "dialog.provider.connections.count.one": "{{count}} tilkobling",
   "dialog.provider.connections.count.other": "{{count}} tilkoblinger",

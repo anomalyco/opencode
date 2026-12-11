@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Možnosti účtu {{account}}",
   "dialog.provider.accounts.remove": "Odstrániť",
   "dialog.provider.accounts.removeConfirm": "Odstrániť {{account}}?",
-  "dialog.provider.anthropic.note": "Priamy prístup k modelom Claude pomocou kľúča API",
+  "dialog.provider.anthropic.note": "Priamy prístup k modelom Claude",
   "dialog.provider.connected": "Pripojené",
   "dialog.provider.connections.count.few": "{{count}} pripojenia",
   "dialog.provider.connections.count.many": "{{count}} pripojenia",

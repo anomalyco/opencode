@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}} གི་གདམ་ཁ་ཚུ།",
   "dialog.provider.accounts.remove": "བཏོན་གཏང་།",
   "dialog.provider.accounts.removeConfirm": "{{account}} བཏོན་གཏང་ནི་ཨིན་ན?",
-  "dialog.provider.anthropic.note": "API ལྡེ་མིག་བརྒྱུད་དེ་ Claude དཔེ་ཚད་ཚུ་ལུ་ཐད་ཀར་འཛུལ་སྤྱོད།",
+  "dialog.provider.anthropic.note": "Claude དཔེ་ཚད་ཚུ་ལུ་ཐད་ཀར་འཛུལ་སྤྱོད།",
   "dialog.provider.connected": "མཐུད་ཡོདཔ།",
   "dialog.provider.connections.count.one": "མཐུད་ལམ་ {{count}}",
   "dialog.provider.connections.count.other": "མཐུད་ལམ་ {{count}}",

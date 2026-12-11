@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Tilin {{account}} asetukset",
   "dialog.provider.accounts.remove": "Poista",
   "dialog.provider.accounts.removeConfirm": "Poistetaanko {{account}}?",
-  "dialog.provider.anthropic.note": "Suora pääsy Claude-malleihin API-avaimella",
+  "dialog.provider.anthropic.note": "Suora pääsy Claude-malleihin",
   "dialog.provider.connected": "Yhdistetty",
   "dialog.provider.connections.count.one": "{{count}} yhteys",
   "dialog.provider.connections.count.other": "{{count}} yhteyttä",

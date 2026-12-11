@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Opciones de {{account}}",
   "dialog.provider.accounts.remove": "Quitar",
   "dialog.provider.accounts.removeConfirm": "¿Quitar {{account}}?",
-  "dialog.provider.anthropic.note": "Acceso directo a los modelos Claude mediante una clave de API",
+  "dialog.provider.anthropic.note": "Acceso directo a los modelos Claude",
   "dialog.provider.connected": "Conectado",
   "dialog.provider.connections.count.many": "{{count}} conexiones",
   "dialog.provider.connections.count.one": "{{count}} conexión",

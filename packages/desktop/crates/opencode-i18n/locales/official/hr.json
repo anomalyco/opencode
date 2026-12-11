@@ -291,7 +291,7 @@
   "dialog.provider.accounts.options": "Opcije za {{account}}",
   "dialog.provider.accounts.remove": "Ukloni",
   "dialog.provider.accounts.removeConfirm": "Ukloniti {{account}}?",
-  "dialog.provider.anthropic.note": "Izravan pristup modelima Claude putem API ključa",
+  "dialog.provider.anthropic.note": "Izravan pristup modelima Claude",
   "dialog.provider.connected": "Povezano",
   "dialog.provider.connections.count.few": "{{count}} veze",
   "dialog.provider.connections.count.one": "{{count}} veza",

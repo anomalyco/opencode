@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}}: პარამეტრები",
   "dialog.provider.accounts.remove": "წაშლა",
   "dialog.provider.accounts.removeConfirm": "წაიშალოს {{account}}?",
-  "dialog.provider.anthropic.note": "Claude-ის მოდელებზე პირდაპირი წვდომა API გასაღებით",
+  "dialog.provider.anthropic.note": "Claude-ის მოდელებზე პირდაპირი წვდომა",
   "dialog.provider.connected": "დაკავშირებულია",
   "dialog.provider.connections.count.one": "{{count}} კავშირი",
   "dialog.provider.connections.count.other": "{{count}} კავშირი",

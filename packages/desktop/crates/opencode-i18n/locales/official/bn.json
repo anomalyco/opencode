@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}}-এর বিকল্প",
   "dialog.provider.accounts.remove": "সরান",
   "dialog.provider.accounts.removeConfirm": "{{account}} সরাবেন?",
-  "dialog.provider.anthropic.note": "API কী-এর মাধ্যমে Claude মডেলে সরাসরি অ্যাক্সেস",
+  "dialog.provider.anthropic.note": "Claude মডেলে সরাসরি অ্যাক্সেস",
   "dialog.provider.connected": "সংযুক্ত",
   "dialog.provider.connections.count.one": "{{count}}টি সংযোগ",
   "dialog.provider.connections.count.other": "{{count}}টি সংযোগ",

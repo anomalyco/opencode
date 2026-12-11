@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Pilihan {{account}}",
   "dialog.provider.accounts.remove": "Alih keluar",
   "dialog.provider.accounts.removeConfirm": "Alih keluar {{account}}?",
-  "dialog.provider.anthropic.note": "Akses terus kepada model Claude melalui kunci API",
+  "dialog.provider.anthropic.note": "Akses terus kepada model Claude",
   "dialog.provider.connected": "Disambungkan",
   "dialog.provider.connections.count.one": "{{count}} sambungan",
   "dialog.provider.connections.count.other": "{{count}} sambungan",

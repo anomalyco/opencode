@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Опции за {{account}}",
   "dialog.provider.accounts.remove": "Отстрани",
   "dialog.provider.accounts.removeConfirm": "Да се отстрани {{account}}?",
-  "dialog.provider.anthropic.note": "Директен пристап до моделите Claude преку API-клуч",
+  "dialog.provider.anthropic.note": "Директен пристап до моделите Claude",
   "dialog.provider.connected": "Поврзано",
   "dialog.provider.connections.count.one": "{{count}} врска",
   "dialog.provider.connections.count.other": "{{count}} врски",

@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}} विकल्प",
   "dialog.provider.accounts.remove": "हटाएँ",
   "dialog.provider.accounts.removeConfirm": "{{account}} हटाएँ?",
-  "dialog.provider.anthropic.note": "API कुंजी के माध्यम से Claude मॉडल का सीधा ऐक्सेस",
+  "dialog.provider.anthropic.note": "Claude मॉडल का सीधा ऐक्सेस",
   "dialog.provider.connected": "कनेक्टेड",
   "dialog.provider.connections.count.one": "{{count}} कनेक्शन",
   "dialog.provider.connections.count.other": "{{count}} कनेक्शन",

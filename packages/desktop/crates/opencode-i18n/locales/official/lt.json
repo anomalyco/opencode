@@ -291,7 +291,7 @@
   "dialog.provider.accounts.options": "{{account}} parinktys",
   "dialog.provider.accounts.remove": "Pašalinti",
   "dialog.provider.accounts.removeConfirm": "Pašalinti {{account}}?",
-  "dialog.provider.anthropic.note": "Tiesioginė prieiga prie „Claude“ modelių naudojant API raktą",
+  "dialog.provider.anthropic.note": "Tiesioginė prieiga prie „Claude“ modelių",
   "dialog.provider.connected": "Prijungta",
   "dialog.provider.connections.count.few": "{{count}} ryšiai",
   "dialog.provider.connections.count.many": "{{count}} ryšio",

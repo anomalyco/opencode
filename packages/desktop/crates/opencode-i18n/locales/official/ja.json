@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}}のオプション",
   "dialog.provider.accounts.remove": "削除",
   "dialog.provider.accounts.removeConfirm": "{{account}}を削除しますか？",
-  "dialog.provider.anthropic.note": "APIキーでClaudeモデルに直接アクセス",
+  "dialog.provider.anthropic.note": "Claudeモデルに直接アクセス",
   "dialog.provider.connected": "接続済み",
   "dialog.provider.connections.count.one": "{{count}}件の接続",
   "dialog.provider.connections.count.other": "{{count}}件の接続",

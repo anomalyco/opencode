@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "خيارات {{account}}",
   "dialog.provider.accounts.remove": "إزالة",
   "dialog.provider.accounts.removeConfirm": "إزالة {{account}}؟",
-  "dialog.provider.anthropic.note": "وصول مباشر إلى نماذج Claude عبر مفتاح API",
+  "dialog.provider.anthropic.note": "وصول مباشر إلى نماذج Claude",
   "dialog.provider.connected": "متصل",
   "dialog.provider.connections.count.few": "{{count}} اتصالات",
   "dialog.provider.connections.count.many": "{{count}} اتصالًا",

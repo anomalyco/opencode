@@ -398,7 +398,7 @@
   "dialog.provider.accounts.remove": "Remove",
   "dialog.provider.accounts.removeConfirm": "Remove {{account}}?",
   "dialog.provider.accounts.signOutIdentity": "Sign out of {{identity}} everywhere?",
-  "dialog.provider.anthropic.note": "Direct access to Claude models via API key",
+  "dialog.provider.anthropic.note": "Direct access to Claude models",
   "dialog.provider.claudeAgent.note": "Powered by Claude Code",
   "dialog.provider.connected": "Connected",
   "dialog.provider.connections.count.one": "{{count}} connection",

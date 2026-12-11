@@ -291,7 +291,7 @@
   "dialog.provider.accounts.options": "Valkostir fyrir {{account}}",
   "dialog.provider.accounts.remove": "Fjarlægja",
   "dialog.provider.accounts.removeConfirm": "Fjarlægja {{account}}?",
-  "dialog.provider.anthropic.note": "Beinn aðgangur að Claude-líkönum með API-lykli",
+  "dialog.provider.anthropic.note": "Beinn aðgangur að Claude-líkönum",
   "dialog.provider.connected": "Tengt",
   "dialog.provider.connections.count.one": "{{count}} tenging",
   "dialog.provider.connections.count.other": "{{count}} tengingar",

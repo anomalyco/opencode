@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}} 选项",
   "dialog.provider.accounts.remove": "移除",
   "dialog.provider.accounts.removeConfirm": "移除 {{account}}？",
-  "dialog.provider.anthropic.note": "通过 API 密钥直接使用 Claude 模型",
+  "dialog.provider.anthropic.note": "直接使用 Claude 模型",
   "dialog.provider.connected": "已连接",
   "dialog.provider.connections.count.one": "{{count}} 个连接",
   "dialog.provider.connections.count.other": "{{count}} 个连接",

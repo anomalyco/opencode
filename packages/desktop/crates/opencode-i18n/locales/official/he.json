@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "אפשרויות עבור {{account}}",
   "dialog.provider.accounts.remove": "הסר",
   "dialog.provider.accounts.removeConfirm": "להסיר את {{account}}?",
-  "dialog.provider.anthropic.note": "גישה ישירה לדגמי Claude באמצעות מפתח API",
+  "dialog.provider.anthropic.note": "גישה ישירה לדגמי Claude",
   "dialog.provider.connected": "מחובר",
   "dialog.provider.connections.count.one": "{{count}} חיבור",
   "dialog.provider.connections.count.other": "{{count}} חיבורים",

@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Møguleikar fyri {{account}}",
   "dialog.provider.accounts.remove": "Tak burtur",
   "dialog.provider.accounts.removeConfirm": "Tak {{account}} burtur?",
-  "dialog.provider.anthropic.note": "Beinleiðis atgongd til Claude-modellar við API-lykli",
+  "dialog.provider.anthropic.note": "Beinleiðis atgongd til Claude-modellar",
   "dialog.provider.connected": "Tengt",
   "dialog.provider.connections.count.one": "{{count}} samband",
   "dialog.provider.connections.count.other": "{{count}} sambond",

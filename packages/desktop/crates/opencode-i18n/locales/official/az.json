@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "{{account}} seçimləri",
   "dialog.provider.accounts.remove": "Sil",
   "dialog.provider.accounts.removeConfirm": "{{account}} silinsin?",
-  "dialog.provider.anthropic.note": "API açarı ilə Claude modellərinə birbaşa giriş",
+  "dialog.provider.anthropic.note": "Claude modellərinə birbaşa giriş",
   "dialog.provider.connected": "Qoşulub",
   "dialog.provider.connections.count.one": "{{count}} bağlantı",
   "dialog.provider.connections.count.other": "{{count}} bağlantı",

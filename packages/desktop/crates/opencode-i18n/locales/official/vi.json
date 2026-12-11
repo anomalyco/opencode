@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Tùy chọn cho {{account}}",
   "dialog.provider.accounts.remove": "Xóa",
   "dialog.provider.accounts.removeConfirm": "Xóa {{account}}?",
-  "dialog.provider.anthropic.note": "Truy cập trực tiếp các mô hình Claude bằng khóa API",
+  "dialog.provider.anthropic.note": "Truy cập trực tiếp các mô hình Claude",
   "dialog.provider.connected": "Đã kết nối",
   "dialog.provider.connections.count.one": "{{count}} kết nối",
   "dialog.provider.connections.count.other": "{{count}} kết nối",

@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "ຕົວເລືອກຂອງ {{account}}",
   "dialog.provider.accounts.remove": "ເອົາອອກ",
   "dialog.provider.accounts.removeConfirm": "ເອົາ {{account}} ອອກບໍ?",
-  "dialog.provider.anthropic.note": "ເຂົ້າເຖິງໂມເດວ Claude ໂດຍກົງຜ່ານລະຫັດ API",
+  "dialog.provider.anthropic.note": "ເຂົ້າເຖິງໂມເດວ Claude ໂດຍກົງ",
   "dialog.provider.connected": "ເຊື່ອມຕໍ່ແລ້ວ",
   "dialog.provider.connections.count.one": "{{count}} ການເຊື່ອມຕໍ່",
   "dialog.provider.connections.count.other": "{{count}} ການເຊື່ອມຕໍ່",

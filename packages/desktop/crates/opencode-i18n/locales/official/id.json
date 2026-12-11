@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Opsi {{account}}",
   "dialog.provider.accounts.remove": "Hapus",
   "dialog.provider.accounts.removeConfirm": "Hapus {{account}}?",
-  "dialog.provider.anthropic.note": "Akses langsung ke model Claude melalui kunci API",
+  "dialog.provider.anthropic.note": "Akses langsung ke model Claude",
   "dialog.provider.connected": "Terhubung",
   "dialog.provider.connections.count.one": "{{count}} koneksi",
   "dialog.provider.connections.count.other": "{{count}} koneksi",

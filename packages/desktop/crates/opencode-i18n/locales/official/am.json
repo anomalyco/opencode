@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "የ{{account}} አማራጮች",
   "dialog.provider.accounts.remove": "አስወግድ",
   "dialog.provider.accounts.removeConfirm": "{{account}} ይወገድ?",
-  "dialog.provider.anthropic.note": "የAPI ቁልፍ በመጠቀም ወደ Claude ሞዴሎች ቀጥተኛ መዳረሻ",
+  "dialog.provider.anthropic.note": "ወደ Claude ሞዴሎች ቀጥተኛ መዳረሻ",
   "dialog.provider.connected": "ተገናኝቷል",
   "dialog.provider.connections.count.one": "{{count}} ግንኙነት",
   "dialog.provider.connections.count.other": "{{count}} ግንኙነቶች",

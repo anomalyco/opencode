@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Опции за {{account}}",
   "dialog.provider.accounts.remove": "Премахване",
   "dialog.provider.accounts.removeConfirm": "Премахване на {{account}}?",
-  "dialog.provider.anthropic.note": "Директен достъп до моделите Claude чрез API ключ",
+  "dialog.provider.anthropic.note": "Директен достъп до моделите Claude",
   "dialog.provider.connected": "Свързан",
   "dialog.provider.connections.count.one": "{{count}} връзка",
   "dialog.provider.connections.count.other": "{{count}} връзки",

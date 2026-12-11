@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Konto {{account}} valikud",
   "dialog.provider.accounts.remove": "Eemalda",
   "dialog.provider.accounts.removeConfirm": "Kas eemaldada {{account}}?",
-  "dialog.provider.anthropic.note": "Otsejuurdepääs Claude’i mudelitele API-võtmega",
+  "dialog.provider.anthropic.note": "Otsejuurdepääs Claude’i mudelitele",
   "dialog.provider.connected": "Ühendatud",
   "dialog.provider.connections.count.one": "{{count}} ühendus",
   "dialog.provider.connections.count.other": "{{count}} ühendust",

@@ -290,7 +290,7 @@
   "dialog.provider.accounts.options": "Параметри {{account}}",
   "dialog.provider.accounts.remove": "Видалити",
   "dialog.provider.accounts.removeConfirm": "Видалити {{account}}?",
-  "dialog.provider.anthropic.note": "Прямий доступ до моделей Claude за допомогою ключа API",
+  "dialog.provider.anthropic.note": "Прямий доступ до моделей Claude",
   "dialog.provider.connected": "Підключено",
   "dialog.provider.connections.count.few": "{{count}} підключення",
   "dialog.provider.connections.count.many": "{{count}} підключень",
