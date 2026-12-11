@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use opencode_ai::SpeechEventStream;
 use opencode_ai::providers::{
-    cartesia, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible,
+    cartesia, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, xai,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
@@ -1497,4 +1497,156 @@ async fn speech_speed_rejects_non_positive_and_non_finite_values() {
         .await
         .unwrap();
     assert_eq!(seen.lock().unwrap().as_ref().unwrap()["speed"], json!(1.25));
+}
+
+// ===========================================================================
+// xAI Speech, ported from `packages/ai/test/provider/xai-speech.test.ts`
+// ===========================================================================
+
+#[tokio::test]
+async fn xai_speech_speaks_through_tts_with_voice_language_and_codec() {
+    let seen = Arc::new(Mutex::new(
+        None::<(String, Option<String>, serde_json::Value)>,
+    ));
+    let s = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            *s.lock().unwrap() = Some((
+                req.url.clone(),
+                req.headers.get("authorization").cloned(),
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap(),
+            ));
+            Ok(static_response(200, "audio/wav", vec![82, 73, 70, 70]))
+        })))
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://api.xai.test/v1")
+        .speech("grok-tts");
+
+    let response = client
+        .speech()
+        .generate(
+            SpeechRequest::new(model, "So I walked in and [pause] there it was.")
+                .voice("rex")
+                .format("wav")
+                .speed(opencode_ai::SpeechSpeed::new(1.2).unwrap())
+                .provider_options(xai::XaiSpeechOptions {
+                    text_normalization: Some(true),
+                    ..Default::default()
+                }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.audio.media_type, "audio/wav");
+    let info = response.audio.info.as_ref().expect("wav info");
+    assert_eq!(info.format.as_deref(), Some("wav"));
+    assert_eq!(info.sample_rate, Some(24000));
+    assert_eq!(
+        client.bytes(&response.audio).await.unwrap().as_ref(),
+        &[82, 73, 70, 70]
+    );
+    let (url, authorization, body) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(url, "https://api.xai.test/v1/tts");
+    assert_eq!(authorization.as_deref(), Some("Bearer test"));
+    assert_eq!(
+        body,
+        json!({
+            "text": "So I walked in and [pause] there it was.",
+            "voice_id": "rex",
+            "language": "auto",
+            "output_format": { "codec": "wav", "sample_rate": 24000 },
+            "speed": 1.2,
+            "text_normalization": true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn xai_speech_streams_headerless_pcm_defaulting_the_voice_to_eve() {
+    let seen = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let s = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            *s.lock().unwrap() = Some(serde_json::from_slice(req.body.as_ref().unwrap()).unwrap());
+            Ok(chunked_response(
+                200,
+                "audio/pcm",
+                vec![vec![0, 1], vec![2, 3]],
+            ))
+        })))
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://api.xai.test/v1")
+        .speech("grok-tts");
+
+    let stream = client
+        .speech()
+        .stream(
+            SpeechRequest::new(model, "Hello")
+                .format("pcm")
+                .language("en"),
+        )
+        .await
+        .unwrap();
+    let (_, audio, _) = collect_speech_checked(stream, &client).await;
+
+    let info = audio.info.as_ref().expect("pcm info");
+    assert_eq!(info.encoding.as_deref(), Some("pcm_s16le"));
+    assert_eq!(info.sample_rate, Some(24000));
+    let body = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(body["voice_id"], json!("eve"));
+    assert_eq!(body["language"], json!("en"));
+    assert_eq!(
+        body["output_format"],
+        json!({ "codec": "pcm", "sample_rate": 24000 })
+    );
+}
+
+#[tokio::test]
+async fn xai_speech_reads_character_timestamps_from_its_json_document() {
+    let body = json!({
+        "audio": STANDARD.encode([1u8, 2, 3]),
+        "content_type": "audio/mpeg",
+        "duration": 0.2,
+        "audio_timestamps": {
+            "graph_chars": ["H", "i"],
+            "graph_times": [[0.0, 0.1], [0.1, 0.2]],
+        },
+    })
+    .to_string()
+    .into_bytes();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            let sent: serde_json::Value =
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            assert_eq!(sent["with_timestamps"], json!(true));
+            Ok(static_response(200, "application/json", body.clone()))
+        })))
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://api.xai.test/v1")
+        .speech("grok-tts");
+
+    let response = client
+        .speech()
+        .generate(SpeechRequest::new(model, "Hi").timestamps(true))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        client.bytes(&response.audio).await.unwrap().as_ref(),
+        &[1, 2, 3]
+    );
+    let timestamps = response.timestamps.expect("timestamps");
+    assert_eq!(timestamps.len(), 2);
+    assert_eq!(timestamps[0].text, "H");
+    assert_eq!(timestamps[1].start_seconds, 0.1);
+    assert_eq!(timestamps[1].end_seconds, 0.2);
 }

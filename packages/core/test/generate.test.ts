@@ -16,7 +16,7 @@ import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
-import { Effect, Exit, Fiber, Layer } from "effect"
+import { Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
@@ -305,6 +305,11 @@ describe("image and decision generation", () => {
       package: "@opencode/ai/providers/openrouter/decisions",
     }),
     Info.make({
+      ...Info.default(Provider.ID.opencode, ID.make("eleven-v4-turbo")),
+      type: "speech",
+      package: "@opencode/ai/providers/opencode/speech",
+    }),
+    Info.make({
       ...Info.default(Provider.ID.make("lmstudio"), ID.make("openjev")),
       type: "decision",
       package: "@opencode/ai/providers/openai-compatible/decisions",
@@ -423,6 +428,22 @@ describe("image and decision generation", () => {
             }),
           )
         if (request.url === "https://images.example/fox") return HttpClientResponse.fromWeb(request, new Response(PNG))
+        if (request.url === "https://opencode.ai/inference/openai/v1/audio/speech")
+          return HttpClientResponse.fromWeb(
+            request,
+            JSON.parse(text).voice === "missing"
+              ? Response.json({ error: { code: "voice_not_found", message: "Voice not found" } }, { status: 404 })
+              : new Response(
+                  [
+                    { type: "speech.audio.delta", audio: "SUQz" },
+                    { type: "speech.audio.delta", audio: "BAU=" },
+                    { type: "speech.audio.done", usage: { characters: 13 } },
+                  ]
+                    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                    .join(""),
+                  { headers: { "content-type": "text/event-stream" } },
+                ),
+          )
         if (request.url === "https://api.z.ai/api/paas/v4/images/generations")
           return HttpClientResponse.fromWeb(
             request,
@@ -513,6 +534,39 @@ describe("image and decision generation", () => {
         headers: { authorization: "Bearer console-token" },
       })
       expect(requests[0]?.body).toStrictEqual({ model: "gpt-image-2.5-sunburst", prompt: "A black circle" })
+    }),
+  )
+
+  mediaIt.effect("streams speech from OpenCode's speech API as it's made", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const audio = yield* generate.speech({
+        model: ref("opencode", "eleven-v4-turbo"),
+        text: "Hola [laughs]",
+        voice: "A3b5TePKEPlJ2JbL6n1c",
+        speed: 1.1,
+      })
+      expect(audio.mime).toBe("audio/mpeg")
+      const chunks = Array.from(yield* Stream.runCollect(audio.stream))
+      expect(Buffer.concat(chunks).toString("base64")).toBe("SUQzBAU=")
+      expect(requests[0]?.body).toMatchObject({
+        model: "eleven-v4-turbo",
+        input: "Hola [laughs]",
+        voice: "A3b5TePKEPlJ2JbL6n1c",
+        speed: 1.1,
+        stream_format: "sse",
+      })
+    }),
+  )
+
+  mediaIt.effect("fails a speech request the provider refuses before any audio streams", () =>
+    Effect.gen(function* () {
+      const generate = yield* Generate.Service
+      const error = yield* generate
+        .speech({ model: ref("opencode", "eleven-v4-turbo"), text: "Hola", voice: "missing" })
+        .pipe(Effect.flip)
+      expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", status: 404 })
     }),
   )
 

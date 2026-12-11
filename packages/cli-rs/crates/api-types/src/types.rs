@@ -5891,6 +5891,18 @@ pub struct GenerateImageResult {
 /// Output of `Client::experimental_generate_image`.
 pub type ExperimentalGenerateImageOutput = GenerateImageResult;
 
+/// Input of `Client::experimental_generate_speech`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalGenerateSpeechInput {
+    pub model: ModelRef,
+    pub text: String,
+    pub voice: Option<String>,
+    pub format: Option<String>,
+    pub speed: Option<f64>,
+    pub language: Option<String>,
+    pub instructions: Option<String>,
+}
+
 /// Input of `Client::experimental_generate_transcription`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalGenerateTranscriptionInput {

@@ -1867,6 +1867,8 @@ pub enum SpeechProviderOptions {
     Cartesia(crate::protocols::cartesia_speech::CartesiaSpeechOptions),
     /// Typed options for `Deepgram`.
     Deepgram(crate::protocols::deepgram_speech::DeepgramSpeechOptions),
+    /// Typed options for `Xai`.
+    Xai(crate::protocols::xai_speech::XaiSpeechOptions),
 }
 
 #[cfg(feature = "speech")]
@@ -1878,6 +1880,7 @@ impl SpeechProviderOptions {
             Self::ElevenLabs(_) => protocol_id == "elevenlabs-speech",
             Self::Cartesia(_) => protocol_id == "cartesia-speech",
             Self::Deepgram(_) => protocol_id == "deepgram-speech",
+            Self::Xai(_) => protocol_id == "xai-speech",
         };
         if valid {
             return Ok(());
@@ -1892,6 +1895,7 @@ impl SpeechProviderOptions {
             Self::ElevenLabs(o) => serialize_options(o),
             Self::Cartesia(o) => serialize_options(o),
             Self::Deepgram(o) => serialize_options(o),
+            Self::Xai(o) => serialize_options(o),
         }
     }
 }
@@ -1924,6 +1928,12 @@ impl From<crate::protocols::cartesia_speech::CartesiaSpeechOptions> for SpeechPr
 impl From<crate::protocols::deepgram_speech::DeepgramSpeechOptions> for SpeechProviderOptions {
     fn from(o: crate::protocols::deepgram_speech::DeepgramSpeechOptions) -> Self {
         Self::Deepgram(o)
+    }
+}
+#[cfg(feature = "speech")]
+impl From<crate::protocols::xai_speech::XaiSpeechOptions> for SpeechProviderOptions {
+    fn from(o: crate::protocols::xai_speech::XaiSpeechOptions) -> Self {
+        Self::Xai(o)
     }
 }
 

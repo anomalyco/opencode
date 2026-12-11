@@ -228,6 +228,8 @@ pub mod venice_chat;
 pub mod xai_images;
 #[cfg(feature = "xai")]
 pub mod xai_responses;
+#[cfg(feature = "speech")]
+pub mod xai_speech;
 #[cfg(feature = "video")]
 pub mod xai_video;
 #[cfg(feature = "zai")]
