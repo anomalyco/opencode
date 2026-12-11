@@ -124,6 +124,16 @@ export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" 
 const adapter = {
   id: ADAPTER,
   name: NAME,
+  // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
+  lowerMedia: ({ part, media }) => {
+    if (part.media.kind !== "audio" || !media) return undefined
+    if (media.mediaType !== "audio/pcm") return { type: "input_audio", audio_url: media.dataUrl }
+    return {
+      type: "input_audio",
+      audio_url: media.dataUrl,
+      format: { type: "audio/pcm", sample_rate: part.media.info?.sampleRate },
+    }
+  },
   restoreHostedToolItem: (item: unknown) => (Schema.is(OpenAIResponsesHostedToolItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter
 

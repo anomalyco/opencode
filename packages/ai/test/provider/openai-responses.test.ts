@@ -1947,14 +1947,14 @@ describe("OpenAI Responses route", () => {
               id: "call_1",
               name: "fetch",
               resultType: "content",
-              result: [{ type: "file", uri: "data:audio/mpeg;base64,AAECAw==", mime: "audio/mpeg" }],
+              result: [{ type: "file", uri: "data:application/zip;base64,AAECAw==", mime: "application/zip" }],
             }),
           ],
         }),
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_file", filename: "file", file_data: "data:audio/mpeg;base64,AAECAw==" },
+        { type: "input_file", filename: "file", file_data: "data:application/zip;base64,AAECAw==" },
       ])
     }),
   )
@@ -1982,6 +1982,50 @@ describe("OpenAI Responses route", () => {
       expect(expectToolOutput(prepared.body).output).toEqual([
         { type: "input_image", image_url: "https://example.com/image.png" },
         { type: "input_file", file_url: "https://example.com/report.pdf" },
+      ])
+    }),
+  )
+
+  it.effect("lowers inline audio as input_audio", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user([
+              { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+              { type: "media", media: Media.base64("AAECAw==", "audio/pcm", { info: { sampleRate: 16000 } }) },
+            ]),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "record", input: {} })]),
+            Message.tool({
+              id: "call_1",
+              name: "record",
+              resultType: "content",
+              result: [{ type: "file", uri: "data:audio/mpeg;base64,AAECAw==", mime: "audio/mpeg" }],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.input).toMatchObject([
+        {
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+            {
+              type: "input_audio",
+              audio_url: "data:audio/pcm;base64,AAECAw==",
+              format: { type: "audio/pcm", sample_rate: 16000 },
+            },
+          ],
+        },
+        { type: "function_call", call_id: "call_1", name: "record", arguments: "{}" },
+        {
+          type: "function_call_output",
+          call_id: "call_1",
+          output: [{ type: "input_audio", audio_url: "data:audio/mpeg;base64,AAECAw==" }],
+        },
       ])
     }),
   )

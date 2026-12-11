@@ -1130,6 +1130,24 @@ fn lower_media(part: &MediaPart, key: &str, protocol_name: &str) -> Result<Value
     };
 
     let mime = part.media.media_type.to_ascii_lowercase();
+    // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
+    if mime.starts_with("audio/")
+        && let Some(inline) = part.media.inline()
+    {
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("input_audio".into()));
+        obj.insert("audio_url".into(), Value::String(inline.data_url));
+        if mime == "audio/pcm" {
+            let mut format = Map::new();
+            format.insert("type".into(), Value::String("audio/pcm".into()));
+            if let Some(rate) = part.media.info().and_then(|info| info.sample_rate) {
+                format.insert("sample_rate".into(), json!(rate));
+            }
+            obj.insert("format".into(), Value::Object(format));
+        }
+        return Ok(Value::Object(obj));
+    }
+
     let is_url = matches!(part.media.source, MediaSource::Url { .. });
     let location = part.media.wire_url().ok_or_else(|| {
         AiError::invalid_request(format!(
@@ -4443,5 +4461,36 @@ mod ws_driver_unit_tests {
         let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
         let c6 = d6.create(Some(&cp)).unwrap();
         assert_eq!(c6.mode, ChannelMode::Full);
+    }
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod audio_unit_tests {
+    use serde_json::json;
+
+    use crate::schema::media::{MediaAsset, MediaInfo};
+    use crate::schema::messages::MediaPart;
+
+    #[test]
+    fn lowers_inline_audio_as_input_audio() {
+        let wav = MediaPart::new(MediaAsset::from_base64("UklGRg==", "audio/wav"));
+        assert_eq!(
+            super::lower_media(&wav, "openai", "OpenAI Responses").unwrap(),
+            json!({ "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" })
+        );
+        let pcm = MediaPart::new(MediaAsset::from_base64("AAECAw==", "audio/pcm").with_info(
+            MediaInfo {
+                sample_rate: Some(16000),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            super::lower_media(&pcm, "openai", "OpenAI Responses").unwrap(),
+            json!({
+                "type": "input_audio",
+                "audio_url": "data:audio/pcm;base64,AAECAw==",
+                "format": { "type": "audio/pcm", "sample_rate": 16000 }
+            })
+        );
     }
 }

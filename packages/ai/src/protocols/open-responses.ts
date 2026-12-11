@@ -58,6 +58,11 @@ export type MediaInput =
   | typeof OpenResponsesInputImage.Type
   | typeof OpenResponsesInputFile.Type
   | { readonly type: "input_video"; readonly video_url: string }
+  | {
+      readonly type: "input_audio"
+      readonly audio_url: string
+      readonly format?: { readonly type: "audio/pcm"; readonly sample_rate?: number }
+    }
 type OpenResponsesInputContent = typeof OpenResponsesInputText.Type | MediaInput
 
 export const OpenResponsesOutputText = Schema.Struct({
