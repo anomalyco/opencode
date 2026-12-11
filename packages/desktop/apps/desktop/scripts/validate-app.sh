@@ -8,7 +8,9 @@ set -eu
 bundle=$1
 version=$2
 channel=$3
-expected_name=${OPENCODE_RUNE_APP_NAME:-OpenCode (Rune)}
+default_name="OpenCode (Rune)"
+[ "$channel" != stable ] || default_name=OpenCode
+expected_name=${OPENCODE_RUNE_APP_NAME:-$default_name}
 expected_id=${OPENCODE_RUNE_BUNDLE_ID:-anomaly.opencode-rune}
 team_id=${SEER_TEAM_ID:?Set SEER_TEAM_ID to the Apple Developer signing team}
 plist="$bundle/Contents/Info.plist"

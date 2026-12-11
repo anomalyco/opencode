@@ -22,7 +22,7 @@ fn main() {
     let version = env("OPENCODE_RUNE_VERSION").or_else(|| env("CARGO_PKG_VERSION")).unwrap_or_default();
     // The windows' icon is the library's too: `launch::apply_app_icon` names resource 1, and each
     // window loads it from the module the window code is in, which is this library, not the exe.
-    let icon = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default()).join("../desktop/assets/icon.ico");
+    let icon = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default()).join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "../desktop/assets/icon-prod/icon.ico" } else { "../desktop/assets/icon.ico" });
     if let Err(e) = win_install::resources::embed_library(&icon, "opencode-desktop.dll", &version, &title, &title) {
         panic!("{e}");
     }

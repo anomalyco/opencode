@@ -9,9 +9,11 @@
 # Environment:
 #   OPENCODE_RUNE_VERSION        (stamped into apps/desktop/Cargo.toml first)
 #   OPENCODE_RUNE_BUILD_CHANNEL  (compiled in; `opencode-desktop --version` prints both)
-#   OPENCODE_RUNE_APP_NAME       (default: "OpenCode (Rune)")
+#   OPENCODE_RUNE_APP_NAME       (default: "OpenCode (Rune)"; "OpenCode" on the stable channel)
 #   OPENCODE_RUNE_BUNDLE_ID      (default: "anomaly.opencode-rune")
-#   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon.icns")
+#   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon.icns"; the stable channel's is
+#                                 "$ROOT/apps/desktop/assets/icon-prod/icon.icns", plus its Liquid Glass
+#                                 icon.icon compiled to Assets.car when actool is there)
 #   OPENCODE_RUNE_URL_SCHEME     (default: "opencode-rune")
 #   OPENCODE_RUNE_TARGET         (optional Cargo target triple, e.g. x86_64-apple-darwin)
 #   OPENCODE_RUNE_PROFILE        (default: "release"; e.g. "release-thin" for faster dev CI; a pull request
@@ -48,9 +50,19 @@ OUT=${1:?usage: build-app.sh OUT}
 : "${OPENCODE_RUNE_VERSION:?Set OPENCODE_RUNE_VERSION}"
 : "${OPENCODE_RUNE_BUILD_CHANNEL:?Set OPENCODE_RUNE_BUILD_CHANNEL}"
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-APP_NAME=${OPENCODE_RUNE_APP_NAME:-OpenCode (Rune)}
+# The stable channel is the production OpenCode: its name and icons, not the Rune build's.
+if [ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ]; then
+  PRODUCT_NAME=OpenCode
+  ICON_DIR=$ROOT/apps/desktop/assets/icon-prod
+  DEFAULT_ICON=$ICON_DIR/icon.icns
+else
+  PRODUCT_NAME="OpenCode (Rune)"
+  ICON_DIR=
+  DEFAULT_ICON=$ROOT/apps/desktop/assets/icon.icns
+fi
+APP_NAME=${OPENCODE_RUNE_APP_NAME:-$PRODUCT_NAME}
 BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-anomaly.opencode-rune}
-ICON_PATH=${OPENCODE_RUNE_ICON:-$ROOT/apps/desktop/assets/icon.icns}
+ICON_PATH=${OPENCODE_RUNE_ICON:-$DEFAULT_ICON}
 URL_SCHEME=${OPENCODE_RUNE_URL_SCHEME:-opencode-rune}
 PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
@@ -525,6 +537,24 @@ if [ "$LAYERS" = 1 ]; then
   echo "code libraries: ${#libraries[@]} beside an exe of $(stat -f %z "$APP/Contents/MacOS/opencode-desktop") bytes" >&2
 fi
 cp "$ICON_PATH" "$APP/Contents/Resources/icon.icns"
+# The stable app's Liquid Glass icon (macOS 26): Icon Composer's icon.icon compiled to Assets.car, which
+# CFBundleIconName names. Without actool, or when it fails, the app keeps the icon.icns above.
+ICON_NAME_ENTRY=""
+ACTOOL=""
+if command -v actool >/dev/null 2>&1; then ACTOOL=actool; elif xcrun --find actool >/dev/null 2>&1; then ACTOOL="xcrun actool"; fi
+if [ -n "$ICON_DIR" ] && [ -z "${OPENCODE_RUNE_ICON:-}" ] && [ -d "$ICON_DIR/icon.icon" ] && [ -n "$ACTOOL" ]; then
+  icon_build=$(mktemp -d "${TMPDIR:-/tmp}/opencode-icon.XXXXXX")
+  if $ACTOOL "$ICON_DIR/icon.icon" --compile "$icon_build" --platform macosx --minimum-deployment-target 13.0 \
+      --app-icon icon --include-all-app-icons --output-format human-readable-text \
+      --output-partial-info-plist "$icon_build/partial.plist" > "$icon_build/actool.log" 2>&1 && [ -s "$icon_build/Assets.car" ]; then
+    cp "$icon_build/Assets.car" "$APP/Contents/Resources/Assets.car"
+    ICON_NAME_ENTRY="<key>CFBundleIconName</key><string>icon</string>"
+  else
+    echo "actool could not compile $ICON_DIR/icon.icon; the app keeps icon.icns" >&2
+    cat "$icon_build/actool.log" >&2 || true
+  fi
+  rm -rf "$icon_build"
+fi
 if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
   bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
@@ -542,6 +572,7 @@ xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 ESC_NAME=$(xml_escape "$APP_NAME")
+ESC_PRODUCT=$(xml_escape "$PRODUCT_NAME")
 ESC_ID=$(xml_escape "$BUNDLE_ID")
 ESC_SCHEME=$(xml_escape "$URL_SCHEME")
 
@@ -553,23 +584,24 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>$ESC_NAME</string>
   <key>CFBundleIdentifier</key><string>$ESC_ID</string>
   <key>CFBundleExecutable</key><string>opencode-desktop</string>
-  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundleIconFile</key><string>icon</string>$ICON_NAME_ENTRY
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$OPENCODE_RUNE_VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>$ESC_ID</string><key>CFBundleURLSchemes</key><array><string>$ESC_SCHEME</string></array></dict></array>
-  <key>NSMicrophoneUsageDescription</key><string>OpenCode (Rune) uses the microphone when you dictate prompts or join voice sessions.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to OpenCode servers running on your local network.</string>
+  <key>NSMicrophoneUsageDescription</key><string>$ESC_PRODUCT uses the microphone when you dictate prompts or join voice sessions.</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHumanReadableCopyright</key><string>Copyright © $(date +%Y) OpenCode</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSDesktopFolderUsageDescription</key><string>OpenCode (Rune) uses files on your Desktop for projects you open and commands you run there.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>OpenCode (Rune) uses files in your Documents folder for projects you open and commands you run there.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>OpenCode (Rune) uses files in your Downloads folder for projects you open and commands you run there.</string>
-  <key>NSNetworkVolumesUsageDescription</key><string>OpenCode (Rune) uses files on network volumes for projects you open and commands you run there.</string>
-  <key>NSRemovableVolumesUsageDescription</key><string>OpenCode (Rune) uses files on removable volumes for projects you open and commands you run there.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>$ESC_PRODUCT uses files on your Desktop for projects you open and commands you run there.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>$ESC_PRODUCT uses files in your Documents folder for projects you open and commands you run there.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>$ESC_PRODUCT uses files in your Downloads folder for projects you open and commands you run there.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>$ESC_PRODUCT uses files on network volumes for projects you open and commands you run there.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>$ESC_PRODUCT uses files on removable volumes for projects you open and commands you run there.</string>
 </dict></plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null

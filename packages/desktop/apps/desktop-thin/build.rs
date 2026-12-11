@@ -34,7 +34,8 @@ fn main() {
     }
     let title = env("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or_else(|| win_install::default_name(env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref()).into());
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let (icon, manifest) = (dir.join("../desktop/assets/icon.ico"), dir.join("../desktop/assets/windows/app.manifest"));
+    let icon = dir.join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "../desktop/assets/icon-prod/icon.ico" } else { "../desktop/assets/icon.ico" });
+    let manifest = dir.join("../desktop/assets/windows/app.manifest");
     let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, THIN_VERSION).names(&title, &title);
     if let Err(e) = win_install::resources::embed(&resources) {
         panic!("{e}");

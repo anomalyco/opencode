@@ -27,11 +27,11 @@ pub fn side_by_side(channel: Option<&str>) -> Option<&'static str> {
 }
 
 /// The name a build of `channel` shows when its title isn't set: `OpenCode (Rune)` for dev and
-/// local builds, with the channel after it for stable and beta, so their Start menu entries,
-/// install folders and Apps & features entries differ from dev's.
+/// local builds, `OpenCode` for stable (the production app), and the channel after the dev name
+/// for beta, so their Start menu entries and Apps & features entries differ from dev's.
 pub fn default_name(channel: Option<&str>) -> &'static str {
     match side_by_side(channel) {
-        Some("stable") => "OpenCode (Rune) Stable",
+        Some("stable") => "OpenCode",
         Some(_) => "OpenCode (Rune) Beta",
         None => "OpenCode (Rune)",
     }
@@ -42,6 +42,7 @@ pub fn default_name(channel: Option<&str>) -> &'static str {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Product {
     name: String,
+    folder: String,
     id: String,
     scheme: String,
     version: String,
@@ -63,8 +64,13 @@ impl Product {
             (false, Some(c)) => format!("{dev}{sep}{c}"),
             (false, None) => dev.to_owned(),
         };
+        let name = set(title).unwrap_or_else(|| default_name(channel));
+        // Stable's name is the plain `OpenCode`, which is also the folder OpenCode Desktop installs
+        // under, so its install folder keeps the name it had until its location is decided on its own.
+        let folder_name = if set(title).is_none() && side_by_side(channel) == Some("stable") { STABLE_FOLDER_NAME } else { name };
         Product {
-            name: set(title).unwrap_or_else(|| default_name(channel)).to_owned(),
+            name: name.to_owned(),
+            folder: folder_of(folder_name),
             id: set(bundle_id).map_or_else(|| own(FAMILY, '.'), str::to_owned),
             scheme: set(scheme).map_or_else(|| own("opencode-rune", '-'), str::to_owned).to_ascii_lowercase(),
             version: version.to_owned(),
@@ -114,23 +120,29 @@ impl Product {
     }
     /// The install folder's name: the name without parentheses (`OpenCode Rune`).
     pub fn folder(&self) -> String {
-        let mut out = String::with_capacity(self.name.len());
-        let mut need_space = false;
-        for ch in self.name.chars() {
-            if matches!(ch, '(' | ')') {
-                continue;
-            }
-            if ch.is_whitespace() {
-                need_space = !out.is_empty();
-            } else {
-                if need_space {
-                    out.push(' ');
-                    need_space = false;
-                }
-                out.push(ch);
-            }
-        }
-        out
+        self.folder.clone()
     }
+}
 
+/// What stable's install folder is made from, as its name was before it became `OpenCode`.
+const STABLE_FOLDER_NAME: &str = "OpenCode (Rune) Stable";
+
+fn folder_of(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut need_space = false;
+    for ch in name.chars() {
+        if matches!(ch, '(' | ')') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            need_space = !out.is_empty();
+        } else {
+            if need_space {
+                out.push(' ');
+                need_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
 }

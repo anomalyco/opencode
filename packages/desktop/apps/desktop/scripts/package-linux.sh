@@ -8,6 +8,14 @@ version=${OPENCODE_RUNE_VERSION:?}
 expected="opencode-rune $version (${OPENCODE_RUNE_BUILD_CHANNEL:?})"
 [[ $("$bin" --version) == "$expected" ]] || { echo "Expected $expected" >&2; exit 1; }
 
+# The stable channel is the production OpenCode: its name, icons and window class (the app id
+# `apps/desktop/src/workspace/lifecycle/launch/boot.rs` sets), not the Rune build's.
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+  app_name=OpenCode wm_class=ai.opencode.desktop icon_assets=$(dirname "$0")/../assets/icon-prod
+else
+  app_name="OpenCode (Rune)" wm_class=opencode-rune icon_assets=$(dirname "$0")/../assets/icon
+fi
+
 machine=$(uname -m)
 case $machine in
   x86_64) arch=x64 deb_arch=amd64 runtime_asset_id=326011592 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
@@ -23,7 +31,7 @@ root=$work/root
 # is not listed in index.theme so KDE/GTK icon loaders ignore it).
 icon_dir=share/icons/hicolor
 icon=$icon_dir/512x512/apps/opencode-rune.png
-desktop=share/applications/opencode-rune.desktop
+desktop=share/applications/$wm_class.desktop
 doc=share/doc/opencode-rune
 # The app's own URL scheme, as the binary has it (`win_install::Product::from_build`): the one
 # the build was given, else the channel's. The desktop file claims it, so `xdg-open` and a
@@ -60,7 +68,6 @@ if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
     --target "linux-$arch" --dest "$root/usr/share/opencode-rune" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
   cli_rpm_files=$'/usr/share/opencode-rune/opencode-cli\n/usr/share/opencode-rune/opencode-cli.version'
 fi
-icon_assets="$(dirname "$0")/../assets/icon"
 icon_rpm_files=""
 for size in 16 22 24 32 48 64 128 256; do
   rel="$icon_dir/${size}x${size}/apps/opencode-rune.png"
@@ -93,10 +100,10 @@ mkdir -p "$root/usr/share/applications"
 cat > "$root/usr/$desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=OpenCode (Rune)
+Name=$app_name
 Exec=opencode-rune %u
 Icon=opencode-rune
-StartupWMClass=opencode-rune
+StartupWMClass=$wm_class
 Categories=Development;
 Terminal=false
 MimeType=x-scheme-handler/$scheme;
@@ -174,7 +181,7 @@ cp -al "$root/usr" "$work/AppDir/"
 ln -s usr/bin/opencode-rune "$work/AppDir/AppRun"
 ln -s "usr/$icon" "$work/AppDir/opencode-rune.png"
 ln -s "usr/$icon" "$work/AppDir/.DirIcon"
-ln -s "usr/$desktop" "$work/AppDir/opencode-rune.desktop"
+ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
 # Pinned type2-runtime 20251108 links libzstd statically into squashfuse 0.5.2.
 mksquashfs "$work/AppDir" "$work/app.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -no-progress
 cat "$work/runtime" "$work/app.squashfs" > "$stem.AppImage"
@@ -190,12 +197,12 @@ cat > "$work/app.spec" <<EOF
 Name: opencode-rune
 Version: $pkg_version
 Release: 1
-Summary: OpenCode (Rune) desktop client
+Summary: $app_name desktop client
 License: MIT
 Requires: libxkbcommon, fontconfig
 
 %description
-OpenCode (Rune) native desktop client.
+$app_name native desktop client.
 
 %install
 mkdir -p "%{buildroot}"
@@ -263,7 +270,7 @@ Version: $pkg_version
 Architecture: $deb_arch
 Maintainer: Anomaly <support@opencode.ai>
 Depends: libc6, libgcc-s1, libstdc++6, libasound2, libfontconfig1, libxkbcommon0, libwayland-client0, libx11-6
-Description: OpenCode (Rune) native desktop client
+Description: $app_name native desktop client
 EOF
 cat > "$root/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
@@ -320,7 +327,8 @@ dpkg-deb --extract "$stem.deb" "$work/installed"
 # The installed desktop file takes a link, matches the window's app_id/WM_CLASS, and ships hicolor icons.
 grep -Fxq "Exec=opencode-rune %u" "$work/installed/usr/$desktop"
 grep -Fxq "Icon=opencode-rune" "$work/installed/usr/$desktop"
-grep -Fxq "StartupWMClass=opencode-rune" "$work/installed/usr/$desktop"
+grep -Fxq "StartupWMClass=$wm_class" "$work/installed/usr/$desktop"
+grep -Fxq "Name=$app_name" "$work/installed/usr/$desktop"
 grep -Fxq "MimeType=x-scheme-handler/$scheme;" "$work/installed/usr/$desktop"
 for size in 16 22 24 32 48 64 128 256 512; do
   [[ -f "$work/installed/usr/$icon_dir/${size}x${size}/apps/opencode-rune.png" ]]
