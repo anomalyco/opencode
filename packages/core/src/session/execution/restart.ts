@@ -733,16 +733,19 @@ export const layer = (options?: Options) =>
         return resumable
       })
 
-      // The Shell of a session's Location, booted so it takes back the commands the daemon still runs for it.
+      // The Shell of a session's Location, booted and settled through any background retry wave so it takes back the
+      // commands the daemon still runs for it.
       const shellOf = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const session = yield* store.get(sessionID)
         if (!session) return undefined
-        return yield* Effect.serviceOption(Shell.Service).pipe(
+        const shell = yield* Effect.serviceOption(Shell.Service).pipe(
           instances.provide(session),
           Effect.map(Option.getOrUndefined),
           // The session's directory is gone: its commands are reported like any lost background work.
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(undefined)),
         )
+        if (shell) yield* shell.awaitRecovery
+        return shell
       })
 
       // A command whose call cannot resume is stopped and released, so the daemon may forget its retained shell.

@@ -183,11 +183,15 @@ export class DaemonError extends Data.TaggedError("PersistentPty.DaemonError")<{
   readonly kind: "connect" | "response" | "registration" | "protocol" | "spawn" | "request"
   readonly message: string
   readonly pid?: number
+  readonly timedOut?: boolean
 }> {}
 
 export interface DaemonTransport {
   readonly request: (value: object, start?: boolean) => Effect.Effect<WireResponse, DaemonError>
-  readonly requestIfRunning: (value: object) => Effect.Effect<WireResponse | undefined, DaemonError>
+  readonly requestIfRunning: (
+    value: object,
+    timeout?: Duration.Input,
+  ) => Effect.Effect<WireResponse | undefined, DaemonError>
   /** Waits on its own connection, with no timeout, until the pipe process exits. Never starts the daemon. */
   readonly wait: (id: number) => Effect.Effect<Exited, DaemonError>
   readonly shutdown: Effect.Effect<WireResponse | undefined, DaemonError>
@@ -216,7 +220,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     }),
   )
 
-  const claim = (current: Registration, ticket?: string) =>
+  const claim = (current: Registration, ticket?: string, timeout: Duration.Input = Duration.seconds(5)) =>
     Effect.tryPromise({
       try: async (signal) => {
         const connection = await openOwner(current, ticket, signal)
@@ -235,12 +239,16 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       catch: (cause) => failure("connect", cause),
     }).pipe(
       Effect.timeoutOrElse({
-        duration: Duration.seconds(5),
-        orElse: () => Effect.fail(new DaemonError({ kind: "connect", message: "PTY ownership claim timed out" })),
+        duration: timeout,
+        orElse: () =>
+          Effect.fail(new DaemonError({ kind: "connect", message: "PTY ownership claim timed out", timedOut: true })),
       }),
     )
 
-  const discover = Effect.fn("PersistentPty.daemon.discover")(function* (directory = path.join(root, id)) {
+  const discover = Effect.fn("PersistentPty.daemon.discover")(function* (
+    directory = path.join(root, id),
+    timeout?: Duration.Input,
+  ) {
     const value = yield* Effect.tryPromise({
       try: () => readFile(path.join(directory, "service.json"), "utf8"),
       catch: (cause) => failure("connect", cause),
@@ -256,7 +264,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
           pid: decoded.pid,
         }),
       )
-    const response = yield* oneShot(decoded, { op: "ping" })
+    const response = yield* oneShot(decoded, { op: "ping" }, timeout)
     if (
       response.type !== "pong" ||
       response.instance_id !== decoded.instance_id ||
@@ -340,20 +348,23 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     id = crypto.randomUUID()
   }
 
-  const connect = Effect.fn("PersistentPty.daemon.connect")(function* (shouldStart: boolean) {
+  const connect = Effect.fn("PersistentPty.daemon.connect")(function* (
+    shouldStart: boolean,
+    timeout?: Duration.Input,
+  ) {
     if (closed) return yield* Effect.fail(new DaemonError({ kind: "connect", message: "PTY owner scope is closed" }))
     if (registration) return registration
     return yield* startup.withPermit(
       Effect.gen(function* () {
         if (registration) return registration
-        const found = yield* discover().pipe(
+        const found = yield* discover(undefined, timeout).pipe(
           Effect.catch((error) => {
             // Starting the same incompatible binary again would only fail again.
             if (shouldStart && error.kind === "connect") return incompatible ? Effect.fail(incompatible) : start()
             return Effect.fail(error)
           }),
         )
-        if (!owner) yield* claim(found)
+        if (!owner) yield* claim(found, undefined, timeout)
         registration = found
         return found
       }),
@@ -361,9 +372,13 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   })
 
   // Runs against the live registration and forgets it when the daemon rejects it as stale.
-  const withRegistration = <A>(shouldStart: boolean, run: (current: Registration) => Effect.Effect<A, DaemonError>) =>
+  const withRegistration = <A>(
+    shouldStart: boolean,
+    run: (current: Registration) => Effect.Effect<A, DaemonError>,
+    timeout?: Duration.Input,
+  ) =>
     Effect.gen(function* () {
-      const current = yield* connect(shouldStart)
+      const current = yield* connect(shouldStart, timeout)
       return yield* run(current).pipe(
         Effect.catch((error) => {
           if (error.kind === "registration" && registration === current) registration = undefined
@@ -372,24 +387,26 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       )
     })
 
-  const attempt = (value: object, shouldStart: boolean) =>
-    withRegistration(shouldStart, (current) => oneShot(current, value))
+  const attempt = (value: object, shouldStart: boolean, timeout?: Duration.Input) =>
+    withRegistration(shouldStart, (current) => oneShot(current, value, timeout), timeout)
 
-  const request = Effect.fnUntraced(function* (value: object, shouldStart = false) {
-    return yield* attempt(value, shouldStart).pipe(
+  const request = Effect.fnUntraced(function* (value: object, shouldStart = false, timeout?: Duration.Input) {
+    return yield* attempt(value, shouldStart, timeout).pipe(
       Effect.catch((error) => {
-        if (error.kind === "registration") return attempt(value, shouldStart)
+        if (error.kind === "registration") return attempt(value, shouldStart, timeout)
         if (error.kind !== "connect") return Effect.fail(error)
         registration = undefined
         if (!shouldStart) return Effect.fail(error)
-        return attempt(value, true)
+        return attempt(value, true, timeout)
       }),
     )
   })
 
-  const requestIfRunning = (value: object) =>
-    request(value).pipe(
-      Effect.catch((error) => (error.kind === "connect" ? Effect.succeed(undefined) : Effect.fail(error))),
+  const requestIfRunning = (value: object, timeout?: Duration.Input) =>
+    request(value, false, timeout).pipe(
+      Effect.catch((error) =>
+        error.kind === "connect" && !error.timedOut ? Effect.succeed(undefined) : Effect.fail(error),
+      ),
     )
 
   const wait = Effect.fn("PersistentPty.daemon.wait")(function* (processID: number) {
@@ -520,7 +537,11 @@ async function openOwner(registration: Registration, ticket: string | undefined,
   }
 }
 
-const oneShot = Effect.fnUntraced(function* (registration: Registration, request: object) {
+const oneShot = Effect.fnUntraced(function* (
+  registration: Registration,
+  request: object,
+  timeout: Duration.Input = Duration.seconds(5),
+) {
   const payload = yield* Effect.try({
     try: () => encode({ token: registration.token, request }),
     catch: (cause) => failure("protocol", cause),
@@ -570,12 +591,13 @@ const oneShot = Effect.fnUntraced(function* (registration: Registration, request
     (socket) => Effect.sync(() => socket.destroy()),
   ).pipe(
     Effect.timeoutOrElse({
-      duration: Duration.seconds(5),
+      duration: timeout,
       orElse: () =>
         Effect.fail(
           new DaemonError({
             kind: dispatched ? "response" : "connect",
             message: "opencode-pty request timed out",
+            timedOut: true,
           }),
         ),
     }),

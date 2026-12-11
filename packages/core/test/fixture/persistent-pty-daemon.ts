@@ -21,6 +21,7 @@ export function listen(
     request: Record<string, unknown>,
     token: string,
   ) => object | undefined | Promise<object | undefined>,
+  options?: { readonly own?: () => object | undefined | Promise<object | undefined> },
 ) {
   return Effect.acquireRelease(
     Effect.promise(async () => {
@@ -36,7 +37,11 @@ export function listen(
           readRequest(socket).then((envelope) => {
             const owning = envelope.request.op === "own"
             if (owning) owner = true
-            const response = owning ? { type: "owned" } : handle(socket, envelope.request, envelope.token)
+            const response = owning
+              ? options?.own
+                ? options.own()
+                : { type: "owned" }
+              : handle(socket, envelope.request, envelope.token)
             return Promise.resolve(response).then((response) => {
               if (response) socket.write(frame(response))
               if (owner) return serve()
@@ -142,8 +147,8 @@ export const fakeDaemon = Effect.fn(function* () {
   const handoffTTL = { ms: 60_000 }
   // While set, `create_pipe` answers only once it resolves, like a daemon slow to start a command.
   const holdCreate: { until?: Promise<void> } = {}
-  // While set, `list` answers only once it resolves, like a busy daemon.
-  const holdList: { until?: Promise<void> } = {}
+  // While set, `list` answers only once `until` resolves or after `count` wedged calls, or fails once with `fail`.
+  const holdList: { until?: Promise<void>; count?: number; fail?: string } = {}
   const ops: string[] = []
   const requests: Record<string, unknown>[] = []
   let nextID = 1
@@ -184,6 +189,15 @@ export const fakeDaemon = Effect.fn(function* () {
     requests.push(request)
     if (request.op === "ping") return pong
     if (request.op === "list") {
+      if (holdList.fail !== undefined) {
+        const message = holdList.fail
+        holdList.fail = undefined
+        return { type: "error", message }
+      }
+      if (holdList.count !== undefined && holdList.count > 0) {
+        holdList.count--
+        return new Promise(() => {})
+      }
       const list = () => ({ type: "processes", processes: processes.filter((item) => item.mode === request.mode) })
       return holdList.until ? holdList.until.then(list) : list()
     }
