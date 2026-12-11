@@ -273,20 +273,11 @@ const decodeStart = Effect.fn("GoogleInteractionsImages.decodeStart")(function* 
   return { token: output.value.id, status: yield* jobStatus(output) }
 })
 
-const decodeStatus = Effect.fn("GoogleInteractionsImages.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  return yield* jobStatus(yield* decodeInteraction(response))
-})
-
 const decodeResult = Effect.fn("GoogleInteractionsImages.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Output,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeInteraction(response)
   const decoded = output.value
-  const status = yield* jobStatus(output)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const { codes, messages } = reported(output)
   // Only `model_output` steps hold final outputs (in z-order for layer decomposition); `thought` steps are excluded.
   const contents = (decoded.steps ?? []).flatMap((step) => (step.type === "model_output" ? (step.content ?? []) : []))
@@ -364,8 +355,7 @@ const interactionPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 export const protocol = MediaProtocol.queued<Request, ImageResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: interactionPath, decode: decodeStatus },
-  result: { path: interactionPath, decode: decodeResult },
+  job: route.job({ path: interactionPath, decode: decodeInteraction, status: jobStatus, result: decodeResult }),
   cancel: { method: "POST", path: (token) => `${interactionPath(token)}/cancel` },
 })
 
