@@ -25,14 +25,11 @@ pub(crate) const ANCHOR: &str = "session-header-anchor";
 const FIT_KEPT: usize = 16;
 #[cfg(target_arch = "wasm32")]
 const FIT_KEPT: usize = 4;
-const UNSETTLED_HDR_W: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 struct FitEntry {
     key: u64,
     actions_ctx: u64,
-    crumb_sig: u64,
-    settled_hdr_half_pt: u32,
     fit: HeaderFit,
 }
 
@@ -40,8 +37,6 @@ impl FitEntry {
     const EMPTY: Self = Self {
         key: 0,
         actions_ctx: 0,
-        crumb_sig: 0,
-        settled_hdr_half_pt: UNSETTLED_HDR_W,
         fit: HeaderFit::Full,
     };
 }
@@ -242,7 +237,7 @@ fn header_in_with_toggle(
     let worktree = info.filter(|i| i.parent.is_none()).and(dir).and_then(|d| super::location::worktree_name(s, project, d));
     let joint = crumb(s);
     let actions_ctx = header_actions_ctx(s, reserve_side, inset_end, status_el.is_some(), find_el.is_some());
-    let fit = fit(s, info, &proj, worktree.as_deref(), &trail, joint, actions_ctx, scope);
+    let fit = fit(s, info, &proj, worktree.as_deref(), joint, actions_ctx, scope);
     let compact = fit.compact();
 
     let mut location = row().key(session_scoped(scope, info, "header-location")).gap(0.0).center_y();
@@ -427,18 +422,15 @@ fn session_scoped(scope: &str, info: Option<&SessionInfo>, key: &str) -> String 
 
 /// The header's fit for the width its pieces had at the last layout (`fit.ts`): the routed
 /// header keeps its machine's state per window and session; a copy on a stage starts full.
-#[allow(clippy::too_many_arguments)]
 fn fit(
     s: &App,
     info: Option<&SessionInfo>,
     proj: &str,
     worktree: Option<&str>,
-    trail: &[&SessionInfo],
     joint: Crumb,
     actions_ctx: u64,
     scope: &str,
 ) -> HeaderFit {
-    use std::hash::{Hash, Hasher};
     let Some(info) = info else { return HeaderFit::Full };
     let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
     let badge = joint == Crumb::Badge;
@@ -446,54 +438,21 @@ fn fit(
     let title_w = title_width(s, info, joint);
     let project_w = text_w(proj, label) + gap + if badge && worktree.is_none() { 4.0 } else { 0.0 };
     let worktree_w = worktree.map(|w| text_w(w, label) + gap);
-    let crumb_sig = {
-        let mut h = rustc_hash::FxHasher::default();
-        (actions_ctx, joint as u8, title_w.to_bits(), project_w.to_bits(), worktree_w.map(f32::to_bits), trail.len()).hash(&mut h);
-        for anc in trail {
-            (anc.id.as_str(), &*anc.title).hash(&mut h);
-        }
-        h.finish()
-    };
-    let hdr_key = header_key(scope);
-    let hdr_half_pt = rune::memo::layout_with(&hdr_key, |r| (r[2] * 2.0).round() as u32);
     let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
     let session_key = FitLru::key_of(crate::servers::runtime::active(s).as_str(), &info.id);
-    let prev = match slot.and_then(|cell| cell.get().find(session_key)) {
-        Some(e) if e.actions_ctx == actions_ctx => {
-            if e.crumb_sig == crumb_sig
-                && e.settled_hdr_half_pt != UNSETTLED_HDR_W
-                && hdr_half_pt == Some(e.settled_hdr_half_pt)
-                && !matches!(e.fit, HeaderFit::Compact { expanded: Some(_), .. })
-            {
-                return e.fit;
-            }
-            e.fit
-        }
-        _ => HeaderFit::Full,
-    };
-    let write_fit = |fit: HeaderFit, settled_hdr: u32| {
-        if let Some(cell) = slot {
-            let mut lru = cell.get();
-            lru.upsert(FitEntry { key: session_key, actions_ctx, crumb_sig, settled_hdr_half_pt: settled_hdr, fit });
-            cell.set(lru);
-        }
-    };
+    let prev = slot.and_then(|cell| cell.get().find(session_key))
+        .filter(|e| e.actions_ctx == actions_ctx)
+        .map_or(HeaderFit::Full, |e| e.fit);
+    let actions_key = session_scoped(scope, Some(info), "header-actions");
+    let title_key = session_scoped(scope, Some(info), "header-title");
     let settling = matches!(prev, HeaderFit::Compact { expanded: Some(_), .. });
     let is_subagent = info.parent.is_some();
-    let actions_key = session_scoped(scope, Some(info), "header-actions");
-    let loc_key = session_scoped(scope, Some(info), "header-location");
-    let title_key = session_scoped(scope, Some(info), "header-title");
-    let keep_actions = || {
-        if !settling {
-            keep_rect(&actions_key);
-        }
+    let actions = if settling || is_subagent {
+        rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0)
+    } else {
+        keep_rect(&actions_key);
+        0.0
     };
-    let keep_subagent = || {
-        if is_subagent {
-            keep_rect(&loc_key);
-        }
-    };
-    let actions = if settling { rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0) } else { 0.0 };
     let state = prev.settled(actions);
     let base = Measured {
         location: 0.0,
@@ -504,45 +463,33 @@ fn fit(
         limit: f32::INFINITY,
         actions,
     };
-    let Some(mut next) = rune::memo::layout_with(&title_key, move |r| state.measured(Measured { title_box: r[2], ..base })) else {
-        keep_actions();
-        keep_subagent();
-        write_fit(HeaderFit::Full, UNSETTLED_HDR_W);
-        return HeaderFit::Full;
-    };
+    // Keep the fit predicate subscribed even on a warm session. The title box already
+    // excludes the location, so its width alone decides every uncapped candidate.
+    let mut next = rune::memo::layout_with(&title_key, move |r| state.measured(Measured { title_box: r[2], ..base }))
+        .unwrap_or(HeaderFit::Full);
     if is_subagent {
-        if next != HeaderFit::Full {
-            let loc = rune::memo::layout_with(&loc_key, |r| r[2]);
-            let hdr = rune::memo::layout_with(&hdr_key, |r| r[2]);
-            let (Some(location), Some(header_w)) = (loc, hdr) else {
-                keep_actions();
-                write_fit(HeaderFit::Full, UNSETTLED_HDR_W);
-                return HeaderFit::Full;
-            };
-            let limit = (header_w - 22.0) * 0.6;
-            let bounded = Measured { location, limit, ..base };
-            let Some(exact) = rune::memo::layout_with(&title_key, move |r| state.measured(Measured { title_box: r[2], ..bounded })) else {
-                keep_actions();
-                write_fit(HeaderFit::Full, UNSETTLED_HDR_W);
-                return HeaderFit::Full;
-            };
-            next = exact;
-        } else {
-            keep_subagent();
+        // packages/app/src/session/header/fit.ts: min(candidate, limit) fits iff
+        // the candidate fits OR the limit fits. The latter restores Full regardless
+        // of candidate. Reconstruct location + title_box from the header's fixed
+        // insets, toggle, action margin and actions, not two moving child widths.
+        let hdr_key = header_key(scope);
+        let toggle = rune::memo::layout_in_with(&hdr_key, "toggle-space", |r| r[2]).unwrap_or(0.0);
+        let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
+        let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
+        let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;
+        if rune::memo::layout_with(&hdr_key, move |r| (r[2] - 22.0) * 0.6 <= r[2] - reserved).unwrap_or(false) {
+            next = HeaderFit::Full;
         }
     }
-    if !settling && matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
+    if !is_subagent && matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
         let expanded = rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0);
         next = HeaderFit::Compact { expanded: Some(expanded), saved: 0.0 };
-    } else {
-        keep_actions();
     }
-    let settled_hdr = if matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
-        UNSETTLED_HDR_W
-    } else {
-        hdr_half_pt.unwrap_or(UNSETTLED_HDR_W)
-    };
-    write_fit(next, settled_hdr);
+    if let Some(cell) = slot {
+        let mut lru = cell.get();
+        lru.upsert(FitEntry { key: session_key, actions_ctx, fit: next });
+        cell.set(lru);
+    }
     next
 }
 

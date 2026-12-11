@@ -123,7 +123,6 @@ pub(super) fn build_body<H: FilesHost + 'static>(
 
     let env_stamp = compute_env_stamp(p);
     let style_stamp = compute_style_stamp(p, env_stamp);
-    let height_gen = heights.borrow().generation();
 
     let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
     let found = slot.resolve_found(paths);
@@ -189,7 +188,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
         .virtual_rows_version((vdoc.keys_rev, vdoc.doc_rev, vdoc.pane_tag, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates(estimate_fn)
-        .virtual_row_estimates_version((vdoc.keys_rev, vdoc.doc_rev, env_stamp, height_gen))
+        .virtual_row_estimates_version((vdoc.keys_rev, vdoc.doc_rev, env_stamp))
         .selection_copy(move |sel| {
             // Yield to Rune's native `CopyJoin` + `copy_html()` for all normal (`<= 10,000`-row)
             // selections; engage source-backed plain-text synthesis only if a massive selection
@@ -529,35 +528,28 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
     let key = scroll_key(sid, path);
     if page {
         let pane = format!("{key}-pane");
-        let (narrow, pad_x_bits) = memo::layout_with(&pane, |r| {
-            let w = r[2];
-            let narrow = w <= 600.0;
-            let pad_x = if narrow {
-                24.0
-            } else {
-                ((w - 40.0) * 0.125).clamp(24.0, 134.0)
-            };
-            (narrow, pad_x.to_bits())
-        })
-        .unwrap_or((false, 95.0f32.to_bits()));
-        let (gutter, pad_y, pad_x) = if narrow {
-            (12.0, 32.0, 24.0)
-        } else {
-            (20.0, 64.0, f32::from_bits(pad_x_bits))
-        };
-        let foot = if narrow { 12.0 } else { 20.0 };
+        let narrow = memo::layout_with(&pane, |r| r[2] <= 600.0).unwrap_or(false);
+        let (gutter, pad_y) = if narrow { (12.0, 32.0) } else { (20.0, 64.0) };
         let viewport = col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .scroll_anchor()
             .scroll_fade(top_fade());
+        // packages/gui-plugins/src/file/artifact-view.css: 12.5% padding on each side
+        // of the sheet. The scroller already removed GUTTER from its width S, so inset
+        // 75% of (S - GUTTER) by GUTTER/8 per side to get 0.75*S - GUTTER. The 768 pt
+        // cap binds before the CSS padding reaches its 134 pt maximum.
+        let column = if narrow {
+            col().w_full().px(24.0)
+        } else {
+            col().w_frac(0.75).px(opencode_ui::scroller::GUTTER * 0.125)
+        };
         let content = col()
             .w_full()
             .items_center()
-            .px(pad_x)
             .py(pad_y)
-            .child(body.w_full().max_w(768.0));
+            .child(column.items_center().child(body.w_full().max_w(768.0)));
         let (viewport, content) = match virtual_slot {
             Some(slot) => attach_scroll_recall::<H>(sid, path, slot, viewport, content),
             None => (viewport, content),
@@ -594,7 +586,7 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
             .min_h(0.0)
             .px(gutter)
             .pt(1.0)
-            .pb(foot)
+            .pb(gutter)
             .fill(p.layer1)
             .child(sheet);
     }

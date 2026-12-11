@@ -465,26 +465,26 @@ const fn fixed_jump_width(style: styles::JumpStyle) -> Option<f32> {
     }
 }
 
-/// Quantized (`4 pt`) widths `(lane_w, pills_w, btn_w)` for activity-pill collision checks.
-/// Must only be called when `has_pills` is true so sessions without activity pills register zero
-/// `rune::memo::layout_with` subscriptions on cold open or window resize.
-fn measure_crowding<S: TimelineHost>(
+/// Only the collision decision depends on the continuously resizing lane. Keep
+/// the existing 4 pt rounding for pill and button measurements and the first frame.
+fn crowded<S: TimelineHost>(
     s: &S,
     pills_key: &str,
     pill_fallback_w: f32,
     style: styles::JumpStyle,
     executing: bool,
-) -> (f32, f32, f32) {
+    required: impl FnOnce(f32, f32) -> f32,
+) -> bool {
     let quant4 = |r: [f32; 4]| (r[2] * 0.25).ceil() * 4.0;
-    let lane_w = rune::memo::layout_with("activity-lane", quant4)
-        .unwrap_or_else(|| s.content_width() + 2.0 * DOCK_SIDE);
     let pills_w = rune::memo::layout_with(pills_key, quant4).unwrap_or(pill_fallback_w);
     let btn_w = match fixed_jump_width(style) {
         Some(w) => (w * 0.25).ceil() * 4.0,
         None => rune::memo::layout_with("jump-latest", quant4)
             .unwrap_or_else(|| style.approx_width(executing)),
     };
-    (lane_w, pills_w, btn_w)
+    let need = required(pills_w, btn_w);
+    rune::memo::layout_with("activity-lane", move |r| need > quant4(r))
+        .unwrap_or_else(|| need > s.content_width() + 2.0 * DOCK_SIDE)
 }
 
 fn tab_pills_lift_inner<S: TimelineHost>(s: &S, id: &str, has_pills: bool, pill_fallback_w: f32) -> f32 {
@@ -502,14 +502,10 @@ fn tab_pills_lift_inner<S: TimelineHost>(s: &S, id: &str, has_pills: bool, pill_
         Align::End => true,
         align => {
             let pills_key = format!("activity-pills-{id}");
-            let (lane_w, pills_w, btn_w) =
-                measure_crowding(s, &pills_key, pill_fallback_w, style, s.is_session_executing(id));
-            let tab_span = end_inset + btn_w + GAP;
-            match align {
-                Align::Center => pills_w + 2.0 * tab_span > lane_w,
-                Align::Start => pills_w + tab_span > lane_w,
-                Align::End => true,
-            }
+            crowded(s, &pills_key, pill_fallback_w, style, s.is_session_executing(id), |pills, button| {
+                let sides = if align == Align::Center { 2.0 } else { 1.0 };
+                pills + sides * (end_inset + button + GAP)
+            })
         }
     };
     if !crowded {
@@ -630,28 +626,25 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let (activity, overlay, pills_bottom, centre_dy) = match styles::placement(style) {
         styles::Placement::Floating { lift } => {
             let want_centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
-            let need_crowd = has_pills && !(want_centre && align == Align::Center);
-            let crowd = need_crowd.then(|| {
-                measure_crowding(s, &pills_key, pill_count as f32 * 148.0, style, executing)
-            });
-            let inline_fits = match (align, crowd) {
-                (_, None) => true,
-                (Align::Start, Some((lane_w, pills_w, btn_w))) => pills_w + GAP + btn_w <= lane_w,
-                (Align::Center, Some((lane_w, pills_w, btn_w))) => {
-                    pills_w + 2.0 * (GAP + btn_w) <= lane_w
-                }
-                (Align::End, Some(_)) => false,
+            let collision = if !has_pills {
+                false
+            } else if want_centre && align == Align::Center {
+                true
+            } else {
+                crowded(s, &pills_key, pill_count as f32 * 148.0, style, executing, |pills, button| {
+                    if want_centre {
+                        2.0 * (pills + GAP) + button
+                    } else if align == Align::Center {
+                        pills + 2.0 * (GAP + button)
+                    } else {
+                        pills + GAP + button
+                    }
+                })
             };
-            if !want_centre && inline_fits {
+            if !want_centre && !collision {
                 (activity.child(button), None, GAP, None)
             } else {
-                // Step above the activity capsule whenever horizontal ranges could collide (centred
-                // pills, or narrow widths where start/end pills reach the button's horizontal band).
-                let centre_crowded = (has_pills && align == Align::Center)
-                    || crowd.is_some_and(|(lane_w, pills_w, btn_w)| {
-                        2.0 * (pills_w + GAP) + btn_w > lane_w
-                    });
-                let effective_lift = if !want_centre || centre_crowded { lift.max(clear_lift) } else { lift };
+                let effective_lift = if collision { lift.max(clear_lift) } else { lift };
                 let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                     .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);
                 (activity, Some(centred), GAP, Some(styles::LIFT_DEFAULT - effective_lift))

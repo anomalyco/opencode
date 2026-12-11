@@ -17,6 +17,7 @@ pub(crate) use super::panel_cache::{AnswerEntry, AnswerKey, DepDeduper, Listed, 
 use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
+use crate::panels::width::quantize_bucket;
 use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
 use crate::plugin_host::icons::{intern, resolve};
 use crate::plugin_host::services::map;
@@ -309,20 +310,7 @@ fn props(app: &App, panel: &Panel, session: &str, tab: &str, active: bool, place
     ])
 }
 
-/// Coarse 32 pt floor-bucket step for active divider drags (`512` is an exact multiple of 32).
-/// Plugin `props.width`/`props.height` breakpoints (e.g. Review 420 pt, Context 512 pt, Browser
-/// device scale) and terminal cols/rows commit once per 32 pt crossing (`31/32` pixels stay
-/// `Tx::live_only()` via `El::live_width`/`El::live_height`), snapping exact on `Phase::Up`.
-const RESIZE_BUCKET_PX: i64 = 32;
 const MAX_DRAG_SIZES: usize = 128;
-
-fn quantize_resize_px(v: i64) -> i64 {
-    if v <= 0 { 0 } else { (v / RESIZE_BUCKET_PX * RESIZE_BUCKET_PX).max(1) }
-}
-
-fn quantize_resize_f32(v: f32) -> i64 {
-    if !v.is_finite() || v <= 0.0 { 0 } else { quantize_resize_px(v.floor() as i64) }
-}
 
 fn is_sidebar_dragging(app: &App) -> bool {
     let dragging = matches!(rune::Tracked::untracked(&app.gestures.sidebar_drag), crate::view::sidebar::Resize::Dragging(_));
@@ -338,8 +326,8 @@ fn store_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, 
 
 fn resolve_drag_axis(prev: Option<i64>, exact: i64, resizing: bool) -> i64 {
     if !resizing { return exact; }
-    let q_exact = quantize_resize_px(exact);
-    prev.filter(|&p| quantize_resize_px(p) == q_exact).unwrap_or(q_exact)
+    let bucket = quantize_bucket(exact as f32);
+    prev.filter(|&p| quantize_bucket(p as f32) == bucket).unwrap_or(bucket as i64)
 }
 
 fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>, surface: &str, exact: (i64, i64), resize_w: bool, resize_h: bool, compact: bool) -> (i64, i64) {
@@ -363,58 +351,37 @@ pub(crate) fn has_side_width_dep(app: &App) -> bool {
         || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&cx::Dep::SideWidth))
 }
 
-/// Whether active resize drags affecting `pane` need periodic 32 pt bucket commits (either a
-/// mounted plugin subscribes to `Dep::SideWidth` for side/split width, or `pane` has any visible
-/// panel tab—including resolved fallback tabs—so `props.width`/`props.height` breakpoints and
-/// terminal PTY grids update per 32 pt span while 31/32 pixels stay `Tx::live_only()`).
+/// Only the displayed tab consumes dimensions. Use the same resolved fallback as
+/// pane_box, without re-entering plugin list callbacks from a pointer move.
 pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
-    if matches!(pane, SessionPane::Side | SessionPane::Split) && has_side_width_dep(app) {
-        return true;
-    }
+    if pane != SessionPane::Bottom && has_side_width_dep(app) { return true; }
     let Some(sid) = app.panel_session_id() else { return false };
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
-    if side.cached_pane_has_tab(sid, pane) {
-        return true;
+    let tabs = side.sessions.get(sid).map(|st| &st.tab_state.tabs);
+    if let Some(reg) = crate::panels::peek_resolved_side_region(side).filter(|reg| reg.session_id == sid) {
+        let empty = crate::panels::SessionTabs::default();
+        let active = reg.pane_active(pane, tabs.unwrap_or(&empty));
+        if let Some(entry) = active.as_deref().and_then(|key| reg.entry(key)) {
+            return entry.plugin != "file" || !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file");
+        }
     }
-    let Some(st) = side.sessions.get(sid) else { return false };
-    let tabs = &st.tab_state.tabs;
-    crate::panels::tabs::session_pane_tab(tabs, pane).is_some()
-        || tabs.all.iter().any(|k| crate::panels::tabs::session_tab_pane(tabs, k) == pane)
+    tabs.is_some_and(|t| crate::panels::tabs::session_pane_tab(t, pane).is_some()
+        || t.all.iter().any(|k| crate::panels::tabs::session_tab_pane(t, k) == pane))
 }
 
-/// `app.side_width(laid_w)` quantized to `RESIZE_BUCKET_PX` while a horizontal divider drag is
+/// `app.side_width(laid_w)` quantized to 32 pt while a horizontal divider drag is
 /// active (holding the starting idle width within its initial 32 px bucket and bypassing/clearing
 /// while compact so compact-to-full promotion emits the promoted width), snapping exact on `Phase::Up`.
 pub(crate) fn side_width_for_plugin(app: &App) -> f32 {
     let side = app.kernel.slots.get(&crate::panels::SIDE);
     let exact = app.side_width(side.laid_w.get());
     let plugins = rune::Tracked::untracked(&app.plugins);
-    let is_compact = crate::panels::width::side_bar_hidden(app);
-    if is_compact {
-        plugins.drag_side_width.set(None);
-        return exact;
-    }
+    let compact = crate::panels::width::side_bar_hidden(app);
     let resizing = side.chat_resize.dragging() || is_sidebar_dragging(app);
-    if !resizing {
-        plugins.drag_side_width.set(Some(exact));
-        return exact;
-    }
-    let q_exact = quantize_resize_f32(exact);
-    if let Some(held) = plugins.drag_side_width.get()
-        && quantize_resize_f32(held) == q_exact
-    {
-        return held;
-    }
-    let q = q_exact as f32;
-    plugins.drag_side_width.set(Some(q));
-    q
+    crate::panels::width::quantize_drag_w(&plugins.drag_side_width, exact, resizing, compact, true)
 }
 
-/// Returns `(resizing_width, resizing_height)` for `pane`.
-///
-/// `sidebar_drag` is probed untracked while idle so left-sidebar drags do not subscribe or
-/// invalidate `side-region` when `side_width` is unchanged; once a resize frame enters `render`
-/// mid-drag, a tracked read is registered so `Phase::Up` wakes the region once for exact pixels.
+/// Keep the release subscription only while resizing.
 fn active_resize_axes(app: &App, pane: SessionPane, mobile: bool) -> (bool, bool) {
     if mobile {
         return (false, false);
@@ -428,6 +395,39 @@ fn active_resize_axes(app: &App, pane: SessionPane, mobile: bool) -> (bool, bool
         ),
         SessionPane::Bottom => (sidebar_dragging, side.bottom_resize.dragging()),
     }
+}
+
+/// plugins/file/panel.js only consumes width for the native single-pane switch and
+/// a visible tree's 60% cap. The default 240 pt tree never hits it in two-pane mode.
+fn files_drag_width(app: &App, ctx: &PanelViewCtx, surface: &str) -> f32 {
+    use crate::plugin_host::native::sidebar::{DEFAULT_W, PanelSidebar, SINGLE_PANE_W};
+    let tree = &app.workspace_panes.panel_sidebar;
+    let tree_w = if tree.files_tree_shown || !ctx.tab.id.starts_with("//") {
+        tree.width.unwrap_or(DEFAULT_W)
+    } else {
+        0.0
+    };
+    #[derive(PartialEq)]
+    enum FilesWidth { Single, Split, Capped(f32) }
+    let mode = move |w: f32| {
+        if PanelSidebar::is_single_pane(w) { FilesWidth::Single }
+        else if w * 0.6 < tree_w { FilesWidth::Capped(quantize_bucket(w).max(SINGLE_PANE_W)) }
+        else { FilesWidth::Split }
+    };
+    // Read the live pane so a sibling's bucket cannot delay the 420 pt switch.
+    let _ = rune::memo::layout_with(&format!("pane-{}", ctx.pane.name()), move |r| mode(r[2]));
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let w = match ctx.pane {
+        SessionPane::Bottom => side.laid_w.get() - app.sidebar_shown_w() - 16.0,
+        _ => side.live_size.side_w.get(),
+    };
+    // Use the bucket floor even on entry so shrinking within it never exceeds
+    // the cap. The first split bucket starts at 420, not its nominal 416.
+    let current = mode(w);
+    if let FilesWidth::Capped(floor) = current { return floor; }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let held = plugins.panel_drag_sizes.borrow().get(surface).map_or(ctx.pane_size.0, |&(w, _)| w as f32);
+    if mode(held) == current { held } else { w }
 }
 
 /// A tab's content.
@@ -470,9 +470,11 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         false
     };
     let (resize_w, resize_h) = active_resize_axes(app, ctx.pane, ctx.mobile);
-    let exact = (ctx.pane_size.0.round() as i64, ctx.pane_size.1.round() as i64);
-    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, resize_w, resize_h, compact);
-    let active_panel_w = if !compact && resize_w { w_px as f32 } else { ctx.pane_size.0 };
+    let file_drag = shared_file && resize_w && !compact;
+    let width = if file_drag { files_drag_width(app, ctx, &surface) } else { ctx.pane_size.0 };
+    let exact = (width.round() as i64, ctx.pane_size.1.round() as i64);
+    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, resize_w && !file_drag, resize_h, compact);
+    let active_panel_w = if !compact && resize_w && !file_drag { w_px as f32 } else { width };
     let _restore_scale = RestoreScale(&plugins.panel_scale, plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&plugins.panel_width, plugins.panel_width.replace(active_panel_w));
     let directory = app.session_untracked(ctx.session_id).map_or("", |s| s.directory.as_str());

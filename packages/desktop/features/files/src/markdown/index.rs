@@ -4,8 +4,7 @@
 //! verifies exact AST parity (`Block::PartialEq`) against `rune_kit::markdown::parse_cached`,
 //! precomputes collapsed CSS vertical margins, UAX #9 bidi direction inheritance, cumulative
 //! source/diff/task counters, GitHub-style duplicate-disambiguated heading anchors, and
-//! conservative lower-bound row heights. Documents below [`MIN_VIRTUAL_BLOCKS`] (or containing
-//! unsegmentable / single-giant-block layouts without virtualization benefit) keep [`DocPlan::Eager`].
+//! conservative lower-bound row heights. Small and unsegmentable documents stay eager.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -24,12 +23,37 @@ use super::blocks::{
 };
 use crate::links::slug;
 
-/// Minimum number of verified independently-renderable top-level blocks required to switch from
-/// flat [`Markdown`](rune_kit::Markdown) rendering to `El::virtual_rows`.
-pub const MIN_VIRTUAL_BLOCKS: usize = 64;
+/// Default threshold for ordinary prose. Large bodies and tall tables/fences can
+/// amortize the index with fewer independently renderable rows.
+pub const MIN_VIRTUAL_BLOCKS: usize = 24;
+const LARGE_BODY_BYTES: usize = 12 * 1024;
+const LARGE_BODY_BLOCKS: usize = 8;
+const TALL_ROWS: usize = 64;
 
-/// Maximum fraction (numerator / 16) a single top-level block may occupy when total rows sit near
-/// the threshold (`< MIN_VIRTUAL_BLOCKS * 2`); avoids virtualizing a doc dominated by one 95%+ fence.
+/// Use the same floor for parsed blocks, candidate spans and verified rows. Count
+/// work inside tables and fences without splitting them or re-parsing their source.
+fn virtual_row_floor(bytes: usize, blocks: &[Block]) -> usize {
+    let floor = if bytes >= LARGE_BODY_BYTES { LARGE_BODY_BLOCKS } else { MIN_VIRTUAL_BLOCKS };
+    if blocks.len() >= floor || blocks.len() < 2 {
+        return floor;
+    }
+    let mut remaining = TALL_ROWS;
+    for block in blocks {
+        let rows = match block {
+            Block::Table(table) => 1 + table.rows.len(),
+            Block::Code(code) | Block::Diff(code) => code.lines().take(remaining).count(),
+            _ => continue,
+        };
+        if rows >= remaining {
+            return 2;
+        }
+        remaining -= rows;
+    }
+    floor
+}
+
+/// Avoid indexing a document dominated by one giant indivisible block.
+const GIANT_BLOCK_GUARD_ROWS: usize = 128;
 const GIANT_BLOCK_NUM: usize = 15;
 const GIANT_BLOCK_DEN: usize = 16;
 
@@ -115,9 +139,9 @@ impl HeadingEntry {
 /// Resolved rendering plan for a Markdown file revision.
 #[derive(Clone)]
 pub(super) enum DocPlan {
-    /// Small document (`< MIN_VIRTUAL_BLOCKS`) or unsegmentable fallback: flat `Markdown` path.
+    /// Low-cost document or unsegmentable fallback: flat `Markdown` path.
     Eager(Rc<[HeadingEntry]>),
-    /// Verified multi-block document (`>= MIN_VIRTUAL_BLOCKS` rows): virtualized `El::virtual_rows`.
+    /// Verified multi-block document: virtualized `El::virtual_rows`.
     Virtual(Rc<VirtualDoc>),
 }
 
@@ -310,9 +334,6 @@ pub(super) fn build_plan(
         return DocPlan::Eager(Rc::from([]));
     }
     let full_blocks = parse_cached(src);
-    if full_blocks.len() < MIN_VIRTUAL_BLOCKS {
-        return DocPlan::Eager(Rc::from(scan_eager_headings(src, &full_blocks)));
-    }
     let Some(vdoc) = try_build_virtual(sid, path, keys_rev, doc_rev, body_rest, body, &full_blocks)
     else {
         return DocPlan::Eager(Rc::from(scan_eager_headings(src, &full_blocks)));
@@ -330,9 +351,13 @@ fn try_build_virtual(
     full_blocks: &[Block],
 ) -> Option<VirtualDoc> {
     let src: &str = body.as_ref();
+    let floor = virtual_row_floor(src.len(), full_blocks);
+    if full_blocks.len() < floor {
+        return None;
+    }
     let lines = scan_lines(src);
     let cands = candidate_spans(src, &lines);
-    if cands.len() < MIN_VIRTUAL_BLOCKS {
+    if cands.len() < floor {
         return None;
     }
     let ref_defs = extract_ref_defs(src, &lines);
@@ -408,10 +433,10 @@ fn try_build_virtual(
         ci = accepted_end + 1;
     }
 
-    if bi != full_blocks.len() || raw_rows.len() < MIN_VIRTUAL_BLOCKS {
+    if bi != full_blocks.len() || raw_rows.len() < floor {
         return None;
     }
-    if raw_rows.len() < MIN_VIRTUAL_BLOCKS * 2 {
+    if raw_rows.len() < GIANT_BLOCK_GUARD_ROWS {
         let max_row_len = raw_rows.iter().map(|(r, _, _)| r.len()).max().unwrap_or(0);
         if max_row_len.saturating_mul(GIANT_BLOCK_DEN) > src.len().saturating_mul(GIANT_BLOCK_NUM) {
             return None;

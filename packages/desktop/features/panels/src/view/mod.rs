@@ -161,12 +161,26 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
 /// leaves the side region `SIDE_PANE_MIN_W`; the side region takes the rest. A double press
 /// does nothing, as Desktop's handle ignores one.
 pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32) -> Option<El> {
-    if host.active_session_id().is_none() || host.settings_open() || !side_open(host) || zoomed_w <= 0.0 {
+    if host.active_session_id().is_none() || host.settings_open() {
         return None;
     }
-    let exact_x = (zoomed_w - side_width(host, zoomed_w) - 16.0).max(0.0);
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
+    // Capture the pre-drag timeline once, then read only the fixed marker across
+    // subsequent builds. Its removal on release or cancel restores live estimates.
+    let estimate = if resizing_w {
+        let key = "timeline-estimate-width";
+        rune::memo::layout_with(key, |r| r[2])
+            .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))
+            .map(|held| el().key(key).absolute(0.0, 0.0).size(held, 0.0).inert())
+    } else {
+        None
+    };
+    // The left sidebar can resize the timeline without a mounted side region.
+    if !side_open(host) || zoomed_w <= 0.0 {
+        return estimate;
+    }
+    let exact_x = (zoomed_w - side_width(host, zoomed_w) - 16.0).max(0.0);
     // Hold the invisible captured handle's laid-out `x` steady while a horizontal drag runs via
     // `El::live_width` + `Tx::live_only()` so debug `live_only` verification sees matching rects;
     // lands on the exact new edge on `Phase::Up`.
@@ -188,6 +202,7 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
         el().key("side-resize")
             .pin(Some(x), Some(host.panel_chrome().top), None, Some(8.0))
             .w(8.0)
+            .children(estimate)
             .cursor(Cursor::ResizeColumn)
             .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_chat_resize_drag(s, chat, max, d, tx)),
     )
@@ -304,9 +319,10 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             let side = host.side();
             side.live_size.side_w.snap(next_w);
             side.live_size.side_slot_w.snap(next_w + 8.0);
-            let threshold = !side_open(host) || !toggle_in_strip(host) || prev_w < 96.0 || next_w < 96.0;
-            let crossed = side_needs_bucket_commits(host)
-                && crate::width::drag_bucket_crossed(&side.body_drag_w, next_w);
+            let threshold = !side_open(host) || crate::width::side_bar_hidden(host)
+                || (prev_w < 96.0) != (next_w < 96.0) || (prev_w <= 88.0) != (next_w <= 88.0);
+            let crossed = crate::width::drag_bucket_crossed(&side.body_drag_w, next_w)
+                && side_needs_bucket_commits(host);
             if threshold || crossed { tx.instant(); } else { tx.live_only(); }
         }
         StepOutcome::Unchanged | StepOutcome::LiveMoved(_) | StepOutcome::Committed => {

@@ -32,16 +32,10 @@ const USER_PAD_Y: f32 = 12.0;
 /// Strictly below the real folded user-bubble height (`8 * 21 + 26 toggle + 16 pad = 210 pt`).
 const USER_FOLDED_CAP: f32 = (crate::fold::SHOW as f32) * USER_LINE_H + 20.0;
 
-/// Layout fingerprint and quantized upper-bound column width from one `memo::layout_with` read.
 #[derive(Clone, Copy)]
-pub(super) struct LayoutInfo {
-    pub(super) hash: u64,
-    pub(super) col_w: Option<f32>,
-}
+pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) col_w: Option<f32> }
 
-/// Clamps and buckets a timeline viewport width inside `layout_with` so resizing side chrome
-/// while the chat pane stays at least `content_w + sides` wide produces zero region rebuilds.
-/// Narrower panes round to 4 pt buckets; zero, negative, or non-finite widths map to bucket `0`.
+/// Clamp to the reading column; narrower panes round to 4 pt buckets, invalid widths to zero.
 fn col_bucket(r: [f32; 4]) -> u32 {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     if !r[2].is_finite() || !max_w.is_finite() || !sides.is_finite() || max_w <= 0.0 { return 0; }
@@ -62,11 +56,11 @@ pub(super) fn exact_col_w<S: TimelineHost>(s: &S) -> Option<u32> {
         let raw = (r[2] - sides).max(0.0);
         if raw >= max_w { u32::MAX } else { raw.to_bits() }
     };
-    rune::memo::layout_with("timeline", bits).or_else(|| s.timeline_frame().and_then(|f| rune::memo::layout_with(f, bits)))
+    rune::memo::layout_with("timeline-estimate-width", bits).or_else(|| rune::memo::layout_with("timeline", bits))
+        .or_else(|| s.timeline_frame().and_then(|f| rune::memo::layout_with(f, bits)))
 }
 
-/// Upper-bound column width from [`col_bucket`] so wrapped line counts stay conservative lower
-/// bounds. Returns `None` for zero, negative, non-finite, or sub-160 pt panes.
+/// Upper bucket edge keeps settled wrap estimates conservative; skip sub-160 pt columns.
 fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
     if !max_w.is_finite() || max_w < MIN_ESTIMATE_COL_W { return None; }
     let w = match bucket {
@@ -81,14 +75,17 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
 
 pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
-    // Read held `"timeline"` landing width first so side-panel springs avoid 4 pt seed churn.
-    let bucket = rune::memo::layout_with("timeline", col_bucket)
+    // Both horizontal dividers publish the same fixed estimate width during a drag.
+    // Keep the live rect available for release/cancel without tracking its changes.
+    let held = rune::memo::layout_with("timeline-estimate-width", col_bucket);
+    if held.is_some() { let _ = rune::memo::layout_with("timeline", |_| ()); }
+    let bucket = held.or_else(|| rune::memo::layout_with("timeline", col_bucket))
         .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket));
     let mut h = DefaultHasher::new();
     (
         s.transcript_source_id(),
         [s.content_width().to_bits(), max_w.to_bits(), sides.to_bits(), crate::scroller::device_scale().to_bits()],
-        bucket, p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
+        (held.is_some(), bucket), p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
         s.timeline_detail(), [s.wrap_code_blocks(), s.timeline_tiles()], s.knobs().get(&crate::compaction::DIVIDER_GAP).to_bits(),
     ).hash(&mut h);
     LayoutInfo { hash: h.finish(), col_w: col_width_from_bucket(bucket, max_w) }

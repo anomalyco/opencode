@@ -52,10 +52,8 @@ const SIDE_BLEED: f32 = 4.0;
 /// The thin outer width frame (`side-region`, `side-region-clip`, `side-column`, `side-panel`)
 /// sits outside `region_with("side-body", ...)` and binds `El::live_width` while dragging so
 /// steady 1 px drags run via `Tx::live_only()` with 0 `view()` calls, commits, or `apply()`
-/// passes while Taffy reflows layout and text smoothly. `body_w` (and vertical `col_h` / `split_h`
-/// body estimates) step per 32 pt bucket when `needs_drag_bucket_commits` is true (holding the
-/// exact drag-start size within the first bucket so `Phase::Down` never shifts) and snap exact on
-/// `Phase::Up`.
+/// passes while Taffy reflows layout and text smoothly. Hold the body size until release unless
+/// a visible consumer needs stepped dimensions. Native Files observes its own layout breakpoints.
 pub fn side_region<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
@@ -146,7 +144,7 @@ pub fn side_region<H: PanelsHost + 'static>(
         if shown && side_mounted(host) {
             let compact = crate::width::active_compact_in_pane(host, SessionPane::Side);
             let compact_bar = w <= 88.0;
-            let bucket_step = side_needs_bucket_commits(host);
+            let bucket_step = (resizing_w || resizing_split || resizing_bottom) && side_needs_bucket_commits(host);
             let body_w = crate::width::quantize_drag_w(
                 &side.body_drag_w,
                 w,

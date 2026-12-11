@@ -229,13 +229,10 @@ pub fn session_row_available(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
     (zoomed_w - host.sidebar_shown_w() - ROW_INSET * 2.0 - ROW_GAP).max(0.0)
 }
 
-/// Coarse 32 pt floor-bucket step for active horizontal divider drags (matches
-/// `plugin_host::ui::panels::RESIZE_BUCKET_PX`). Outer wrapper widths track the pointer at 1 px
-/// so Taffy flex reflows text softly every frame; inner panel body rebuilds step per 32 pt bucket
-/// and snap exact on `Phase::Up`.
+/// Coarse drag step for plugins that consume dimensions and for terminal grid updates.
 pub(crate) const DRAG_BUCKET_PX: f32 = 32.0;
 
-pub(crate) fn quantize_bucket(v: f32) -> f32 {
+pub fn quantize_bucket(v: f32) -> f32 {
     if !v.is_finite() || v <= 0.0 {
         0.0
     } else {
@@ -252,7 +249,7 @@ pub fn drag_bucket_crossed(slot: &std::cell::Cell<Option<f32>>, exact: f32) -> b
 /// Holds the starting exact dimension while dragging: when `bucket_step` is `false`, keeps the
 /// exact drag-start dimension across the entire drag (0 view rebuilds); when `bucket_step` is
 /// `true`, steps on 32 pt bucket boundaries. Bypasses/clears while compact and snaps exact idle.
-pub(crate) fn quantize_drag_w(
+pub fn quantize_drag_w(
     slot: &std::cell::Cell<Option<f32>>,
     exact: f32,
     resizing: bool,
