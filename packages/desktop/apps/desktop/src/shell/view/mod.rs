@@ -163,9 +163,12 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     }
     // A narrow window keeps top tabs' titlebar row in every layout, its tabs in a drawer.
     let layout = if narrow { crate::layout_state::TabLayout::Horizontal } else { s.tab_layout() };
-    // A phone's notch, status bar and home indicator (a browser's safe area; zero natively).
+    // A phone's notch, status bar and home indicator (a browser's safe area; zero natively),
+    // plus any overlay soft keyboard inset (both raw logical points before `zoom`).
     let safe = cx.safe_area().map(|inset| inset / zoom);
     session_view::style::set_safe_area(safe);
+    let kb = cx.keyboard_inset() / zoom;
+    opencode_ui::style::set_keyboard_inset(kb);
     set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
@@ -429,7 +432,8 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // and keep their content clear of them, as the window's colour does under the status bar.
     // With a sidebar, a side region, a bottom pane, or a window edge slot out, the shell stays inside them.
     let bleed = cfg!(target_arch = "wasm32") && s.sidebar_shown_w() == 0.0 && win_w == 0.0 && dock.is_none() && !bottom.visible && !right.visible;
-    let [_, inset_r, inset_b, inset_l] = if bleed { session_view::style::safe_area() } else { [0.0; 4] };
+    let safe = session_view::style::safe_area();
+    let [_, inset_r, inset_b, inset_l] = if bleed { safe } else { [0.0; 4] };
     // A layout switch moves the panel, the sidebar and every tab on GLIDE, with the panel on top:
     // the tabs slide under its edges between the titlebar and the sidebar rather than over the
     // page. The titlebar row comes and goes at once, and below the panel while it does.
@@ -586,9 +590,15 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    // Its own ground runs under the insets; its controls stay clear of them.
-    let touch_bar = composer::touch::bar(s, p).map(|bar| bar.pl(8.0 + inset_l).pr(8.0 + inset_r).min_h(57.0 + inset_b).h(57.0 + inset_b).pb(inset_b));
-    let foot_clear = if touch_bar.is_none() { inset_b } else { 0.0 };
+    // Its own ground runs under the insets; its controls stay clear of them. While an on-screen
+    // keyboard covers the bottom, collapse home-indicator bleed and lift the shell flush above it.
+    let kb = opencode_ui::style::keyboard_inset();
+    let bar_inset_b = (inset_b - kb).max(0.0);
+    let kb_clear = (kb - (safe[2] - inset_b)).max(0.0);
+    let touch_bar = composer::touch::bar(s, p).map(|bar| {
+        bar.pl(8.0 + inset_l).pr(8.0 + inset_r).min_h(57.0 + bar_inset_b).h(57.0 + bar_inset_b).pb(bar_inset_b)
+    });
+    let foot_clear = if touch_bar.is_none() { inset_b.max(kb_clear) } else { kb_clear };
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.

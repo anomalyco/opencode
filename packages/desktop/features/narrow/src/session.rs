@@ -84,11 +84,16 @@ fn pick_more_row(host: &mut dyn NarrowHost, view: &str, drawer: bool, tx: &mut T
 /// the location bar, or the picked view.
 pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: impl FnOnce() -> El) -> El {
     let shown = crate::narrow_view(s);
-    // Settings › Bottom navigation puts the switcher under everything, its rule along its top.
+    // Settings › Bottom navigation puts the switcher under everything, its rule along its top,
+    // and hides it while an on-screen soft keyboard is open to maximize room above the keyboard.
     let chrome = s.chrome();
     let all = views(s);
-    let switcher = tabs(s, p, id, shown, chrome, &all);
-    let (above, below) = if chrome.bottom { (None, Some(switcher)) } else { (Some(switcher), None) };
+    let (above, below) = if chrome.bottom && opencode_ui::style::keyboard_inset() > 0.0 {
+        (None, None)
+    } else {
+        let switcher = tabs(s, p, id, shown, chrome, &all);
+        if chrome.bottom { (None, Some(switcher)) } else { (Some(switcher), None) }
+    };
     let page = col().key("session").grow(1.0).w_full().min_h(0.0).children(above);
     let page = if shown == CONVERSATION {
         page.child(location_bar(s, p, id, chrome.hairline)).child(conversation())

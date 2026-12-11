@@ -120,6 +120,8 @@ pub(super) fn composer_dock_hash(
     // Native desktop never uses the touch composer dock (`packages/app/src/composer/editor/editor.tsx:121-124`).
     let touch = cfg!(target_arch = "wasm32") && session_view::style::touch_controls();
     let touch_server_ver = touch.then(|| (crate::servers::runtime::version(), crate::servers::health::version()));
+    let kb = opencode_ui::style::keyboard_inset();
+    let kb_bits = if kb > 0.0 { kb.to_bits() } else { 0 };
     // Stamp `s.composer` via O(1) `(Tracked::id, Tracked::version)` instead of hashing the full
     // draft buffer on every frame; `TextEdit` has no interior-mutable visual state and every edit
     // goes through `DerefMut`. `composer-dock` stays `region_with` (not `RetainedRegion`) because
@@ -130,7 +132,7 @@ pub(super) fn composer_dock_hash(
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
-        (touch, session_view::style::hover_none(), session_view::style::settled_software(), touch_server_ver),
+        (touch, session_view::style::hover_none(), session_view::style::settled_software(), touch_server_ver, kb_bits),
         (s.narrow(), s.layout.narrow.sm()),
         session_view::scroller::device_scale().to_bits(),
         crate::keymap::overrides::version(),
