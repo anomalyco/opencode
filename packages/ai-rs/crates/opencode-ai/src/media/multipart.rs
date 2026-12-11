@@ -120,17 +120,17 @@ impl MultipartForm {
     }
 
     /// Encode all parts into `(content_type_header, body_bytes)`.
-    pub fn encode(self) -> (String, Bytes) {
+    pub fn encode(&self) -> (String, Bytes) {
         let boundary = pick_boundary(&self.parts);
         let mut buf = BytesMut::new();
-        for part in self.parts {
+        for part in &self.parts {
             buf.put_slice(b"--");
             buf.put_slice(boundary.as_bytes());
             buf.put_slice(b"\r\n");
             match part {
                 Part::Text { name, value } => {
                     buf.put_slice(b"Content-Disposition: form-data; name=\"");
-                    buf.put_slice(escape_header_param(&name).as_bytes());
+                    buf.put_slice(escape_header_param(name).as_bytes());
                     buf.put_slice(b"\"\r\n\r\n");
                     buf.put_slice(value.as_bytes());
                     buf.put_slice(b"\r\n");
@@ -142,13 +142,13 @@ impl MultipartForm {
                     data,
                 } => {
                     buf.put_slice(b"Content-Disposition: form-data; name=\"");
-                    buf.put_slice(escape_header_param(&name).as_bytes());
+                    buf.put_slice(escape_header_param(name).as_bytes());
                     buf.put_slice(b"\"; filename=\"");
-                    buf.put_slice(escape_header_param(&filename).as_bytes());
+                    buf.put_slice(escape_header_param(filename).as_bytes());
                     buf.put_slice(b"\"\r\nContent-Type: ");
                     buf.put_slice(content_type.as_bytes());
                     buf.put_slice(b"\r\n\r\n");
-                    buf.put_slice(&data);
+                    buf.put_slice(data);
                     buf.put_slice(b"\r\n");
                 }
             }

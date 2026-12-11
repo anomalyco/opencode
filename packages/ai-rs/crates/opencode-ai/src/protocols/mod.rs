@@ -1,11 +1,9 @@
-//! Pure wire protocol modules.
-//!
-//! Parallel PRs add one standalone file per protocol (e.g. `openai_responses.rs`,
-//! `anthropic_messages.rs`, `gemini.rs`, `bedrock_converse.rs`) and register a single
-//! `pub mod` line here.
+//! Wire protocols — each protocol lives in its own file so parallel PRs do not conflict.
 
 #[cfg(feature = "alibaba")]
 pub mod alibaba_chat;
+#[cfg(feature = "image")]
+pub mod alibaba_images;
 #[cfg(feature = "alibaba")]
 pub mod alibaba_messages;
 #[cfg(feature = "alibaba")]
@@ -22,6 +20,8 @@ pub mod cartesia_speech;
 pub mod cloudflare_run_decisions;
 #[cfg(feature = "experimental")]
 pub mod cloudflare_run_extraction;
+#[cfg(feature = "image")]
+pub mod cloudflare_workers_ai_images;
 pub mod cohere_chat;
 #[cfg(feature = "speech")]
 pub mod deepgram_speech;
@@ -39,8 +39,14 @@ pub mod gemini;
 pub mod google_decisions;
 #[cfg(feature = "embedding")]
 pub mod google_embed_content;
+#[cfg(feature = "image")]
+pub mod google_images;
 #[cfg(feature = "google")]
 pub mod google_interactions;
+#[cfg(feature = "image")]
+pub mod google_interactions_images;
+#[cfg(feature = "video")]
+pub mod google_interactions_video;
 #[cfg(any(feature = "speech", feature = "transcription"))]
 pub(crate) mod google_media;
 #[cfg(feature = "speech")]
@@ -51,10 +57,18 @@ pub mod google_transcription;
 pub mod google_vertex_embed_content;
 #[cfg(feature = "embedding")]
 pub mod google_vertex_predict_embeddings;
+#[cfg(feature = "image")]
+pub mod image_sizing;
+#[cfg(feature = "image")]
+pub mod meta_images;
 #[cfg(feature = "meta")]
 pub mod meta_messages;
 #[cfg(feature = "meta")]
 pub mod meta_responses;
+#[cfg(feature = "image")]
+pub mod minimax_images;
+#[cfg(feature = "video")]
+pub mod minimax_video;
 pub mod mistral_chat;
 pub mod open_responses;
 pub mod openai_chat;
@@ -63,10 +77,14 @@ pub mod openai_decisions;
 #[cfg(feature = "embedding")]
 pub mod openai_embeddings;
 pub(crate) mod openai_freeform;
+#[cfg(feature = "image")]
+pub mod openai_images;
 #[cfg(feature = "speech")]
 pub mod openai_speech;
 #[cfg(feature = "transcription")]
 pub mod openai_transcription;
+#[cfg(feature = "video")]
+pub mod openrouter_video;
 pub mod prepare;
 #[cfg(any(
     feature = "alibaba",
@@ -77,6 +95,8 @@ pub mod prepare;
 ))]
 pub(crate) mod regional_responses;
 pub(crate) mod regional_shared;
+#[cfg(feature = "video")]
+pub mod seedance_video;
 pub mod shared;
 #[cfg(feature = "transcription")]
 pub(crate) mod speaker_turns;
@@ -86,8 +106,14 @@ pub(crate) mod speech_common;
 pub mod system_one;
 pub(crate) mod tool_stream;
 pub mod venice_chat;
+#[cfg(feature = "image")]
+pub mod xai_images;
 pub mod xai_responses;
+#[cfg(feature = "video")]
+pub mod xai_video;
 #[cfg(feature = "zai")]
 pub mod zai_chat;
+#[cfg(feature = "image")]
+pub mod zai_images;
 #[cfg(feature = "zai-coding-plan")]
 pub mod zai_messages;

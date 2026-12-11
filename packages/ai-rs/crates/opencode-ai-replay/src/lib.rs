@@ -3,6 +3,7 @@
 //! Cassettes are loaded strictly read-only from `packages/ai/test/fixtures/recordings/` and
 //! hashed with SHA-256 on open so tests can assert recordings are never mutated.
 
+pub mod clock;
 pub mod http_replay;
 pub mod matcher;
 pub mod model;
@@ -15,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ring::digest::{SHA256, digest};
 
+pub use clock::{InstantClock, ManualClock};
 pub use http_replay::{CassetteTransport, ReplayOptions};
 pub use matcher::{
     MatchSelection, RequestMatcher, canonical_snapshot, canonicalize_json, default_matcher,

@@ -1,16 +1,19 @@
-//! Queued media generation polling, status, and retry helpers mirroring `packages/ai/src/generation.ts`.
+//! Queued media generation polling, injectable clock, status, and retry helpers mirroring `packages/ai/src/generation.ts`.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
-use tokio::time::Instant;
 
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result, TimeoutScope};
 use crate::secret::Secret;
+use crate::transport::BoxFuture;
 
 /// Default delay between status polls (5 seconds).
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -24,6 +27,71 @@ const READ_RETRY_MAX_ATTEMPTS: usize = 8;
 const READ_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 #[cfg(feature = "transcription")]
 const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+
+/// Monotonic timestamp captured from a [`Clock`] for measuring poll deadlines.
+#[derive(Debug, Clone, Copy)]
+pub enum ClockInstant {
+    /// Monotonic Tokio runtime instant (immune to wall-clock jumps and compatible with `tokio::time::pause`).
+    Tokio(tokio::time::Instant),
+    /// Logical millisecond timestamp from a fake/injected clock.
+    Millis(u64),
+}
+
+impl ClockInstant {
+    fn elapsed_until(self, now: Self) -> Duration {
+        match (self, now) {
+            (Self::Tokio(start), Self::Tokio(end)) => end.saturating_duration_since(start),
+            (Self::Millis(start), Self::Millis(end)) => {
+                Duration::from_millis(end.saturating_sub(start))
+            }
+            _ => Duration::ZERO,
+        }
+    }
+}
+
+/// Injectable time source for polling, read-retry backoff, and expiring-URL timestamps.
+///
+/// Production uses [`SystemClock`]; tests inject a deterministic fake or instant clock so
+/// polling and retry tests never wait on real time.
+pub trait Clock: Send + Sync {
+    /// Current wall-clock time in epoch milliseconds.
+    fn now_ms(&self) -> u64;
+
+    /// Monotonic timestamp for deadline tracking; defaults to logical milliseconds from `now_ms`.
+    fn monotonic_now(&self) -> ClockInstant {
+        ClockInstant::Millis(self.now_ms())
+    }
+
+    /// Sleep for `duration` according to this clock.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
+
+    /// Future that fires when a deadline of `duration` elapses, or `None` when the clock does
+    /// not enforce deadlines (such as zero-delay cassette replay clocks).
+    fn deadline_sleep(&self, duration: Duration) -> Option<BoxFuture<'static, ()>> {
+        Some(self.sleep(duration))
+    }
+}
+
+/// Real wall-clock and Tokio timer implementation of [`Clock`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0)
+    }
+
+    fn monotonic_now(&self) -> ClockInstant {
+        ClockInstant::Tokio(tokio::time::Instant::now())
+    }
+
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+}
 
 /// A submitted queued generation. Store `id` with the provider and model ID to read the job later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +137,17 @@ impl JobStatus {
 
     pub fn is_failed(&self) -> bool {
         matches!(self, Self::Failed { .. })
+    }
+
+    pub fn progress(&self) -> Option<f64> {
+        match self {
+            Self::Running { progress } => *progress,
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.status_str()
     }
 
     pub fn status_str(&self) -> &'static str {
@@ -167,6 +246,10 @@ impl AwaitOptions {
         self.run = run;
         self
     }
+
+    pub fn resolved_poll(&self) -> PollConfig {
+        self.poll
+    }
 }
 
 /// Explicit state machine for polling a queued generation until terminal status and result fetch.
@@ -216,13 +299,30 @@ where
     }
 }
 
-/// Poll a started generation until it reaches a terminal status, then fetch its result.
-///
-/// Respects `poll.timeout` across polling and result fetch, failing with [`AiErrorReason::Timeout`]
-/// (`scope: TimeoutScope::Poll`, non-retryable).
+/// Poll a started generation until it reaches a terminal status, then fetch its result,
+/// using the real system clock.
 pub async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
+    read_status: StatusF,
+    read_result: ResultF,
+) -> Result<R>
+where
+    StatusF: FnMut() -> StatusFut,
+    StatusFut: Future<Output = Result<JobStatus>>,
+    ResultF: FnOnce() -> ResultFut,
+    ResultFut: Future<Output = Result<R>>,
+{
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    poll_wait_with_clock(started, poll, &clock, read_status, read_result).await
+}
+
+/// Poll a started generation until it reaches a terminal status, then fetch its result,
+/// bounded by an injectable [`Clock`].
+pub async fn poll_wait_with_clock<R, StatusF, StatusFut, ResultF, ResultFut>(
+    started: StartedJob,
+    poll: PollConfig,
+    clock: &Arc<dyn Clock>,
     mut read_status: StatusF,
     read_result: ResultF,
 ) -> Result<R>
@@ -232,41 +332,49 @@ where
     ResultF: FnOnce() -> ResultFut,
     ResultFut: Future<Output = Result<R>>,
 {
-    let id = started.id;
-    let timeout = poll.timeout;
-    let deadline = Instant::now() + timeout;
+    let started_at = clock.monotonic_now();
     let mut phase = PollPhase::from_initial(&started.status);
 
-    let work = async {
-        loop {
-            match phase {
-                PollPhase::PollStatus => match read_status().await? {
-                    JobStatus::Running { .. } => phase = PollPhase::SleepUntilNextPoll,
+    loop {
+        match phase {
+            PollPhase::PollStatus => {
+                let status = run_within_deadline(
+                    read_status(),
+                    &started.id,
+                    poll.timeout,
+                    started_at,
+                    clock,
+                )
+                .await?;
+                phase = match status {
+                    JobStatus::Running { .. } => PollPhase::SleepUntilNextPoll,
                     JobStatus::Completed
                     | JobStatus::Failed { .. }
                     | JobStatus::Cancelled
-                    | JobStatus::Expired => phase = PollPhase::FetchResult,
-                },
-                PollPhase::SleepUntilNextPoll => {
-                    if !poll.interval.is_zero() {
-                        tokio::time::sleep(poll.interval).await;
-                    }
-                    phase = PollPhase::PollStatus;
-                }
-                PollPhase::FetchResult => return read_result().await,
+                    | JobStatus::Expired => PollPhase::FetchResult,
+                };
+            }
+            PollPhase::SleepUntilNextPoll => {
+                sleep_within_deadline(poll.interval, &started.id, poll.timeout, started_at, clock)
+                    .await?;
+                phase = PollPhase::PollStatus;
+            }
+            PollPhase::FetchResult => {
+                return run_within_deadline(
+                    read_result(),
+                    &started.id,
+                    poll.timeout,
+                    started_at,
+                    clock,
+                )
+                .await;
             }
         }
-    };
-
-    tokio::time::timeout_at(deadline, work)
-        .await
-        .map_err(|_| poll_timeout_error(&id, timeout))?
+    }
 }
 
-/// Stream progress observations while polling a started generation, then emit expanded result events.
-///
-/// Mirrors `resultEvents` in `packages/ai/src/generation.ts`: every poll, every sleep between polls,
-/// and the final result fetch are bounded by `deadline`.
+/// Stream progress observations while polling a started generation, then emit expanded result events,
+/// using the real system clock.
 pub fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -276,112 +384,361 @@ pub fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
 ) -> Pin<Box<dyn Stream<Item = Result<E>> + Send>>
 where
     R: Send + 'static,
-    E: Send + 'static,
+    E: From<ProgressEvent> + Send + 'static,
     Expand: FnOnce(R) -> Vec<E> + Send + 'static,
     StatusF: FnMut() -> StatusFut + Send + 'static,
     StatusFut: Future<Output = Result<JobStatus>> + Send + 'static,
     ResultF: FnOnce() -> ResultFut + Send + 'static,
     ResultFut: Future<Output = Result<R>> + Send + 'static,
-    E: From<ProgressEvent>,
 {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<E>>(16);
-    tokio::spawn(async move {
-        let id = started.id;
-        let timeout = poll.timeout;
-        let deadline = Instant::now() + timeout;
-        let mut phase = PollPhase::from_initial(&started.status);
+    poll_stream_with_clock(
+        started,
+        poll,
+        Arc::new(SystemClock),
+        E::from,
+        expand,
+        move || Box::pin(read_status()),
+        move || Box::pin(read_result()),
+    )
+}
 
+/// Pull-based progress and result stream for a queued generation bounded by an injectable [`Clock`].
+///
+/// Mirrors `resultEvents` in `packages/ai/src/generation.ts`: every status poll, every sleep
+/// between polls, and the final result fetch are bounded by `poll.timeout` with back-pressure
+/// and zero background tasks or channels.
+pub fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF>(
+    started: StartedJob,
+    poll: PollConfig,
+    clock: Arc<dyn Clock>,
+    map_progress: MapProgress,
+    expand: Expand,
+    read_status: StatusF,
+    read_result: ResultF,
+) -> Pin<Box<dyn Stream<Item = Result<E>> + Send>>
+where
+    R: Send + 'static,
+    E: Send + 'static,
+    MapProgress: Fn(ProgressEvent) -> E + Send + 'static,
+    Expand: FnOnce(R) -> Vec<E> + Send + 'static,
+    StatusF: FnMut() -> BoxFuture<'static, Result<JobStatus>> + Send + 'static,
+    ResultF: FnOnce() -> BoxFuture<'static, Result<R>> + Send + 'static,
+{
+    let started_at = clock.monotonic_now();
+    let initial = match PollPhase::from_initial(&started.status) {
+        PollPhase::PollStatus => PollStreamState::StartCheck,
+        PollPhase::SleepUntilNextPoll => PollStreamState::StartSleep,
+        PollPhase::FetchResult => PollStreamState::StartFetch,
+    };
+    Box::pin(PollStream {
+        id: started.id,
+        poll,
+        started_at,
+        clock,
+        read_status: Box::new(read_status),
+        read_result: Some(Box::new(read_result)),
+        map_progress: Box::new(map_progress),
+        expand: Some(Box::new(expand)),
+        state: initial,
+    })
+}
+
+enum PollStreamState<R, E> {
+    StartCheck,
+    Checking {
+        fut: BoxFuture<'static, Result<JobStatus>>,
+        deadline: Option<BoxFuture<'static, ()>>,
+    },
+    StartSleep,
+    Sleeping(BoxFuture<'static, ()>),
+    StartFetch,
+    FetchingResult {
+        fut: BoxFuture<'static, Result<R>>,
+        deadline: Option<BoxFuture<'static, ()>>,
+    },
+    Draining(VecDeque<E>),
+    Done,
+}
+
+type BoxStatusFn = Box<dyn FnMut() -> BoxFuture<'static, Result<JobStatus>> + Send>;
+type BoxResultFn<R> = Box<dyn FnOnce() -> BoxFuture<'static, Result<R>> + Send>;
+type BoxProgressFn<E> = Box<dyn Fn(ProgressEvent) -> E + Send>;
+type BoxExpandFn<R, E> = Box<dyn FnOnce(R) -> Vec<E> + Send>;
+
+struct PollStream<R, E> {
+    id: String,
+    poll: PollConfig,
+    started_at: ClockInstant,
+    clock: Arc<dyn Clock>,
+    read_status: BoxStatusFn,
+    read_result: Option<BoxResultFn<R>>,
+    map_progress: BoxProgressFn<E>,
+    expand: Option<BoxExpandFn<R, E>>,
+    state: PollStreamState<R, E>,
+}
+
+impl<R, E> Unpin for PollStream<R, E> {}
+
+fn arm_deadline(
+    id: &str,
+    timeout: Duration,
+    started_at: ClockInstant,
+    clock: &Arc<dyn Clock>,
+) -> Result<Option<BoxFuture<'static, ()>>> {
+    let remaining = remaining_timeout(id, timeout, started_at, clock)?;
+    Ok(clock.deadline_sleep(remaining))
+}
+
+impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
+    type Item = Result<E>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
         loop {
-            match phase {
-                PollPhase::PollStatus => {
-                    match run_within(read_status(), &id, timeout, deadline).await {
-                        Ok(JobStatus::Running { progress }) => {
-                            if tx
-                                .send(Ok(E::from(ProgressEvent {
-                                    id: id.clone(),
-                                    progress,
-                                })))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                            phase = PollPhase::SleepUntilNextPoll;
-                        }
-                        Ok(
-                            JobStatus::Completed
-                            | JobStatus::Failed { .. }
-                            | JobStatus::Cancelled
-                            | JobStatus::Expired,
-                        ) => phase = PollPhase::FetchResult,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
+            match &mut this.state {
+                PollStreamState::Done => return Poll::Ready(None),
+                PollStreamState::Draining(queue) => {
+                    if let Some(ev) = queue.pop_front() {
+                        return Poll::Ready(Some(Ok(ev)));
                     }
+                    this.state = PollStreamState::Done;
+                    return Poll::Ready(None);
                 }
-                PollPhase::SleepUntilNextPoll => {
-                    if !poll.interval.is_zero() {
-                        let sleep_until = (Instant::now() + poll.interval).min(deadline);
-                        tokio::time::sleep_until(sleep_until).await;
-                        if Instant::now() >= deadline {
-                            let _ = tx.send(Err(poll_timeout_error(&id, timeout))).await;
-                            return;
-                        }
+                PollStreamState::StartCheck => {
+                    if let Err(err) =
+                        remaining_timeout(&this.id, this.poll.timeout, this.started_at, &this.clock)
+                    {
+                        this.state = PollStreamState::Done;
+                        return Poll::Ready(Some(Err(err)));
                     }
-                    phase = PollPhase::PollStatus;
+                    let fut = (this.read_status)();
+                    this.state = PollStreamState::Checking {
+                        fut,
+                        deadline: None,
+                    };
                 }
-                PollPhase::FetchResult => {
-                    match run_within(read_result(), &id, timeout, deadline).await {
-                        Ok(result) => {
-                            for event in expand(result) {
-                                if tx.send(Ok(event)).await.is_err() {
-                                    return;
+                PollStreamState::Checking { fut, deadline } => match fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(JobStatus::Running { progress })) => {
+                        let ev = (this.map_progress)(ProgressEvent {
+                            id: this.id.clone(),
+                            progress,
+                        });
+                        this.state = PollStreamState::StartSleep;
+                        return Poll::Ready(Some(Ok(ev)));
+                    }
+                    Poll::Ready(Ok(
+                        JobStatus::Completed
+                        | JobStatus::Failed { .. }
+                        | JobStatus::Cancelled
+                        | JobStatus::Expired,
+                    )) => {
+                        this.state = PollStreamState::StartFetch;
+                    }
+                    Poll::Ready(Err(err)) => {
+                        this.state = PollStreamState::Done;
+                        return Poll::Ready(Some(Err(err)));
+                    }
+                    Poll::Pending => {
+                        if deadline.is_none() {
+                            match arm_deadline(
+                                &this.id,
+                                this.poll.timeout,
+                                this.started_at,
+                                &this.clock,
+                            ) {
+                                Ok(sleep) => *deadline = sleep,
+                                Err(err) => {
+                                    this.state = PollStreamState::Done;
+                                    return Poll::Ready(Some(Err(err)));
                                 }
                             }
                         }
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
+                        if let Some(sleep) = deadline
+                            && sleep.as_mut().poll(cx).is_ready()
+                        {
+                            this.state = PollStreamState::Done;
+                            return Poll::Ready(Some(Err(poll_timeout_error(
+                                &this.id,
+                                this.poll.timeout,
+                            ))));
                         }
+                        return Poll::Pending;
                     }
-                    return;
+                },
+                PollStreamState::StartSleep => {
+                    let remaining = match remaining_timeout(
+                        &this.id,
+                        this.poll.timeout,
+                        this.started_at,
+                        &this.clock,
+                    ) {
+                        Ok(r) if !r.is_zero() => r,
+                        _ => {
+                            this.state = PollStreamState::Done;
+                            return Poll::Ready(Some(Err(poll_timeout_error(
+                                &this.id,
+                                this.poll.timeout,
+                            ))));
+                        }
+                    };
+                    let delay = this.poll.interval.min(remaining);
+                    if delay.is_zero() {
+                        this.state = PollStreamState::StartCheck;
+                    } else {
+                        let sleep = this.clock.sleep(delay);
+                        this.state = PollStreamState::Sleeping(sleep);
+                    }
                 }
+                PollStreamState::Sleeping(sleep) => match sleep.as_mut().poll(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(()) => {
+                        let elapsed = this.started_at.elapsed_until(this.clock.monotonic_now());
+                        if elapsed >= this.poll.timeout {
+                            this.state = PollStreamState::Done;
+                            return Poll::Ready(Some(Err(poll_timeout_error(
+                                &this.id,
+                                this.poll.timeout,
+                            ))));
+                        }
+                        this.state = PollStreamState::StartCheck;
+                    }
+                },
+                PollStreamState::StartFetch => {
+                    if let Err(err) =
+                        remaining_timeout(&this.id, this.poll.timeout, this.started_at, &this.clock)
+                    {
+                        this.state = PollStreamState::Done;
+                        return Poll::Ready(Some(Err(err)));
+                    }
+                    let Some(read_result) = this.read_result.take() else {
+                        this.state = PollStreamState::Done;
+                        return Poll::Ready(None);
+                    };
+                    let fut = read_result();
+                    this.state = PollStreamState::FetchingResult {
+                        fut,
+                        deadline: None,
+                    };
+                }
+                PollStreamState::FetchingResult { fut, deadline } => match fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(result)) => {
+                        let events = this
+                            .expand
+                            .take()
+                            .map(|f| VecDeque::from(f(result)))
+                            .unwrap_or_default();
+                        this.state = PollStreamState::Draining(events);
+                    }
+                    Poll::Ready(Err(err)) => {
+                        this.state = PollStreamState::Done;
+                        return Poll::Ready(Some(Err(err)));
+                    }
+                    Poll::Pending => {
+                        if deadline.is_none() {
+                            match arm_deadline(
+                                &this.id,
+                                this.poll.timeout,
+                                this.started_at,
+                                &this.clock,
+                            ) {
+                                Ok(sleep) => *deadline = sleep,
+                                Err(err) => {
+                                    this.state = PollStreamState::Done;
+                                    return Poll::Ready(Some(Err(err)));
+                                }
+                            }
+                        }
+                        if let Some(sleep) = deadline
+                            && sleep.as_mut().poll(cx).is_ready()
+                        {
+                            this.state = PollStreamState::Done;
+                            return Poll::Ready(Some(Err(poll_timeout_error(
+                                &this.id,
+                                this.poll.timeout,
+                            ))));
+                        }
+                        return Poll::Pending;
+                    }
+                },
             }
         }
-    });
-
-    Box::pin(futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    }))
+    }
 }
 
-async fn run_within<T>(
+fn remaining_timeout(
+    id: &str,
+    timeout: Duration,
+    started_at: ClockInstant,
+    clock: &Arc<dyn Clock>,
+) -> Result<Duration> {
+    if timeout.is_zero() {
+        return Ok(Duration::ZERO);
+    }
+    let elapsed = started_at.elapsed_until(clock.monotonic_now());
+    if elapsed >= timeout {
+        return Err(poll_timeout_error(id, timeout));
+    }
+    Ok(timeout.saturating_sub(elapsed))
+}
+
+async fn run_within_deadline<T>(
     fut: impl Future<Output = Result<T>>,
     id: &str,
     timeout: Duration,
-    deadline: Instant,
+    started_at: ClockInstant,
+    clock: &Arc<dyn Clock>,
 ) -> Result<T> {
-    if Instant::now() >= deadline {
+    let remaining = remaining_timeout(id, timeout, started_at, clock)?;
+    match clock.deadline_sleep(remaining) {
+        Some(sleep) => {
+            tokio::select! {
+                biased;
+                res = fut => res,
+                () = sleep => Err(poll_timeout_error(id, timeout)),
+            }
+        }
+        None => fut.await,
+    }
+}
+
+async fn sleep_within_deadline(
+    interval: Duration,
+    id: &str,
+    timeout: Duration,
+    started_at: ClockInstant,
+    clock: &Arc<dyn Clock>,
+) -> Result<()> {
+    let remaining = remaining_timeout(id, timeout, started_at, clock)?;
+    if remaining.is_zero() {
         return Err(poll_timeout_error(id, timeout));
     }
-    tokio::time::timeout_at(deadline, fut)
-        .await
-        .map_err(|_| poll_timeout_error(id, timeout))?
+    let delay = interval.min(remaining);
+    if !delay.is_zero() {
+        clock.sleep(delay).await;
+    }
+    let elapsed = started_at.elapsed_until(clock.monotonic_now());
+    if elapsed >= timeout {
+        return Err(poll_timeout_error(id, timeout));
+    }
+    Ok(())
+}
+
+fn ceil_duration_ms(duration: Duration) -> u64 {
+    if duration.is_zero() {
+        return 0;
+    }
+    let nanos = duration.as_nanos();
+    nanos.div_ceil(1_000_000).min(u64::MAX as u128) as u64
 }
 
 pub(crate) fn poll_timeout_error(id: &str, timeout: Duration) -> AiError {
-    let millis_f64 = timeout.as_secs_f64() * 1000.0;
-    let timeout_ms = if millis_f64 <= 0.0 {
-        0
-    } else {
-        millis_f64.ceil().min(u64::MAX as f64) as u64
-    };
+    let ms = ceil_duration_ms(timeout);
     AiError::new(AiErrorReason::Timeout {
-        message: format!("Generation {id} did not finish within {timeout_ms}ms"),
+        message: format!("Generation {id} did not finish within {ms}ms"),
         body: None,
         http: None,
         scope: Some(TimeoutScope::Poll),
-        timeout_ms: Some(timeout_ms),
+        timeout_ms: Some(ms),
         operation: None,
         url: None,
     })

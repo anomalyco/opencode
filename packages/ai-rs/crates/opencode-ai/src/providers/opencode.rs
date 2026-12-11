@@ -7,8 +7,9 @@ use crate::provider::{AuthSource, Provider};
 
 pub const DEFAULT_CHAT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
 pub const DEFAULT_MESSAGES_BASE_URL: &str = "https://opencode.ai/inference/anthropic/v1";
-#[cfg(feature = "google")]
 pub const DEFAULT_GOOGLE_BASE_URL: &str = "https://opencode.ai/inference/google/v1beta";
+pub const DEFAULT_XAI_BASE_URL: &str = "https://opencode.ai/inference/xai/v1";
+pub const DEFAULT_MINIMAX_VIDEO_BASE_URL: &str = "https://opencode.ai/inference/minimax";
 pub const DEFAULT_SYSTEM_ONE_BASE_URL: &str = "https://opencode.ai/inference/systemone/v1";
 
 /// Build the OpenCode provider reading `OPENCODE_API_KEY` lazily on each request.
@@ -68,6 +69,52 @@ pub fn provider() -> Provider {
         builder = builder.api(crate::protocols::openai_transcription::api().with(|o| {
             o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
         }));
+    }
+    #[cfg(feature = "image")]
+    {
+        builder = builder
+            .api(crate::protocols::openai_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+            }))
+            .api(crate::protocols::google_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_GOOGLE_BASE_URL.to_owned());
+                o.auth = Some(AuthSource::header_env(
+                    "x-goog-api-key",
+                    ["OPENCODE_API_KEY"],
+                ));
+            }))
+            .api(
+                crate::protocols::google_interactions_images::api().with(|o| {
+                    o.base_url = Some(DEFAULT_GOOGLE_BASE_URL.to_owned());
+                    o.auth = Some(AuthSource::header_env(
+                        "x-goog-api-key",
+                        ["OPENCODE_API_KEY"],
+                    ));
+                    o.metadata_key = Some("google".to_owned());
+                }),
+            )
+            .api(crate::protocols::xai_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_XAI_BASE_URL.to_owned());
+            }));
+    }
+    #[cfg(feature = "video")]
+    {
+        builder = builder
+            .api(
+                crate::protocols::google_interactions_video::api().with(|o| {
+                    o.base_url = Some(DEFAULT_GOOGLE_BASE_URL.to_owned());
+                    o.auth = Some(AuthSource::header_env(
+                        "x-goog-api-key",
+                        ["OPENCODE_API_KEY"],
+                    ));
+                }),
+            )
+            .api(crate::protocols::xai_video::api().with(|o| {
+                o.base_url = Some(DEFAULT_XAI_BASE_URL.to_owned());
+            }))
+            .api(crate::protocols::minimax_video::api().with(|o| {
+                o.base_url = Some(DEFAULT_MINIMAX_VIDEO_BASE_URL.to_owned());
+            }));
     }
     builder
         .build()

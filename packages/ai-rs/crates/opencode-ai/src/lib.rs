@@ -17,6 +17,7 @@ pub mod client;
 pub mod error;
 #[cfg(feature = "experimental")]
 pub mod experimental;
+pub mod generation;
 pub mod loop_runner;
 pub mod media;
 pub(crate) mod partial_json;
@@ -32,8 +33,10 @@ pub mod transport;
 #[cfg(test)]
 mod tools_unit_tests;
 
-/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::converse()`, `apis::gemini()`, ...).
+/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::converse()`, `apis::gemini()`, `apis::openai_images()`, ...).
 pub mod apis {
+    #[cfg(feature = "image")]
+    pub use crate::protocols::alibaba_images::api as alibaba_images;
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "transcription")]
     pub use crate::protocols::assemblyai_transcription::api as assemblyai_transcription;
@@ -41,6 +44,8 @@ pub mod apis {
     pub use crate::protocols::bedrock_converse::api as converse;
     #[cfg(feature = "speech")]
     pub use crate::protocols::cartesia_speech::api as cartesia_speech;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::cloudflare_workers_ai_images::api as cloudflare_workers_ai_images;
     pub use crate::protocols::cohere_chat::api as cohere_chat;
     #[cfg(feature = "speech")]
     pub use crate::protocols::deepgram_speech::api as deepgram_speech;
@@ -52,35 +57,64 @@ pub mod apis {
     pub use crate::protocols::elevenlabs_transcription::api as elevenlabs_transcription;
     #[cfg(feature = "google")]
     pub use crate::protocols::gemini::api as gemini;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::google_images::api as google_images;
     #[cfg(feature = "google")]
     pub use crate::protocols::google_interactions::api as google_interactions;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::google_interactions_images::api as google_interactions_images;
+    #[cfg(feature = "video")]
+    pub use crate::protocols::google_interactions_video::api as google_interactions_video;
     #[cfg(feature = "speech")]
     pub use crate::protocols::google_speech::api as google_speech;
     #[cfg(feature = "transcription")]
     pub use crate::protocols::google_transcription::api as google_transcription;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::meta_images::api as meta_images;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::minimax_images::api as minimax_images;
+    #[cfg(feature = "video")]
+    pub use crate::protocols::minimax_video::api as minimax_video;
     pub use crate::protocols::mistral_chat::api as mistral_chat;
     pub use crate::protocols::open_responses::api as responses;
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::openai_images::api as openai_images;
     #[cfg(feature = "speech")]
     pub use crate::protocols::openai_speech::api as openai_speech;
     #[cfg(feature = "transcription")]
     pub use crate::protocols::openai_transcription::api as openai_transcription;
+    #[cfg(feature = "video")]
+    pub use crate::protocols::openrouter_video::api as openrouter_video;
+    #[cfg(feature = "video")]
+    pub use crate::protocols::seedance_video::api as seedance_video;
     #[cfg(feature = "decision")]
     pub use crate::protocols::system_one::api as system_one;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::xai_images::api as xai_images;
+    #[cfg(feature = "video")]
+    pub use crate::protocols::xai_video::api as xai_video;
+    #[cfg(feature = "image")]
+    pub use crate::protocols::zai_images::api as zai_images;
 }
 
 /// Top-level convenience verbs backed by a lazy default HTTP [`Client`].
 #[cfg(feature = "reqwest-transport")]
 pub mod ai {
+    use std::path::Path;
     use std::sync::LazyLock;
+
+    use bytes::Bytes;
 
     use crate::client::{Client, RunOptions};
     use crate::error::Result;
     use crate::loop_runner::{Collected, LoopOptions};
     use crate::schema::events::{EventStream, TextResponse};
+    use crate::schema::media::MediaAsset;
     use crate::schema::request::Request;
+    use crate::transport::TimedBodyStream;
 
     static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
 
@@ -130,21 +164,8 @@ pub mod ai {
     }
 
     /// Read a local media file into a [`MediaAsset`](crate::MediaAsset).
-    pub fn file(path: impl AsRef<std::path::Path>) -> Result<crate::schema::media::MediaAsset> {
-        crate::schema::media::MediaAsset::from_file(path)
-    }
-
-    /// Materialize a [`MediaAsset`](crate::MediaAsset) into owned bytes.
-    pub async fn bytes(asset: &crate::schema::media::MediaAsset) -> Result<bytes::Bytes> {
-        DEFAULT_CLIENT.bytes(asset).await
-    }
-
-    /// Write a [`MediaAsset`](crate::MediaAsset) atomically to disk.
-    pub async fn write(
-        asset: &crate::schema::media::MediaAsset,
-        path: impl AsRef<std::path::Path>,
-    ) -> Result<()> {
-        DEFAULT_CLIENT.write(asset, path).await
+    pub fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
+        MediaAsset::from_file(path)
     }
 
     /// Speech generation verbs backed by the default client.
@@ -307,6 +328,48 @@ pub mod ai {
     ) -> Result<crate::media::decision::DecisionResponse> {
         DEFAULT_CLIENT.decide_with(request, options).await
     }
+
+    /// Access image generation and editing verbs on the default client.
+    #[cfg(feature = "image")]
+    pub fn image() -> crate::media::image::ImageClient<'static> {
+        DEFAULT_CLIENT.image()
+    }
+
+    /// Access video generation verbs on the default client.
+    #[cfg(feature = "video")]
+    pub fn video() -> crate::media::video::VideoClient<'static> {
+        DEFAULT_CLIENT.video()
+    }
+
+    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
+    pub async fn bytes(asset: &MediaAsset) -> Result<Bytes> {
+        DEFAULT_CLIENT.bytes(asset).await
+    }
+
+    /// Read an asset's base64 payload.
+    pub async fn base64(asset: &MediaAsset) -> Result<String> {
+        DEFAULT_CLIENT.base64(asset).await
+    }
+
+    /// Read an asset as a `data:<mediaType>;base64,...` URL.
+    pub async fn data_url(asset: &MediaAsset) -> Result<String> {
+        DEFAULT_CLIENT.data_url(asset).await
+    }
+
+    /// Stream an asset's bytes without buffering uncached `Url` downloads.
+    pub async fn chunks(asset: &MediaAsset) -> Result<TimedBodyStream> {
+        DEFAULT_CLIENT.chunks(asset).await
+    }
+
+    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
+    pub async fn materialize(asset: &MediaAsset) -> Result<MediaAsset> {
+        DEFAULT_CLIENT.materialize(asset).await
+    }
+
+    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
+    pub async fn write(asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
+        DEFAULT_CLIENT.write(asset, path).await
+    }
 }
 
 pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest, LanguageProtocol};
@@ -315,6 +378,9 @@ pub use error::{
     AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
     NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
     TransportType,
+};
+pub use generation::{
+    Clock, GenerationJob, GenerationRoute, GenerationStatus, StartedGeneration, SystemClock,
 };
 pub use loop_runner::{Collected, LoopOptions, LoopState};
 #[cfg(feature = "decision")]
@@ -326,6 +392,11 @@ pub use media::decision::{
 #[cfg(feature = "embedding")]
 pub use media::embedding::{
     EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
+};
+#[cfg(feature = "image")]
+pub use media::image::{
+    ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
+    collect_image_response,
 };
 pub use media::job::{
     AwaitOptions, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
@@ -342,13 +413,21 @@ pub use media::transcription::{
     TranscriptionFinishEvent, TranscriptionKind, TranscriptionProtocol, TranscriptionRequest,
     TranscriptionResponse, TranscriptionSegment, TranscriptionTimestamps, TranscriptionWord,
 };
+#[cfg(feature = "video")]
+pub use media::video::{
+    VideoClient, VideoEvent, VideoEventStream, VideoFinishEvent, VideoRequest, VideoResponse,
+    collect_video_response,
+};
 pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
     AudioMeter, EventStream, ExperimentalUsage, FinishEvent, ImageMeter, StreamEvent, TextResponse,
     Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
-pub use schema::media::{MediaAsset, MediaInfo, MediaKind, MediaSource, detect_media_type};
+pub use schema::media::{
+    InlineMedia, MediaAsset, MediaAssetInput, MediaInfo, MediaKind, MediaSource, detect_media_type,
+    file_media_type, kind_of, media_type_extension,
+};
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
     ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
