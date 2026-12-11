@@ -5,6 +5,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleInteractionsImages } from "../protocols/google-interactions-images.js"
 import { GoogleSpeech } from "../protocols/google-speech.js"
 import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { GoogleVertexEmbedContent, type VertexOptionsInput } from "../protocols/google-vertex-embed-content.js"
@@ -30,6 +31,11 @@ import type { OpenAINativeOptionsInput } from "./openai-options.js"
 export type { VertexOptionsInput as GoogleVertexEmbeddingOptions } from "../protocols/google-vertex-embed-content.js"
 export type { OptionsInput as GoogleVertexPredictEmbeddingOptions } from "../protocols/google-vertex-predict-embeddings.js"
 export type GoogleInteractionsOptionsInput = GoogleInteractions.OptionsInput
+export type {
+  GoogleInteractionsImageAnnotation,
+  GoogleInteractionsImageOptions,
+  GoogleInteractionsImageResponseFormat,
+} from "../protocols/google-interactions-images.js"
 export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
 export type AnthropicNativeOptionsInput = AnthropicMessages.NativeOptionsInput
 export type AnthropicThinkingInput = AnthropicMessages.ThinkingInput
@@ -49,7 +55,7 @@ export interface Location {
 /** Chat, Responses, Anthropic Messages and Mistral take project credentials only. */
 export type OAuthSettings<Options> = Provider.Settings<Options> &
   Location & {
-    readonly accessToken?: string
+    readonly accessToken?: ApiKeyInput
     readonly apiKey?: never
   }
 
@@ -201,7 +207,7 @@ export const googleVertex = (
   input: Provider.Settings<GeminiNativeOptionsInput> &
     Location &
     // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
-    (| { readonly accessToken?: string; readonly apiKey?: never }
+    (| { readonly accessToken?: ApiKeyInput; readonly apiKey?: never }
       | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput }
     ) = {},
 ) => {
@@ -234,26 +240,31 @@ export const googleVertex = (
       ),
     )
   const oauth = accessToken === undefined ? adc(scope) : Auth.bearer(accessToken)
-  const auth = Effect.isEffect(key)
-    ? Auth.custom((request) =>
-        key.pipe(
-          Effect.mapError(
-            (error) =>
-              new AIError({
-                reason: new AIError.Authentication({
-                  message: `Failed to resolve auth config: ${error.message}`,
-                  cause: error,
+  const expressKey = Provider.apiKey([], { header: "x-goog-api-key" })
+  const apiKeyAuth = (credential: Auth.Credential) => Auth.fromApiKey(expressKey, credential)
+  const auth = Auth.withKey(
+    Effect.isEffect(key)
+      ? Auth.custom((request) =>
+          key.pipe(
+            Effect.mapError(
+              (error) =>
+                new AIError({
+                  reason: new AIError.Authentication({
+                    message: `Failed to resolve auth config: ${error.message}`,
+                    cause: error,
+                  }),
                 }),
-              }),
+            ),
+            Effect.flatMap((resolved) =>
+              Auth.toEffect(resolved === undefined ? oauth : apiKeyAuth(Auth.apiKeyCredential([], resolved)))(request),
+            ),
           ),
-          Effect.flatMap((resolved) =>
-            Auth.toEffect(resolved === undefined ? oauth : Auth.header("x-goog-api-key", resolved))(request),
-          ),
-        ),
-      )
-    : key === undefined
-      ? oauth
-      : Auth.header("x-goog-api-key", key)
+        )
+      : key === undefined
+        ? oauth
+        : apiKeyAuth(Auth.apiKeyCredential([], key)),
+    apiKeyAuth,
+  )
   // Gemini, images and `:predict` embeddings; tuned models are deployed to `endpoints/{id}` outside `publishers/google`.
   const publisher = (modelID: string): Lazy<string> => {
     if (invalid !== undefined) return fail(invalid)
@@ -275,6 +286,17 @@ export const googleVertex = (
     if (apiKey !== undefined) return fail(`Google Vertex ${label} does not support API keys`)
     return baseURL ?? at(url)
   }
+  const interactions =
+    invalid !== undefined
+      ? fail(invalid)
+      : (baseURL ??
+        chain(key, (resolved) =>
+          chain(region, (value) =>
+            resolved === undefined
+              ? at((project) => `https://${host(value)}/v1beta1/projects/${project}/locations/${value}`)
+              : `https://${host(value)}/v1beta1/locations/${value}`,
+          ),
+        ))
   const openapi = (project: string, location: string) =>
     `https://aiplatform.googleapis.com/v1/projects/${project}/locations/${location}/endpoints/openapi`
   return Provider.make({
@@ -286,17 +308,7 @@ export const googleVertex = (
         { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.NativeOptionsInput>({
           auth,
           query: { alt: "sse" },
-          baseURL:
-            invalid !== undefined
-              ? fail(invalid)
-              : (baseURL ??
-                chain(key, (resolved) =>
-                  chain(region, (value) =>
-                    resolved === undefined
-                      ? at((project) => `https://${host(value)}/v1beta1/projects/${project}/locations/${value}`)
-                      : `https://${host(value)}/v1beta1/locations/${value}`,
-                  ),
-                )),
+          baseURL: interactions,
         }),
         OpenAIChat.api.with<OpenAINativeOptionsInput>({ baseURL: oauthOnly("Chat", openapi), auth: oauth }),
         OpenResponses.api.with<OpenResponsesNativeOptionsInput>({
@@ -321,7 +333,10 @@ export const googleVertex = (
           auth: oauth,
         }),
       ],
-      image: GoogleImages.api.with({ baseURL: publisher, auth }),
+      image: [
+        GoogleImages.api.with({ baseURL: publisher, auth }),
+        GoogleInteractionsImages.api.with({ baseURL: interactions, auth }),
+      ],
       speech: GoogleSpeech.api.with({ baseURL: publisher, auth }),
       transcription: GoogleTranscription.api.with({ baseURL: publisher, auth }),
       embedding: [

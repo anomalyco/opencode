@@ -7,9 +7,11 @@ import { fromWebRequest } from "./fetch-middleware.js"
 import { providerErrorMessage } from "./provider-error.js"
 import { RequestExecutor } from "./route/executor.js"
 import { networkError, responseStream } from "./route/executor-service.js"
-import { AIError, type LLMRequest, type StreamEvent } from "./schema/index.js"
+import { AIError, type LLMRequest, type PromiseRequest, type StreamEvent } from "./schema/index.js"
 import { encodeJson } from "./utils/json.js"
 import { isRecord } from "./utils/record.js"
+
+type PromiseLLMRequest = PromiseRequest<LLMRequest>
 
 // `Api` for the Promise API: `stream` is an async generator of events given a `fetch`, not an Effect `Stream`.
 
@@ -34,7 +36,7 @@ export interface Context extends Api.Context {
  * is classified like a built-in API's, a runtime network error (one with a code such as `ECONNRESET`) becomes a
  * `Network` failure, and anything else fails by its message.
  */
-export type StreamFunction = (request: LLMRequest, context: Context) => AsyncIterable<StreamEvent>
+export type StreamFunction = (request: PromiseLLMRequest, context: Context) => AsyncIterable<StreamEvent>
 
 /** What `with` sets on a language API: the Effect entry's settings, with `baseURL` a string. */
 export interface Settings extends Omit<Api.LanguageSettings, "baseURL"> {
@@ -122,7 +124,7 @@ export const make = <const Name extends string>(input: {
             Effect.try({
               try: () =>
                 Stream.fromAsyncIterable(
-                  input.stream(request, { ...context, fetch, signal: controller.signal }),
+                  input.stream(request as PromiseLLMRequest, { ...context, fetch, signal: controller.signal }),
                   (error) => error,
                 ),
               catch: (error) => error,

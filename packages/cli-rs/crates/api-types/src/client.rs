@@ -738,6 +738,29 @@ pub fn experimental_generate_image(input: &ExperimentalGenerateImageInput) -> Ca
     call
 }
 
+/// `POST /api/experimental/generate/transcription` (`transcription`)
+pub fn experimental_generate_transcription(
+    input: &ExperimentalGenerateTranscriptionInput,
+) -> Call<ExperimentalGenerateTranscriptionOutput> {
+    let mut call = Call::new(
+        "POST",
+        "/api/experimental/generate/transcription".to_owned(),
+        Reply::Data,
+        200,
+        &[400, 401, 404, 422, 502, 503],
+    );
+    call.object();
+    call.field("model", &input.model);
+    call.field("audio", &input.audio);
+    if let Some(value) = &input.language {
+        call.field("language", value);
+    }
+    if let Some(value) = &input.prompt {
+        call.field("prompt", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/generate/video` (`video.create`)
 pub fn experimental_generate_video_create(
     input: &ExperimentalGenerateVideoCreateInput,
@@ -2886,6 +2909,15 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 n: field(input, "n")?,
                 aspect: field(input, "aspect")?,
                 resolution: field(input, "resolution")?,
+            })
+            .cast())
+        })()),
+        "experimental.generate.transcription" => Some((|| {
+            Ok(experimental_generate_transcription(&ExperimentalGenerateTranscriptionInput {
+                model: field(input, "model")?,
+                audio: field(input, "audio")?,
+                language: field(input, "language")?,
+                prompt: field(input, "prompt")?,
             })
             .cast())
         })()),

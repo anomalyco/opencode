@@ -179,7 +179,7 @@ export type {
   TranscriptionStatus,
 } from "./transcription.js"
 export type { Model } from "./model.js"
-export type { CompactionCapability } from "./api.js"
+export type { CompactionCapability, DecisionApi, EmbeddingApi, LanguageApi, MediaApi } from "./api.js"
 export type { AuthSource } from "./auth-source.js"
 export { Secret } from "./secret.js"
 export type { ApiKeyInput } from "./secret.js"
@@ -196,5 +196,5 @@ export type {
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, ObjectResponse, TextInput } from "./text.js"
-export type { Collected, CollectResult } from "./loop.js"
+export type { LLMLoopInput, LLMRequestInput, TextInput } from "./text.js"
+export type { Collected } from "./loop.js"

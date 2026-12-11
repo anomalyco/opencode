@@ -1,0 +1,529 @@
+---
+title: "Management API"
+description: "Manage a workspace's members, tags, roles, and invitations from scripts and agents through the Console v2 API."
+---
+
+The Management API lets scripts and agents manage a workspace: its members, tags, roles, and invitations. Every request
+is JSON over HTTPS at `https://opencode.ai/console/api/v2/...` and authenticated with an API key.
+
+Call `GET /api/v2/me` first. It works with any valid key, and it reports who the key acts as and what it may do.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/me" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+## Endpoints
+
+| Method   | Path                              | Required scope        | What it does                                                                  |
+| -------- | --------------------------------- | --------------------- | ----------------------------------------------------------------------------- |
+| `GET`    | `/api/v2/me`                      | Any valid key         | [Inspects the credential](#inspect-the-credential), its role, and its scopes. |
+| `GET`    | `/api/v2/members`                 | `members:read`        | [Lists members](#list-members), filtered and paged.                           |
+| `GET`    | `/api/v2/members/{id}`            | `members:read`        | [Reads one member](#read-one-member).                                         |
+| `PUT`    | `/api/v2/members/{id}/tags`       | `members:tags:write`  | [Replaces a member's tags](#replace-a-members-tags).                          |
+| `PUT`    | `/api/v2/members/{id}/role`       | `members:roles:write` | [Changes a member's role](#change-a-members-role).                            |
+| `DELETE` | `/api/v2/members/{id}`            | `members:write`       | [Removes a member](#remove-a-member).                                         |
+| `GET`    | `/api/v2/tags`                    | `members:read`        | [Lists tags](#list-tags) with their sources and member counts.                |
+| `PUT`    | `/api/v2/tags/{slug}`             | `members:tags:write`  | [Renames a tag](#rename-a-tag).                                               |
+| `GET`    | `/api/v2/invitations`             | `members:read`        | [Lists invitations](#list-invitations), filtered and paged.                   |
+| `POST`   | `/api/v2/invitations`             | `members:write`       | [Invites someone](#invite-someone).                                           |
+| `POST`   | `/api/v2/invitations/{id}/resend` | `members:write`       | [Resends an invitation](#resend-an-invitation).                               |
+| `DELETE` | `/api/v2/invitations/{id}`        | `members:write`       | [Revokes an invitation](#revoke-an-invitation).                               |
+
+## Discovery
+
+Three public URLs describe the API, and none needs a key:
+
+| URL                                               | What it returns                                                                                                                                       |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | A JSON index of every endpoint a key can reach, with its `access` and `conditional_access`, and the deployment's `links`.                             |
+| `https://opencode.ai/console/api/v2/llms.txt`     | The agent reference: every endpoint, its scopes, and the error codes, in Markdown. The same file is served at `https://opencode.ai/console/llms.txt`. |
+| `https://opencode.ai/console/api/v2/openapi.json` | The OpenAPI 3.1 document: the same operations as a machine-readable spec.                                                                             |
+
+The index lists each endpoint's `group`, `method`, `path` and `summary`, and what a key must hold in `access`:
+`any_key`, `all_access_key`, or `{ "any_of": ["members:read"] }`. An operation that needs a scope only in some
+requests carries `conditional_access`, a list of `{ when, requires }` rules. The OpenAPI document writes the same two
+as `x-required-access` and `x-conditional-access`.
+
+A response value whose set may grow, such as an error's `code` or an invitation's `role`, is an open string with this
+release's values in `x-known-values`, so a generated client accepts a value a later release adds. Request bodies and
+parameters keep closed enums.
+
+Every response under `/console/api/v2` also carries a `Link` header naming both documents:
+
+```text
+Link: <https://opencode.ai/console/api/v2/openapi.json>; rel="service-desc", <https://opencode.ai/console/api/v2/llms.txt>; rel="describedby"
+```
+
+A path that matches no endpoint returns `404 not_found`, and its `hint` names those URLs.
+
+## Authentication
+
+Send an [API key](/console/api#api-keys) as a bearer token. A key manages the workspace it was created in.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Each scope is a row in the key editor, under **Workspace management**. A key that only reads needs **Members and
+invitations › Read**:
+
+```text
+Permissions: Custom
+Members and invitations: Read
+```
+
+Reads of members, tags, and invitations need `members:read`, which every **Full access** and **Read only** key has.
+The three writes are opt-in: **Full access** leaves out `members:write`, `members:tags:write`, and
+`members:roles:write`. A key that writes needs **Custom** with those rows granted. **Member tags** and **Member
+roles** are separate rows from **Members and invitations**, so a key that can tag people can't invite or remove them
+without those rows too.
+
+Who the key acts as matters as much as its scopes. A personal key acts as the member who owns it. A service account key
+acts as its service account, which has an admin's role narrowed to the key's scopes. Only owners and admins manage
+people: a regular member can't grant these scopes, so a management request from their key returns `403 missing_scope`.
+A key created before its member was demoted keeps its scopes but returns `403 insufficient_role`.
+
+## Inspect the credential
+
+`GET https://opencode.ai/console/api/v2/me` returns the workspace, the credential, its `effective_role`, its
+`permissions`, the exact `scopes` it holds, and where this deployment serves the API's documents. Any valid key can
+call it, whatever its scopes.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/me" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+{
+  "workspace": { "id": "org_01JD8Z4Q2W7N3K5M6P9R0S1T2V", "name": "Acme Inc." },
+  "credential": {
+    "kind": "service_key",
+    "service_account": { "id": "svcacct_01JD8Z4Q2W7N3K5M6P9R0S1T2V", "name": "CI Pipeline" },
+    "key_id": "sk_01JD8Z4Q2W7N3K5M6P9R0S1T2V",
+    "key_prefix": "oc_sk_1a2b3c4d5e6f",
+    "expires_at": null
+  },
+  "effective_role": "admin",
+  "permissions": "restricted",
+  "scopes": ["members:read", "members:write"],
+  "links": {
+    "index": "https://opencode.ai/console/api/v2",
+    "llms": "https://opencode.ai/console/api/v2/llms.txt",
+    "openapi": "https://opencode.ai/console/api/v2/openapi.json"
+  }
+}
+```
+
+| Field            | Meaning                                                                                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace`      | The workspace's `id` and the `name` Console shows.                                                                                                                                |
+| `credential`     | `kind` is `service_key`, `personal_key`, or `session`. A service key names its service account; a personal key or session names its member.                                       |
+| `effective_role` | The role the credential acts with: `admin` for a service account, the member's own role otherwise.                                                                                |
+| `permissions`    | The key's preset: `all` is **Full access**, `read` is **Read only**, and `restricted` is **Custom** or **Models only**. It is `null` for a browser session, which carries no key. |
+| `scopes`         | Every scope the credential may use, as resolved from its preset and listed scopes.                                                                                                |
+| `links`          | The `index`, `llms`, and `openapi` URLs for this deployment.                                                                                                                      |
+
+A browser session reports `scopes: []` and acts with its whole `effective_role`. A key's scopes are its upper bound,
+not a grant: each call still needs its endpoint's scope and a role that permits it.
+
+`credential.key_prefix` is always a string, never `null`.
+
+## Members
+
+Owners and admins manage people. Every member response carries `tags`, the member's whole list, and `managed_tags`,
+the subset of `tags` that the workspace's directory groups grant. A manual write can't remove a managed tag, so it
+stays in `tags`.
+
+### List members
+
+`GET https://opencode.ai/console/api/v2/members` returns one page of members, ordered by ID. It needs `members:read`.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/members?role=member&tag=design&limit=50" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+| Parameter | Required | Value                                                                                                    |
+| --------- | -------- | -------------------------------------------------------------------------------------------------------- |
+| `email`   | No       | An exact, case-insensitive email address, up to 320 characters.                                          |
+| `search`  | No       | Part of an email address or of the name the workspace shows, up to 320 characters.                       |
+| `tag`     | No       | Members with any of these tags. Repeat the parameter, as in `tag=design&tag=platform`, to match several. |
+| `role`    | No       | `owner`, `admin`, or `member`.                                                                           |
+| `status`  | No       | `active`, or `disabled` once the identity provider deprovisioned them.                                   |
+| `limit`   | No       | Members per page, 1 to 100. Defaults to 50.                                                              |
+| `cursor`  | No       | `next_cursor` from the previous page. Omit it for the first page.                                        |
+
+```json
+{
+  "items": [
+    {
+      "id": "user_01JC2X7Y8Z9A0B1C2D3E4F5G6H",
+      "email": "ada@example.com",
+      "name": "Ada Lovelace",
+      "role": "member",
+      "status": "active",
+      "tags": ["design", "platform-team", "okta-design"],
+      "managed_tags": ["okta-design"],
+      "joined_at": "2026-01-14T09:12:00.000Z"
+    }
+  ],
+  "total": 128,
+  "next_cursor": "djE6dXNlcl8wMUpDMlg3WThaOUEwQjFDMkQzRTRGNUc2SA"
+}
+```
+
+`total` counts every member the filters match, while `next_cursor` narrows only the page. Pass `next_cursor` back
+unchanged; it is opaque, and a cursor this endpoint didn't issue returns `400 invalid_input`. When `next_cursor` is
+`null`, there is no next page.
+
+### Read one member
+
+`GET https://opencode.ai/console/api/v2/members/{id}` returns one member with the fields the list leaves out. It needs
+`members:read`.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/members/user_01JC2X7Y8Z9A0B1C2D3E4F5G6H" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+{
+  "id": "user_01JC2X7Y8Z9A0B1C2D3E4F5G6H",
+  "email": "ada@example.com",
+  "name": "Ada Lovelace",
+  "role": "member",
+  "status": "active",
+  "tags": ["design", "platform-team", "okta-design"],
+  "managed_tags": ["okta-design"],
+  "joined_at": "2026-01-14T09:12:00.000Z",
+  "last_active_at": "2026-12-09T18:41:06.000Z",
+  "sign_in": { "kind": "sso", "provider": "Okta" },
+  "directory_managed": true,
+  "team_keys_created": 2
+}
+```
+
+| Field               | Meaning                                                                                                                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `last_active_at`    | The later of their last tool request and their latest usage, or `null` when neither is on record.                                                                                                                 |
+| `sign_in`           | How they sign in: `kind` is `sso`, `oauth`, `password`, `passkey`, or `unknown`, and `provider` names the identity provider or is `null` when there is none. The whole field is `null` when nothing is on record. |
+| `directory_managed` | Whether the workspace's directory provisioned them, which lets it disable them and grant their tags.                                                                                                              |
+| `team_keys_created` | How many live service account keys they created. Removing them can keep those keys or revoke them.                                                                                                                |
+
+An ID that isn't in the workspace returns `404 member_not_found`.
+
+### Replace a member's tags
+
+`PUT https://opencode.ai/console/api/v2/members/{id}/tags` replaces a member's manual tags with the list you send and
+returns the updated member. It needs `members:tags:write`.
+
+```bash
+curl --fail-with-body --request PUT "https://opencode.ai/console/api/v2/members/user_01JC2X7Y8Z9A0B1C2D3E4F5G6H/tags" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"tags":["design","platform","okta-design"],"expected_tags":["design","platform-team","okta-design"]}'
+```
+
+- The list replaces every manual tag, so omit a tag to remove it. A managed tag stays in `tags` whether you send it or
+  not, because a manual write can't remove it.
+- Send `expected_tags` to refuse the write when the tags changed since you read them. It must match the member's full
+  `tags` array, `managed_tags` included, or the request returns `409 tags_conflict` with `details.current_tags`
+  holding the tags now, so you can merge and retry.
+- A tag is 1 to 32 characters of lowercase letters, digits, `_`, and `-`, starting with a letter or digit. A member
+  can carry up to 200, with no duplicates.
+- You can change an owner's tags, but not an owner's role or membership.
+
+### Change a member's role
+
+`PUT https://opencode.ai/console/api/v2/members/{id}/role` sets `admin` or `member` and returns the updated member.
+It needs `members:roles:write`.
+
+```bash
+curl --fail-with-body --request PUT "https://opencode.ai/console/api/v2/members/user_01JC2X7Y8Z9A0B1C2D3E4F5G6H/role" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"role":"admin"}'
+```
+
+Sending `"role": "owner"` returns `400 invalid_input`, because no key can make another owner. A key also can't change
+an owner's role, which returns `403 owner_role_protected`. The workspace's last-owner rule,
+`409 last_owner_protected`, applies to an owner working in the Console, not to a key.
+
+### Remove a member
+
+`DELETE https://opencode.ai/console/api/v2/members/{id}` removes the member and returns `204 No Content`. It needs
+`members:write`, and removing an `admin` also needs `members:roles:write`.
+
+```bash
+curl --fail-with-body --request DELETE "https://opencode.ai/console/api/v2/members/user_01JC2X7Y8Z9A0B1C2D3E4F5G6H?revoke_team_keys=true" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+| Parameter          | Required | Value                                                                                                 |
+| ------------------ | -------- | ----------------------------------------------------------------------------------------------------- |
+| `revoke_team_keys` | No       | `true` to revoke the service account keys they created, or `false` to keep them. Defaults to `false`. |
+
+No key can remove an owner, which returns `403 owner_role_protected`. A personal key can't remove the member who owns
+it (`409 cannot_remove_self`). Removing an admin without `members:roles:write` returns `403 missing_scope`, and
+`details.required_scope` names the scope.
+
+## Tags
+
+A tag is a label on a member. Policies and budgets match on tags, directory sync adds a tag for each identity provider
+group, and owners and admins manage the manual ones. Manual tags are the ones named in Console or set through this API.
+Console may show tags as **Groups** in the workspace UI and as **Member groups** on a key's **Member tags** row.
+
+### List tags
+
+`GET https://opencode.ai/console/api/v2/tags` returns every tag the workspace has, sorted by slug, with its display
+name, its source, and how many members carry it. It needs `members:read`.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/tags" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+{
+  "items": [
+    { "slug": "design", "name": "Design", "source": "manual", "member_count": 12 },
+    { "slug": "okta-design", "name": "Design (Okta)", "source": "directory", "member_count": 4 }
+  ],
+  "total": 2,
+  "next_cursor": null
+}
+```
+
+The list reads in one page, so `next_cursor` is always `null`. `source` is `manual` for a tag named by hand in Console
+or through this API, or `directory` for one a directory group grants.
+
+### Rename a tag
+
+`PUT https://opencode.ai/console/api/v2/tags/{slug}` sets the display name members see for a manual tag and returns it
+with its member count. It needs `members:tags:write`.
+
+```bash
+curl --fail-with-body --request PUT "https://opencode.ai/console/api/v2/tags/design" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"name":"Design Ops"}'
+```
+
+A tag from a directory group takes that group's own name, so renaming one returns `409 directory_managed_tag`. An
+unknown slug returns `404 tag_not_found`. The name is trimmed and at most 64 characters.
+
+## Invitations
+
+An invitation is one row per workspace and address, holding the role and tags the person joins with. It expires seven
+days after it is sent. Owners and admins manage invitations.
+
+### List invitations
+
+`GET https://opencode.ai/console/api/v2/invitations` returns one page of invitations, ordered by ID descending. It
+needs `members:read`.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v2/invitations?status=pending&limit=50" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+| Parameter | Required | Value                                                                                           |
+| --------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `status`  | No       | `pending` for pending invitations (the default), `expired` for expired ones, or `all` for both. |
+| `email`   | No       | An exact, case-insensitive email address, up to 320 characters.                                 |
+| `limit`   | No       | Invitations per page, 1 to 100. Defaults to 50.                                                 |
+| `cursor`  | No       | `next_cursor` from the previous page. Omit it for the first page.                               |
+
+```json
+{
+  "items": [
+    {
+      "id": "inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2",
+      "email": "grace@example.com",
+      "role": "member",
+      "tags": ["design"],
+      "status": "pending",
+      "send_count": 1,
+      "sent_at": "2026-12-10T10:00:00.000Z",
+      "expires_at": "2026-12-17T10:00:00.000Z"
+    }
+  ],
+  "total": 1,
+  "next_cursor": null
+}
+```
+
+An invitation's `id` is opaque and always starts with `inv_`. Don't parse it. Accepted and revoked invitations
+are never listed, whatever the status filter, and `all` adds expired invitations to pending ones. `sent_at` is when the
+address was last emailed, so a resend moves it without moving the invitation's place in the list. An invitation that
+grants the `owner` role reads back as `role: "owner"`, so a caller that lists one can see why resending or revoking it
+returns `403 owner_role_protected`. Items leave out `email_delivery`, because their emails went out already.
+
+### Invite someone
+
+`POST https://opencode.ai/console/api/v2/invitations` creates an invitation and returns `201 Created` with it. It
+needs `members:write`. Inviting an `admin` also needs `members:roles:write`, and sending `tags` also needs
+`members:tags:write`.
+
+```bash
+curl --fail-with-body --request POST "https://opencode.ai/console/api/v2/invitations" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"email":"grace@example.com","role":"member","tags":["design"]}'
+```
+
+| Field   | Required | Value                                             |
+| ------- | -------- | ------------------------------------------------- |
+| `email` | Yes      | The address to invite, up to 320 characters.      |
+| `role`  | No       | `admin` or `member`. Defaults to `member`.        |
+| `tags`  | No       | The tags the person joins with. Defaults to none. |
+
+The response is the invitation, plus `email_delivery`:
+
+```json
+{
+  "id": "inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2",
+  "email": "grace@example.com",
+  "role": "member",
+  "tags": ["design"],
+  "status": "pending",
+  "send_count": 1,
+  "sent_at": "2026-12-10T10:00:00.000Z",
+  "expires_at": "2026-12-17T10:00:00.000Z",
+  "email_delivery": "sent"
+}
+```
+
+`email_delivery` is `sent` when the email left, or `failed` when the provider refused it. The invitation stands either
+way, and a resend tries the email again.
+
+An address with no invitation, an expired one, or a revoked one is invited: the role and tags you send are stored, the
+expiry is set seven days from now, and one email goes out. An address with a pending invitation returns
+`409 invitation_exists` with `details.invitation_id` and changes nothing, and no email is sent. Resend that invitation
+instead, or revoke it first to replace its role or tags.
+
+An address that already has a member returns `409 already_member` with `details.member_id`. Update that member instead
+of inviting a second identity. A workspace at its member and pending-invitation limit returns
+`409 workspace_member_limit` with `details.limit`.
+
+### Resend an invitation
+
+`POST https://opencode.ai/console/api/v2/invitations/{id}/resend` sends the invitation's email again and returns
+`200 OK` with the invitation. It needs `members:write`.
+
+```bash
+curl --fail-with-body --request POST "https://opencode.ai/console/api/v2/invitations/inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2/resend" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Idempotency-Key: 4f6c1d2e-8a3b-4c5d-9e0f-1a2b3c4d5e6f"
+```
+
+A resend keeps the invitation's existing role and tags, refreshes `expires_at` to seven days from now, sets `sent_at`
+to now, and adds one to `send_count`. It doesn't need `members:roles:write` or `members:tags:write`, because it
+changes neither. The response is the invitation as it now reads, with `email_delivery` saying whether the email left.
+
+```json
+{
+  "id": "inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2",
+  "email": "grace@example.com",
+  "role": "member",
+  "tags": ["design"],
+  "status": "pending",
+  "send_count": 2,
+  "sent_at": "2026-12-10T12:30:00.000Z",
+  "expires_at": "2026-12-17T12:30:00.000Z",
+  "email_delivery": "sent"
+}
+```
+
+The optional `Idempotency-Key` header takes 1 to 128 characters. The API keeps the answer a completed resend sent for
+24 hours, so repeating the key within that window returns that invitation without sending another email or spending
+more quota. A second request carrying the key while the first is still sending returns
+`409 idempotency_in_progress`; wait for the first to answer, then retry with the same key. A key that is empty or
+longer than 128 characters returns `400 invalid_input`.
+
+An unknown or revoked invitation returns `404 invitation_not_found`. These conflicts stop a resend:
+
+- `409 invitation_already_accepted`: the address joined using this invitation. `details.member_id` names the member
+  when Console finds them.
+- `409 already_member`: the address is a member, but joined without this invitation.
+- `409 workspace_member_limit`: the workspace has no room left. `details.limit` holds the limit.
+
+An invitation that grants `owner`, which no key can create, returns `403 owner_role_protected` and stays as it is.
+
+### Revoke an invitation
+
+`DELETE https://opencode.ai/console/api/v2/invitations/{id}` revokes a pending or expired invitation and returns
+`204 No Content`. It needs `members:write`.
+
+```bash
+curl --fail-with-body --request DELETE "https://opencode.ai/console/api/v2/invitations/inv_01JEH3N8Q4R5S6T7V8W9X0Y1Z2" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+A revoked address can be invited again, which re-activates the same invitation with a new expiry. An unknown or
+already-revoked invitation returns `404 invitation_not_found`. An invitation the address already accepted returns
+`409 invitation_already_accepted`; remove the member instead. An invitation that grants `owner` returns
+`403 owner_role_protected` and stays as it is.
+
+## Limits
+
+- Requests count toward the Console API's limit of 300 requests per minute for each member or service account. A
+  personal API key counts against the member who owns it, and a service account key against its service account.
+- A workspace with no payment method and no billing agreement sends at most 25 invitation emails in a rolling
+  24-hour window, counted per workspace and per inviter across workspaces. At either limit, invites and resends return
+  `429 invite_quota_exceeded` with a `Retry-After` header and `details.resets_at`, and both name the exact time room
+  opens up, not the next UTC midnight.
+- A `GET` can briefly lag a write you just made, so re-read before retrying a write.
+
+## Errors
+
+Every failure returns the same JSON envelope:
+
+```json
+{
+  "error": {
+    "code": "tags_conflict",
+    "message": "The member's tags changed since expected_tags was read.",
+    "hint": "Re-read the member's current tags and retry with the updated expected_tags, or omit expected_tags to replace them.",
+    "details": { "current_tags": ["design", "platform"] }
+  }
+}
+```
+
+`code` is stable and machine-readable, `message` says what happened, `hint` says how to fix the request, and
+`details` carries what a retry needs. Branch on `code`, and ignore codes and fields you don't recognize so a later
+addition can't break your client.
+
+`/api/v1/models`, `/api/v2/usage/export`, and the budget endpoints keep their own error formats, except for
+`403 missing_scope`, which every public path answers with this envelope.
+
+| Status | Code                          | Meaning                                                                                                                                              |
+| ------ | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | `invalid_input`               | A parameter, query string, or JSON body didn't decode, or a value is out of range.                                                                   |
+| `400`  | `org_required`                | The request needs a workspace.                                                                                                                       |
+| `401`  | `unauthorized`                | The credential is missing or invalid.                                                                                                                |
+| `401`  | `api_key_expired`             | The key expired.                                                                                                                                     |
+| `403`  | `missing_scope`               | The key lacks the endpoint's scope, which `details.required_scope` names.                                                                            |
+| `403`  | `insufficient_role`           | The caller's role can't do this, such as a member's key on a management endpoint.                                                                    |
+| `403`  | `forbidden`                   | The workspace refuses the request.                                                                                                                   |
+| `403`  | `sso_required`                | The workspace enforces SSO, so the caller must sign in through its SSO connection.                                                                   |
+| `403`  | `ip_not_allowed`              | A service account key was called from outside its IP allowlist.                                                                                      |
+| `403`  | `owner_role_protected`        | The request changes an owner's role or membership, which no key can do.                                                                              |
+| `404`  | `member_not_found`            | No member with that ID is in the workspace.                                                                                                          |
+| `404`  | `tag_not_found`               | No tag with that slug is in the workspace.                                                                                                           |
+| `404`  | `invitation_not_found`        | No invitation with that ID, or it was revoked.                                                                                                       |
+| `404`  | `not_found`                   | The path and method don't match an endpoint.                                                                                                         |
+| `409`  | `tags_conflict`               | `expected_tags` doesn't match the member's current tags, which `details.current_tags` holds.                                                         |
+| `409`  | `directory_managed_tag`       | A directory group grants the tag, so it can't be renamed.                                                                                            |
+| `409`  | `last_owner_protected`        | The change would leave the workspace without an owner. Only a Console browser session hits this.                                                     |
+| `409`  | `cannot_remove_self`          | A personal key tried to remove the member who owns it.                                                                                               |
+| `409`  | `already_member`              | The address is a member already. `details.member_id` names them.                                                                                     |
+| `409`  | `invitation_exists`           | A pending invitation exists. `details.invitation_id` names it.                                                                                       |
+| `409`  | `invitation_already_accepted` | The address joined using this invitation. `details.member_id` names the member when found.                                                           |
+| `409`  | `workspace_member_limit`      | The workspace reached its member and invitation limit, which `details.limit` holds.                                                                  |
+| `409`  | `idempotency_in_progress`     | Another resend with this `Idempotency-Key` is still sending. Retry with the same key once it answers.                                                |
+| `429`  | `rate_limited`                | Over 300 requests a minute. Retry after the seconds in `Retry-After`.                                                                                |
+| `429`  | `invite_quota_exceeded`       | The workspace or inviter used its 25 invitation emails in the rolling 24-hour window. `details.resets_at` and `Retry-After` name when room opens up. |
+| `503`  | `service_unavailable`         | A dependency is down for now. Retry later.                                                                                                           |

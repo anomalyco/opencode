@@ -1,0 +1,109 @@
+name: release-ai-rs
+
+# Verifies and publishes the `opencode-ai` crate (packages/ai-rs/crates/opencode-ai) to crates.io.
+#
+#   gh workflow run release-ai-rs.yml --ref dev -f version=0.1.0
+#     Rehearsal: verifies formatting, clippy, tests, examples, rustdoc, and `cargo publish --dry-run`.
+#   gh workflow run release-ai-rs.yml --ref dev -f version=0.1.0 -f publish=true
+#     Publishes `opencode-ai` to crates.io via crates.io trusted publishing (OIDC) in the `release` environment.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-ai-rs.yml
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Crate semver to publish (must match packages/ai-rs/Cargo.toml)"
+        required: true
+        type: string
+      publish:
+        description: "Publish to crates.io (false runs full verification + --dry-run only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/ai-rs
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Check actor and version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          actor=${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}
+          if ! (shopt -s nocasematch; [[ "$actor" = thdxr || "$actor" = Hona || "$actor" = rekram1-node || "$actor" = simonklee ]]); then
+            echo "::error::$actor is not allowed to release opencode-ai" >&2
+            exit 1
+          fi
+          crate_version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
+          if [ "$crate_version" != "$INPUT_VERSION" ]; then
+            echo "Requested version ($INPUT_VERSION) does not match packages/ai-rs/Cargo.toml ($crate_version)" >&2
+            exit 1
+          fi
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: ai-rs-release-linux
+          workspaces: packages/ai-rs -> target
+          cache-workspace-crates: true
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --workspace --all-features --examples --no-fail-fast
+      - name: Verify rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p opencode-ai --all-features --no-deps
+      - name: Package & verify crates.io dry-run
+        run: cargo publish -p opencode-ai --dry-run --locked
+
+  publish:
+    needs: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish == true &&
+      github.repository == 'anomalyco/opencode' &&
+      github.ref == 'refs/heads/dev'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/ai-rs
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /packages/ai-rs/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: rustup toolchain install
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish opencode-ai to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p opencode-ai --locked --no-verify

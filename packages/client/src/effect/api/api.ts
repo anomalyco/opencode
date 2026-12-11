@@ -1563,6 +1563,17 @@ export type ExperimentalGenerateImageOperation<E = never> = (
   input: ExperimentalGenerateImageInput,
 ) => Effect.Effect<ExperimentalGenerateImageOutput, E>
 
+export type ExperimentalGenerateTranscriptionInput = {
+  readonly model: Model.Ref
+  readonly audio: Generate.File
+  readonly language?: string | undefined
+  readonly prompt?: string | undefined
+}
+export type ExperimentalGenerateTranscriptionOutput = Generate.TranscriptionResult
+export type ExperimentalGenerateTranscriptionOperation<E = never> = (
+  input: ExperimentalGenerateTranscriptionInput,
+) => Effect.Effect<ExperimentalGenerateTranscriptionOutput, E>
+
 export type ExperimentalGenerateVideoCreateInput = {
   readonly model: Model.Ref
   readonly prompt: string
@@ -1598,6 +1609,7 @@ export type ExperimentalGenerateDecisionsOperation<E = never> = (
 export interface ExperimentalGenerateApi<E = never> {
   readonly text: ExperimentalGenerateTextOperation<E>
   readonly image: ExperimentalGenerateImageOperation<E>
+  readonly transcription: ExperimentalGenerateTranscriptionOperation<E>
   readonly video: {
     readonly create: ExperimentalGenerateVideoCreateOperation<E>
     readonly get: ExperimentalGenerateVideoGetOperation<E>

@@ -25,6 +25,7 @@ import {
   Schema,
   Semaphore,
   Stream,
+  SubscriptionRef,
 } from "effect"
 import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -232,6 +233,15 @@ const finished = (row: Pick<Row, "expires_at">, next: number | undefined) =>
 
 const expired = (row: Pick<Row, "expires_at">, now: number) => row.expires_at !== null && now > row.expires_at
 
+/** Whether a finished repeating automation given a new expiry starts again at its next slot. */
+const restarts = (row: Pick<Row, "status" | "next_due_at" | "trigger">, expires: string | false | undefined) =>
+  row.status === "done" && row.next_due_at === null && expires !== undefined && row.trigger.type !== "at"
+
+const expiresFirst = (expiresAt: number | null, due: number | null, now: number) =>
+  expiresAt !== null && (due ?? now) > expiresAt
+    ? Effect.fail(new InvalidError({ reason: "The automation expires before it first runs" }))
+    : Effect.void
+
 const timedOut = (timeout: string) => `Timed out after ${timeout}`
 
 /** Runs `effect`, switching to `orElse` once the row's timeout has passed since the run started at `now`. */
@@ -253,8 +263,32 @@ const limited = <A, E, R, A2, E2, R2>(
   )
 }
 
-/** What an update can change that a run in progress also writes or depends on. */
-const definition = (row: Row) => [row.trigger, row.action, row.state, row.expires_at]
+/**
+ * What a run that read `row` writes once an update landed meanwhile (`current`). The run still counts, but what the
+ * update changed wins: a new trigger keeps its own schedule and cursor, new state is kept, and a new trigger or expiry
+ * decides whether the automation is done. Anything else the run advances as usual, so its slot never runs again.
+ */
+const afterUpdate = (row: Row, current: Row, values: Partial<Row>, now: number) => {
+  const moved = !isDeepStrictEqual(current.trigger, row.trigger)
+  const write = {
+    ...values,
+    ...(moved && { next_due_at: undefined, event_position: undefined }),
+    ...(!isDeepStrictEqual(current.state, row.state) && { state: undefined }),
+  }
+  const reexpired = current.expires_at !== row.expires_at
+  if (moved || current.trigger.type === "event")
+    return values.status === "done" && (moved || reexpired) ? { ...write, status: undefined } : write
+  if (!reexpired) return write
+  // Only the expiry changed: the run used its slot, and the new expiry decides whether another follows.
+  if (values.status === "done") {
+    const next = following(current, now)
+    return finished(current, next) ? write : { ...write, status: undefined, next_due_at: next }
+  }
+  const next = values.next_due_at ?? undefined
+  return next !== undefined && finished(current, next)
+    ? { ...write, status: "done" as const, next_due_at: null }
+    : write
+}
 
 /** What create and update validate: create's input, where an update may also pass false to remove an expiry or timeout. */
 type PrepareInput = Omit<CreateInput, "expires" | "timeout"> & {
@@ -303,6 +337,8 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    // The expiry each open watch waits for, so an update can move it without reopening the stream.
+    const deadlines = new Map<ID, SubscriptionRef.SubscriptionRef<number | null>>()
     // Scheduled runs, one per automation, owned by leadership like watches.
     const runs = yield* FiberMap.make<ID>()
     const slots = yield* Semaphore.make(RUN_CONCURRENCY)
@@ -435,13 +471,11 @@ const layer = Layer.effect(
       values: Partial<Row>,
       options?: { readonly evenIfPaused: boolean },
     ) {
-      // An update since `row` was read wins: the run still counts, but the new definition keeps its schedule and state.
       const current = yield* find(row.id).pipe(Effect.catchTag("Automation.NotFoundError", () => Effect.undefined))
-      const { next_due_at, state, event_position, ...rest } = values
       const write =
-        current === undefined || isDeepStrictEqual(definition(current), definition(row))
+        current === undefined
           ? values
-          : { ...rest, status: values.status === "done" ? undefined : values.status }
+          : afterUpdate(row, current, values, values.time_updated ?? (yield* Clock.currentTimeMillis))
       return yield* db
         .update(AutomationTable)
         .set(write)
@@ -1057,9 +1091,6 @@ const layer = Layer.effect(
     const watch = Effect.fnUntraced(function* (id: ID, expires: number | null) {
       // Expiry stops admission, but cannot cut a delivery between its inbox write and cursor commit.
       const delivery = yield* Semaphore.make(1)
-      const expire = Effect.gen(function* () {
-        yield* expireWatch(yield* find(id), yield* Clock.currentTimeMillis)
-      })
       const open = Effect.gen(function* () {
         const row = yield* find(id)
         const trigger = row.trigger
@@ -1118,16 +1149,34 @@ const layer = Layer.effect(
           ),
         )
       }).pipe(Stream.unwrap, Stream.runDrain)
-      const run =
-        expires === null
-          ? open
-          : Effect.raceFirst(
-              open,
-              Effect.gen(function* () {
-                yield* Effect.sleep(Math.max(0, expires - (yield* Clock.currentTimeMillis)))
-                yield* delivery.withPermit(expire)
-              }),
-            )
+      const deadline = yield* SubscriptionRef.make(expires)
+      deadlines.set(id, deadline)
+      // The deadline may be stale (another process changed the expiry), so the row decides; otherwise wait for its expiry.
+      const expire = Effect.gen(function* () {
+        const row = yield* find(id)
+        const now = yield* Clock.currentTimeMillis
+        if (row.expires_at !== null && now >= row.expires_at) {
+          yield* expireWatch(row, now)
+          return true
+        }
+        yield* SubscriptionRef.set(deadline, row.expires_at)
+        return false
+      })
+      const run = Effect.raceFirst(
+        open,
+        SubscriptionRef.changes(deadline).pipe(
+          Stream.switchMap((at) =>
+            at === null
+              ? Stream.never
+              : Stream.fromEffect(
+                  Clock.currentTimeMillis.pipe(Effect.flatMap((now) => Effect.sleep(Math.max(0, at - now)))),
+                ),
+          ),
+          Stream.mapEffect(() => delivery.withPermit(expire)),
+          Stream.takeUntil((expired) => expired),
+          Stream.runDrain,
+        ),
+      )
       yield* run.pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
@@ -1144,6 +1193,11 @@ const layer = Layer.effect(
               }),
         ),
         Effect.catchTag("Automation.NotFoundError", () => Effect.void),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (deadlines.get(id) === deadline) deadlines.delete(id)
+          }),
+        ),
       )
     })
 
@@ -1347,7 +1401,8 @@ const layer = Layer.effect(
 
     /**
      * Validates and authorizes an automation as create runs it. An update passes its `previous` row, whose directory,
-     * project and, while the trigger is unchanged, zone and next due time it keeps.
+     * project and, while the trigger is unchanged, zone it keeps. The due time and event position it returns are the
+     * new trigger's; update keeps the stored ones while the trigger is unchanged.
      */
     const prepare = Effect.fnUntraced(function* (input: PrepareInput, invocation?: Invocation, previous?: Row) {
       const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
@@ -1400,7 +1455,7 @@ const layer = Layer.effect(
         kept && previous.trigger.type === "at"
           ? { trigger: previous.trigger, due: previous.next_due_at }
           : yield* firstDue(input.trigger, input.action, zone, now)
-      const due = kept ? previous.next_due_at : first.due
+      const due = kept && !restarts(previous, input.expires) ? previous.next_due_at : first.due
       // An update leaves out what it keeps and passes false for what it removes.
       const expires = input.expires
       const expiresAt =
@@ -1412,10 +1467,7 @@ const layer = Layer.effect(
                 onNone: () => Effect.fail(new InvalidError({ reason: `Invalid time: ${expires}` })),
                 onSome: Effect.succeed,
               })
-      if (expiresAt !== null && (!kept || typeof expires === "string") && (due ?? now) > expiresAt)
-        return yield* new InvalidError({
-          reason: "The automation expires before it first runs",
-        })
+      if (!kept || typeof expires === "string") yield* expiresFirst(expiresAt, due, now)
       const timeout =
         input.timeout === undefined
           ? (previous?.timeout ?? null)
@@ -1446,13 +1498,10 @@ const layer = Layer.effect(
         directory,
         name: input.name,
         trigger: first.trigger,
-        event_position:
-          first.trigger.type === "event" && invocation
-            ? { ...(kept ? previous.event_position : undefined), agent: invocation.agent }
-            : null,
+        event_position: first.trigger.type === "event" && invocation ? { agent: invocation.agent } : null,
         tz: DateTime.zoneToString(zone),
         action,
-        next_due_at: due,
+        next_due_at: first.due,
         expires_at: expiresAt,
         timeout,
         now,
@@ -1505,24 +1554,48 @@ const layer = Layer.effect(
           row,
         )
         const moved = !isDeepStrictEqual(row.trigger, values.trigger)
-        // A finished automation given a new trigger or expiry runs again.
-        const retriggered = row.status === "done" && (moved || input.expires !== undefined)
+        // prepare may have waited on a permission ask while a run settled, so the schedule, cursor and status come from
+        // the row as it is now.
         yield* db
-          .update(AutomationTable)
-          .set({
-            ...values,
-            ...(input.state !== undefined && { state: input.state }),
-            status:
-              retriggered && (values.trigger.type === "event" || values.next_due_at !== null) ? "active" : row.status,
-            failures: 0,
-            retry_at: null,
-            time_updated: now,
-          })
-          .where(eq(AutomationTable.id, row.id))
-          .run()
-          .pipe(Effect.orDie)
-        // The new row is written before the old watch closes, so the loop reopens it on the new trigger.
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const current = yield* tx
+                .select()
+                .from(AutomationTable)
+                .where(eq(AutomationTable.id, row.id))
+                .get()
+                .pipe(Effect.orDie)
+              if (!current) return yield* new NotFoundError({ automationID: row.id })
+              const due = moved || restarts(current, input.expires) ? values.next_due_at : current.next_due_at
+              if (typeof input.expires === "string") yield* expiresFirst(values.expires_at, due, now)
+              // A finished automation given a new trigger or expiry runs again.
+              const retriggered = current.status === "done" && (moved || input.expires !== undefined)
+              yield* tx
+                .update(AutomationTable)
+                .set({
+                  ...values,
+                  next_due_at: due,
+                  event_position: values.event_position && {
+                    ...(!moved && current.event_position),
+                    agent: values.event_position.agent,
+                  },
+                  ...(input.state !== undefined && { state: input.state }),
+                  status: retriggered && (values.trigger.type === "event" || due !== null) ? "active" : current.status,
+                  failures: 0,
+                  retry_at: null,
+                  time_updated: now,
+                })
+                .where(eq(AutomationTable.id, row.id))
+                .run()
+                .pipe(Effect.orDie)
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", Effect.die))
+        // The new row is written before the old watch closes, so the loop reopens it on the new trigger. An open watch
+        // on the same trigger only moves its expiry.
         if (moved) yield* FiberMap.remove(watches, row.id)
+        const deadline = deadlines.get(row.id)
+        if (deadline && input.expires !== undefined) yield* SubscriptionRef.set(deadline, values.expires_at)
         yield* doorbell.open
         return info(yield* find(row.id))
       }),

@@ -575,7 +575,7 @@ describe("machine driver", () => {
     }),
   )
 
-  it.effect("runs spawnToFile through sh on workers without output-file", () =>
+  it.effect("fails spawnToFile clearly on workers without output-file and sends them no start", () =>
     Effect.gen(function* () {
       const machine = Machine.make(Environment.ID.make("gpu"))
       const legacy = yield* makeWorker(machine, undefined, {
@@ -585,18 +585,20 @@ describe("machine driver", () => {
       })
       yield* legacy.restore
 
-      const fallback = yield* machine.environment.spawnToFile({
-        command: "/bin/sh",
-        args: ["-c", "echo hi"],
-        cwd: "/work",
-        env: {},
-        outputFile: "/tmp/out.log",
-      })
-      expect(legacy.runs[0]?.outputFile).toBeUndefined()
-      expect(legacy.runs[0]?.argv.slice(0, 2)).toEqual(["sh", "-c"])
-      expect(legacy.runs[0]?.argv.slice(3)).toEqual(["sh", "/tmp/out.log", "/bin/sh", "-c", "echo hi"])
-      yield* legacy.runs[0]!.exit(0)
-      expect(yield* fallback.exit).toEqual({ code: 0 })
+      const unsupported = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo hi"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out.log",
+        }),
+      )
+      expect(unsupported.message).toContain(
+        "gpu's worker does not support output-file; update opencode-worker on that machine",
+      )
+      expect(legacy.received).toEqual([])
+      expect(legacy.runs).toEqual([])
       yield* legacy.cut
 
       const capable = yield* makeWorker(machine, undefined, {
@@ -613,7 +615,6 @@ describe("machine driver", () => {
         outputFile: "/tmp/out.log",
       })
       expect(capable.runs[0]?.outputFile).toBe("/tmp/out.log")
-      expect(capable.runs[0]?.argv).toEqual(["/bin/sh", "-c", "echo hi"])
       yield* capable.runs[0]!.print("hi\n")
       yield* capable.runs[0]!.exit(0)
       expect(yield* proc.exit).toEqual({ code: 0, bytes: 3, lines: 1 })
@@ -621,15 +622,17 @@ describe("machine driver", () => {
       yield* capable.cut
 
       yield* legacy.restore
-      yield* machine.environment.spawnToFile({
-        command: "/bin/sh",
-        args: ["-c", "echo again"],
-        cwd: "/work",
-        env: {},
-        outputFile: "/tmp/out2.log",
-      })
-      expect(legacy.runs[1]?.outputFile).toBeUndefined()
-      expect(legacy.runs[1]?.argv.slice(3)).toEqual(["sh", "/tmp/out2.log", "/bin/sh", "-c", "echo again"])
+      const downgraded = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo again"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out2.log",
+        }),
+      )
+      expect(downgraded.message).toContain("output-file")
+      expect(legacy.received).toEqual([])
     }),
   )
 

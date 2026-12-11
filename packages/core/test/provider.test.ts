@@ -17,10 +17,12 @@ describe("Provider", () => {
         }),
     )
     const packages = entrypoints.filter((specifier) => specifier !== undefined).toSorted()
+    // Core keeps loading removed hyphenated paths mapped onto their replacement entrypoints.
+    const legacy = ["@opencode/ai/providers/openai-compatible-responses"]
 
     expect(packages.filter((specifier) => !Provider.builtinPackages.has(specifier))).toEqual([])
-    expect(Array.from(Provider.builtinPackages).toSorted()).toEqual(packages)
-    for (const specifier of packages) {
+    expect(Array.from(Provider.builtinPackages).toSorted()).toEqual([...packages, ...legacy].toSorted())
+    for (const specifier of [...packages, ...legacy]) {
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
     }

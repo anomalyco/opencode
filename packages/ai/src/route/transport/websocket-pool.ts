@@ -44,7 +44,7 @@ export interface Event {
  * Pool settings. The Effect API takes any `Duration.Input` for a time, where a number is milliseconds; the Promise API
  * takes milliseconds.
  */
-export interface Settings<Time = Duration.Input> {
+export interface Settings<Time = Duration.Input, Request = LLMRequest> {
   /** Defaults to the `WebSocketConstructor` in context, else the global `WebSocket`. */
   readonly connector?: Connector
   /** 15 seconds by default. */
@@ -56,13 +56,13 @@ export interface Settings<Time = Duration.Input> {
   readonly closeIdleAfter?: Time
   readonly onEvent?: (event: Event) => Effect.Effect<void>
   /** Its result selects the socket, so changed headers open a new one. */
-  readonly onHandshake?: (input: Handshake & Served) => Effect.Effect<Handshake>
-  readonly onSend?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
-  readonly onReceive?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
+  readonly onHandshake?: (input: Handshake & Served<Request>) => Effect.Effect<Handshake>
+  readonly onSend?: (input: Served<Request> & { readonly frame: string }) => Effect.Effect<string>
+  readonly onReceive?: (input: Served<Request> & { readonly frame: string }) => Effect.Effect<string>
 }
 
 /** A hook's session, and the request with its model's options merged (set by every built-in API). */
-export type Served = { readonly session: string; readonly request?: LLMRequest }
+export type Served<Request = LLMRequest> = { readonly session: string; readonly request?: Request }
 
 /** A call's socket session. Times are like `Settings`'. */
 export interface Options<Time = Duration.Input> {
@@ -112,6 +112,8 @@ interface State {
   readonly session: string
   readonly lock: Semaphore.Semaphore
   closed: boolean
+  /** Calls waiting for `lock`. */
+  users: number
   httpFallback: boolean
   streamFailures: number
   socket?: Connection
@@ -245,6 +247,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
   })
 
   // Runs with the session's lock held, as the call that last used the socket ends, so the next call cancels it first.
+  // The session is then forgotten unless a call is waiting for it. A session with a live socket has no HTTP fallback or
+  // stream failures to keep: both retire its socket.
   const closeWhenIdle = (owner: State) =>
     Effect.suspend(() => {
       const socket = owner.socket
@@ -253,7 +257,15 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         Effect.andThen(
           owner.lock.withPermits(1)(
             Effect.suspend(() =>
-              owner.socket === socket && !socket.active ? retire(owner, socket) : Effect.void,
+              owner.socket === socket && !socket.active
+                ? retire(owner, socket).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        if (owner.users === 0 && states.get(owner.session) === owner) states.delete(owner.session)
+                      }),
+                    ),
+                  )
+                : Effect.void,
             ).pipe(Effect.uninterruptible),
           ),
         ),
@@ -489,31 +501,36 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const idleLimit = options.idleTimeout === undefined ? undefined : decodeTimeout(options.idleTimeout, IDLE_TIMEOUT)
     return {
       execute: (exchange) => {
-        const existing = states.get(options.session)
-        const owner = existing ?? {
-          session: options.session,
-          lock: Semaphore.makeUnsafe(1),
-          closed: false,
-          httpFallback: false,
-          streamFailures: 0,
-        }
-        if (!existing) states.set(options.session, owner)
         let execution: WebSocketChannelExecution | undefined
         return Effect.succeed({
           get http() {
             return execution?.http
           },
           frames: Stream.unwrap(
-            Effect.acquireRelease(
-              owner.lock.take(1),
-              () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
-              { interruptible: true },
-            ).pipe(
-              Effect.andThen(cancelIdle(owner)),
-              Effect.andThen(start(owner, exchange, idleLimit)),
-              Effect.tap((started) => Effect.sync(() => (execution = started))),
-              Effect.map((started) => started.frames),
-            ),
+            Effect.suspend(() => {
+              const existing = states.get(options.session)
+              const owner = existing ?? {
+                session: options.session,
+                lock: Semaphore.makeUnsafe(1),
+                closed: false,
+                users: 0,
+                httpFallback: false,
+                streamFailures: 0,
+              }
+              if (!existing) states.set(options.session, owner)
+              owner.users++
+              return Effect.acquireRelease(
+                owner.lock.take(1),
+                () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
+                { interruptible: true },
+              ).pipe(
+                Effect.ensuring(Effect.sync(() => owner.users--)),
+                Effect.andThen(cancelIdle(owner)),
+                Effect.andThen(start(owner, exchange, idleLimit)),
+                Effect.tap((started) => Effect.sync(() => (execution = started))),
+                Effect.map((started) => started.frames),
+              )
+            }),
           ),
           complete: Effect.suspend(() => execution?.complete ?? Effect.void),
         })

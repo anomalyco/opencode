@@ -7,6 +7,8 @@ import { isModel, type Model } from "./model.js"
 import {
   AIError,
   type BaseRequest,
+  Json,
+  type JsonObject,
   NativeMetadata,
   NativeOptions,
   Usage,
@@ -18,7 +20,7 @@ import {
 // ---------------------------------------------------------------------------
 
 export const DecisionTextPart = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
-export const DecisionJsonPart = Schema.Struct({ type: Schema.Literal("json"), value: Schema.Json })
+export const DecisionJsonPart = Schema.Struct({ type: Schema.Literal("json"), value: Json })
 export const DecisionMediaPart = Schema.Struct({
   type: Schema.Literal("media"),
   media: Media.AssetSchema,
@@ -37,7 +39,7 @@ export type DecisionMediaPartInput = Omit<typeof DecisionMediaPart.Type, "media"
 export type DecisionPartInput = Exclude<DecisionPart, { readonly type: "media" }> | DecisionMediaPartInput
 
 /** A plain object is one `json` part. */
-export type DecisionInput = typeof Schema.JsonObject.Type | ReadonlyArray<DecisionPartInput>
+export type DecisionInput = JsonObject | ReadonlyArray<DecisionPartInput>
 
 // ---------------------------------------------------------------------------
 // Questions

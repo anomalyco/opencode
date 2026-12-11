@@ -1492,11 +1492,9 @@ declare module "opencode:plugin" {
       compaction_jobs?: boolean
       session_tools?: boolean
       sqlite_fts?: boolean
-      litellm?: boolean
       portkey?: boolean
       kong?: boolean
       browser_stream_tunnel?: boolean
-      identities?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
@@ -2185,6 +2183,15 @@ declare module "opencode:plugin" {
       label: string
       description?: string
     }>
+  }
+
+  export type GenerateTranscriptionResult = {
+    text: string
+    language?: string
+    duration?: number
+    cost?: MoneyUSD
+    tokens?: GenerateUsage
+    native?: GenerateNative
   }
 
   /** Token counts, when the provider reports them */
@@ -5062,6 +5069,12 @@ declare module "opencode:plugin" {
         }) => Promise<{
           text: string
         }>
+        transcription: (input: {
+          model: ModelRef
+          audio: GenerateFile
+          language?: string
+          prompt?: string
+        }) => Promise<GenerateTranscriptionResult>
         video: {
           create: (input: {
             model: ModelRef

@@ -34,7 +34,7 @@ import { hostEnvironmentLayer } from "./fixture/environment"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { advance } from "./lib/clock"
+import { advance, drain } from "./lib/clock"
 
 const wakes: Session.ID[] = []
 const Wake = Context.Reference<Effect.Effect<void>>("test/automation/wake", { defaultValue: () => Effect.void })
@@ -797,6 +797,36 @@ it.effect("skips an oversized rendered event prompt without creating a child", (
     expect((yield* db.select().from(AutomationTable).get())?.event_position?.cursor).toBe("large")
     expect((yield* db.select().from(SessionTable).all()).filter((row) => row.parent_id === sessionID)).toHaveLength(0)
     expect(wakes).toEqual([])
+  }),
+)
+
+it.effect("moves an open watch's expiry when it is updated, without reopening its stream", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const a = yield* f.create({ expires: "in 10 seconds" })
+    yield* f.start
+    const first = yield* f.opened
+    // Another process removing the expiry keeps the watch open past the deadline it opened with.
+    const { db } = yield* Database.Service
+    yield* db.update(AutomationTable).set({ expires_at: null }).where(eq(AutomationTable.id, a.id)).run()
+    yield* TestClock.adjust("10 seconds")
+    yield* drain
+    expect(yield* f.automations.get(a.id)).toMatchObject({ status: "active", expires: undefined })
+
+    // So does removing an expiry this process set.
+    yield* f.automations.update({ id: a.id, expires: "in 10 seconds" }, invocation)
+    yield* f.automations.update({ id: a.id, expires: false }, invocation)
+    yield* TestClock.adjust("10 seconds")
+    yield* drain
+    expect(yield* f.automations.get(a.id)).toMatchObject({ status: "active", expires: undefined })
+
+    // A new expiry ends it then, with no event needed.
+    yield* f.automations.update({ id: a.id, expires: "in 5 seconds" }, invocation)
+    yield* TestClock.adjust("5 seconds")
+    const row = yield* f.settled(a.id, (row) => row.status !== "active")
+    expect(row).toMatchObject({ status: "done", lastOutcome: "expired", runCount: 0 })
+    expect(yield* f.cancelled).toBe(first.id)
+    expect(f.state.streams).toHaveLength(1)
   }),
 )
 

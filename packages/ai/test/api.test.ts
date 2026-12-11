@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Stream } from "effect"
-import { HttpClient, HttpClientRequest } from "effect/http"
+import { ConfigProvider, Effect, Stream } from "effect"
+import { Headers, HttpClient, HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
-import { ai, StreamEvent } from "../src/effect.js"
+import { ai, Provider, Secret, StreamEvent } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { BedrockAuth } from "../src/protocols/utils/bedrock-auth.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
@@ -271,4 +272,131 @@ describe("Api.make", () => {
       expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )
+
+  describe("context.apiKey", () => {
+    const capture = Api.make({
+      name: "capture",
+      kind: "language",
+      stream: (_request, context) =>
+        Stream.make(
+          ...(context.apiKey === undefined ? [] : [StreamEvent.textDelta({ id: "t", text: context.apiKey })]),
+          StreamEvent.finish({ reason: "stop" }),
+        ),
+    })
+    const bare = Provider.make({ id: "bare", apis: { language: capture } })
+    const keyed = Provider.make({
+      id: "keyed",
+      auth: Provider.apiKey(["CUSTOM_PRIMARY_KEY", "CUSTOM_FALLBACK_KEY"], { authToken: true }),
+      apis: { language: capture },
+    })
+    const readKey = (request: ReturnType<typeof ai.request>, env: Record<string, string> = {}) =>
+      ai.generate(request).pipe(
+        Effect.map((response) => {
+          const first = response.message.content[0]
+          return first?.type === "text" ? first.text : undefined
+        }),
+        Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+      )
+
+    it.effect("passes provider-level keys, Secret values, and per-request overrides", () =>
+      Effect.gen(function* () {
+        expect(yield* readKey(ai.request({ model: bare({ apiKey: "sk-bare" }).model("m"), prompt: "hi" }))).toBe(
+          "sk-bare",
+        )
+        expect(yield* readKey(ai.request({ model: keyed({ apiKey: "sk-keyed" }).model("m"), prompt: "hi" }))).toBe(
+          "sk-keyed",
+        )
+        expect(
+          yield* readKey(ai.request({ model: keyed({ apiKey: Secret.make("sk-secret") }).model("m"), prompt: "hi" })),
+        ).toBe("sk-secret")
+        expect(
+          yield* readKey(
+            ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "sk-request" }),
+          ),
+        ).toBe("sk-request")
+        expect(
+          yield* readKey(
+            ai.request({
+              model: keyed({ apiKey: "sk-provider" }).model("m"),
+              prompt: "hi",
+              apiKey: Secret.make("sk-request-secret"),
+            }),
+          ),
+        ).toBe("sk-request-secret")
+      }),
+    )
+
+    it.effect("reads env defaults and passes undefined when unset", () =>
+      Effect.gen(function* () {
+        expect(
+          yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" }), { CUSTOM_FALLBACK_KEY: "sk-env" }),
+        ).toBe("sk-env")
+        expect(yield* readKey(ai.request({ model: keyed().model("m"), prompt: "hi" }))).toBeUndefined()
+      }),
+    )
+
+    it.effect("fails with Authentication on an empty or redacted explicit key", () =>
+      Effect.gen(function* () {
+        const emptyModel = { ...bare().model("m"), auth: { type: "key" as const, key: Secret.make("") } }
+        const emptyExplicit = yield* readKey(ai.request({ model: emptyModel, prompt: "hi" })).pipe(Effect.flip)
+        expect(emptyExplicit.reason._tag).toBe("Authentication")
+
+        const redactedExplicit = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "<redacted>" }).model("m"), prompt: "hi" }),
+        ).pipe(Effect.flip)
+        expect(redactedExplicit.reason._tag).toBe("Authentication")
+
+        const emptyRequest = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "" }),
+        ).pipe(Effect.flip)
+        expect(emptyRequest.reason._tag).toBe("Authentication")
+
+        const redactedRequest = yield* readKey(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "<redacted>" }),
+        ).pipe(Effect.flip)
+        expect(redactedRequest.reason._tag).toBe("Authentication")
+      }),
+    )
+
+    it.effect("leaves keyless and non-key auth undefined", () =>
+      Effect.gen(function* () {
+        const sigv4 = Provider.make({
+          id: "sigv4",
+          apis: {
+            language: capture.with({
+              auth: BedrockAuth.auth(
+                { credentials: { accessKeyId: "AKIA", secretAccessKey: "secret" }, region: "us-east-1" },
+                { mode: "sigv4" },
+              ),
+            }),
+          },
+        })
+        const oauth = Provider.make({
+          id: "oauth",
+          apis: {
+            language: capture.with({
+              auth: Auth.custom((input) => Effect.succeed(Headers.set(input.headers, "authorization", "Bearer tok"))),
+            }),
+          },
+        })
+        expect(yield* readKey(ai.request({ model: bare().model("m"), prompt: "hi" }))).toBeUndefined()
+        expect(yield* readKey(ai.request({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" }))).toBeUndefined()
+        expect(
+          yield* readKey(
+            ai.request({
+              model: keyed({ authToken: "bearer-token" } as Provider.Settings & Provider.AuthTokenSettings).model("m"),
+              prompt: "hi",
+            }),
+          ),
+        ).toBeUndefined()
+        expect(
+          yield* readKey(ai.request({ model: sigv4({ apiKey: "sk-ignored" }).model("m"), prompt: "hi" })),
+        ).toBeUndefined()
+        expect(
+          yield* readKey(ai.request({ model: oauth({ apiKey: "sk-ignored" }).model("m"), prompt: "hi" })),
+        ).toBeUndefined()
+      }),
+    )
+  })
 })

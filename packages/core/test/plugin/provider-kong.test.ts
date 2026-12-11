@@ -4,7 +4,6 @@ import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -24,13 +23,9 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { makePluginTestLayer, PluginTestLayer } from "./fixture"
+import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
-// The identity plugin reads the identities flag as the app started with it, not from each test's config.
-const withIdentities = testEffect(
-  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
-)
 const providerID = Provider.ID.make("kong")
 const integrationID = Integration.ID.make("kong")
 const decode = Schema.decodeUnknownSync(Info)
@@ -125,7 +120,7 @@ const configure = Effect.fn(function* (providers?: unknown, flag = true, extra: 
       type: "document",
       info: decode({
         ...extra,
-        experimental: { kong: flag, ...(extra.identities ? { identities: true } : {}) },
+        experimental: { kong: flag },
         ...(providers ? { providers } : {}),
       }),
     }),
@@ -498,7 +493,7 @@ describe("KongPlugin", () => {
     ),
   )
 
-  withIdentities.live("drops the discovered models while the provider's identity is signed out", () =>
+  it.live("drops the discovered models while the provider's identity is signed out", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
         const kong = yield* gateway
@@ -542,7 +537,7 @@ describe("KongPlugin", () => {
     ),
   )
 
-  withIdentities.effect("offers only the identity's sign-in in /connect when the provider names one", () =>
+  it.effect("offers only the identity's sign-in in /connect when the provider names one", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
         const kong = yield* gateway

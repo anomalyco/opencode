@@ -2,6 +2,7 @@ import { Config, Effect, Option } from "effect"
 import { Headers } from "effect/http"
 import { Auth, type AuthInput } from "../../route/auth.js"
 import { AIError } from "../../schema/index.js"
+import type { ApiKeyInput } from "../../secret.js"
 import { ProviderShared } from "../shared.js"
 
 /**
@@ -125,7 +126,10 @@ export const region = (input: {
 }
 
 /** The bearer token: the configured key, else `AWS_BEARER_TOKEN_BEDROCK`. `sigv4` mode ignores both. */
-export const bearerToken = (input: { readonly apiKey?: string }, mode: "bearer" | "sigv4" | undefined) => {
+export const bearerToken = (
+  input: { readonly apiKey?: ApiKeyInput },
+  mode: "bearer" | "sigv4" | undefined,
+): Effect.Effect<ApiKeyInput | undefined, Config.ConfigError> => {
   if (mode === "sigv4") return Effect.succeed(undefined)
   // A null key from JSON config falls back like an omitted one.
   if (input.apiKey !== undefined && input.apiKey !== null) return Effect.succeed(input.apiKey)
@@ -133,7 +137,7 @@ export const bearerToken = (input: { readonly apiKey?: string }, mode: "bearer" 
 }
 
 export interface ResolveAuthInput {
-  readonly apiKey?: string
+  readonly apiKey?: ApiKeyInput
   readonly credentials?: Credentials
   readonly profile?: string
   readonly region?: string

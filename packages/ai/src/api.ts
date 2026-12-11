@@ -4,6 +4,7 @@ import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest, Deci
 import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
+import { resolveApiKey } from "./route/credential.js"
 import type { CompactionOperations, ExecuteOptions } from "./route/client.js"
 import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { byModel } from "./api-internal.js"
@@ -25,6 +26,7 @@ import {
   type LanguageModelCompatibility,
   type LLMRequest,
   type NativeOptions,
+  type NativeOptionsOf,
   type RequestOptions,
   type StreamEvent,
   type TextPart,
@@ -69,11 +71,12 @@ export const matchKind = <K extends Kind, R extends { readonly [P in Kind]: unkn
 ): R[K] => handlers[kind](api)
 
 /**
- * Where one host serves an API and how it authenticates: what `with` sets on any API. `baseURL` is a string, or an
- * effect that reads the environment when a model is made and fails on bad settings.
+ * Where one host serves an API and how it authenticates: what `with` sets on any API. Shared by both runtimes, so
+ * `baseURL` is a plain string; Effect callers that need a deferred `Effect` base URL use `Api.with(api, { baseURL })`
+ * from `@opencode/ai/effect`.
  */
 export interface HostSettings {
-  readonly baseURL?: BaseURL
+  readonly baseURL?: string
   readonly query?: Readonly<Record<string, string>>
   readonly auth?: Auth.ApiKey
   /** `native` namespace this API's models emit and read. */
@@ -146,11 +149,11 @@ export interface LanguageApi<
 export interface MediaApi<
   Name extends string = string,
   K extends MediaKind = MediaKind,
-  Request extends MediaRoute.MediaRequest = MediaRoute.MediaRequest,
+  Options extends NativeOptions = NativeOptions,
 > extends Ref<Name, K> {
-  readonly with: (settings: MediaSettings) => MediaApi<Name, K, Request>
-  /** Type only: the requests this API's models take. */
-  readonly "~request"?: Request
+  readonly with: (settings: MediaSettings) => MediaApi<Name, K, Options>
+  /** Type only: the provider options this API's models take. */
+  readonly "~options"?: Options
 }
 
 export interface DecisionApi<Name extends string = string, Options extends DecisionOptions = DecisionOptions>
@@ -180,8 +183,8 @@ export type AnyApi = KindMap[Kind]["view"]
 export type Public<A> =
   A extends LanguageApi<infer Name, infer Options, infer Compact>
     ? LanguageApi<Name, Options, Compact>
-    : A extends MediaApi<infer Name, infer K, infer Request>
-      ? MediaApi<Name, K, Request>
+    : A extends MediaApi<infer Name, infer K, infer Options>
+      ? MediaApi<Name, K, Options>
       : A extends DecisionApi<infer Name, infer Options>
         ? DecisionApi<Name, Options>
         : A extends EmbeddingApi<infer Name, infer Options>
@@ -248,7 +251,7 @@ export interface Media<
   K extends MediaKind = MediaKind,
   Request extends MediaRoute.MediaRequest = MediaRoute.MediaRequest,
 > extends MediaPatch,
-    MediaApi<Name, K, Request> {
+    MediaApi<Name, K, NativeOptionsOf<Request["model"]>> {
   readonly name: Name
   readonly kind: K
   readonly protocol: MediaProtocolOf<Request>
@@ -452,7 +455,12 @@ export const maxValues = (value: MaxValues | undefined, modelID: string) =>
 
 /** What `stream` is given besides the request. */
 export interface Context {
-  readonly apiKey?: LLMRequest["apiKey"]
+  /**
+   * The resolved API key for this call: the request's `apiKey`, else the provider's key or environment variable.
+   * `undefined` when no key is configured or when the provider uses non-key auth (AWS SigV4, OAuth or token flows,
+   * `authToken`).
+   */
+  readonly apiKey?: string
 }
 
 /**
@@ -485,9 +493,15 @@ export const make = <const Name extends string>(input: {
       request.http?.timeout,
     )
     const middleware = RequestExecutor.withFetch(request.http?.fetch, options?.http)
-    return input.stream(normalize(request), { apiKey: request.apiKey }).pipe(
-      Stream.provideContext(RequestExecutor.clientContext(execute, middleware)),
-      Stream.mapError((error) => (error instanceof AIError ? error : fromClientError(error))),
+    return Stream.unwrap(
+      resolveApiKey(request.model.auth, request.apiKey).pipe(
+        Effect.map((apiKey) =>
+          input.stream(normalize(request), { apiKey }).pipe(
+            Stream.provideContext(RequestExecutor.clientContext(execute, middleware)),
+            Stream.mapError((error) => (error instanceof AIError ? error : fromClientError(error))),
+          ),
+        ),
+      ),
     )
   },
   with: withLanguage as Custom<Name>["with"],

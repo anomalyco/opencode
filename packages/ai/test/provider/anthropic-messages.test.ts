@@ -486,7 +486,7 @@ describe("Anthropic Messages route", () => {
       ).toEqual([
         user("Use the tool."),
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "Done." }] },
         user("Also check tests."),
         system("Update."),
       ])
@@ -532,7 +532,7 @@ describe("Anthropic Messages route", () => {
             {
               type: "tool_result",
               tool_use_id: "call_1",
-              content: '"Done."',
+              content: "Done.",
               is_error: undefined,
               cache_control: undefined,
             },
@@ -584,7 +584,7 @@ describe("Anthropic Messages route", () => {
             {
               type: "tool_result",
               tool_use_id: "call_1",
-              content: '"Done."',
+              content: "Done.",
               is_error: undefined,
               cache_control: undefined,
             },
@@ -635,7 +635,7 @@ describe("Anthropic Messages route", () => {
 
       expect(prepared.body.messages.slice(1)).toEqual([
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "Done." }] },
         { role: "system", content: [{ type: "text", text: "Too early.", cache_control: undefined }] },
       ])
     }),

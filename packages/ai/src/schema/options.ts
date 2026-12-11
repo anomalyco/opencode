@@ -5,8 +5,15 @@ import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
 
+/** Any JSON value. Declared locally so Promise types never reference `effect/Schema`. */
+export type Json = string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json }
+export const Json: Schema.Codec<Json> = Schema.Json
+
+/** A JSON object. */
+export type JsonObject = { readonly [key: string]: Json }
+
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
-export type JsonSchema = Schema.Schema.Type<typeof JsonSchema>
+export type JsonSchema = { readonly [x: string]: unknown }
 
 export const mergeJsonRecords = (
   ...items: ReadonlyArray<Record<string, unknown> | undefined>
@@ -127,6 +134,11 @@ export interface RequestHttpOptions<Time = Duration.Input> extends HttpOptions<T
   /** Sends this call through `fetch` instead of the client's HTTP executor. */
   readonly fetch?: typeof globalThis.fetch
 }
+
+/** A request, or request input, of the Effect API with its `http` time limits in milliseconds. */
+export type PromiseRequest<Request> = Request extends unknown
+  ? Omit<Request, "http"> & { readonly http?: HttpOptionTypes<number>["request"] }
+  : never
 
 /**
  * Deployment transport settings of models and APIs. Both APIs share models and APIs, so their time limits are

@@ -69,8 +69,8 @@ export interface Inline<Request, Response> {
 }
 
 /** The `native` namespace a model's API emits and reads. */
-export const metadataKey = (model: { readonly provider: string; readonly api: { readonly metadataKey?: string } }) =>
-  model.api.metadataKey ?? model.provider
+export const metadataKey = (model: { readonly provider: string; readonly api?: { readonly metadataKey?: string } }) =>
+  model.api?.metadataKey ?? model.provider
 
 export const inline = <Request, Response>(
   route: Identity,
@@ -87,7 +87,11 @@ export interface Started<Token> {
 export interface PollContext<Token> {
   readonly token: Token
   /** The polling model, for protocols one API serves under several providers (metadata keys, asset refs). */
-  readonly model: { readonly id: string; readonly provider: ProviderID }
+  readonly model: {
+    readonly id: string
+    readonly provider: ProviderID
+    readonly api?: { readonly metadataKey?: string }
+  }
   /**
    * What an authenticated download of `url` needs, for result URLs that only download with the API key: the headers a
    * GET would send (deployment headers plus auth) and the caller's scoped middleware. Spread it into `Media.url`. URLs
@@ -187,6 +191,7 @@ const FAILURES = {
   InvalidRequest: AIError.InvalidRequest,
   Authentication: AIError.Authentication,
   RateLimit: AIError.RateLimit,
+  ContentFilter: AIError.ContentFilter,
 }
 
 export type Failure = keyof typeof FAILURES | "Provider"

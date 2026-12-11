@@ -48,30 +48,6 @@ describe("AIError.partial", () => {
     }),
   )
 
-  it.effect("generate with schema keeps the raw output when the token limit cuts off the forced tool call", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.complete(
-          { reason: "length" },
-          StreamEvent.textStart({ id: "text-0" }),
-          StreamEvent.textDelta({ id: "text-0", text: "Thinking about the answer" }),
-        ),
-      )
-
-      const error = yield* ai
-        .generate({
-          model,
-          prompt: "Answer",
-          schema: Schema.Struct({ answer: Schema.String }),
-        })
-        .pipe(Effect.flip)
-
-      expect(error.reason).toMatchObject({ _tag: "Incomplete", finish: { reason: "length" } })
-      expect(error.partial?.text).toBe("Thinking about the answer")
-    }),
-  )
-
   it.effect("stream keeps the output that arrived before a mid-stream failure", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

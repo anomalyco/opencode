@@ -88,7 +88,7 @@ const isToolFileRef = Schema.is(SessionStored.ToolFileRef)
 const isMessageID = Schema.is(SessionMessage.ID)
 const decodeModelJson = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
 const decodeNativeWindow = Schema.decodeUnknownOption(SessionHistory.NativeWindow)
-const decodeCodeMode = Schema.decodeUnknownOption(Schema.toCodecJson(CodeModeCatalog.Summary))
+const decodeCodeMode = Schema.decodeUnknownOption(Schema.toCodecJson(CodeModeCatalog.Catalog))
 const FALLBACK_MODEL: Model.Ref = { providerID: Provider.ID.make("unknown"), id: Model.ID.make("unknown") }
 
 const nonNeg = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)

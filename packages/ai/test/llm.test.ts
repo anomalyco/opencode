@@ -6,20 +6,22 @@ import {
   CacheHint,
   GenerationOptions,
   type LLMRequestInput,
+  Message,
   StreamEvent,
   ToolEntry,
+  ToolMessage,
   ToolNamespace,
+  ToolResultPart,
+  ToolResultValue,
 } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import {
-  Message,
   type LanguageModel,
   SystemMessage,
   ToolCallPart,
   ToolDefinition,
-  ToolResultPart,
   UserMessage,
 } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
@@ -201,12 +203,34 @@ describe("llm constructors", () => {
 
   test("builds assistant tool calls and tool result messages", () => {
     const call = ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "weather" } })
-    const result = ToolResultPart.make({ id: "call_1", name: "lookup", result: { temperature: 72 } })
+    const objectResult = ToolResultPart.make({ id: "call_1", name: "lookup", result: { temperature: 72 } })
+    const textResult = ToolResultPart.make({ id: "call_2", name: "lookup", result: "22°C and clear" })
+    const jsonStringResult = ToolResultPart.make({
+      id: "call_3",
+      name: "lookup",
+      result: "22°C and clear",
+      resultType: "json",
+    })
 
     expect(Message.assistant([call]).content).toEqual([call])
-    expect(Message.tool(result).content).toEqual([
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 72 })).toEqual({ type: "json", value: { temperature: 72 } })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
+    expect(Message.tool(objectResult).content).toEqual([
       { type: "tool-result", id: "call_1", name: "lookup", result: { type: "json", value: { temperature: 72 } } },
     ])
+    expect(Message.tool({ id: "call_2", name: "lookup", result: "22°C and clear" }).content).toEqual([textResult])
+    expect(
+      Message.tool({ id: "call_3", name: "lookup", result: "22°C and clear", resultType: "json" }).content,
+    ).toEqual([jsonStringResult])
+
+    const grouped = Message.tool([
+      { id: "call_2", name: "lookup", result: "22°C and clear" },
+      objectResult,
+      { id: "call_3", name: "lookup", result: "22°C and clear", resultType: "json" },
+    ])
+    expect(grouped).toBeInstanceOf(ToolMessage)
+    expect(grouped.content).toEqual([textResult, objectResult, jsonStringResult])
   })
 
   test("builds chronological text-only system updates separately from the initial system prompt", () => {

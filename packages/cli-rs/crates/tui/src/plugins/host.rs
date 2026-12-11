@@ -61,6 +61,12 @@ impl Host for Tui {
         &self.app
     }
 
+    /// The footer's pill spinner sits on its text's line, as the session popup's rows do; every
+    /// other plugin keeps the TUI's frames.
+    fn spinner_frames(&self, plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        (plugin == Some(super::prompt_footer::ID)).then_some(&opencode_ui::motion::SPINNER_FRAMES_LOW[..])
+    }
+
     fn theme(&self) -> Theme {
         self.page()
     }
@@ -1071,6 +1077,14 @@ impl abi::Read for Reader<'_> {
         const FOOTER_COST: &str = "session.footer_cost";
         if name == FOOTER_COST {
             return Some(Value::Bool(crate::frame::session_cost(self.tui)));
+        }
+        // The surface of a subagent's strip, where the footer mounts on a child, as `#rrggbbaa`; a
+        // constant for the same scan.
+        const STRIP_SURFACE: &str = super::prompt_footer::STRIP_SURFACE;
+        if name == STRIP_SURFACE {
+            let theme = self.tui.page();
+            let color = theme.decrease(&theme.background.raised.base, 1);
+            return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
         }
         // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
         const CONTEXT_RING: &str = "session.context_ring";

@@ -271,6 +271,15 @@ describe("ai.video.status / result / cancel", () => {
       message: "xAI Video generation failed (failed_precondition): Extension is not supported.",
     },
     {
+      body: {
+        status: "failed",
+        error: { code: "imagine:content-moderated", message: "Generated video rejected by content moderation." },
+      },
+      tag: "ContentFilter",
+      message:
+        "xAI Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
+    },
+    {
       body: { status: "failed", error: { code: "permission_denied", message: "Team lacks access." } },
       tag: "Authentication",
       message: "xAI Video generation failed (permission_denied): Team lacks access.",
@@ -313,15 +322,12 @@ describe("ai.video.status / result / cancel", () => {
           ),
         )
       expect(flagged.native).toEqual({ xai: { requestId: "req_1", respectModeration: false } })
-      const withheld = yield* ai.video
-        .result(model, "req_1")
-        .pipe(
-          Effect.flip,
-          Effect.provide(
-            layer((input) => Effect.succeed(json(input, { status: "done", video: { respect_moderation: false } }))),
-          ),
-        )
-      expect(withheld.reason._tag).toBe("ContentFilter")
+      for (const video of [{ respect_moderation: false }, { url: "", respect_moderation: false }]) {
+        const withheld = yield* ai.video
+          .result(model, "req_1")
+          .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, { status: "done", video })))))
+        expect(withheld.reason._tag).toBe("ContentFilter")
+      }
     }),
   )
 
