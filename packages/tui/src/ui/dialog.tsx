@@ -1,4 +1,5 @@
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import {
   batch,
   children,
@@ -14,7 +15,7 @@ import {
 } from "solid-js"
 import { Keymap } from "../context/keymap"
 import { ThemeContextProvider, useTheme } from "../context/theme"
-import { InputRenderable, MouseButton, Renderable, RGBA, TextAttributes } from "@opentui/core"
+import { BoxRenderable, InputRenderable, MouseButton, Renderable, RGBA, TextAttributes } from "@opentui/core"
 import { createStore } from "solid-js/store"
 import { useToast } from "./toast"
 import { useClipboard } from "../context/clipboard"
@@ -37,12 +38,38 @@ export function Dialog(
   props: ParentProps<{
     size?: DialogSize
     centered?: boolean
+    /** Raise the dialog when its content does not fit below the usual top gap, so none of it is cut. */
+    fit?: boolean
     onClose: () => void
   }>,
 ) {
+  const dialog = useDialog()
   const dimensions = useTerminalDimensions()
   const theme = useTheme().surface("dialog")
   const renderer = useRenderer()
+  const [contentHeight, setContentHeight] = createSignal(0)
+  let content: BoxRenderable | undefined
+  // The content's height does not depend on the gap, so measuring it settles in one frame. The box's last row is
+  // its own bottom padding, which the usual gap already cuts on short terminals; only the rows above it have to fit.
+  // A tightly spaced dialog has no padding rows, so nothing is left over.
+  const trailing = () => (dialog.tight ? 0 : 1)
+  const topGap = () => {
+    if (props.centered) return 0
+    if (!props.fit) return dimensions().height / 4
+    return Math.max(0, Math.min(dimensions().height / 4, dimensions().height - (contentHeight() - trailing())))
+  }
+  const measure = () => {
+    if (!content || content.isDestroyed) return setContentHeight(0)
+    setContentHeight(content.height)
+    // Once there is no gap left to give, drop the dialog's own vertical spacing before any row is cut. It stays
+    // tight until the terminal resizes, so the layout cannot flip back and forth.
+    if (props.fit && content.height > dimensions().height) dialog.setTight(true)
+  }
+  createEffect(() => {
+    dimensions()
+    dialog.setTight(false)
+    queueMicrotask(measure)
+  })
 
   let dismiss = false
   return (
@@ -64,12 +91,16 @@ export function Dialog(
         justifyContent={props.centered ? "center" : undefined}
         position="absolute"
         zIndex={3000}
-        paddingTop={props.centered ? 0 : dimensions().height / 4}
+        paddingTop={topGap()}
         left={0}
         top={0}
         backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
       >
         <box
+          ref={(value: BoxRenderable) => {
+            content = value
+          }}
+          onSizeChange={measure}
           onMouseUp={(e: { stopPropagation(): void }) => {
             // A selection release must bubble up to the copy-on-select handler in
             // DialogProvider; the backdrop's dismiss flag keeps it from closing the dialog.
@@ -80,7 +111,7 @@ export function Dialog(
           width={dialogWidth(props.size ?? "medium")}
           maxWidth={dimensions().width - 2}
           backgroundColor={theme.background.base}
-          paddingTop={1}
+          paddingTop={dialog.tight ? 0 : 1}
         >
           {props.children}
         </box>
@@ -150,15 +181,31 @@ export function DialogLayout(
      * 0 lets a raised `DialogBleed` body meet the footer band.
      */
     footerGap?: number
+    /** Fill the parent's height, keeping the footer at the bottom. */
+    grow?: boolean
   }>,
 ) {
+  const dialog = useDialog()
   const inset = () => props.inset ?? DIALOG_INSET
   const newDesigns = useNewDesigns()
+  // A tightly spaced dialog drops its own padding and inter-block gaps; every other dialog keeps them.
+  const tight = () => dialog.tight
   const footerGap = () => (newDesigns() && props.footer && props.buttons === undefined ? (props.footerGap ?? 1) : 1)
   return (
-    <box id={props.id} paddingLeft={inset()} paddingRight={inset()} paddingBottom={1} gap={1}>
+    <box
+      id={props.id}
+      paddingLeft={inset()}
+      paddingRight={inset()}
+      paddingBottom={tight() ? 0 : 1}
+      gap={tight() ? 0 : 1}
+      flexGrow={props.grow ? 1 : undefined}
+    >
       {props.header}
-      <box paddingBottom={Math.max(0, footerGap() - 1)} marginBottom={Math.min(0, footerGap() - 1)}>
+      <box
+        paddingBottom={tight() ? 0 : Math.max(0, footerGap() - 1)}
+        marginBottom={tight() ? 0 : Math.min(0, footerGap() - 1)}
+        flexGrow={props.grow ? 1 : undefined}
+      >
         {props.children}
       </box>
       <Show when={props.buttons === undefined} fallback={props.buttons}>
@@ -178,26 +225,49 @@ export function DialogLayout(
 
 export type DialogButton = { label: string; run: () => void }
 
-/** A right-aligned row of buttons; the active one is highlighted. Arrow keys and Enter are bound by the dialog. */
-export function DialogButtons(props: { buttons: DialogButton[]; active: number; onActive?: (index: number) => void }) {
+/**
+ * A right-aligned row of buttons; the active one is highlighted. Arrow keys and Enter are bound by the dialog.
+ * `hints` are extra key actions, shown on the left.
+ */
+export function DialogButtons(props: {
+  buttons: DialogButton[]
+  active: number
+  onActive?: (index: number) => void
+  hints?: DialogFooterAction[]
+}) {
   const theme = useTheme().surface("dialog")
+  const shortcuts = Keymap.useShortcuts()
+  const hints = () =>
+    (props.hints ?? []).flatMap((action) => {
+      if (action.key !== undefined || action.command === undefined) return [action]
+      const key = shortcuts.get(action.command)
+      return key ? [{ ...action, key }] : []
+    })
   return (
-    <box flexDirection="row" justifyContent="flex-end">
-      <For each={props.buttons}>
-        {(button, index) => (
-          <box
-            paddingLeft={1}
-            paddingRight={1}
-            backgroundColor={props.active === index() ? theme.background.action.primary.focused : undefined}
-            onMouseOver={() => props.onActive?.(index())}
-            onMouseUp={() => button.run()}
-          >
-            <text fg={props.active === index() ? theme.text.action.primary.focused : theme.text.muted}>
-              {button.label}
-            </text>
-          </box>
-        )}
-      </For>
+    <box flexDirection="row" justifyContent={hints().length > 0 ? "space-between" : "flex-end"}>
+      <Show when={hints().length > 0}>
+        {/* Hint items pad one cell for hover, so pull them back to line up with the body. */}
+        <box flexDirection="row" marginLeft={-1}>
+          <For each={hints()}>{(action) => <DialogFooterItem action={action} variant="secondary" />}</For>
+        </box>
+      </Show>
+      <box flexDirection="row">
+        <For each={props.buttons}>
+          {(button, index) => (
+            <box
+              paddingLeft={1}
+              paddingRight={1}
+              backgroundColor={props.active === index() ? theme.background.action.primary.focused : undefined}
+              onMouseOver={() => props.onActive?.(index())}
+              onMouseUp={() => button.run()}
+            >
+              <text fg={props.active === index() ? theme.text.action.primary.focused : theme.text.muted}>
+                {button.label}
+              </text>
+            </box>
+          )}
+        </For>
+      </box>
     </box>
   )
 }
@@ -344,6 +414,8 @@ function init() {
     }[],
     size: "medium" as DialogSize,
     centered: false,
+    fit: false,
+    tight: false,
   })
 
   const renderer = useRenderer()
@@ -425,6 +497,8 @@ function init() {
       batch(() => {
         setStore("size", "medium")
         setStore("centered", false)
+        setStore("fit", false)
+        setStore("tight", false)
         setStore("stack", [])
       })
       refocus()
@@ -440,6 +514,8 @@ function init() {
       batch(() => {
         setStore("size", options?.size ?? "medium")
         setStore("centered", false)
+        setStore("fit", false)
+        setStore("tight", false)
         setStore("stack", [
           {
             element: input,
@@ -466,6 +542,18 @@ function init() {
     },
     setCentered(centered: boolean) {
       setStore("centered", centered)
+    },
+    get fit() {
+      return store.fit
+    },
+    setFit(fit: boolean) {
+      setStore("fit", fit)
+    },
+    get tight() {
+      return store.tight
+    },
+    setTight(tight: boolean) {
+      setStore("tight", tight)
     },
   }
 }
@@ -502,7 +590,12 @@ export function DialogProvider(props: ParentProps) {
         }
       >
         <Show when={value.stack.length}>
-          <Dialog onClose={() => value.clear()} size={value.size} centered={value.centered}>
+          <Dialog
+            onClose={() => value.clear()}
+            size={value.size}
+            centered={value.centered}
+            fit={value.fit}
+          >
             {/* Render each entry once: inserting the element function directly would re-run it, remounting
                 the dialog with fresh state, whenever a signal it reads at its root (e.g. a top-level <Show>) changes. */}
             <Show when={value.stack.at(-1)} keyed>

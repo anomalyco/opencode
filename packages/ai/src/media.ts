@@ -1,13 +1,13 @@
 export * as Media from "./media.js"
 
-import { Effect, FileSystem, Result, Schema, SchemaGetter } from "effect"
+import { Result, Schema, SchemaGetter } from "effect"
 import { Base64 } from "effect/encoding"
-import { HttpClientRequest } from "effect/http"
 import { ProviderID } from "./schema/ids.js"
-import { AIError, InvalidProviderOutputError, InvalidRequestError } from "./schema/errors.js"
-import { ProviderMetadata } from "./schema/options.js"
-import { responseHttp, Service } from "./route/executor-service.js"
-import { detectMediaType, fileMediaType } from "./utils/media-type.js"
+import { AIError } from "./schema/errors.js"
+import { NativeMetadata } from "./schema/options.js"
+import { assetState, stateOf } from "./media-state.js"
+import type { HttpMiddleware } from "./route/executor.js"
+import { detectMediaType } from "./utils/media-type.js"
 
 export { detectMediaType } from "./utils/media-type.js"
 
@@ -37,7 +37,7 @@ const UrlSource = Schema.Struct({
   expiresAt: Schema.optional(Schema.Number),
 })
 
-/** A provider-side handle: OpenAI `file_id`, Gemini file URI, `gs://`, `runway://`, or a prior generation id. */
+/** A provider-side handle: OpenAI `file_id`, Gemini file URI, `gs://`, or a prior generation id. */
 const RefSource = Schema.Struct({
   type: Schema.Literal("ref"),
   provider: ProviderID,
@@ -89,32 +89,26 @@ export type Info = Schema.Schema.Type<typeof Info>
 // ---------------------------------------------------------------------------
 
 const invalid = (message: string, cause?: unknown) =>
-  new AIError({ reason: new InvalidRequestError({ message, cause }) })
+  new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })
 
 /** Synchronous view of an inline payload; `undefined` for `url` and `ref` sources, which carry no local bytes. */
 export interface Inline {
-  readonly mime: string
+  /** `Asset.mediaType`, lowercased. */
+  readonly mediaType: string
   readonly base64: string
   readonly dataUrl: string
 }
 
+/**
+ * Media as plain data: a serializable `source` and caller metadata. Read its payload with `ai.bytes`, `ai.base64`,
+ * `ai.dataUrl`, `ai.chunks` and `ai.materialize`.
+ */
 export class Asset {
   readonly source: Source
   /** Derived from the source: declared type, sniffed magic bytes, then `application/octet-stream`. */
   readonly mediaType: string
-  readonly kind: Kind
   readonly info?: Info
-  /** Epoch milliseconds after which a `url` source stops resolving. */
-  readonly expiresAt?: number
-  readonly providerMetadata?: ProviderMetadata
-  /** Transient download credentials for `url` sources; see `Asset.Input.headers`. */
-  readonly headers?: Record<string, string>
-
-  // Derived payload forms are cached on the instance because every protocol lowering re-reads the same payload. The
-  // cache is check-then-set (concurrent first reads of a `url` source may both download) and is never observable
-  // through `source`, so round-tripping through `Media.from(asset.source)` stays lossless.
-  #bytes: Uint8Array | undefined
-  #base64: string | undefined
+  readonly native?: NativeMetadata
 
   constructor(input: Asset.Input) {
     this.source = input.source
@@ -122,51 +116,27 @@ export class Asset {
       input.source.mediaType ??
       (input.source.type === "bytes" ? detectMediaType(input.source.data) : undefined) ??
       OCTET_STREAM
-    this.kind = kindOf(this.mediaType)
     this.info = input.info
-    this.expiresAt = input.source.type === "url" ? input.source.expiresAt : undefined
-    this.providerMetadata = input.providerMetadata
-    this.headers = input.source.type === "url" ? input.headers : undefined
+    this.native = input.native
+    if (input.source.type === "url") assetState.set(this, { headers: input.headers, middleware: input.middleware })
+  }
+
+  get kind(): Kind {
+    return kindOf(this.mediaType)
+  }
+
+  /** Epoch milliseconds after which a `url` source stops resolving. */
+  get expiresAt() {
+    return this.source.type === "url" ? this.source.expiresAt : undefined
   }
 
   /** Inline payload without effects, for protocols that embed base64 or data URLs directly. */
   inline(): Inline | undefined {
     const source = this.source
     if (source.type !== "bytes" && source.type !== "base64") return undefined
-    const base64 = source.type === "base64" ? source.data : (this.#base64 ??= Base64.encode(source.data))
-    const mime = this.mediaType.toLowerCase()
-    return { mime, base64, dataUrl: `data:${mime};base64,${base64}` }
-  }
-
-  /** Decoded payload; downloads `url` sources through the request executor and caches the result. */
-  bytes(): Effect.Effect<Uint8Array, AIError, Service> {
-    return Effect.suspend(() => {
-      const source = this.source
-      if (source.type === "bytes") return Effect.succeed(source.data)
-      if (this.#bytes !== undefined) return Effect.succeed(this.#bytes)
-      if (source.type === "ref")
-        return Effect.fail(invalid(`Cannot materialize provider ref ${source.provider}:${source.id}`))
-      const decoded =
-        source.type === "base64"
-          ? Effect.fromResult(Base64.decode(source.data)).pipe(
-              Effect.mapError((cause) => invalid(`Media asset contains invalid base64 data`, cause)),
-            )
-          : download(source, this.headers)
-      return decoded.pipe(Effect.tap((data) => Effect.sync(() => (this.#bytes = data))))
-    })
-  }
-
-  base64(): Effect.Effect<string, AIError, Service> {
-    return Effect.suspend(() => {
-      const source = this.source
-      if (source.type === "base64") return Effect.succeed(source.data)
-      if (this.#base64 !== undefined) return Effect.succeed(this.#base64)
-      return this.bytes().pipe(Effect.map((data) => (this.#base64 = Base64.encode(data))))
-    })
-  }
-
-  dataUrl(): Effect.Effect<string, AIError, Service> {
-    return this.base64().pipe(Effect.map((data) => `data:${this.mediaType};base64,${data}`))
+    const base64 = source.type === "base64" ? source.data : (stateOf(this).base64 ??= Base64.encode(source.data))
+    const mediaType = this.mediaType.toLowerCase()
+    return { mediaType, base64, dataUrl: `data:${mediaType};base64,${base64}` }
   }
 
   /**
@@ -178,18 +148,8 @@ export class Asset {
     return {
       source: source.type === "bytes" ? { ...source, data: Base64.encode(source.data) } : source,
       info: this.info,
-      providerMetadata: this.providerMetadata,
+      native: this.native,
     }
-  }
-
-  /** Pull `url` sources into owned bytes before the URL expires. Inline sources return themselves. */
-  materialize(): Effect.Effect<Asset, AIError, Service> {
-    if (this.source.type === "bytes" || this.source.type === "base64") return Effect.succeed(this)
-    return this.bytes().pipe(
-      Effect.map((data) =>
-        bytes(data, this.source.mediaType, { info: this.info, providerMetadata: this.providerMetadata }),
-      ),
-    )
   }
 }
 
@@ -197,13 +157,19 @@ export namespace Asset {
   export interface Input {
     readonly source: Source
     readonly info?: Info
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
     /**
-     * Headers required to download a `url` source, such as the provider API key Veo demands for its file URIs.
+     * Headers required to download a `url` source, such as a provider API key.
      * They are runtime-only: never part of `source`, `toJSON()`, or `AssetSchema`, so a persisted asset cannot leak
-     * credentials and cannot be downloaded again after a round-trip. Call `materialize()` before persisting.
+     * credentials and cannot be downloaded again after a round-trip. Call `ai.materialize(asset)` before persisting.
      */
     readonly headers?: Record<string, string>
+    /**
+     * Middleware for downloading a `url` source, runtime-only like `headers`. A download never uses the caller's
+     * scoped middleware (`AI.withMiddleware`), so hooks that add provider credentials can't reach another
+     * host. Routes set this to that middleware only for result URLs on the provider's origin.
+     */
+    readonly middleware?: HttpMiddleware
   }
 }
 
@@ -211,13 +177,13 @@ export namespace Asset {
 export const AssetEncoded = Schema.Struct({
   source: Source,
   info: Schema.optional(Info),
-  providerMetadata: Schema.optional(ProviderMetadata),
+  native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "Media.AssetEncoded" })
 
 const encodeAsset = (asset: Asset): typeof AssetEncoded.Type => ({
   source: asset.source,
   info: asset.info,
-  providerMetadata: asset.providerMetadata,
+  native: asset.native,
 })
 
 const AssetInstance = Schema.declare((value): value is Asset => value instanceof Asset, {
@@ -232,28 +198,19 @@ export const AssetSchema = AssetEncoded.pipe(
   }),
 )
 
-const download = Effect.fn("Media.download")(function* (
-  source: Extract<Source, { readonly type: "url" }>,
-  headers: Record<string, string> | undefined,
-) {
-  const executor = yield* Service
-  const response = yield* executor.execute(
-    HttpClientRequest.get(source.url).pipe(HttpClientRequest.setHeaders(headers ?? {})),
-  )
-  const buffer = yield* response.arrayBuffer.pipe(
-    Effect.mapError(
-      (cause) =>
-        new AIError({
-          reason: new InvalidProviderOutputError({
-            message: `Failed to read media from ${source.url}`,
-            http: responseHttp(response),
-            cause,
-          }),
-        }),
-    ),
-  )
-  return new Uint8Array(buffer)
-})
+/**
+ * An image, or a URL or provider file reference whose type it doesn't state, which the provider checks itself. Build one with
+ * `Media.image`; an asset known to be a video, audio or document is rejected.
+ */
+export const ImageAssetSchema = AssetInstance.check(
+  Schema.makeFilter(
+    (asset) =>
+      asset.kind === "image" ||
+      ((asset.source.type === "url" || asset.source.type === "ref") && asset.source.mediaType === undefined) ||
+      `expected an image, got ${asset.mediaType}`,
+  ),
+).pipe(Schema.brand("Media.ImageAsset"))
+export type ImageAsset = typeof ImageAssetSchema.Type
 
 // ---------------------------------------------------------------------------
 // Constructors
@@ -288,6 +245,17 @@ export const parseDataUrl = (value: string, options?: AssetOptions) => {
   return match === null ? undefined : base64(match[2], match[1], options)
 }
 
+/**
+ * The asset a tool-result file names: `uri` holds a data URL, a URL or bare base64, and the declared `mime` wins over a
+ * data URL's own type.
+ */
+export const fromToolFile = (file: { readonly uri: string; readonly mime: string }) => {
+  const parsed = parseDataUrl(file.uri)
+  if (parsed) return from({ ...parsed.source, mediaType: file.mime })
+  if (file.uri.includes("://")) return url(file.uri, { mediaType: file.mime })
+  return base64(file.uri, file.mime)
+}
+
 /** Parse a `data:<mime>;base64,<data>` URL. Malformed input throws a typed `AIError` because constructors are sync. */
 export const fromDataUrl = (dataUrl: string, options?: AssetOptions) => {
   const asset = parseDataUrl(dataUrl, options)
@@ -300,6 +268,13 @@ export type Data = Uint8Array | ArrayBuffer | URL | string
 
 /** What file inputs accept: an `Asset` or plain `Data`. */
 export type Input = Asset | Data
+
+/** Normalize input into an `ImageAsset`; throws when it's known not to be an image. */
+export const image = (input: Input, mediaType?: string): ImageAsset => {
+  const asset = make(input, mediaType)
+  if (!Schema.is(ImageAssetSchema)(asset)) throw invalid(`expected an image, got ${asset.mediaType}`)
+  return asset
+}
 
 /**
  * Normalize file input into an `Asset`. Data URLs carry their media type and bytes or base64 are sniffed from magic
@@ -317,7 +292,7 @@ export const make = (input: Input, mediaType?: string): Asset => {
   }
   if (input instanceof URL || /^https?:\/\//i.test(value)) return url(value, { mediaType })
   if (!BASE64.test(value))
-    throw invalid("Media strings must be base64, a data URL or an http(s) URL; read files with Media.file")
+    throw invalid("Media strings must be base64, a data URL or an http(s) URL; read files with ai.file")
   return base64(value, mediaType ?? requireMediaType(sniffBase64(value)))
 }
 
@@ -333,23 +308,3 @@ const requireMediaType = (detected: string | undefined) => {
   if (detected === undefined) throw invalid("Media data needs a mediaType because its type cannot be detected")
   return detected
 }
-
-/** Read a file through `FileSystem` and sniff its media type from magic bytes, then the extension. */
-export const file = (path: string, options?: AssetOptions): Effect.Effect<Asset, AIError, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const data = yield* fs
-      .readFile(path)
-      .pipe(Effect.mapError((cause) => invalid(`Failed to read media file ${path}`, cause)))
-    return bytes(data, fileMediaType(data, path), options)
-  })
-
-/** Materialize an asset and write its bytes through `FileSystem`. */
-export const write = (asset: Asset, path: string): Effect.Effect<void, AIError, FileSystem.FileSystem | Service> =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const data = yield* asset.bytes()
-    yield* fs
-      .writeFile(path, data)
-      .pipe(Effect.mapError((cause) => invalid(`Failed to write media file ${path}`, cause)))
-  })

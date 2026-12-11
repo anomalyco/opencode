@@ -20,7 +20,7 @@ export type Protocol = typeof Protocol.Type
 export const Protocol = Schema.Literals(["legacy", "auto", "2026-07-28"]).annotate({
   identifier: "Mcp.Protocol",
   description:
-    'MCP protocol negotiation. "legacy" (default) opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. "auto" probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. "2026-07-28" requires that revision and fails otherwise.',
+    'MCP protocol negotiation. "auto" (default) probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. "legacy" opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. "2026-07-28" requires that revision and fails otherwise.',
 })
 
 export class LocalConfig extends Schema.Class<LocalConfig>("Mcp.LocalConfig")({
@@ -59,6 +59,10 @@ export class RemoteConfig extends Schema.Class<RemoteConfig>("Mcp.RemoteConfig")
   url: Schema.String,
   headers: Schema.Record(Schema.String, Schema.String).pipe(optional),
   oauth: Schema.Union([OAuthConfig, Schema.Literal(false)]).pipe(optional),
+  identity: Schema.String.pipe(optional).annotate({
+    description:
+      "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`, instead of the server's own OAuth. Requires the identities flag.",
+  }),
   disabled: Schema.Boolean.pipe(optional),
   codemode: Schema.Boolean.pipe(optional).annotate({
     description: "Expose this server's tools through Code Mode. Defaults to true.",
@@ -67,7 +71,7 @@ export class RemoteConfig extends Schema.Class<RemoteConfig>("Mcp.RemoteConfig")
   protocol: Protocol.pipe(optional),
   pool: Schema.Boolean.pipe(optional).annotate({
     description:
-      'Share one connection to this server across every directory that configures it identically, instead of one per directory. Only connections that negotiate the 2026-07-28 revision are shared; an unset "protocol" becomes "auto", and "legacy" never shares. Defaults to false.',
+      'Share one connection to this server across every directory that configures it identically, instead of one per directory. Only connections that negotiate the 2026-07-28 revision are shared; an unset "protocol" becomes "auto", and "legacy" never shares. Defaults to true.',
   }),
 }) {}
 
@@ -94,6 +98,23 @@ export type Status = typeof Status.Type
 export const Status = Schema.Union([Connected, Pending, Disabled, Failed, NeedsAuth]).pipe(
   Schema.toTaggedUnion("status"),
 )
+
+/**
+ * An MCP Events subscription: `pending` until its server confirms the stream, `active` while it does, and `ended` when
+ * the server terminated or rejected it, or no longer offers events. Pending covers a server that is not connected.
+ * Experimental: MCP Events is a draft extension; may change without compatibility guarantees.
+ */
+export const SubscriptionStatus = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("pending") }),
+  Schema.Struct({ status: Schema.Literal("active") }),
+  Schema.Struct({ status: Schema.Literal("ended"), reason: Schema.Literal("unavailable") }),
+  Schema.Struct({
+    status: Schema.Literal("ended"),
+    reason: Schema.Literals(["terminated", "rejected"]),
+    error: Schema.Struct({ code: Schema.Number, message: Schema.String }),
+  }),
+]).annotate({ identifier: "Mcp.SubscriptionStatus" })
+export type SubscriptionStatus = typeof SubscriptionStatus.Type
 
 export interface Server extends Schema.Schema.Type<typeof Server> {}
 export const Server = Schema.Struct({
@@ -130,18 +151,22 @@ export const ResourceCatalog = Schema.Struct({
   templates: Schema.Array(ResourceTemplate),
 }).annotate({ identifier: "Mcp.ResourceCatalog" })
 
+const Meta = Schema.Record(Schema.String, Schema.Json)
+
 export const ResourceContentPart = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("text"),
     uri: Schema.String,
     text: Schema.String,
     mimeType: optional(Schema.String),
+    _meta: optional(Meta),
   }),
   Schema.Struct({
     type: Schema.Literal("blob"),
     uri: Schema.String,
     blob: Schema.String,
     mimeType: optional(Schema.String),
+    _meta: optional(Meta),
   }),
 ]).pipe(Schema.toTaggedUnion("type"), Schema.annotate({ identifier: "Mcp.ResourceContentPart" }))
 export type ResourceContentPart = typeof ResourceContentPart.Type
@@ -152,3 +177,17 @@ export const ResourceContent = Schema.Struct({
   uri: Schema.String,
   contents: Schema.Array(ResourceContentPart),
 }).annotate({ identifier: "Mcp.ResourceContent" })
+
+/** The MCP Apps extension, which servers check before attaching views to their tools. */
+export const APP_EXTENSION = "io.modelcontextprotocol/ui"
+/** The type of an MCP App's view, an HTML document. */
+export const APP_MIME = "text/html;profile=mcp-app"
+
+/** A tool result as an MCP App's view receives it, with the server's own content blocks. */
+export interface AppCallResult extends Schema.Schema.Type<typeof AppCallResult> {}
+export const AppCallResult = Schema.Struct({
+  isError: Schema.Boolean,
+  content: Schema.Array(Meta),
+  structuredContent: optional(Schema.Json),
+  _meta: optional(Meta),
+}).annotate({ identifier: "Mcp.AppCallResult" })

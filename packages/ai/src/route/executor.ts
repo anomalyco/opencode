@@ -1,4 +1,4 @@
-import { Cause, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Stream } from "effect"
 import {
   FetchHttpClient,
   Headers,
@@ -7,11 +7,38 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http"
-import { HttpContext, HttpRateLimitDetails, AIError, TransportError } from "../schema/index.js"
+import { AIError, HttpContext, HttpRateLimitDetails } from "../schema/errors.js"
+import { decodeTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
-import { headerDetails, responseHttp, Service, type HttpMiddleware, type Interface } from "./executor-service.js"
+import {
+  BodyTimeoutError,
+  ClientMiddleware,
+  composeMiddleware,
+  CurrentMiddleware,
+  CurrentTimeout,
+  CurrentTls,
+  headerDetails,
+  httpError,
+  rootCause,
+  Service,
+  type HttpMiddleware,
+  type HttpOperation,
+  type Interface,
+} from "./executor-service.js"
 
-export { responseHttp, Service } from "./executor-service.js"
+export {
+  ClientMiddleware,
+  composeMiddleware,
+  CurrentMiddleware,
+  CurrentTimeout,
+  CurrentTls,
+  responseBytes,
+  responseHttp,
+  responseStream,
+  responseText,
+  Service,
+  withMiddleware,
+} from "./executor-service.js"
 export type { HttpHandler, HttpMiddleware, Interface, RequestExecutorService } from "./executor-service.js"
 
 const normalizedHeaders = (headers: Headers.Headers) =>
@@ -38,7 +65,7 @@ const addRateLimitValue = (target: Record<string, string>, key: string, value: s
   if (key.length > 0) target[key] = value
 }
 
-const rateLimitDetails = (headers: Record<string, string>, retryAfter: number | undefined) => {
+const rateLimitDetails = (headers: Record<string, string>) => {
   const limit: Record<string, string> = {}
   const remaining: Record<string, string> = {}
   const reset: Record<string, string> = {}
@@ -60,16 +87,10 @@ const rateLimitDetails = (headers: Record<string, string>, retryAfter: number | 
     return addRateLimitValue(reset, anthropic[1], value)
   })
 
-  if (
-    retryAfter === undefined &&
-    Object.keys(limit).length === 0 &&
-    Object.keys(remaining).length === 0 &&
-    Object.keys(reset).length === 0
-  )
+  if (Object.keys(limit).length === 0 && Object.keys(remaining).length === 0 && Object.keys(reset).length === 0)
     return undefined
 
   return new HttpRateLimitDetails({
-    retryAfterMs: retryAfter,
     limit: Object.keys(limit).length === 0 ? undefined : limit,
     remaining: Object.keys(remaining).length === 0 ? undefined : remaining,
     reset: Object.keys(reset).length === 0 ? undefined : reset,
@@ -78,28 +99,41 @@ const rateLimitDetails = (headers: Record<string, string>, retryAfter: number | 
 
 const MAX_BODY_CHARS = 2000
 
+const requestTarget = (url: string) => {
+  const parsed = URL.parse(url)
+  return parsed ? `${parsed.origin}${parsed.pathname}` : url.split(/[?#]/)[0]
+}
+
 // Without a recognized message, show the raw body so the provider's explanation is never dropped.
-const providerMessage = (status: number, body: string | void) => {
+const providerMessage = (request: HttpClientRequest.HttpClientRequest, status: number, body: string | void) => {
   const fallback = `Provider request failed with HTTP ${status}`
   const text = body?.trim() ?? ""
   const message = providerErrorMessage(text)
   if (message) return message
   // Gateway and proxy HTML error pages are markup, not an explanation.
-  if (!text || /^<(?:!doctype|html)/i.test(text)) return fallback
+  if (!text || /^<(?:!doctype|html)/i.test(text))
+    return request.url ? `${fallback} (${request.method} ${requestTarget(request.url)})` : fallback
   return `${fallback}: ${text.length > MAX_BODY_CHARS ? `${text.slice(0, MAX_BODY_CHARS)}…` : text}`
 }
 
 const statusError = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status < 400 ? Effect.succeed(response) : Effect.flatMap(failedResponse(response), Effect.fail)
+
+/** The failure a failed response reports, classified from its status, headers and body. */
+export const failedResponse = (response: HttpClientResponse.HttpClientResponse) =>
   Effect.gen(function* () {
-    if (response.status < 400) return response
     const result = yield* response.text.pipe(Effect.result)
-    return yield* httpFailure({
-      message: providerMessage(response.status, result._tag === "Success" ? result.success : undefined),
+    return httpFailure({
+      message: providerMessage(
+        response.request,
+        response.status,
+        result._tag === "Success" ? result.success : undefined,
+      ),
       url: response.request.url,
       status: response.status,
       responseHeaders: headerDetails(response.headers),
       responseBody: result._tag === "Success" ? result.success : undefined,
-      cause: result._tag === "Failure" ? (result.failure.cause ?? result.failure) : undefined,
+      cause: result._tag === "Failure" ? rootCause(result.failure) : undefined,
     })
   })
 
@@ -114,16 +148,14 @@ export const httpFailure = (input: {
   readonly cause?: unknown
 }) => {
   const headers = normalizedHeaders(Headers.fromInput(input.responseHeaders))
-  const retryAfter = retryAfterMs(headers)
-  const rateLimit = rateLimitDetails(headers, retryAfter)
   return new AIError({
     reason: classifyProviderFailure({
       message: input.message,
       status: input.status,
       data: input.data,
       rawBody: input.responseBody,
-      retryAfterMs: retryAfter,
-      rateLimit,
+      retryAfterMs: retryAfterMs(headers),
+      rateLimit: rateLimitDetails(headers),
       cause: input.cause,
       http:
         input.status === undefined || input.url === undefined
@@ -133,125 +165,203 @@ export const httpFailure = (input: {
   })
 }
 
-type HttpOperation = "request" | "read"
+const timeoutError = (
+  url: string,
+  operation: HttpOperation,
+  message: string,
+  scope: AIError.Timeout["scope"],
+  http?: HttpContext,
+) => new AIError({ reason: new AIError.Timeout({ message, operation, scope, url, http }) })
 
-const NativeTransportFailure = Schema.Struct({
-  message: Schema.String,
-  code: Schema.optionalKey(Schema.String),
-  cause: Schema.optionalKey(Schema.Unknown),
-})
-const decodeNativeTransportFailure = Schema.decodeUnknownOption(NativeTransportFailure)
+const bodyTimeoutError = (response: HttpClientResponse.HttpClientResponse, scope: BodyTimeoutError["scope"]) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.DecodeError({
+      request: response.request,
+      response,
+      cause: new BodyTimeoutError(scope),
+    }),
+  })
 
-const nativeTransportFailure = (error: unknown) => {
-  const failure = Option.getOrUndefined(decodeNativeTransportFailure(error))
-  if (!failure) return undefined
-  if (failure.code !== undefined) return failure
-  const cause = Option.getOrUndefined(decodeNativeTransportFailure(failure.cause))
-  if (cause?.code !== undefined) return cause
-  return failure
+// A response with one of these statuses has no body to re-wrap.
+const NO_BODY = new Set([101, 204, 205, 304])
+
+/**
+ * Re-wraps the body behind the chunk and whole-request limits, so every way of reading it (`stream`, `text`, `json`,
+ * `formData`, ...) fails cleanly once it stalls.
+ */
+const withBodyTimeouts = (
+  raw: HttpClientResponse.HttpClientResponse,
+  limits: { readonly chunk: Duration.Duration; readonly deadline: number | undefined },
+): Effect.Effect<HttpClientResponse.HttpClientResponse> => {
+  if (NO_BODY.has(raw.status) || (!Duration.isFinite(limits.chunk) && limits.deadline === undefined))
+    return Effect.succeed(raw)
+  const chunked = raw.stream.pipe(
+    Stream.catchIf(
+      (error) => error.reason._tag === "EmptyBodyError",
+      () => Stream.empty,
+    ),
+    Stream.timeoutOrElse({
+      duration: limits.chunk,
+      orElse: () => Stream.fail(bodyTimeoutError(raw, "chunk")),
+    }),
+  )
+  const deadline = limits.deadline
+  const body =
+    deadline === undefined
+      ? chunked
+      : Stream.unwrap(
+          Effect.map(Clock.currentTimeMillis, (now) =>
+            chunked.pipe(
+              Stream.interruptWhen(
+                Effect.sleep(Duration.millis(Math.max(0, deadline - now))).pipe(
+                  Effect.andThen(Effect.fail(bodyTimeoutError(raw, "total"))),
+                ),
+              ),
+            ),
+          ),
+        )
+  return Stream.toReadableStreamEffect(body).pipe(
+    Effect.map((readable) =>
+      HttpClientResponse.fromWeb(raw.request, new Response(readable, { status: raw.status, headers: raw.headers })),
+    ),
+  )
 }
 
-// HTTP hooks re-wrap response bodies, so a read failure can arrive as an HttpClientError caused by
-// another HttpClientError. The innermost cause carries the native failure.
-const rootCause = (error: unknown): unknown =>
-  HttpClientError.isHttpClientError(error) && "cause" in error.reason && error.reason.cause !== undefined
-    ? rootCause(error.reason.cause)
-    : error
-
-const CONNECTION_LOST = "Connection lost while reading the response"
-
-const httpError = (input: {
-  readonly error: unknown
-  readonly request: HttpClientRequest.HttpClientRequest
-  readonly operation: HttpOperation
-  readonly http?: HttpContext
-}) => {
-  const request = HttpClientError.isHttpClientError(input.error) ? input.error.request : input.request
-  const transportError = (failure: { readonly message: string; readonly code?: string | undefined }) =>
-    new AIError({
-      reason: new TransportError({
-        message: failure.message,
-        cause: source,
-        http: input.http,
-        transport: "http",
-        operation: input.operation,
-        code: failure.code,
-        url: request.url,
+/** The executor over `http`. */
+export const make = (http: HttpClient.HttpClient): Interface => {
+  const executeOnce = (
+    request: HttpClientRequest.HttpClientRequest,
+    middleware: HttpMiddleware | undefined,
+    timeouts: Timeouts,
+  ) =>
+    Effect.gen(function* () {
+      const started = yield* Clock.currentTimeMillis
+      const total = timeouts.total
+      const headersLimit = Duration.min(timeouts.headers, total)
+      // A whole-request budget shorter than the header limit is the one that elapses first.
+      const headersScope = Duration.isLessThan(total, timeouts.headers) ? "total" : "headers"
+      const send = !middleware
+        ? http.execute(request).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
+        : middleware(request, (input) =>
+            http
+              .execute(input)
+              .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
+          ).pipe(
+            // A middleware may fail the call with its own AIError, e.g. a refusal it decided on.
+            Effect.mapError((error) =>
+              error instanceof AIError ? error : httpError({ error, request, operation: "request" }),
+            ),
+          )
+      const raw = yield* send.pipe(
+        Effect.timeoutOrElse({
+          duration: headersLimit,
+          orElse: () =>
+            Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers", headersScope)),
+        }),
+      )
+      const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined
+      const response = yield* withBodyTimeouts(raw, {
+        chunk: timeouts.chunk,
+        deadline,
+      })
+      return yield* statusError(response)
+    })
+  return Service.of({
+    // Scoped middleware and timeouts are cleared while the request runs, so a request a middleware makes itself
+    // isn't wrapped again and starts with default timeouts. Client middleware wraps scoped middleware.
+    execute: (request, next) =>
+      Effect.gen(function* () {
+        const middleware = composeMiddleware(yield* ClientMiddleware, composeMiddleware(yield* CurrentMiddleware, next))
+        const timeouts = yield* CurrentTimeout
+        return yield* executeOnce(request, middleware, timeouts).pipe(
+          Effect.provideService(CurrentMiddleware, undefined),
+          Effect.provideService(CurrentTimeout, CurrentTimeout.defaultValue()),
+        )
       }),
-    })
-
-  const source = rootCause(input.error)
-  const native = nativeTransportFailure(source)
-  const code = native?.code
-  const detail =
-    code && native?.message && !native.message.includes(code) ? `${code}: ${native.message}` : native?.message
-  const message = detail ?? (input.error instanceof Error ? input.error.message : undefined)
-
-  if (Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source))
-    return transportError({ message: message ?? "HTTP transport timed out", code: code ?? "Timeout" })
-  if (!HttpClientError.isHttpClientError(input.error))
-    return transportError({ message: message ?? "HTTP transport failed", code })
-  // Effect reports every response body read failure as a DecodeError, but the raw byte stream decodes
-  // nothing: provider output parsing happens later and fails as InvalidProviderOutput.
-  if (input.operation === "read" && input.error.reason._tag === "DecodeError")
-    return transportError({ message: detail ? `${CONNECTION_LOST}: ${detail}` : CONNECTION_LOST, code })
-  if (input.error.reason._tag === "TransportError") {
-    return transportError({
-      message: message ?? input.error.reason.description ?? "HTTP transport failed",
-      code: code ?? input.error.reason._tag,
-    })
-  }
-  return transportError({
-    message: message ?? `HTTP transport failed: ${input.error.reason._tag}`,
-    code: code ?? input.error.reason._tag,
   })
 }
 
-export const responseStream = (response: HttpClientResponse.HttpClientResponse): Stream.Stream<Uint8Array, AIError> =>
-  response.stream.pipe(
-    Stream.mapError((error) =>
-      httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
+/** The executor over the `HttpClient` in context. */
+export const current = HttpClient.HttpClient.useSync(make)
+
+export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(Service, current)
+
+export type Http = HttpClient.HttpClient
+
+/**
+ * The context a custom API's stream runs in: an `HttpClient` that sends through `execute` with `middleware`. A failed
+ * status fails as a `StatusCodeError` whose cause is the classified `AIError`, its response rebuilt from the body the
+ * executor read.
+ */
+export const clientContext = (execute: Interface["execute"], middleware: HttpMiddleware | undefined) =>
+  Context.make(
+    HttpClient.HttpClient,
+    // `makeWith` rather than `make`: the executor's own client traces requests, so this one adds no span or header.
+    HttpClient.makeWith(
+      (effect: Effect.Effect<HttpClientRequest.HttpClientRequest, HttpClientError.HttpClientError>) =>
+        Effect.flatMap(effect, (request) =>
+          execute(request, middleware).pipe(Effect.mapError((error) => clientError(request, error))),
+        ),
+      Effect.succeed,
     ),
   )
 
-export const stream = (
-  executor: Interface,
-  request: HttpClientRequest.HttpClientRequest,
-  middleware?: HttpMiddleware,
-): Stream.Stream<Uint8Array, AIError> =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const response = yield* executor.execute(request, middleware)
-      return responseStream(response)
-    }),
+const clientError = (request: HttpClientRequest.HttpClientRequest, error: AIError) => {
+  const http = error.reason._tag === "Network" || error.reason._tag === "Timeout" ? undefined : error.reason.http
+  return new HttpClientError.HttpClientError({
+    reason:
+      http === undefined
+        ? new HttpClientError.TransportError({ request, cause: error, description: error.message })
+        : new HttpClientError.StatusCodeError({
+            request,
+            response: HttpClientResponse.fromWeb(
+              request,
+              new Response(error.reason.body ?? null, { status: http.status, headers: http.headers }),
+            ),
+            cause: error,
+          }),
+  })
+}
+
+/** Sends `request` with the `HttpClient` in context as `fetch` would: a failed status is a response, and no trace headers. */
+export const fetchResponse = (request: HttpClientRequest.HttpClientRequest) =>
+  HttpClient.execute(request).pipe(
+    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    Effect.catch((error) =>
+      error.reason._tag === "StatusCodeError" ? Effect.succeed(error.reason.response) : Effect.fail(error),
+    ),
   )
 
-export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const http = yield* HttpClient.HttpClient
-    const executeOnce = (request: HttpClientRequest.HttpClientRequest, middleware?: HttpMiddleware) =>
-      Effect.gen(function* () {
-        if (!middleware)
-          return yield* http.execute(request).pipe(
-            Effect.mapError((error) => httpError({ error, request, operation: "request" })),
-            Effect.flatMap(statusError),
-          )
+/** The `HttpClient` in context, for a client to provide to the downloads it makes. */
+export const httpContext = HttpClient.HttpClient.useSync((http) => Context.make(HttpClient.HttpClient, http))
 
-        const response = yield* middleware(request, (input) =>
-          http
-            .execute(input)
-            .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
-        ).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
-        return yield* statusError(response)
-      })
-    return Service.of({
-      execute: executeOnce,
-    })
-  }),
-)
+export const fetchHttp: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer
 
-export const fetchLayer = layer.pipe(Layer.provide(FetchHttpClient.layer))
+/** `fetchHttp` sending through `fetch` instead of `globalThis.fetch`. */
+export const fetchHttpWith = (fetch: typeof globalThis.fetch): Layer.Layer<HttpClient.HttpClient> =>
+  Layer.effect(
+    HttpClient.HttpClient,
+    HttpClient.HttpClient.useSync((client) =>
+      HttpClient.transformResponse(client, Effect.provideService(FetchHttpClient.Fetch, fetch)),
+    ),
+  ).pipe(Layer.provide(FetchHttpClient.layer))
+
+/**
+ * Sends through `execute`, presenting `tls` on each request. Apply it only where a provider request is sent, so
+ * downloads made through the plain executor never carry the certificate. The executor's HTTP client reads `CurrentTls`.
+ */
+export const withTls = (execute: Interface["execute"], tls: ClientTls | undefined): Interface["execute"] =>
+  tls ? (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTls, tls)) : execute
+
+/** Sends through `execute` with `timeout` applied to the request and its response body. */
+export const withTimeout = (
+  execute: Interface["execute"],
+  timeout: RequestTimeout | undefined,
+): Interface["execute"] => {
+  if (timeout === undefined) return execute
+  const timeouts = decodeTimeouts(timeout)
+  return (request, middleware) => execute(request, middleware).pipe(Effect.provideService(CurrentTimeout, timeouts))
+}
 
 /**
  * Per-call middleware that sends through `fetch` instead of the executor's HTTP client. Executor middleware and
@@ -269,21 +379,5 @@ export const withFetch = (
     )
   return middleware === undefined ? send : (request) => middleware(request, send)
 }
-
-/** Run `fn` on every request: it sees the raw response before status classification, inside middleware already on `executor`, and outside per-call middleware. */
-export const middleware = (fn: HttpMiddleware, executor: Layer.Layer<Service> = fetchLayer): Layer.Layer<Service> =>
-  Layer.effect(
-    Service,
-    Effect.gen(function* () {
-      const inner = yield* Service
-      return Service.of({
-        execute: (request, next) =>
-          inner.execute(
-            request,
-            next === undefined ? fn : (input, handler) => fn(input, (forwarded) => next(forwarded, handler)),
-          ),
-      })
-    }),
-  ).pipe(Layer.provide(executor))
 
 export * as RequestExecutor from "./executor.js"

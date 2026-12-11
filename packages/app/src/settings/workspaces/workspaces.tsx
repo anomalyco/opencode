@@ -2,7 +2,7 @@ import type { Component, JSX } from "solid-js"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Key } from "@solid-primitives/keyed"
-import type { SessionInfo } from "@opencode/client/promise"
+import { isFileNotFoundError, type SessionInfo } from "@opencode/client/promise"
 import { useQuery, useQueryClient } from "@tanstack/solid-query"
 import { Button } from "@opencode/ui/button"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
@@ -205,18 +205,33 @@ export const SettingsWorkspaces: Component<{
     return getRelativeTime(new Date(session.time.updated).toISOString(), language.t, language.intl())
   }
 
-  const inspect = async (directory: string, active: string | undefined, signal?: AbortSignal) => {
-    const [working, branch, sessions] = await Promise.all([
+  const inspect = async (
+    target: { directory: string; projectWorktree: string },
+    active: string | undefined,
+    signal?: AbortSignal,
+  ) => {
+    const directory = target.directory
+
+    const [working, branch, sessions, checkout] = await Promise.all([
       serverSDK.api.vcs.status({ location: { directory } }, { signal }),
       serverSDK.api.vcs.diff({ location: { directory }, mode: "branch" }, { signal }),
       loadSessions([directory], signal),
+      // A worktree's repository lives in the project's checkout. Without it git can't read the worktree, and both
+      // reads above come back empty instead of failing.
+      serverSDK.api.file.list({ location: { directory }, path: target.projectWorktree }, { signal }).then(
+        () => true,
+        (error) => {
+          if (isFileNotFoundError(error)) return false
+          throw error
+        },
+      ),
     ])
 
     return inspectWorkspaceDeletion({
       workspace: directory,
       activeDirectory: active,
       sessions,
-      status: working.data.length > 0 || branch.data.length > 0 ? "dirty" : "clean",
+      status: !checkout ? "unchecked" : working.data.length > 0 || branch.data.length > 0 ? "dirty" : "clean",
     })
   }
 
@@ -224,6 +239,7 @@ export const SettingsWorkspaces: Component<{
     const messages = [
       result.linked ? language.t("settings.workspaces.delete.blocked.linked") : undefined,
       result.dirty ? language.t("workspace.status.dirty") : undefined,
+      result.unchecked ? language.t("workspace.status.unchecked") : undefined,
     ].filter((message): message is string => message !== undefined)
 
     return messages
@@ -245,9 +261,9 @@ export const SettingsWorkspaces: Component<{
     const target = effect.target
 
     if (!effect.force) {
-      const preflight = await inspect(target.directory, effect.active)
+      const preflight = await inspect(target, effect.active)
 
-      if (preflight.active || preflight.linked || preflight.dirty)
+      if (preflight.active || preflight.linked || preflight.dirty || preflight.unchecked)
         return dispatch({
           type: "delete.skipped",
           attempt: effect.attempt,
@@ -286,7 +302,7 @@ export const SettingsWorkspaces: Component<{
         controller,
         timer: setTimeout(() => dispatch({ type: "inspect.timed-out", attempt }), effect.timeoutMs),
       })
-      void inspect(effect.directory, effect.active, controller.signal).then(
+      void inspect(effect, effect.active, controller.signal).then(
         (inspection) => dispatch({ type: "inspect.succeeded", attempt, inspection }),
         () => dispatch({ type: "inspect.failed", attempt }),
       )
@@ -448,7 +464,7 @@ export const SettingsWorkspaces: Component<{
                     <span class="min-w-0 truncate">
                       {projectOptions().find((option) => option.id === selectedProject())?.label}
                     </span>
-                    <Icon name="chevron-down" size="small" class="shrink-0 text-v2-icon-icon-muted" />
+                    <Icon name="chevron-down" class="shrink-0 text-v2-icon-icon-muted" />
                   </Menu.Trigger>
                   <Menu.Portal>
                     <Menu.Content>
@@ -457,7 +473,7 @@ export const SettingsWorkspaces: Component<{
                           <Menu.Item onSelect={() => setProjectFilter(option.id)}>
                             <span class="min-w-0 flex-1 truncate">{option.label}</span>
                             <Show when={selectedProject() === option.id}>
-                              <Icon name="check" size="small" class="shrink-0" />
+                              <Icon name="check" class="shrink-0" />
                             </Show>
                           </Menu.Item>
                         )}
@@ -474,7 +490,7 @@ export const SettingsWorkspaces: Component<{
                   size="small"
                   aria-label={language.t("common.moreOptions")}
                   disabled={busy()}
-                  icon={<Icon name="outline-dots" size="small" />}
+                  icon={<Icon name="outline-dots" />}
                 />
                 <Menu.Portal>
                   <Menu.Content>
@@ -548,7 +564,7 @@ export const SettingsWorkspaces: Component<{
                                     name: getFilename(workspace().directory),
                                   })}
                                   disabled={busy()}
-                                  icon={<Icon name="outline-trash" size="small" />}
+                                  icon={<Icon name="trash" />}
                                   onClick={() => confirm("one", [workspace()])}
                                 />
                               </>

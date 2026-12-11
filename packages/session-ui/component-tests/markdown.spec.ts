@@ -1,19 +1,39 @@
 import type { Locator, Page } from "@playwright/test"
-import { expect, sourceURL, story } from "../../stories/playwright/story"
+import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4ioAAAAASUVORK5CYII=",
   "base64",
 )
 
+// A tenth of a second of 8 kHz silence: audio the browser can decode, as a gallery only keeps files that load.
+const wav = (() => {
+  const samples = 800
+  const header = Buffer.alloc(44)
+  header.write("RIFF", 0)
+  header.writeUInt32LE(36 + samples, 4)
+  header.write("WAVEfmt ", 8)
+  header.writeUInt32LE(16, 16)
+  header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(1, 22)
+  header.writeUInt32LE(8000, 24)
+  header.writeUInt32LE(8000, 28)
+  header.writeUInt16LE(1, 32)
+  header.writeUInt16LE(8, 34)
+  header.write("data", 36)
+  header.writeUInt32LE(samples, 40)
+
+  return Buffer.concat([header, Buffer.alloc(samples, 128)])
+})()
+
 const fixture = sourceURL(new URL("./markdown.fixture.tsx", import.meta.url))
 
-story.beforeEach(async ({ mount }) => {
+test.beforeEach(async ({ mount }) => {
   const root = await mount("components-markdown--complete-response")
   await expect(root.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
 })
 
-story("renders small completed Markdown immediately without skipping sanitization", async ({ page }) => {
+test("renders small completed Markdown immediately without skipping sanitization", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({
@@ -36,7 +56,7 @@ story("renders small completed Markdown immediately without skipping sanitizatio
   await expect(harness.locator("pre.highlights")).toBeVisible()
 })
 
-story("keeps Markdown text selectable inside a container that disables selection", async ({ page }) => {
+test("keeps Markdown text selectable inside a container that disables selection", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     document.body.style.userSelect = "none"
     const { mountMarkdown } = await import(fixture)
@@ -47,7 +67,7 @@ story("keeps Markdown text selectable inside a container that disables selection
   expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe("Selectable answer text")
 })
 
-story("sanitizes raw HTML while preserving supported Markdown markup", async ({ page }) => {
+test("sanitizes raw HTML while preserving supported Markdown markup", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { sanitizeMarkdown } = await import(fixture)
 
@@ -63,15 +83,266 @@ story("sanitizes raw HTML while preserving supported Markdown markup", async ({ 
 
   expect(result).toEqual([
     "<p><strong>Safe</strong> <em>formatting</em> <code>const x = 1</code></p>",
-    '<img data-local-image="safe.png"><a>unsafe</a>',
-    '<a href="https://example.com" target="_blank" rel="nofollow noopener noreferrer">external</a><a data-local-link="/local" role="link" tabindex="0">local</a>',
-    '<form name="user-content-document" id="user-content-location"><input name="user-content-cookie"></form>',
-    "<math><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow></math>",
-    '<svg viewBox="0 0 10 10"><path d="M0 0L10 10"></path></svg>',
+    '<img data-local-image="safe.png"><a data-app-link="javascript:alert(3)">unsafe</a>',
+    '<a href="https://example.com" target="_blank" rel="nofollow noopener noreferrer" class="external-link">external</a><a data-local-link="/local" role="link" tabindex="0">local</a>',
+    '',
+    '<math data-markdown-contain=""><mrow data-markdown-contain=""><mi data-markdown-contain="">x</mi><mo data-markdown-contain="">+</mo><mn data-markdown-contain="">1</mn></mrow></math>',
+    '<svg viewBox="0 0 10 10" data-markdown-contain=""><path d="M0 0L10 10" data-markdown-contain=""></path></svg>',
   ])
 })
 
-story("keeps Markdown sanitization and link protections after Mermaid renders", async ({ page }) => {
+test("authored HTML cannot supply application behavior attributes", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { sanitizeMarkdown } = await import(fixture)
+    const names = ["data-owns-keyboard", "data-owns-escape", "data-prevent-autofocus", "data-floating-overlay", "data-app-link", "data-local-link", "data-local-image", "data-slot", "data-component", "data-future-marker", "aria-owns", "aria-controls", "aria-modal", "aria-hidden", "role", "class", "tabindex", "contenteditable", "draggable", "inert", "hidden", "popover", "autofocus", "slot", "part", "exportparts", "for", "form", "formaction", "command", "commandfor", "accesskey"]
+    const box = document.createElement("div")
+    box.innerHTML = sanitizeMarkdown(`<a href="#sample" id="sample" name="legacy" ${names.map(n => `${n}="fixture"`).join(" ")}>sample</a><label for="sample">label</label>`)
+    const a = box.querySelector("a")!
+
+    return { retained: names.filter(n => a.hasAttribute(n)), id: a.id, name: a.name, labelFor: box.querySelector("label")?.htmlFor, custom: sanitizeMarkdown('<a is="fixture-link">custom label</a>') }
+  }, fixture)
+
+  expect(result).toEqual({ retained: [], id: "user-content-sample", name: "user-content-legacy", labelFor: undefined, custom: "custom label" })
+})
+
+test("limits authored presentation to text and keeps application link hit areas inline", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { sanitizeMarkdown } = await import(fixture)
+    const fragment = document.createElement("template")
+    fragment.innerHTML = sanitizeMarkdown([
+      '<p style="position:relative;transform:scale(2);pointer-events:none;color:teal;text-align:center">sample</p>',
+      '<span popover="manual">sample</span><button commandfor="unused" command="close" popovertarget="unused">sample</button><dialog>sample</dialog>',
+      '<a href="obsidian:fixture" style="font-weight:bold"><strong>Label</strong></a>',
+      '<a href="mailto:fixture@example.invalid"><div>Block label</div></a>',
+    ].join(""))
+    const anchors = [...fragment.content.querySelectorAll("a")]
+
+    return {
+      style: fragment.content.querySelector("p")?.style.cssText,
+      active: fragment.content.querySelectorAll("[popover], [commandfor], [command], [popovertarget], dialog").length,
+      links: anchors.map(a => [a.dataset.appLink, a.hasAttribute("href"), a.hasAttribute("style"), a.textContent]),
+    }
+  }, fixture)
+
+  expect(result).toEqual({ style: "color: teal; text-align: center;", active: 0, links: [["obsidian:fixture", false, false, "Label"], [undefined, false, false, "Block label"]] })
+})
+
+test("restores layout from the math renderer, never from markup claiming to be KaTeX", async ({ page }) => {
+  await page.evaluate(async (fixture) => {
+    const { mountMarkdown } = await import(fixture)
+    await mountMarkdown({ text: 'Real: $\\frac{x}{y}$.\n\n<span id="0123456789abcdef0123456789abcdef" class="katex" data-markdown-renderer="math" style="position:relative;top:2px">Authored</span>' })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  await expect(md.locator('.katex-html [style*="top:"]')).not.toHaveCount(0)
+  await expect(md.locator('.katex-html').getByText("x", { exact: true })).toBeVisible()
+  const authored = md.getByText("Authored", { exact: true })
+  await expect(authored).not.toHaveAttribute("style")
+  await expect(authored).not.toHaveAttribute("data-markdown-renderer")
+  await expect(authored).toHaveAttribute("data-markdown-contain", "")
+})
+
+test("renders task-list boxes but never authored form controls or embedded documents", async ({ page }) => {
+  await page.evaluate(async url => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({ text: '- [x] Complete\n- [ ] Pending\n\n<form><button>Sample label</button><input type="checkbox" checked disabled></form>\n\n<figure><figcaption>Caption</figcaption></figure>' })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  await expect(md.getByText("Sample label")).toBeVisible()
+  await expect(md.locator("form,button")).toHaveCount(0)
+  await expect(md.locator("input")).toHaveCount(2)
+  await expect(md.locator('li input[disabled][checked]')).toHaveCount(1)
+  await expect(md.locator('li input[disabled]:not([checked])')).toHaveCount(1)
+  await expect(md.locator("figcaption")).toHaveText("Caption")
+  // A submitted form would navigate the window to its own address and reload the app.
+  await page.evaluate(() => Object.assign(window, { notReloaded: true }))
+  await md.getByText("Sample label").click()
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)))
+  expect(await page.evaluate(() => "notReloaded" in window)).toBe(true)
+})
+
+test("keeps the document markup models write", async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({
+      text: [
+        "<details open><summary>Summary</summary>Press <kbd>Enter</kbd>: H<sub>2</sub>O, x<sup>2</sup>, <mark>marked</mark>, <abbr title=\"HyperText\">HTML</abbr><br>next</details>",
+        "<center>Centred</center>\n\n<hr>\n\n<figure><img width=\"64\" alt=\"Figure\" src=\"https://example.invalid/figure.png\"><figcaption>Caption</figcaption></figure>",
+        "<div align=\"center\"><span style=\"color:teal\">Teal</span></div>",
+        "<table><caption>Rows</caption><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody><tfoot><tr><td>Sum</td></tr></tfoot></table>",
+      ].join("\n\n"),
+    })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  await expect(md.locator("details[open] > summary")).toHaveText("Summary")
+
+  for (const tag of ["kbd", "sub", "sup", "mark", "abbr[title]", "br", "hr", "center", "figure", "figcaption", "img[width]", "caption", "thead", "tbody", "tfoot", "div[align]"])
+    await expect(md.locator(tag), tag).toHaveCount(1)
+  await expect(md.getByText("Teal", { exact: true })).toHaveCSS("color", "rgb(0, 128, 128)")
+})
+
+// What chat rendered before its allow-list: text-level, legacy and sectioning tags, and their harmless attributes.
+test("keeps the text-level, legacy and sectioning markup chat rendered before", async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({
+      text: [
+        '<p><u>under</u> <ins datetime="2026-01-01" cite="https://example.invalid/why">inserted</ins> <cite>Work</cite> <q cite="https://example.invalid/q">quoted</q> <var>n</var> <samp>out</samp> <dfn>term</dfn> <time datetime="2026-01-01">New year</time> <data value="7">seven</data> <bdi>isolated</bdi> <bdo dir="rtl">override</bdo> long<wbr>word <ruby>漢<rp>(</rp><rt>kan</rt><rp>)</rp></ruby></p>',
+        '<p><acronym title="Hypertext">HTML</acronym> <big>big</big> <tt>mono</tt> <strike>struck</strike> <nobr>no break</nobr> <font color="teal">font</font></p>',
+        '<section><header>Header</header><article>Article</article><aside>Aside</aside><nav>Nav</nav><main>Main</main><search>Search</search><address>Address</address><footer>Footer</footer></section>',
+      ].join("\n\n"),
+    })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+
+  for (const tag of ["u", "ins[datetime][cite]", "cite", "q[cite]", "var", "samp", "dfn", "time[datetime]", "data[value]", "bdi", 'bdo[dir="rtl"]', "wbr", "ruby", "rt", "rp", "acronym[title]", "big", "tt", "strike", "nobr", "font[color]", "section", "header", "article", "aside", "nav", "main", "search", "address", "footer"])
+    await expect(md.locator(tag).first(), tag).toBeAttached()
+  await expect(md.getByText("font", { exact: true })).toHaveCSS("color", "rgb(0, 128, 128)")
+})
+
+// Media renders as it did before the allow-list, sized and painted inside its message.
+test("keeps video and audio inside their message", async ({ page }) => {
+  await page.route("https://example.invalid/**", (route) => route.fulfill({ status: 404, body: "" }))
+  await page.evaluate(async (url) => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({
+      text: '<video controls width="5000" height="3000" poster="https://example.invalid/poster.png" onplay="alert(1)"><source src="https://example.invalid/clip.mp4" type="video/mp4"><track kind="captions" src="https://example.invalid/clip.vtt" srclang="en" label="English"></video>\n\n<audio controls loop src="https://example.invalid/clip.mp3" style="position:fixed;inset:0"></audio>',
+    })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  const video = md.locator("video[controls]")
+  await expect(video).toHaveAttribute("width", "2048")
+  await expect(video).not.toHaveAttribute("onplay")
+  await expect(md.locator('video > source[type="video/mp4"]')).toHaveAttribute("src", "https://example.invalid/clip.mp4")
+  await expect(md.locator('video > track[kind="captions"]')).toHaveAttribute("srclang", "en")
+  await expect(md.locator("audio[controls][loop]")).not.toHaveAttribute("style")
+  await expect(md).toHaveCSS("contain", "paint")
+
+  const fits = await md.evaluate((root) => {
+    const bounds = root.getBoundingClientRect()
+
+    return Array.from(root.querySelectorAll("video, audio")).map((node) => {
+      const box = node.getBoundingClientRect()
+
+      return box.left >= bounds.left - 1 && box.right <= bounds.right + 1
+    })
+  })
+
+  expect(fits).toEqual([true, true])
+})
+
+test("keeps safe presentation and labels on inline SVG, images and links", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { sanitizeMarkdown } = await import(fixture)
+    const box = document.createElement("div")
+    box.innerHTML = sanitizeMarkdown([
+      '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" onload="alert(1)">',
+      '<path d="M5 12h14" fill="url(#paint)" stroke="#ff0000" opacity="0.5" stroke-dasharray="2 2"></path>',
+      '<use href="#paint"></use><image href="https://example.invalid/a.png"></image><foreignObject><p>embedded</p></foreignObject>',
+      '<a href="https://example.invalid/"><path d="M0 0"></path></a></svg>',
+      '<svg width="99999" height="10%"></svg>',
+      '<a href="https://example.invalid/" aria-label="Home" aria-describedby="x">home</a><img alt="" aria-label="Chart" src="https://example.invalid/b.png"><div aria-label="Region">text</div>',
+    ].join(""))
+    const [icon, large] = box.querySelectorAll("svg")
+    const attributes = (node: Element | null) => Object.fromEntries(Array.from(node?.attributes ?? [], (a) => [a.name, a.value]))
+
+    return {
+      icon: attributes(icon),
+      path: attributes(icon.querySelector("path")),
+      children: Array.from(icon.children, (child) => child.localName),
+      large: attributes(large),
+      link: attributes(box.querySelector("a")),
+      image: box.querySelector("img")?.getAttribute("aria-label"),
+      region: box.querySelector("div")?.hasAttribute("aria-label"),
+    }
+  }, fixture)
+
+  expect(result).toEqual({
+    icon: { width: "24", height: "24", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", "data-markdown-contain": "" },
+    path: { d: "M5 12h14", stroke: "#ff0000", opacity: "0.5", "stroke-dasharray": "2 2", "data-markdown-contain": "" },
+    children: ["path"],
+    large: { width: "2048", height: "10%", "data-markdown-contain": "" },
+    link: { href: "https://example.invalid/", "aria-label": "Home" },
+    image: "Chart",
+    region: false,
+  })
+})
+
+test("keeps a formula inside an application link label", async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({ text: "[See $x^2$ <b>bold</b>](obsidian://open?file=a)" })
+  }, fixture)
+  const link = page.getByTestId("markdown-fixture").locator("a[data-app-link]")
+  await expect(link).toHaveAttribute("data-app-link", "obsidian://open?file=a")
+  await expect(link.locator(".katex")).toHaveCount(1)
+  await expect(link.locator("b")).toHaveCount(0)
+  await expect(link).toContainText("bold")
+})
+
+test("a display formula in an application link label disarms the link", async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({
+      text: '<a href="obsidian://open?vault=a">$$\\rule{10em}{10em}$$</a> and <a href="obsidian://open?vault=b">$x^2$</a>',
+    })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  // Armed, the formula's box, up to 10 em high and a line wide, would be the link's hit area.
+  await expect(md.locator("a .katex-display")).toHaveCount(1)
+  await expect(md.locator("a[data-app-link]")).toHaveCount(1)
+  await expect(md.locator("a[data-app-link]")).toHaveAttribute("data-app-link", "obsidian://open?vault=b")
+  await expect(md.locator("a[data-app-link] .katex")).toHaveCount(1)
+  await expect(md.locator("[data-display]")).toHaveCount(0)
+})
+
+test("bounds author-sized math to its own line box", async ({ page }) => {
+  await page.evaluate(async (url) => {
+    const { mountMarkdown } = await import(url)
+    await mountMarkdown({ text: "Before $\\raisebox{-40em}{\\colorbox{red}{\\rule{60em}{30em}}}$ after.\n\nNext paragraph." })
+  }, fixture)
+  const md = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  await expect(md.locator(".katex")).toHaveCount(1)
+
+  const box = await md.evaluate((root) => ({
+    widest: Math.max(...Array.from(root.querySelectorAll(".katex-html *"), (node) => node.getBoundingClientRect().width)),
+    em: parseFloat(getComputedStyle(root.querySelector(".katex")!).fontSize),
+    overflow: getComputedStyle(root.querySelector(".katex .katex-base")!).overflow,
+  }))
+  // KaTeX caps every authored size at maxSize (10em, plus the colour box's padding), and each line box clips the ink
+  // that offsets and negative margins push out.
+
+  expect(box.widest).toBeLessThan(box.em * 11)
+  expect(box.overflow).toBe("clip")
+})
+
+test("retains local and download link routing and bounds untrusted application metadata", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { sanitizeMarkdown } = await import(fixture)
+
+    return [
+      '<a href="file:///C:/workspace/a.ts">file</a>', '<a href="src/a.ts">relative</a>',
+      '<a download href="obsidian:fixture">download</a>', '<a href="opencode:fixture">deep link</a>',
+      '<a data-app-link="forged">text</a>', '<a href="DaTa:text/plain,test">data</a>',
+      `<a href="obsidian:${"a".repeat(2048)}">long</a>`, '<a href="obsidian:a&lt;b">angle</a>',
+      '<a download="report" href="mailto:fixture@example.invalid?attach=fixture">mail</a>',
+      '<a download href="https://example.invalid/report.csv">web download</a>',
+    ].map(html => {
+      const parent = document.createElement("div")
+      parent.innerHTML = sanitizeMarkdown(html)
+      const a = parent.querySelector("a")!
+
+      return [a.dataset.localLink, a.dataset.appLink, a.hasAttribute("href"), a.hasAttribute("download")]
+    })
+  }, fixture)
+
+  // Only a web link downloads. Another app's address loses `download` and is reviewed like every app link.
+  expect(result).toEqual([["C:/workspace/a.ts", undefined, false, false], ["src/a.ts", undefined, false, false],
+    [undefined, "obsidian:fixture", false, false], [undefined, "opencode:fixture", false, false], [undefined, undefined, false, false],
+    [undefined, "DaTa:text/plain,test", false, false], [undefined, undefined, false, false], [undefined, undefined, false, false],
+    [undefined, "mailto:fixture@example.invalid?attach=fixture", true, false], [undefined, undefined, true, true]])
+})
+
+test("keeps Markdown sanitization and link protections after Mermaid renders", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { renderMermaidSvg, sanitizeMarkdown } = await import(fixture)
 
@@ -110,7 +381,7 @@ story("keeps Markdown sanitization and link protections after Mermaid renders", 
   }, fixture)
 
   expect(result.before).toBe(
-    '<a href="https://example.com" target="_blank" rel="nofollow noopener noreferrer">external</a><img data-local-image="safe.png">',
+    '<a href="https://example.com" target="_blank" rel="nofollow noopener noreferrer" class="external-link">external</a><img data-local-image="safe.png">',
   )
   expect(result.renders).toEqual([
     { root: "svg", text: expect.stringContaining("Start"), unsafe: 0, links: [], markdown: result.before },
@@ -128,7 +399,7 @@ story("keeps Markdown sanitization and link protections after Mermaid renders", 
 })
 
 for (const cached of [false, true]) {
-  story(`decorates known inline paths before insertion with cached Markdown ${cached}`, async ({ page }) => {
+  test(`decorates known inline paths before insertion with cached Markdown ${cached}`, async ({ page }) => {
     const initial = await page.evaluate(
       async ({ fixture, cached }) => {
         const { mountMarkdown } = await import(fixture)
@@ -151,7 +422,7 @@ for (const cached of [false, true]) {
   })
 }
 
-story("does not report completed Markdown ready until all inline path checks settle", async ({ page }) => {
+test("does not report completed Markdown ready until all inline path checks settle", async ({ page }) => {
   const checks = await page.evaluateHandle(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     const existing = Promise.withResolvers<boolean>()
@@ -182,7 +453,7 @@ story("does not report completed Markdown ready until all inline path checks set
   await checks.dispose()
 })
 
-story("ignores stale inline path results when completed Markdown is replaced", async ({ page }) => {
+test("ignores stale inline path results when completed Markdown is replaced", async ({ page }) => {
   const checks = await page.evaluateHandle(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     const first = Promise.withResolvers<boolean>()
@@ -216,7 +487,7 @@ story("ignores stale inline path results when completed Markdown is replaced", a
   await checks.dispose()
 })
 
-story("keeps streaming Markdown ready while a completed prefix waits for a path check", async ({ page }) => {
+test("keeps streaming Markdown ready while a completed prefix waits for a path check", async ({ page }) => {
   const checks = await page.evaluateHandle(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     const existing = Promise.withResolvers<boolean>()
@@ -247,7 +518,7 @@ story("keeps streaming Markdown ready while a completed prefix waits for a path 
   await checks.dispose()
 })
 
-story("mounts cached completed Markdown with sanitized HTML and decorations", async ({ page }) => {
+test("mounts cached completed Markdown with sanitized HTML and decorations", async ({ page }) => {
   await page.evaluate(
     async ({ fixture, text }) => {
       const { mountMarkdown } = await import(fixture)
@@ -298,7 +569,7 @@ story("mounts cached completed Markdown with sanitized HTML and decorations", as
   await expect(markdown).toHaveAttribute("data-markdown-ready", "")
 })
 
-story("shows a stable GitHub mark without changing link text or other sites", async ({ page }) => {
+test("shows a stable GitHub mark without changing link text or other sites", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({
@@ -330,7 +601,103 @@ story("shows a stable GitHub mark without changing link text or other sites", as
   }
 })
 
-story("keeps favicon space stable across loading and failure without fetching private hosts", async ({ page }) => {
+for (const mode of ["cached", "streamed"] as const) {
+  test(`keeps the whole label of a link that contains inline code (${mode})`, async ({ page }) => {
+    await page.evaluate(
+      async ({ fixture, mode }) => {
+        const { mountMarkdown } = await import(fixture)
+        await mountMarkdown({
+          text: [
+            "Console [removes `providerCost` from managed standard and Go events](https://github.com/anomalyco/opencode/pull/1) **before** [writing them to the log queue](https://github.com/anomalyco/opencode/pull/2).",
+            "[`providerCost`](https://github.com/anomalyco/opencode/pull/3) and [`https://example.com/code`](https://example.com/target)",
+          ].join("\n\n"),
+          cached: mode === "cached",
+          streaming: mode === "streamed",
+        })
+      },
+      { fixture, mode },
+    )
+
+    const harness = page.getByTestId("markdown-fixture")
+    const markdown = harness.locator('[data-component="markdown"]')
+
+    if (mode === "streamed") await harness.getByLabel("Streaming").uncheck()
+    await expect(markdown).toHaveAttribute("data-markdown-ready", "")
+
+    const mixed = markdown.getByRole("link", { name: "removes providerCost from managed standard and Go events" })
+    await expect(mixed).toHaveAttribute("href", "https://github.com/anomalyco/opencode/pull/1")
+    await expect(mixed.locator("code")).toHaveText("providerCost")
+    await expect(mixed.locator(".markdown-link-favicon[data-github]")).toHaveCount(1)
+    await expect(markdown.getByRole("link", { name: "writing them to the log queue" })).toHaveAttribute(
+      "href",
+      "https://github.com/anomalyco/opencode/pull/2",
+    )
+    await expect(markdown.locator("p").first()).toHaveText(
+      "Console removes providerCost from managed standard and Go events before writing them to the log queue.",
+    )
+
+    const code = markdown.getByRole("link", { name: "providerCost", exact: true })
+    await expect(code).toHaveAttribute("href", "https://github.com/anomalyco/opencode/pull/3")
+    await expect(code.locator("code")).toHaveText("providerCost")
+    await expect(markdown.getByRole("link", { name: "https://example.com/code" })).toHaveAttribute(
+      "href",
+      "https://example.com/target",
+    )
+  })
+}
+
+for (const theme of ["dark"]) {
+  test(`styles inline code inside a link like the link label in ${theme}`, async ({ mount, page }) => {
+    await mount("components-markdown--complete-response", { globals: { theme } })
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme))
+    await page.evaluate(async (fixture) => {
+      const { mountMarkdown } = await import(fixture)
+      await mountMarkdown({
+        text: "[removes `providerCost` from events](https://github.com/anomalyco/opencode/pull/1) and `plainCode`",
+        cached: true,
+      })
+    }, fixture)
+
+    const markdown = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+    await expect(markdown).toHaveAttribute("data-markdown-ready", "")
+    const link = markdown.getByRole("link", { name: "removes providerCost from events" })
+    const code = link.locator("code")
+
+    const style = () =>
+      code.evaluate((code) => {
+        const style = getComputedStyle(code)
+
+        return {
+          color: style.color,
+          background: style.backgroundColor,
+          padding: style.padding,
+          font: style.fontFamily,
+        }
+      })
+
+    const plain = await markdown.locator("code", { hasText: "plainCode" }).evaluate((code) => {
+      const style = getComputedStyle(code)
+
+      return { color: style.color, backgroundColor: style.backgroundColor, fontFamily: style.fontFamily }
+    })
+
+    expect(await style()).toEqual({
+      color: await resolvedColor(page, "--v2-text-text-accent"),
+      background: "rgba(0, 0, 0, 0)",
+      padding: "0px",
+      font: plain.fontFamily,
+    })
+    expect(plain.backgroundColor).not.toBe("rgba(0, 0, 0, 0)")
+    expect(plain.color).not.toBe(await resolvedColor(page, "--v2-text-text-accent"))
+
+    await link.hover()
+    await expect(link).toHaveCSS("text-decoration-line", "underline")
+    const hover = await resolvedColor(page, "--v2-text-text-accent-hover")
+    await expect.poll(async () => (await style()).color).toBe(hover)
+  })
+}
+
+test("keeps favicon space stable across loading and failure without fetching private hosts", async ({ page }) => {
   const requested: string[] = []
   let release: () => void = () => undefined
   const loading = new Promise<void>((resolve) => (release = resolve))
@@ -391,7 +758,7 @@ story("keeps favicon space stable across loading and failure without fetching pr
   await expect(markdown.getByRole("link", { name: "GitHub" }).locator(".markdown-link-favicon img")).toHaveCount(0)
 
   // Routing disables the browser cache, so a loaded favicon's CSS artwork requests its URL again here. That includes
-  // the story's own example.com link, whose favicon can load before this route exists and its artwork after.
+  // the page's own example.com link, whose favicon can load before this route exists and its artwork after.
   const domains = new Set(requested.map((url) => new URL(url).searchParams.get("domain")))
   domains.delete("example.com")
 
@@ -399,7 +766,7 @@ story("keeps favicon space stable across loading and failure without fetching pr
   expect(requested.every((url) => !url.includes("localhost") && !url.includes("github.com"))).toBe(true)
 })
 
-story("keeps link icons on the same line as the start of their label", async ({ page }) => {
+test("keeps link icons on the same line as the start of their label", async ({ page }) => {
   await page.route("https://www.google.com/s2/favicons?**", (route) =>
     route.fulfill({ status: 200, contentType: "image/png", body: png }),
   )
@@ -447,7 +814,7 @@ story("keeps link icons on the same line as the start of their label", async ({ 
   expect(result.long).toBeGreaterThan(1)
 })
 
-story("selects the whole paragraph on triple click across link icons", async ({ page }) => {
+test("selects the whole paragraph on triple click across link icons", async ({ page }) => {
   await page.route("https://www.google.com/s2/favicons?**", (route) =>
     route.fulfill({ status: 200, contentType: "image/png", body: png }),
   )
@@ -480,7 +847,7 @@ story("selects the whole paragraph on triple click across link icons", async ({ 
   )
 })
 
-story("scrolls fragment links to their heading inside the document's scroller", async ({ page }) => {
+test("scrolls fragment links to their heading inside the document's scroller", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     const filler = Array.from({ length: 40 }, (_, index) => `Paragraph ${index}`).join("\n\n")
@@ -525,7 +892,7 @@ async function resolvedColor(page: Page, token: string) {
   }, token)
 }
 
-story("keeps inline code backgrounds 18px tall", async ({ page }) => {
+test("keeps inline code backgrounds 18px tall", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "`value` and `src/file.ts`" })
@@ -538,7 +905,7 @@ story("keeps inline code backgrounds 18px tall", async ({ page }) => {
   ).toEqual([18, 18])
 })
 
-story("keeps inline code geometry when a completed stream turns it into a file link", async ({ page }) => {
+test("keeps inline code geometry when a completed stream turns it into a file link", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "Edit `src/file.ts` to fix it", streaming: true })
@@ -564,7 +931,7 @@ story("keeps inline code geometry when a completed stream turns it into a file l
   expect(await geometry()).toEqual(before)
 })
 
-story("shares in-flight Markdown rendering without overwriting a reclaimed cache entry", async ({ page }) => {
+test("shares in-flight Markdown rendering without overwriting a reclaimed cache entry", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { getCachedMarkdown, renderCachedMarkdown } = await import(fixture)
     const raw = "**Shared result**"
@@ -586,7 +953,7 @@ story("shares in-flight Markdown rendering without overwriting a reclaimed cache
   expect(result.html).toContain("<strong>Shared result</strong>")
 })
 
-story("keeps an in-flight parse shared after a readiness check reads the cached entry", async ({ page }) => {
+test("keeps an in-flight parse shared after a readiness check reads the cached entry", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { getCachedMarkdown, getReadyMarkdown, renderCachedMarkdown, touchCachedMarkdown } = await import(fixture)
     const previous = "**Previous answer**"
@@ -604,7 +971,7 @@ story("keeps an in-flight parse shared after a readiness check reads the cached 
   expect(result).toEqual({ ready: "<p>previous</p>", shared: true, cached: true })
 })
 
-story("settles an abandoned parse and permits immediate cache-key reuse", async ({ page }) => {
+test("settles an abandoned parse and permits immediate cache-key reuse", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { getCachedMarkdown, renderCachedMarkdown, MarkdownWorkerDisposedError } = await import(fixture)
     const controller = new AbortController()
@@ -629,7 +996,7 @@ story("settles an abandoned parse and permits immediate cache-key reuse", async 
 })
 
 for (const owned of [true, false]) {
-  story(
+  test(
     `preserves a shared parse for ${owned ? "another mounted consumer" : "an explicit preload"}`,
     async ({ page }) => {
       const result = await page.evaluate(
@@ -677,7 +1044,7 @@ for (const owned of [true, false]) {
   )
 }
 
-story("does not admit an already disposed Markdown consumer", async ({ page }) => {
+test("does not admit an already disposed Markdown consumer", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { getCachedMarkdown, renderCachedMarkdown, MarkdownWorkerDisposedError } = await import(fixture)
     const controller = new AbortController()
@@ -695,7 +1062,7 @@ story("does not admit an already disposed Markdown consumer", async ({ page }) =
   expect(result).toEqual({ rejected: true, empty: true })
 })
 
-story("releases a timeline preload without cancelling a mounted shared consumer", async ({ page }) => {
+test("releases a timeline preload without cancelling a mounted shared consumer", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { getCachedMarkdown, preloadMarkdown, renderCachedMarkdown, MarkdownWorkerDisposedError } = await import(
       fixture
@@ -721,7 +1088,7 @@ story("releases a timeline preload without cancelling a mounted shared consumer"
   expect(result.html).toContain("preloaded")
 })
 
-story("keeps a reopened cached answer recent under cache pressure", async ({ page }) => {
+test("keeps a reopened cached answer recent under cache pressure", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown, touchCachedMarkdown } = await import(fixture)
     await mountMarkdown({ text: "**Cached answer**", cached: true })
@@ -747,7 +1114,7 @@ story("keeps a reopened cached answer recent under cache pressure", async ({ pag
   expect(cached).toBe("**Cached answer**")
 })
 
-story("renders cached Mermaid blocks and falls back to code for invalid diagrams", async ({ page }) => {
+test("renders cached Mermaid blocks and falls back to code for invalid diagrams", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "```mermaid\nflowchart LR\n A[Start] --> B[End]\n```", cached: true })
@@ -766,7 +1133,7 @@ story("renders cached Mermaid blocks and falls back to code for invalid diagrams
   await expect(markdown.getByRole("button", { name: "Copy", exact: true })).toBeVisible()
 })
 
-story("renders the trailing chunk while the stream is paused", async ({ page }) => {
+test("renders the trailing chunk while the stream is paused", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "Checking **the project** before running the comm", streaming: true, cached: true })
@@ -782,7 +1149,7 @@ story("renders the trailing chunk while the stream is paused", async ({ page }) 
   await expect(harness.getByLabel("Streaming")).toBeChecked()
 })
 
-story("keeps live elements and selection when a stream completes and later changes", async ({ page }) => {
+test("keeps live elements and selection when a stream completes and later changes", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "Hello **world**", streaming: true, synchronousFiles: true })
@@ -819,7 +1186,7 @@ story("keeps live elements and selection when a stream completes and later chang
   await expect(markdown).toHaveCount(0)
 })
 
-story("replaces completed DOM before live rendering and retains streamed code copy actions", async ({ page }) => {
+test("replaces completed DOM before live rendering and retains streamed code copy actions", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "Initial **content**" })
@@ -849,7 +1216,7 @@ story("replaces completed DOM before live rendering and retains streamed code co
   await expect(markdown).toHaveCount(0)
 })
 
-story("relabels streamed code copy actions when the language changes", async ({ page }) => {
+test("relabels streamed code copy actions when the language changes", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "```sh\necho hello\n", streaming: true })
@@ -864,7 +1231,7 @@ story("relabels streamed code copy actions when the language changes", async ({ 
   await expect(markdown.getByRole("button", { name: "Copy" })).toHaveCount(0)
 })
 
-story("highlights streamed code across comment and string boundaries", async ({ page }) => {
+test("highlights streamed code across comment and string boundaries", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "```ts\n", streaming: true })
@@ -900,7 +1267,7 @@ story("highlights streamed code across comment and string boundaries", async ({ 
   await expect(code.locator("plain")).toHaveCount(0)
 })
 
-story("highlights every block of a streamed answer with more than 200 code blocks", async ({ page }) => {
+test("highlights every block of a streamed answer with more than 200 code blocks", async ({ page }) => {
   // The worker client used to keep 200 highlight keys and dispose the oldest, rejecting block 1's highlight in flight.
   const blocks = Array.from({ length: 205 }, (_, index) => `\`\`\`ts\nconst value${index} = ${index}\n\`\`\``)
   const text = blocks.join("\n\n")
@@ -920,7 +1287,7 @@ story("highlights every block of a streamed answer with more than 200 code block
   await expect(code.last().locator('span[style*="color"]')).not.toHaveCount(0)
 })
 
-story("preserves streamed math through completion and a fresh render", async ({ page }) => {
+test("preserves streamed math through completion and a fresh render", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "Formula: \\(P(x_{t+1})\\)", streaming: true })
@@ -944,8 +1311,26 @@ story("preserves streamed math through completion and a fresh render", async ({ 
   await expect(markdown.locator(".katex-error")).toHaveCount(0)
 })
 
+test("keeps an unchanged streamed formula, and a selection in it, while text after it streams", async ({ page }) => {
+  await page.evaluate(async (fixture) => {
+    const { mountMarkdown } = await import(fixture)
+    await mountMarkdown({ text: "Formula $x^2$ and", streaming: true })
+  }, fixture)
+  const harness = page.getByTestId("markdown-fixture")
+  const markdown = harness.locator('[data-component="markdown"]')
+  const math = await markdown.locator("math").elementHandle()
+  await markdown.locator("math").evaluate((node) => getSelection()?.selectAllChildren(node))
+  // Typing would move the selection into the field; the stream changes the text without focus.
+  await harness.getByLabel("Markdown text").evaluate((field: HTMLTextAreaElement) => {
+    field.value = "Formula $x^2$ and more words"
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await expect(markdown).toContainText("more words")
+  expect(await markdown.locator("math").evaluate((node, kept) => [node === kept, getSelection()?.anchorNode === kept], math)).toEqual([true, true])
+})
+
 for (const theme of ["light", "dark"]) {
-  story(`renders class and connected subgraph diagrams in ${theme}`, async ({ mount, page }) => {
+  test(`renders class and connected subgraph diagrams in ${theme}`, async ({ mount, page }) => {
     await page.setViewportSize({ width: 390, height: 900 })
     await mount("components-markdown--complete-response", { globals: { theme } })
     await expect(page.locator("html")).toHaveClass(new RegExp(theme))
@@ -976,7 +1361,7 @@ for (const theme of ["light", "dark"]) {
 }
 
 for (const streaming of [false, true]) {
-  story(
+  test(
     `loads local images in ${streaming ? "streaming" : "cached"} Markdown and releases their URLs`,
     async ({ page }) => {
       const requests: string[] = []
@@ -1045,7 +1430,248 @@ for (const streaming of [false, true]) {
   )
 }
 
-story("keeps remote images browser-owned and rejects unsafe image sources", async ({ page }) => {
+for (const streaming of [false, true]) {
+  test(
+    `shows the media that ${streaming ? "streamed" : "cached"} Markdown names in inline code under its line`,
+    async ({ page }) => {
+      const requests: string[] = []
+
+      const svg = (width: number, height: number) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`
+
+      await page.route("**/api/fs/read/**", async (route) => {
+        const url = new URL(route.request().url())
+        const directory = url.searchParams.get("location[directory]")
+        requests.push(`${directory} ${decodeURIComponent(url.pathname.slice("/api/fs/read/".length))}`)
+
+        if (directory === "/out/" || url.pathname.endsWith("missing.mp3"))
+          return route.fulfill({
+            status: 404,
+            // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- the JSON error body the server sends
+            json: { _tag: "FileNotFoundError", path: url.pathname, message: "File not found" },
+          })
+
+        if (url.pathname.endsWith("wide.svg")) return route.fulfill({ body: svg(1600, 900) })
+
+        if (url.pathname.endsWith("tall.svg")) return route.fulfill({ body: svg(600, 800) })
+
+        if (url.pathname.endsWith(".mp3")) return route.fulfill({ contentType: "application/octet-stream", body: wav })
+
+        await route.fulfill({ contentType: "application/octet-stream", body: png })
+      })
+      await page.evaluate(
+        async ({ fixture, streaming }) => {
+          const { mountMarkdown } = await import(fixture)
+          await mountMarkdown({
+            text: [
+              'Forged <code data-local-media="/tmp/forged.mp4">mention</code>.',
+              "Drew `out/wide.svg` and captured `/out/shot.png`, with `out/voice.mp3` but not `missing.mp3`.",
+              "See `out/wide.svg` again, then `out/tall.svg` and `out/broken.mp4`.",
+            ].join("\n\n"),
+            streaming,
+            cached: !streaming,
+            images: true,
+            media: "line",
+          })
+        },
+        { fixture, streaming },
+      )
+      const harness = page.getByTestId("markdown-fixture")
+      const galleries = harness.locator("[data-markdown-gallery]")
+
+      // The placed files of each gallery, with the start of the line the gallery sits under.
+      const shown = () =>
+        galleries.evaluateAll((galleries) =>
+          galleries.map((gallery) => [
+            gallery.previousElementSibling?.textContent?.trim().split(" ")[0],
+            ...Array.from(gallery.querySelectorAll("[data-placed]"), (tile) =>
+              tile.getAttribute("data-markdown-embed"),
+            ),
+          ]),
+        )
+
+      if (streaming) {
+        // The last block may still be half written, so it names nothing until the stream completes.
+        await expect.poll(shown).toEqual([["Drew", "out/wide.svg", "/out/shot.png"]])
+        await harness.getByLabel("Streaming").uncheck()
+      }
+
+      // Each file shows once, under the line that names it first, in the order the line names them.
+      await expect.poll(shown).toEqual([
+        ["Drew", "out/wide.svg", "/out/shot.png"],
+        ["See", "out/tall.svg"],
+      ])
+      // The audio player sits under the pictures of its line.
+      await expect(galleries.nth(0).locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
+      await expect(galleries.nth(0).locator("audio")).toHaveAttribute("controls", "")
+      // A video that cannot be decoded leaves its gallery, so it takes no tile and leaves no gap.
+      await expect(galleries.nth(1).locator("video")).toHaveCount(0)
+
+      // One picture stands alone; two share the width without overlapping or leaving the gallery.
+      const bento = galleries.nth(0).locator('[data-slot="markdown-gallery-bento"]')
+      await expect(galleries.nth(1).locator('[data-slot="markdown-gallery-bento"]')).toHaveAttribute(
+        "data-arrangement",
+        "single",
+      )
+      await expect(bento).toHaveAttribute("data-arrangement", "pair")
+      const frame = (await bento.boundingBox())!
+
+      const tiles = await bento
+        .locator("[data-placed]")
+        .evaluateAll((tiles) => tiles.map((tile) => tile.getBoundingClientRect().toJSON()))
+
+      expect(tiles[0].left).toBeCloseTo(frame.x, 0)
+      expect(tiles[1].right).toBeCloseTo(frame.x + frame.width, 0)
+      expect(tiles[0].right).toBeLessThanOrEqual(tiles[1].left + 0.5)
+      expect(Math.max(...tiles.map((tile) => tile.bottom))).toBeCloseTo(frame.y + frame.height, 0)
+
+      // The image is read from the project once the absolute path has no file, and opens the image preview.
+      await galleries.nth(0).getByRole("button", { name: "shot.png", exact: true }).click()
+      await expect(page.getByRole("dialog")).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+      expect(requests).toContain("/out/ shot.png")
+      expect(requests).toContain("C:/project out/shot.png")
+      expect(requests.filter((request) => request.includes("forged"))).toEqual([])
+      expect(requests.filter((request) => request.endsWith("wide.svg"))).toHaveLength(1)
+
+      // New text moves the gallery to the line that names the file now, between that line and the next.
+      await harness.getByLabel("Markdown text").fill("Only `out/tall.svg` now.\n\nAnd a closing line.")
+      await expect.poll(shown).toEqual([["Only", "out/tall.svg"]])
+      await expect(galleries.locator("audio")).toHaveCount(0)
+      await expect(harness.locator('[data-component="markdown"]')).toHaveText(/now\.\s*And a closing line\.\s*$/)
+    },
+  )
+}
+
+// A 1x1 PNG for every file but the two SVGs, which have shapes of their own.
+const mediaRoute = (page: Page, requests: string[]) =>
+  page.route("**/api/fs/read/**", async (route) => {
+    const url = new URL(route.request().url())
+    requests.push(decodeURIComponent(url.pathname.slice("/api/fs/read/".length)))
+
+    const svg = (width: number, height: number) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`
+
+    if (url.pathname.endsWith("wide.svg")) return route.fulfill({ body: svg(1600, 900) })
+
+    if (url.pathname.endsWith("tall.svg")) return route.fulfill({ body: svg(600, 800) })
+
+    if (url.pathname.endsWith(".mp3")) return route.fulfill({ contentType: "application/octet-stream", body: wav })
+
+    await route.fulfill({ contentType: "application/octet-stream", body: png })
+  })
+
+const mediaText = "Drew `out/wide.svg` and `out/shot.png`.\n\n- Then `out/tall.svg`\n- and `out/wide.svg` again."
+
+const placedFiles = (galleries: Locator) =>
+  galleries.evaluateAll((galleries) =>
+    galleries.map((gallery) =>
+      Array.from(gallery.querySelectorAll("[data-placed]"), (tile) => tile.getAttribute("data-markdown-embed")),
+    ),
+  )
+
+for (const streaming of [false, true]) {
+  test(
+    `gathers the media of ${streaming ? "streamed" : "cached"} Markdown at the end of the reply`,
+    async ({ page }) => {
+      await mediaRoute(page, [])
+      await page.evaluate(
+        async ({ fixture, streaming, text }) => {
+          const { mountMarkdown } = await import(fixture)
+          await mountMarkdown({ text, streaming, cached: !streaming, images: true, media: "reply" })
+        },
+        { fixture, streaming, text: mediaText },
+      )
+      const harness = page.getByTestId("markdown-fixture")
+      const galleries = harness.locator("[data-markdown-gallery]")
+
+      if (streaming) {
+        await expect.poll(() => placedFiles(galleries)).toEqual([["out/wide.svg", "out/shot.png"]])
+        await harness.getByLabel("Streaming").uncheck()
+      }
+
+      // One gallery, after all the text, with each file once in the order the reply names them.
+      await expect.poll(() => placedFiles(galleries)).toEqual([["out/wide.svg", "out/shot.png", "out/tall.svg"]])
+      await expect(galleries.locator('[data-slot="markdown-gallery-bento"]')).toHaveAttribute(
+        "data-arrangement",
+        /^hero-/,
+      )
+      expect(
+        await harness
+          .locator('[data-component="markdown"]')
+          .evaluate((markdown) => [
+            markdown.lastElementChild?.lastElementChild?.hasAttribute("data-markdown-gallery"),
+            markdown.textContent?.trim().endsWith("again."),
+          ]),
+      ).toEqual([true, true])
+    },
+  )
+}
+
+test("shows nothing for mentions while the experiment is off", async ({ page }) => {
+  const requests: string[] = []
+  await mediaRoute(page, requests)
+  await page.evaluate(
+    async ({ fixture, text }) => {
+      const { mountMarkdown } = await import(fixture)
+      await mountMarkdown({ text, cached: true, images: true })
+    },
+    { fixture, text: mediaText },
+  )
+  const harness = page.getByTestId("markdown-fixture")
+  await expect(harness.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+  await expect(harness.locator("code[data-local-media]")).toHaveCount(4)
+  await expect(harness.locator("[data-markdown-gallery]")).toHaveCount(0)
+  expect(requests).toEqual([])
+})
+
+test(
+  "shows a turn's media in its own gallery, with the files past the limit behind its last tile",
+  async ({ page }) => {
+    const requests: string[] = []
+    await mediaRoute(page, requests)
+    await page.evaluate(
+      async ({ fixture, text }) => {
+        const { mountMarkdown } = await import(fixture)
+        await mountMarkdown({
+          text,
+          cached: true,
+          images: true,
+          media: "line",
+          mediaLimit: "2",
+          turnMedia: ["out/tall.svg", "out/wide.svg", "out/shot.png", "out/voice.mp3"],
+        })
+      },
+      { fixture, text: "A reply that names no files." },
+    )
+    const harness = page.getByTestId("markdown-fixture")
+    const turn = harness.locator('[data-component="turn-media"]')
+
+    // The turn's files show after the reply, in the order given. Past the limit they wait behind the last tile.
+    await expect
+      .poll(() => placedFiles(turn.locator("[data-markdown-gallery]")))
+      .toEqual([["out/tall.svg", "out/wide.svg"]])
+    await expect(turn.locator('[data-slot="markdown-gallery-more"]')).toHaveText("+1")
+    await expect(turn.locator('img[data-markdown-embed="out/shot.png"]')).toBeHidden()
+    await expect(turn.locator("audio")).toHaveAttribute("data-markdown-embed", "out/voice.mp3")
+    await expect(harness.locator('[data-component="markdown"] [data-markdown-gallery]')).toHaveCount(0)
+    expect(requests.toSorted()).toEqual(["out/shot.png", "out/tall.svg", "out/voice.mp3", "out/wide.svg"])
+    // The last tile is under "+N", so the first one opens the preview.
+    await turn.getByRole("button", { name: "tall.svg", exact: true }).click()
+    await expect(page.getByRole("dialog")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog")).toBeHidden()
+
+    // "+N" opens the gallery to the files past its limit.
+    await turn.getByRole("button", { name: "Show 1 more" }).click()
+    await expect
+      .poll(() => placedFiles(turn.locator("[data-markdown-gallery]")))
+      .toEqual([["out/tall.svg", "out/wide.svg", "out/shot.png"]])
+  },
+)
+
+test("keeps remote images browser-owned and rejects unsafe image sources", async ({ page }) => {
   await page.route("https://images.example/chart.png", (route) => {
     expect(route.request().headers().authorization).toBeUndefined()
 
@@ -1071,7 +1697,7 @@ story("keeps remote images browser-owned and rejects unsafe image sources", asyn
   await expect(harness.locator("[onerror], [src^='javascript:'], [data-local-image]")).toHaveCount(0)
 })
 
-story("keeps scripts and external resources inactive inside local SVG images", async ({ page }) => {
+test("keeps scripts and external resources inactive inside local SVG images", async ({ page }) => {
   const external: string[] = []
   await page.context().route("https://images.example/**", async (route) => {
     external.push(route.request().url())
@@ -1103,7 +1729,7 @@ story("keeps scripts and external resources inactive inside local SVG images", a
   await preview.close()
 })
 
-story("loads file URLs and Windows paths, and leaves unreadable images as alt text", async ({ page }) => {
+test("loads file URLs and Windows paths, and leaves unreadable images as alt text", async ({ page }) => {
   const requested = new Set<string>()
   await page.route("**/api/fs/read/**", async (route) => {
     const url = new URL(route.request().url())
@@ -1159,7 +1785,7 @@ async function copySelection(page: Page, select: "markdown" | "harness") {
   return page.evaluate(() => ({ text: document.body.dataset.copiedText, html: document.body.dataset.copiedHtml }))
 }
 
-story("copies selected Markdown as semantic HTML without theme or highlight colours", async ({ page }) => {
+test("copies selected Markdown as semantic HTML without theme or highlight colours", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     document.body.style.color = "rgb(237, 237, 237)"
     const { mountMarkdown } = await import(fixture)
@@ -1182,7 +1808,7 @@ story("copies selected Markdown as semantic HTML without theme or highlight colo
   expect(copied.html).not.toMatch(/style=|class=|<button|<svg/)
 })
 
-story("keeps the browser copy for selections that leave the Markdown", async ({ page }) => {
+test("keeps the browser copy for selections that leave the Markdown", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     const { mountMarkdown } = await import(fixture)
     await mountMarkdown({ text: "Some **bold** text" })

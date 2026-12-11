@@ -32,6 +32,9 @@ function UnreadBadge(props: { show: boolean; ring: "base" | "deep" }) {
 // 74px from the window edge. macOS 15 and earlier end at 68px.
 const macTrafficLightsBaseWidth = 74
 
+/** The height the traffic lights need above a macOS window's vertical sidebar. */
+export const macTrafficLightsTopClearance = 28
+
 // Native buttons stay 14pt while their centers follow renderer zoom.
 export function macVerticalTrafficLights(zoom: number) {
   const x = 27 * zoom - 7
@@ -108,7 +111,7 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
         type="button"
         variant="ghost-muted"
         size="large"
-        class="shrink-0"
+        class="shrink-0 focus-visible:-outline-offset-2"
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => settings.appearance.setSidebarOpen(!settings.appearance.sidebarOpen())}
         aria-label={language.t(unread() ? "command.sidebar.toggle.unread" : "command.sidebar.toggle")}
@@ -149,7 +152,7 @@ function useCollapsedSlot() {
   const mac = () => platform.platform === "desktop" && platform.os === "macos" && !platform.windowFullscreen?.()
 
   return {
-    visible: () => desktop() && !windows() && settings.appearance.tabLayout() !== "horizontal",
+    visible: () => !platform.settingsWindow && desktop() && !windows() && settings.appearance.tabLayout() !== "horizontal",
     open: settings.appearance.sidebarOpen,
     // Lays the toggle out as if the traffic lights were the header's first control.
     width: () =>

@@ -1,21 +1,11 @@
 import { Clock, Duration, Effect, Schema, type Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
-import type { Snapshot, Status } from "../generation.js"
+import type { Status } from "../generation.js"
 import { Media } from "../media.js"
 import type { AuthInput } from "./auth.js"
 import { RequestExecutor } from "./executor.js"
-import {
-  AIError,
-  AuthenticationError,
-  ContentPolicyError,
-  type HttpContext,
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  ProviderID,
-  ProviderInternalError,
-  RateLimitError,
-  UnsupportedOperationError,
-} from "../schema/index.js"
+import { AIError, type HttpContext, ProviderID } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 // ---------------------------------------------------------------------------
 // Bodies
@@ -78,32 +68,40 @@ export interface Inline<Request, Response> {
   }
 }
 
+/** The `native` namespace a model's API emits and reads. */
+export const metadataKey = (model: { readonly provider: string; readonly api: { readonly metadataKey?: string } }) =>
+  model.api.metadataKey ?? model.provider
+
 export const inline = <Request, Response>(
   route: Identity,
   input: Omit<Inline<Request, Response>, "kind" | "id" | "provider">,
 ): Inline<Request, Response> => ({ kind: "inline", id: route.id, provider: route.provider, ...input })
 
-/** What `start` learned from the submission response: the route-owned handle plus the first observation. */
+/** What `start` learned from the submission response: the job's token plus its first status. */
 export interface Started<Token> {
   readonly token: Token
-  readonly snapshot: Snapshot
+  readonly status: Status
 }
 
-/**
- * A follow-up call's inputs: the decoded token and the auth headers the route sent, so a protocol can attach them
- * to output URLs that require the same credentials to download (Veo).
- */
+/** A follow-up call's inputs: the decoded token and the model that polls it. */
 export interface PollContext<Token> {
   readonly token: Token
-  readonly auth: Record<string, string>
+  /** The polling model, for protocols one API serves under several providers (metadata keys, asset refs). */
+  readonly model: { readonly id: string; readonly provider: ProviderID }
+  /**
+   * What an authenticated download of `url` needs, for result URLs that only download with the API key: the headers a
+   * GET would send (deployment headers plus auth) and the caller's scoped middleware. Spread it into `Media.url`. URLs
+   * on another origin than the route's base URL get neither, so credentials and hooks never leave the provider's host.
+   */
+  readonly credentials: (url: string) => Effect.Effect<Pick<Media.AssetOptions, "headers" | "middleware">, AIError>
 }
 
 /**
  * Submit, then poll. `start` posts the body to the route endpoint; `status`, `result`, and `cancel` are follow-up
  * calls addressed by the token. Paths are relative to the route base URL unless the provider hands back absolute
  * URLs, in which case they are used verbatim. `result` is always its own GET: providers that
- * return the output inside the status body (Veo, xAI, Runway) point `result.path` at the status path and decode the
- * same document, so `Generation.await` and `Video.resume(...).await()` behave identically everywhere.
+ * return the output inside the status body (xAI) point `result.path` at the status path and decode the
+ * same document, so polling a job and reading its result behave identically everywhere.
  */
 export interface Queued<Request, Response, Token> {
   readonly kind: "queued"
@@ -111,8 +109,8 @@ export interface Queued<Request, Response, Token> {
   readonly provider: ProviderID
   /** Common request fields this protocol cannot lower; the route rejects them before `start.body.from` runs. */
   readonly unsupported?: ReadonlyArray<keyof Request & string>
-  /** Serializable handle. `Generation.token` carries the encoded form so it can be persisted and resumed elsewhere. */
-  readonly token: Schema.Codec<Token, unknown>
+  /** The job's token, encoded as the job ID callers persist and pass back to `status`, `result` and `cancel`. */
+  readonly token: Schema.Codec<Token, string>
   readonly start: {
     readonly prepare?: Prepare<Request>
     readonly body: { readonly from: (request: Request) => Effect.Effect<Body, AIError> }
@@ -126,7 +124,7 @@ export interface Queued<Request, Response, Token> {
     readonly decode: (
       response: HttpClientResponse.HttpClientResponse,
       context: PollContext<Token>,
-    ) => Effect.Effect<Snapshot, AIError>
+    ) => Effect.Effect<Status, AIError>
   }
   readonly result: {
     readonly path: (token: Token) => string
@@ -138,11 +136,6 @@ export interface Queued<Request, Response, Token> {
   readonly cancel?: {
     readonly method: AuthInput["method"]
     readonly path: (token: Token) => string
-    /**
-     * Fetch a fresh status first and skip the call for terminal generations, for providers whose cancel endpoint
-     * destroys finished work (Runway's `DELETE /v1/tasks/{id}` deletes completed tasks and their outputs).
-     */
-    readonly activeOnly?: boolean
   }
 }
 
@@ -189,66 +182,72 @@ export const stream = <Request, Event, Frame, State>(
 // Response helpers
 // ---------------------------------------------------------------------------
 
-/** Reasons a provider can report for a `failed` generation; anything it does not classify is `ProviderInternal`. */
+/** Reasons a provider can report for a `failed` generation; anything it does not classify is an `internal` `Provider` failure. */
 const FAILURES = {
-  InvalidRequest: InvalidRequestError,
-  Authentication: AuthenticationError,
-  RateLimit: RateLimitError,
-  ProviderInternal: ProviderInternalError,
+  InvalidRequest: AIError.InvalidRequest,
+  Authentication: AIError.Authentication,
+  RateLimit: AIError.RateLimit,
 }
 
-export type Failure = keyof typeof FAILURES
+export type Failure = keyof typeof FAILURES | "Provider"
 
 /** One protocol's route id, display name, and provider, with the decoders and errors that carry them. */
 export const identity = (input: { readonly id: string; readonly name: string; readonly provider: string }) => {
   const provider = ProviderID.make(input.provider)
   const frameError = (message: string, body?: string, cause?: unknown) =>
-    new AIError({ reason: new InvalidProviderOutputError({ route: input.id, message, body, cause }) })
-  const readError = (http: HttpContext) => (cause: unknown) =>
     new AIError({
-      reason: new InvalidProviderOutputError({
-        route: input.id,
-        message: `Failed to read the ${input.name} response`,
-        http,
-        cause,
-      }),
+      reason: new AIError.InvalidOutput({ route: input.id, message, body, cause, code: reportedCode(body, undefined) }),
     })
 
   /**
    * Read a text body while retaining the original payload and HTTP context on every downstream error. `invalid` is a
-   * malformed provider document; `ended` is a generation that reached a terminal status without output (`failed`
-   * carries the provider's classification, defaulting to `ProviderInternal`; `cancelled`/`expired` mean the result
-   * will never exist); `pending` is a `result()` read before the generation finished, which is caller misuse;
-   * `contentPolicy` is a moderated result.
+   * malformed provider document; `failed` is a generation the provider failed, with its classification defaulting to
+   * an `internal` `Provider` failure; `contentPolicy` is a moderated result. `status` maps the provider's job state, and
+   * `unfinished` is what `result()` fails with for a job that has not completed.
    */
   const text = Effect.fn("MediaProtocol.text")(function* (response: HttpClientResponse.HttpClientResponse) {
     const http = RequestExecutor.responseHttp(response)
-    const body = yield* response.text.pipe(Effect.mapError(readError(http)))
+    const body = yield* RequestExecutor.responseText(response)
+    const code = reportedCode(body, http)
+    const invalid = (message: string, cause?: unknown) =>
+      new AIError({ reason: new AIError.InvalidOutput({ route: input.id, message, body, http, cause, code }) })
     return {
       body,
       http,
-      invalid: (message: string, cause?: unknown) =>
-        new AIError({ reason: new InvalidProviderOutputError({ route: input.id, message, body, http, cause }) }),
-      ended: (
-        status: Exclude<Status, "queued" | "running" | "completed">,
-        message: string,
-        failure: Failure = "ProviderInternal",
-      ) =>
+      invalid,
+      failed: (message: string, failure: Failure = "Provider") =>
         new AIError({
           reason:
-            status === "failed"
-              ? new FAILURES[failure]({ message, body, http })
-              : new InvalidRequestError({ message, body, http }),
+            failure === "Provider"
+              ? new AIError.Provider({ message, body, http, code, problem: "internal" })
+              : new FAILURES[failure]({ message, body, http, code }),
         }),
-      pending: (id: string) =>
-        new AIError({
-          reason: new InvalidRequestError({
-            message: `${input.name} generation ${id} has not finished; await it before reading the result`,
+      contentPolicy: (message: string) =>
+        new AIError({ reason: new AIError.ContentFilter({ message, body, http, code }) }),
+      // An unknown state fails rather than reading as running, which would poll until the deadline.
+      status: (table: Readonly<Record<string, State>>, raw: string, failed: () => AIError) => {
+        if (!Object.hasOwn(table, raw))
+          return Effect.fail(invalid(`${input.name} reported an unknown job status: ${JSON.stringify(raw)}`))
+        const state = table[raw]
+        return Effect.succeed<Status>(state === "failed" ? { status: "failed", error: failed() } : { status: state })
+      },
+      unfinished: (status: Exclude<Status, { readonly status: "completed" }>, id: string, detail?: string) => {
+        if (status.status === "failed") return status.error
+        const ended = {
+          running: "has not finished; await it before reading the result",
+          cancelled: "was cancelled",
+          expired: "expired",
+        }[status.status]
+        return new AIError({
+          reason: new AIError.JobIncomplete({
+            message: `${input.name} generation ${id} ${ended}${detail === undefined ? "" : `: ${detail}`}`,
+            state: status.status,
+            jobId: id,
             body,
             http,
           }),
-        }),
-      contentPolicy: (message: string) => new AIError({ reason: new ContentPolicyError({ message, body, http }) }),
+        })
+      },
     }
   })
 
@@ -265,11 +264,7 @@ export const identity = (input: { readonly id: string; readonly name: string; re
   }
 
   /** Read a raw binary body, for providers that answer with the media bytes themselves. */
-  const bytes = (response: HttpClientResponse.HttpClientResponse) =>
-    response.arrayBuffer.pipe(
-      Effect.map((buffer) => new Uint8Array(buffer)),
-      Effect.mapError(readError(RequestExecutor.responseHttp(response))),
-    )
+  const bytes = RequestExecutor.responseBytes
 
   return {
     id: input.id,
@@ -278,7 +273,7 @@ export const identity = (input: { readonly id: string; readonly name: string; re
     text,
     bytes,
     decodeJson,
-    /** Decode a submission response into the token and first snapshot. */
+    /** Decode a submission response into the token and first status. */
     decodeStarted: <A, Token>(schema: Schema.Codec<A, unknown>, started: (value: A) => Started<Token>) => {
       const decode = decodeJson(schema)
       return (response: HttpClientResponse.HttpClientResponse) =>
@@ -296,26 +291,24 @@ export const identity = (input: { readonly id: string; readonly name: string; re
     frameError,
     incomplete: () =>
       new AIError({
-        reason: new InvalidProviderOutputError({
-          route: input.id,
+        reason: new AIError.Provider({
           message: "The provider response ended unexpectedly.",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     unsupported: (operation: string, message: string) =>
-      new AIError({ reason: new UnsupportedOperationError({ operation, provider, route: input.id, message }) }),
+      new AIError({ reason: new AIError.Unsupported({ operation, provider, route: input.id, message }) }),
   }
 }
 
 export type Identity = ReturnType<typeof identity>
 
-/** Map a provider status string through the protocol's table; unknown values keep the generation running. */
-export const status = (table: Readonly<Record<string, Status>>, raw: string): Status =>
-  Object.hasOwn(table, raw) ? table[raw] : "running"
+/** A provider job state in package terms. */
+export type State = Status["status"]
 
-/** Map a provider error code through the protocol's table; missing or unmapped codes are `ProviderInternal`. */
+/** Map a provider error code through the protocol's table; missing or unmapped codes are a `Provider` failure. */
 export const failure = (table: Readonly<Record<string, Failure>>, code: string | number | undefined): Failure =>
-  code !== undefined && Object.hasOwn(table, code) ? table[code] : "ProviderInternal"
+  code !== undefined && Object.hasOwn(table, code) ? table[code] : "Provider"
 
 /** A `url` asset whose provider-declared retention window starts now. */
 export const expiringUrl = (url: string, retention: Duration.Duration, options?: Parameters<typeof Media.url>[1]) =>

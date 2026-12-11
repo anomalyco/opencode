@@ -9,7 +9,7 @@ import { tmpdir } from "./fixture/fixture"
 
 test("an expanded group spends the mounting budget that older rows used", async () => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {
@@ -67,6 +67,7 @@ test("an expanded group spends the mounting budget that older rows used", async 
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -74,6 +75,7 @@ test("an expanded group spends the mounting budget that older rows used", async 
       config: {
         get: async () => ({
           animations: false,
+          session: { verbosity: "medium" },
           tabs: { enabled: false },
           keybinds: { "session.messages_last_user": "ctrl+shift+u", "session.last": "ctrl+shift+l" },
         }),
@@ -81,7 +83,7 @@ test("an expanded group spends the mounting budget that older rows used", async 
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
@@ -90,6 +92,7 @@ test("an expanded group spends the mounting budget that older rows used", async 
       ? node
       : node.getChildren().map(find).find(Boolean)
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) => frame.includes("Explored: 100 reads"))
     await setup.waitForVisualIdle({ quietFrames: 3 })
     const scroll = find(setup.renderer.root)

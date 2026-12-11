@@ -12,6 +12,7 @@ import { RouteProvider } from "../../src/context/route"
 import { TuiAppProvider } from "../../src/context/runtime"
 import { StorageProvider } from "../../src/context/storage"
 import { ThemeProvider } from "../../src/context/theme"
+import { ShellOutputPollInterval } from "../../src/component/dialog-shell-output"
 import { Composer } from "../../src/routes/session/composer"
 import { DialogProvider } from "../../src/ui/dialog"
 import { ToastProvider } from "../../src/ui/toast"
@@ -35,6 +36,7 @@ async function setup(width: number, output = "", newDesigns = false) {
   }
   const state = { output, missing: false, failure: false }
   const requests: { url: URL; method: string }[] = []
+  const copied: string[] = []
   const events = createEventStream()
   const envelope = (data: unknown) => json({ location, data })
   const api = createApi(
@@ -67,7 +69,11 @@ async function setup(width: number, output = "", newDesigns = false) {
 
   const app = await testRender(
     () => (
-      <TestTuiContexts directory={temporary.path} paths={{ state: temporary.path }}>
+      <TestTuiContexts
+        directory={temporary.path}
+        paths={{ state: temporary.path }}
+        clipboard={{ read: async () => undefined, write: async (text) => void copied.push(text) }}
+      >
         <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
           <StorageProvider>
             <ConfigProvider config={createTuiResolvedConfig({ experimental: { "new-designs": newDesigns } })}>
@@ -77,9 +83,11 @@ async function setup(width: number, output = "", newDesigns = false) {
                     <ThemeProvider mode={width === 40 ? "light" : "dark"} source={emptyThemeSource}>
                       <Keymap.Provider>
                         <ToastProvider>
-                          <DialogProvider>
-                            <Shells />
-                          </DialogProvider>
+                          <ShellOutputPollInterval.Provider value={10}>
+                            <DialogProvider>
+                              <Shells />
+                            </DialogProvider>
+                          </ShellOutputPollInterval.Provider>
                         </ToastProvider>
                       </Keymap.Provider>
                     </ThemeProvider>
@@ -91,7 +99,7 @@ async function setup(width: number, output = "", newDesigns = false) {
         </TuiAppProvider>
       </TestTuiContexts>
     ),
-    { width, height: 30, kittyKeyboard: true },
+    { width, height: 30, kittyKeyboard: true, targetFps: 60 },
   )
   app.renderer.start()
   await app.waitForFrame((frame) => frame.includes(shell.command))
@@ -101,6 +109,7 @@ async function setup(width: number, output = "", newDesigns = false) {
     shell,
     location,
     requests,
+    copied,
     events,
     async [Symbol.asyncDispose]() {
       app.renderer.destroy()
@@ -160,7 +169,7 @@ test.each([40, 100])("shell output opens, follows, scrolls, and survives exit at
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => !frame.includes("Shell output") && frame.includes("No shell commands"))
   const count = app.requests.length
-  await Bun.sleep(1100)
+  await Bun.sleep(60)
   expect(app.requests).toHaveLength(count)
 })
 
@@ -179,7 +188,7 @@ test("empty output explains redirection, retries errors, and preserves output af
   await app.waitForFrame((frame) => frame.includes("no longer available"), { maxPasses: 100 })
   expect(app.captureCharFrame()).toContain("Recovered output")
   const count = app.requests.length
-  await Bun.sleep(1100)
+  await Bun.sleep(60)
   expect(app.requests).toHaveLength(count)
 })
 
@@ -233,4 +242,17 @@ test("new designs show footer actions instead of the legacy hint line", async ()
   expect(frame).toContain("copy command c")
   expect(frame).toContain("copy output o")
   expect(frame).not.toContain("back esc")
+})
+
+test("the retained 64 KiB tail starts on a whole character", async () => {
+  await using app = await setup(100, "😀", true)
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Shell output") && frame.includes("😀"))
+  // The second page brings the text to 64 KiB + 1 code units, so the tail would start on the emoji's second half.
+  const rest = ("x".repeat(1023) + "\n").repeat(63) + "x".repeat(1023)
+  app.state.output += rest
+  await app.waitForFrame((frame) => frame.includes("Earlier output omitted"), { maxPasses: 100 })
+  app.mockInput.pressKey("o")
+  await app.waitFor(() => app.copied.length > 0)
+  expect(app.copied).toEqual([rest])
 })

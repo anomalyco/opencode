@@ -2,10 +2,13 @@ import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Database } from "@opencode/core/database/database"
+import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -14,13 +17,14 @@ import { Tool } from "@opencode/core/tool"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
+import { Workspace } from "@opencode/core/workspace"
 import { Model } from "@opencode/schema/model"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { initRepo } from "./fixture/git"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
-import { executeTool, toolIdentity } from "./lib/tool"
+import { codeModeListings, executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer, PluginTestLayer } from "./plugin/fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -28,6 +32,7 @@ const it = testEffect(PluginTestLayer)
 const alpha = { id: "test/alpha", name: "Alpha", released: 300, variants: ["fast"], cost: [], status: "beta" }
 const beta = { id: "other/beta", name: "Beta", released: 200, variants: [], cost: [], status: "active" }
 const gamma = { id: "other/gamma", name: "Gamma Flash", released: 100, variants: [], cost: [], status: "active" }
+const gammaFree = { ...gamma, id: "other/gamma-free", name: "Gamma Flash Free" }
 const gammaOld = {
   id: "other/gamma-old",
   name: "Gamma Flash Old",
@@ -60,6 +65,12 @@ it.effect("groups available models by provider with paging", () =>
       })
       editor.models.update(Provider.ID.make("other"), Model.ID.make("gamma"), (model) => {
         model.name = "Gamma Flash"
+        model.time.released = 100
+        model.family = Model.Family.make("gamma")
+      })
+      // Same family and release day as gamma, like a free and a paid offering of one model.
+      editor.models.update(Provider.ID.make("other"), Model.ID.make("gamma-free"), (model) => {
+        model.name = "Gamma Flash Free"
         model.time.released = 100
         model.family = Model.Family.make("gamma")
       })
@@ -96,9 +107,9 @@ it.effect("groups available models by provider with paging", () =>
     expect(yield* run({})).toEqual({
       providers: [
         { id: "test", name: "test", models: [alpha] },
-        { id: "other", name: "Other Provider", models: [beta, gamma] },
+        { id: "other", name: "Other Provider", models: [beta, gamma, gammaFree] },
       ],
-      total: 3,
+      total: 4,
       next: null,
     })
 
@@ -108,16 +119,16 @@ it.effect("groups available models by provider with paging", () =>
         { id: "test", name: "test", models: [alpha] },
         { id: "other", name: "Other Provider", models: [beta] },
       ],
-      total: 3,
+      total: 4,
       next: 2,
     })
     expect(yield* run({ limit: 2, offset: 2 })).toEqual({
-      providers: [{ id: "other", name: "Other Provider", models: [gamma] }],
-      total: 3,
+      providers: [{ id: "other", name: "Other Provider", models: [gamma, gammaFree] }],
+      total: 4,
       next: null,
     })
 
-    expect(yield* run({ provider: "other provider" })).toMatchObject({ total: 2, providers: [{ id: "other" }] })
+    expect(yield* run({ provider: "other provider" })).toMatchObject({ total: 3, providers: [{ id: "other" }] })
     expect(yield* run({ provider: "test" })).toEqual({
       providers: [{ id: "test", name: "test", models: [alpha] }],
       total: 1,
@@ -126,18 +137,21 @@ it.effect("groups available models by provider with paging", () =>
 
     // Every word of the query must appear somewhere in the reference or display name, ignoring case.
     expect(yield* run({ query: "GAMMA" })).toEqual({
-      providers: [{ id: "other", name: "Other Provider", models: [gamma] }],
-      total: 1,
+      providers: [{ id: "other", name: "Other Provider", models: [gamma, gammaFree, gammaOld] }],
+      total: 3,
       next: null,
     })
     expect(yield* run({ query: "test/" })).toMatchObject({ total: 1, providers: [{ id: "test" }] })
-    expect(yield* run({ query: "other flash" })).toMatchObject({ total: 1, providers: [{ models: [gamma] }] })
+    expect(yield* run({ query: "other flash" })).toMatchObject({
+      total: 3,
+      providers: [{ models: [gamma, gammaFree, gammaOld] }],
+    })
     expect(yield* run({ query: "gamma beta" })).toEqual({ providers: [], total: 0, next: null })
 
-    // Only the newest model of each family is listed unless `all` is set; the query is applied first.
+    // Browsing hides older versions of a family unless `all` is set; same-day siblings stay. Searches list every match.
     expect(yield* run({ all: true })).toMatchObject({
-      total: 4,
-      providers: [{ id: "test" }, { id: "other", models: [beta, gamma, gammaOld] }],
+      total: 5,
+      providers: [{ id: "test" }, { id: "other", models: [beta, gamma, gammaFree, gammaOld] }],
     })
     expect(yield* run({ query: "old" })).toMatchObject({ total: 1, providers: [{ models: [gammaOld] }] })
     expect(yield* run({ provider: "other", query: "alpha" })).toEqual({ providers: [], total: 0, next: null })
@@ -214,7 +228,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       content: [
         {
           type: "text",
-          text: `Unable to remove ${location.directory}: it is not a worktree of this project. Use worktree_list to see the project's worktrees.`,
+          text: `Error: Unable to remove ${location.directory}: it is not a worktree of this project. Use worktree_list to see the project's worktrees.\n    at <program>:1:14`,
         },
       ],
       metadata: { error: true },
@@ -224,7 +238,12 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     // A dirty worktree is kept, and the failure leaves the choice to force removal to the model.
     yield* Effect.promise(() => fs.writeFile(path.join(directory, "draft.txt"), "draft"))
     expect(yield* call("worktree_remove", { directory })).toMatchObject({
-      content: [{ type: "text", text: `Unable to remove worktree ${directory}: it has modified or untracked files.` }],
+      content: [
+        {
+          type: "text",
+          text: `Error: Unable to remove worktree ${directory}: it has modified or untracked files.\n    at <program>:1:14`,
+        },
+      ],
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "draft.txt")).exists())).toBe(true)
     yield* Effect.promise(() => fs.rm(path.join(directory, "draft.txt")))
@@ -234,7 +253,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     approvals.assertions.length = 0
     approvals.rejectEdit = true
     expect(yield* call("worktree_remove", { directory })).toMatchObject({
-      content: [{ type: "text", text: "Keep this worktree" }],
+      content: [{ type: "text", text: "Error: Keep this worktree\n    at <program>:1:14" }],
       metadata: { error: true },
     })
     expect(
@@ -259,5 +278,127 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
     ])
     expect((yield* run("worktree_list", {})).worktrees).not.toContainEqual({ directory, strategy: "git" })
+  }),
+)
+
+it.effect("adapts the worktree session_move hint to execute, direct tools, or neither", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const hooks = yield* PluginHooks.Service
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const model = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("alpha") })
+    const trigger = (tools: Record<string, { description: string; input: Record<string, never> }>) =>
+      hooks
+        .trigger("session", "context", {
+          sessionID: Session.ID.make("ses_opencode_hint"),
+          agent: toolIdentity.agent,
+          model,
+          system: [],
+          messages: [],
+          tools,
+          options: {},
+        })
+        .pipe(Effect.map((event) => event.system.map((part) => part.text)))
+
+    expect(yield* trigger({ execute: { description: "execute", input: {} } })).toEqual([
+      "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.",
+    ])
+    expect(yield* trigger({ opencode_session_move: { description: "move", input: {} } })).toEqual([
+      "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
+    ])
+    expect(yield* trigger({ read: { description: "read", input: {} } })).toEqual([])
+  }),
+)
+
+const confinedID = Workspace.ID.make("wrk_opencode_tools")
+const confinedDirectory = AbsolutePath.make("/workspace")
+const confined = testEffect(
+  makePluginTestLayer(undefined, undefined, [
+    Location.node.replace(
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of({
+          directory: confinedDirectory,
+          workspaceID: confinedID,
+          project: {
+            id: Project.ID.global,
+            directory: confinedDirectory,
+            canonical: confinedDirectory,
+          },
+        }),
+      ),
+    ),
+    Environment.node.replace(
+      Layer.succeed(Environment.Service, Environment.workspace(confinedID, Environment.makeMemoryDriver())),
+    ),
+  ]),
+)
+
+confined.effect("withholds session moves and worktrees from a confined workspace environment", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const hooks = yield* PluginHooks.Service
+    const model = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("alpha") })
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+
+    const snapshot = yield* (yield* Tool.Service).snapshot()
+    const paths = snapshot.codeModeCatalog ? codeModeListings(snapshot.codeModeCatalog).map((entry) => entry.path) : []
+    expect(paths).toContain("opencode.session.rename")
+    expect(paths).toContain("opencode.models")
+    expect(paths).not.toContain("opencode.session.move")
+    expect(paths).not.toContain("opencode.worktree_create")
+    expect(paths).not.toContain("opencode.worktree_list")
+    expect(paths).not.toContain("opencode.worktree_remove")
+
+    // The worktree hint names tools this environment does not register.
+    const event = yield* hooks.trigger("session", "context", {
+      sessionID: Session.ID.make("ses_opencode_confined"),
+      agent: toolIdentity.agent,
+      model,
+      system: [],
+      messages: [],
+      tools: { execute: { description: "execute", input: {} } },
+      options: {},
+    })
+    expect(event.system).toEqual([])
+  }),
+)
+
+it.effect("refuses to move a session that belongs to a workspace environment", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const caller = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+    const sandboxed = yield* sessions.create({
+      location: Location.Ref.make({ directory: confinedDirectory, workspaceID: confinedID }),
+    })
+    const registry = yield* Tool.Service
+
+    // A local caller may still name a workspace session, and moving it would strip its confinement.
+    expect(
+      yield* executeTool(registry, {
+        sessionID: caller.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-move-workspace-session",
+          name: "execute",
+          input: {
+            code: `return await tools.opencode.session.move({ sessionID: ${JSON.stringify(sandboxed.id)}, directory: ${JSON.stringify(location.directory)} })`,
+          },
+        },
+      }),
+    ).toMatchObject({
+      content: [
+        {
+          type: "text",
+          text: `Error: Unable to move session ${sandboxed.id}: a session in a workspace environment cannot change directories.\n    at <program>:1:14`,
+        },
+      ],
+      metadata: { error: true },
+    })
+    expect((yield* sessions.get(sandboxed.id)).location.workspaceID).toBe(confinedID)
   }),
 )

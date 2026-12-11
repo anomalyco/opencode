@@ -4,7 +4,7 @@ import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { HttpTimeout, type ProviderPackage } from "@opencode/ai/effect"
+import { HttpTimeout, type LanguageModel } from "@opencode/ai/effect"
 import { Npm } from "@opencode/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
@@ -59,6 +59,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/azure/messages", () => import("@opencode/ai/providers/azure/messages")],
   ["@opencode/ai/providers/baseten", () => import("@opencode/ai/providers/baseten")],
   ["@opencode/ai/providers/baseten/decisions", () => import("@opencode/ai/providers/baseten/decisions")],
+  ["@opencode/ai/providers/byteplus/videos", () => import("@opencode/ai/providers/byteplus/videos")],
   ["@opencode/ai/providers/cerebras", () => import("@opencode/ai/providers/cerebras")],
   ["@opencode/ai/providers/cloudflare-ai-gateway", () => import("@opencode/ai/providers/cloudflare-ai-gateway")],
   [
@@ -77,8 +78,10 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/cohere", () => import("@opencode/ai/providers/cohere")],
   ["@opencode/ai/providers/cohere/chat", () => import("@opencode/ai/providers/cohere/chat")],
   ["@opencode/ai/providers/cohere/embeddings", () => import("@opencode/ai/providers/cohere/embeddings")],
+  ["@opencode/ai/providers/deepgram/transcriptions", () => import("@opencode/ai/providers/deepgram/transcriptions")],
   ["@opencode/ai/providers/deepinfra", () => import("@opencode/ai/providers/deepinfra")],
   ["@opencode/ai/providers/deepinfra/embeddings", () => import("@opencode/ai/providers/deepinfra/embeddings")],
+  ["@opencode/ai/providers/deepinfra/images", () => import("@opencode/ai/providers/deepinfra/images")],
   ["@opencode/ai/providers/deepseek", () => import("@opencode/ai/providers/deepseek")],
   ["@opencode/ai/providers/digitalocean", () => import("@opencode/ai/providers/digitalocean")],
   ["@opencode/ai/providers/digitalocean/decisions", () => import("@opencode/ai/providers/digitalocean/decisions")],
@@ -88,9 +91,13 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/fireworks", () => import("@opencode/ai/providers/fireworks")],
   ["@opencode/ai/providers/fireworks/embeddings", () => import("@opencode/ai/providers/fireworks/embeddings")],
   ["@opencode/ai/providers/google", () => import("@opencode/ai/providers/google")],
+  ["@opencode/ai/providers/google/decisions", () => import("@opencode/ai/providers/google/decisions")],
   ["@opencode/ai/providers/google/interactions", () => import("@opencode/ai/providers/google/interactions")],
   ["@opencode/ai/providers/google/embeddings", () => import("@opencode/ai/providers/google/embeddings")],
   ["@opencode/ai/providers/google/images", () => import("@opencode/ai/providers/google/images")],
+  ["@opencode/ai/providers/google/speech", () => import("@opencode/ai/providers/google/speech")],
+  ["@opencode/ai/providers/google/transcriptions", () => import("@opencode/ai/providers/google/transcriptions")],
+  ["@opencode/ai/providers/google/videos", () => import("@opencode/ai/providers/google/videos")],
   ["@opencode/ai/providers/google-vertex", () => import("@opencode/ai/providers/google-vertex")],
   ["@opencode/ai/providers/google-vertex/chat", () => import("@opencode/ai/providers/google-vertex/chat")],
   ["@opencode/ai/providers/google-vertex/gemini", () => import("@opencode/ai/providers/google-vertex/gemini")],
@@ -103,6 +110,11 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/google-vertex/responses", () => import("@opencode/ai/providers/google-vertex/responses")],
   ["@opencode/ai/providers/google-vertex/embeddings", () => import("@opencode/ai/providers/google-vertex/embeddings")],
   ["@opencode/ai/providers/google-vertex/images", () => import("@opencode/ai/providers/google-vertex/images")],
+  ["@opencode/ai/providers/google-vertex/speech", () => import("@opencode/ai/providers/google-vertex/speech")],
+  [
+    "@opencode/ai/providers/google-vertex/transcriptions",
+    () => import("@opencode/ai/providers/google-vertex/transcriptions"),
+  ],
   ["@opencode/ai/providers/google-vertex-messages", () => import("@opencode/ai/providers/google-vertex-messages")],
   ["@opencode/ai/providers/groq", () => import("@opencode/ai/providers/groq")],
   ["@opencode/ai/providers/meta", () => import("@opencode/ai/providers/meta")],
@@ -115,6 +127,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/minimax/images", () => import("@opencode/ai/providers/minimax/images")],
   ["@opencode/ai/providers/minimax/messages", () => import("@opencode/ai/providers/minimax/messages")],
   ["@opencode/ai/providers/minimax/responses", () => import("@opencode/ai/providers/minimax/responses")],
+  ["@opencode/ai/providers/minimax/videos", () => import("@opencode/ai/providers/minimax/videos")],
   ["@opencode/ai/providers/mistral", () => import("@opencode/ai/providers/mistral")],
   ["@opencode/ai/providers/moonshot", () => import("@opencode/ai/providers/moonshot")],
   ["@opencode/ai/providers/moonshot/chat", () => import("@opencode/ai/providers/moonshot/chat")],
@@ -122,7 +135,10 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ["@opencode/ai/providers/moonshot/responses", () => import("@opencode/ai/providers/moonshot/responses")],
   ["@opencode/ai/providers/openai", () => import("@opencode/ai/providers/openai")],
   ["@opencode/ai/providers/openai/chat", () => import("@opencode/ai/providers/openai/chat")],
+  ["@opencode/ai/providers/openai/decisions", () => import("@opencode/ai/providers/openai/decisions")],
   ["@opencode/ai/providers/openai/responses", () => import("@opencode/ai/providers/openai/responses")],
+  ["@opencode/ai/providers/openai/speech", () => import("@opencode/ai/providers/openai/speech")],
+  ["@opencode/ai/providers/openai/transcriptions", () => import("@opencode/ai/providers/openai/transcriptions")],
   ["@opencode/ai/providers/openai/images", () => import("@opencode/ai/providers/openai/images")],
   ["@opencode/ai/providers/openai/embeddings", () => import("@opencode/ai/providers/openai/embeddings")],
   ["@opencode/ai/providers/openai-compatible", () => import("@opencode/ai/providers/openai-compatible")],
@@ -132,23 +148,35 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ],
   ["@opencode/ai/providers/openai-compatible/images", () => import("@opencode/ai/providers/openai-compatible/images")],
   [
+    "@opencode/ai/providers/openai-compatible/decisions",
+    () => import("@opencode/ai/providers/openai-compatible/decisions"),
+  ],
+  [
     "@opencode/ai/providers/openai-compatible/embeddings",
     () => import("@opencode/ai/providers/openai-compatible/embeddings"),
+  ],
+  ["@opencode/ai/providers/openai-compatible/speech", () => import("@opencode/ai/providers/openai-compatible/speech")],
+  [
+    "@opencode/ai/providers/openai-compatible/transcriptions",
+    () => import("@opencode/ai/providers/openai-compatible/transcriptions"),
   ],
   [
     "@opencode/ai/providers/openai-compatible-responses",
     () => import("@opencode/ai/providers/openai-compatible-responses"),
   ],
   ["@opencode/ai/providers/opencode/decisions", () => import("@opencode/ai/providers/opencode/decisions")],
+  ["@opencode/ai/providers/opencode/transcriptions", () => import("@opencode/ai/providers/opencode/transcriptions")],
   ["@opencode/ai/providers/openrouter", () => import("@opencode/ai/providers/openrouter")],
   ["@opencode/ai/providers/openrouter/decisions", () => import("@opencode/ai/providers/openrouter/decisions")],
   ["@opencode/ai/providers/openrouter/embeddings", () => import("@opencode/ai/providers/openrouter/embeddings")],
   ["@opencode/ai/providers/openrouter/images", () => import("@opencode/ai/providers/openrouter/images")],
+  ["@opencode/ai/providers/openrouter/videos", () => import("@opencode/ai/providers/openrouter/videos")],
   ["@opencode/ai/providers/openrouter/responses", () => import("@opencode/ai/providers/openrouter/responses")],
   ["@opencode/ai/providers/togetherai", () => import("@opencode/ai/providers/togetherai")],
   ["@opencode/ai/providers/typesafe-ai/decisions", () => import("@opencode/ai/providers/typesafe-ai/decisions")],
   ["@opencode/ai/providers/venice", () => import("@opencode/ai/providers/venice")],
   ["@opencode/ai/providers/venice/responses", () => import("@opencode/ai/providers/venice/responses")],
+  ["@opencode/ai/providers/volcengine/videos", () => import("@opencode/ai/providers/volcengine/videos")],
   ["@opencode/ai/providers/vercel-ai-gateway", () => import("@opencode/ai/providers/vercel-ai-gateway")],
   ["@opencode/ai/providers/vercel-ai-gateway/chat", () => import("@opencode/ai/providers/vercel-ai-gateway/chat")],
   [
@@ -170,6 +198,7 @@ const builtins = new Map<string, () => Promise<unknown>>([
   ],
   ["@opencode/ai/providers/xai", () => import("@opencode/ai/providers/xai")],
   ["@opencode/ai/providers/xai/images", () => import("@opencode/ai/providers/xai/images")],
+  ["@opencode/ai/providers/xai/videos", () => import("@opencode/ai/providers/xai/videos")],
   ["@opencode/ai/providers/zai", () => import("@opencode/ai/providers/zai")],
   ["@opencode/ai/providers/zai/chat", () => import("@opencode/ai/providers/zai/chat")],
   ["@opencode/ai/providers/zai/images", () => import("@opencode/ai/providers/zai/images")],
@@ -184,6 +213,11 @@ const builtins = new Map<string, () => Promise<unknown>>([
 
 /** Native `@opencode/ai/providers/*` entrypoints bundled with Core and loadable by name from config. */
 export const builtinPackages: ReadonlySet<string> = new Set(builtins.keys())
+
+/** What a provider package path exports: `model(modelID, settings)`. */
+export interface Package {
+  readonly model: (modelID: string, settings: Readonly<Record<string, unknown>>) => LanguageModel
+}
 
 export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: string, npm?: Npm.Interface) {
   const specifier = AISDKNative.packageName(input)
@@ -233,6 +267,13 @@ const decodeTimeout = Schema.decodeUnknownOption(HttpTimeout)
 export const DEFAULT_TIMEOUT_MS = 300_000
 
 /**
+ * Replaces `DEFAULT_TIMEOUT_MS` for model families that can send no response headers for minutes: Gemini while it
+ * thinks before a large tool call, and DeepSeek while a request waits in its queue.
+ */
+export const LONG_HEADER_TIMEOUT_MS = 600_000
+const longHeaderFamilies = ["gemini", "deepseek"]
+
+/**
  * Applied to `chunkTimeout` when provider settings leave it unset or invalid. Some providers, such as DeepSeek, have
  * specifically asked clients to allow at least 15 minutes, because their models can stream nothing for minutes while
  * they reason.
@@ -244,11 +285,16 @@ export function timeout(value: unknown) {
   return Option.getOrUndefined(decodeTimeout(value))
 }
 
-/** Request timeouts from provider settings, resolved for every route. `timeout` has no default. */
-export function timeouts(settings: Readonly<Record<string, unknown>>) {
+/**
+ * Request timeouts from provider settings, resolved for every route. `timeout` has no default. The model's catalog
+ * `family` (`gemini-pro`, `deepseek-flash`, ...) picks the `headerTimeout` default.
+ */
+export function timeouts(settings: Readonly<Record<string, unknown>>, family?: string) {
   return {
     timeout: timeout(settings.timeout),
-    headerTimeout: timeout(settings.headerTimeout) ?? DEFAULT_TIMEOUT_MS,
+    headerTimeout:
+      timeout(settings.headerTimeout) ??
+      (longHeaderFamilies.some((prefix) => family?.startsWith(prefix)) ? LONG_HEADER_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
     chunkTimeout: timeout(settings.chunkTimeout) ?? DEFAULT_CHUNK_TIMEOUT_MS,
   }
 }
@@ -258,6 +304,14 @@ const decodeEncoding = Schema.decodeUnknownOption(Provider.Encoding)
 /** Request body encoding from provider or model settings; invalid values are dropped. */
 export function encoding(settings: Readonly<Record<string, unknown>>) {
   return Option.getOrUndefined(decodeEncoding(settings.encoding))
+}
+
+const decodeTls = Schema.decodeUnknownOption(Provider.Tls)
+
+/** Client certificate from provider settings. An empty `cert` or `key`, such as a missing `{file:}`, leaves it unset. */
+export function tls(settings: Readonly<Record<string, unknown>>) {
+  const value = Option.getOrUndefined(decodeTls(settings.tls))
+  return value?.cert && value.key ? value : undefined
 }
 
 export const Request = Provider.Request
@@ -530,5 +584,5 @@ const importPackage = Effect.fn("Provider.importPackage")(function* (
       cause: new Error(`Provider package ${specifier} does not export model(modelID, settings)`),
     })
   }
-  return module as ProviderPackage.Definition
+  return module as Package
 })

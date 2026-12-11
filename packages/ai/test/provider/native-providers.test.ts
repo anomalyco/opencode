@@ -1,114 +1,126 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, Message, ToolDefinition } from "../../src/effect.js"
-import {
-  AmazonBedrock,
-  AmazonBedrockMantle,
-  Anthropic,
-  AnthropicCompatible,
-  Azure,
-  Baseten,
-  Cerebras,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DeepInfra,
-  DeepSeek,
-  Fireworks,
-  Google,
-  GoogleVertex,
-  GoogleVertexChat,
-  GoogleVertexMessages,
-  GoogleVertexResponses,
-  Groq,
-  OpenAI,
-  OpenAICompatible,
-  OpenAICompatibleResponses,
-  OpenRouter,
-  TogetherAI,
-  XAI,
-} from "../../src/providers/index.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../../src/providers/anthropic-compatible.js"
+import { Azure } from "../../src/providers/azure.js"
+import { Baseten } from "../../src/providers/baseten.js"
+import { Cerebras } from "../../src/providers/cerebras.js"
+import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { DeepInfra } from "../../src/providers/deepinfra.js"
+import { DeepSeek } from "../../src/providers/deepseek.js"
+import { Fireworks } from "../../src/providers/fireworks.js"
+import { Google } from "../../src/providers/google.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
+import { Groq } from "../../src/providers/groq.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
+import { TogetherAI } from "../../src/providers/togetherai.js"
+import { XAI } from "../../src/providers/xai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 
 describe("native OpenAI-compatible providers", () => {
-  test("assigns provider-owned metadata namespaces across native routes", () => {
+  test("assigns provider-owned metadata namespaces across native APIs", () => {
     const vertex = { project: "project", accessToken: "token" }
     const providers = [
-      [OpenAI.configure({ apiKey: "test" }).chat("model"), "openai"],
-      [OpenAI.configure({ apiKey: "test" }).responses("model"), "openai"],
-      [Azure.configure({ resourceName: "resource", apiKey: "test" }).chat("model"), "azure"],
-      [Azure.configure({ resourceName: "resource", apiKey: "test" }).responses("model"), "azure"],
-      [AmazonBedrock.configure({ apiKey: "test" }).model("model"), "bedrock"],
-      [AmazonBedrockMantle.configure({ apiKey: "test" }).chat("model"), "mantle"],
-      [AmazonBedrockMantle.configure({ apiKey: "test" }).messages("model"), "mantle"],
-      [AmazonBedrockMantle.configure({ apiKey: "test" }).responses("model"), "mantle"],
-      [Google.configure({ apiKey: "test" }).model("model"), "google"],
-      [GoogleVertex.configure(vertex).model("model"), "vertex"],
-      [GoogleVertexChat.configure(vertex).model("model"), "vertex"],
-      [GoogleVertexResponses.configure(vertex).model("model"), "vertex"],
-      [GoogleVertexMessages.configure(vertex).model("model"), "vertex"],
-      [Anthropic.configure({ apiKey: "test" }).model("model"), "anthropic"],
+      [OpenAI.openai({ apiKey: "test" }).model("model", { api: "chat-completions" }), "openai"],
+      [OpenAI.openai({ apiKey: "test" }).model("model"), "openai"],
+      [Azure.azure({ resourceName: "resource", apiKey: "test" }).model("model", { api: "chat-completions" }), "azure"],
+      [Azure.azure({ resourceName: "resource", apiKey: "test" }).model("model"), "azure"],
+      [AmazonBedrock.amazonBedrock({ apiKey: "test" }).model("model"), "bedrock"],
+      [AmazonBedrock.amazonBedrock({ apiKey: "test" }).model("model", { api: "chat-completions" }), "mantle"],
+      [AmazonBedrock.amazonBedrock({ apiKey: "test" }).model("model", { api: "messages" }), "mantle"],
+      [AmazonBedrock.amazonBedrock({ apiKey: "test" }).model("model", { api: "responses" }), "mantle"],
+      [Google.google({ apiKey: "test" }).model("model"), "google"],
+      [GoogleVertex.googleVertex(vertex).model("model"), "vertex"],
+      [GoogleVertex.googleVertex(vertex).model("model", { api: "chat-completions" }), "vertex"],
+      [GoogleVertex.googleVertex(vertex).model("model", { api: "responses" }), "vertex"],
+      [GoogleVertex.googleVertex(vertex).model("model", { api: "messages" }), "vertex"],
+      [Anthropic.anthropic({ apiKey: "test" }).model("model"), "anthropic"],
       [
-        AnthropicCompatible.configure({ baseURL: "https://example.test/v1", provider: "minimax" }).model("model"),
+        AnthropicCompatible.anthropicCompatible({ baseURL: "https://example.test/v1", provider: "minimax" }).model(
+          "model",
+        ),
         "minimax",
       ],
-      [OpenAICompatible.configure({ baseURL: "https://example.test/v1", provider: "custom" }).model("model"), "custom"],
       [
-        OpenAICompatibleResponses.configure({ baseURL: "https://example.test/v1", provider: "custom" }).model("model"),
+        OpenAICompatible.openaiCompatible({ baseURL: "https://example.test/v1", provider: "custom" }).model("model"),
         "custom",
       ],
-      [Cerebras.configure({ apiKey: "test" }).model("model"), "cerebras"],
-      [Baseten.configure({ apiKey: "test" }).model("model"), "baseten"],
-      [DeepSeek.configure({ apiKey: "test" }).model("model"), "deepseek"],
-      [Fireworks.configure({ apiKey: "test" }).model("model"), "fireworks"],
-      [DeepInfra.configure({ apiKey: "test" }).model("model"), "deepinfra"],
-      [Groq.configure({ apiKey: "test" }).model("model"), "groq"],
-      [TogetherAI.configure({ apiKey: "test" }).model("model"), "togetherai"],
-      [CloudflareAIGateway.configure({ accountId: "account" }).model("model"), "cloudflare-ai-gateway"],
-      [CloudflareWorkersAI.configure({ accountId: "account" }).model("model"), "cloudflare-workers-ai"],
-      [OpenRouter.configure({ apiKey: "test" }).model("model"), "openrouter"],
-      [XAI.configure({ apiKey: "test" }).chat("model"), "xai"],
-      [XAI.configure({ apiKey: "test" }).responses("model"), "xai"],
+      [
+        OpenAICompatibleResponses.openaiCompatibleResponses({
+          baseURL: "https://example.test/v1",
+          provider: "custom",
+        }).model("model"),
+        "custom",
+      ],
+      [Cerebras.cerebras({ apiKey: "test" }).model("model"), "cerebras"],
+      [Baseten.baseten({ apiKey: "test" }).model("model"), "baseten"],
+      [DeepSeek.deepseek({ apiKey: "test" }).model("model"), "deepseek"],
+      [Fireworks.fireworks({ apiKey: "test" }).model("model"), "fireworks"],
+      [DeepInfra.deepinfra({ apiKey: "test" }).model("model"), "deepinfra"],
+      [Groq.groq({ apiKey: "test" }).model("model"), "groq"],
+      [TogetherAI.togetherai({ apiKey: "test" }).model("model"), "togetherai"],
+      [CloudflareAIGateway.cloudflareAIGateway({ accountId: "account" }).model("model"), "cloudflare-ai-gateway"],
+      [CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "account" }).model("model"), "cloudflare-workers-ai"],
+      [OpenRouter.openrouter({ apiKey: "test" }).model("model"), "openrouter"],
+      [XAI.xai({ apiKey: "test" }).model("model", { api: "chat-completions" }), "xai"],
+      [XAI.xai({ apiKey: "test" }).model("model"), "xai"],
     ] as const
 
-    for (const [model, key] of providers) expect(model.route.providerMetadataKey).toBe(key)
+    for (const [model, key] of providers) expect(model.api.metadataKey).toBe(key)
   })
 
-  test("preserves native Together AI and Cerebras provider and route identities", () => {
-    const together = TogetherAI.configure({ apiKey: "fixture" }).model("meta-llama/Llama-3.3-70B")
-    const cerebras = Cerebras.configure({ apiKey: "fixture" }).model("qwen-3-235b-a22b")
+  test("preserves native Together AI and Cerebras provider and API identities", () => {
+    const together = TogetherAI.togetherai({ apiKey: "fixture" }).model("meta-llama/Llama-3.3-70B")
+    const cerebras = Cerebras.cerebras({ apiKey: "fixture" }).model("qwen-3-235b-a22b")
 
     expect(together).toMatchObject({
       provider: "togetherai",
       compatibility: { maxTokensField: "max_tokens" },
       capabilities: { tools: { strict: false } },
-      route: { id: "togetherai-chat", protocol: "openai-chat" },
     })
-    expect(together.route.endpoint.baseURL).toBe("https://api.together.xyz/v1")
+    expect(together.api.name).toBe("chat-completions")
+    expect(together.api.metadataKey).toBe("togetherai")
+    expect(internal(together.api).protocol.id).toBe("openai-chat")
+    expect(together.api.baseURL).toBe("https://api.together.xyz/v1")
     expect(cerebras).toMatchObject({
       provider: "cerebras",
       compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning" },
-      route: { id: "cerebras-chat", protocol: "openai-chat" },
     })
-    expect(cerebras.route.endpoint.baseURL).toBe("https://api.cerebras.ai/v1")
+    expect(cerebras.api.name).toBe("chat-completions")
+    expect(cerebras.api.metadataKey).toBe("cerebras")
+    expect(internal(cerebras.api).protocol.id).toBe("openai-chat")
+    expect(cerebras.api.baseURL).toBe("https://api.cerebras.ai/v1")
   })
 
   it.effect("preserves extracted providers' Chat requests and identity through custom endpoints", () =>
     Effect.gen(function* () {
-      for (const provider of [Baseten, DeepSeek, Fireworks]) {
-        const settings = {
-          apiKey: "fixture",
-          baseURL: "https://gateway.example/v1",
-          reasoningEffort: "high",
-        }
-        const selected = provider.configure(settings).model("test-model")
-        expect(selected.provider).toBe(provider.id)
-        expect(selected.route.id).toBe(`${provider.id}-chat`)
-        expect(selected.route.protocol).toBe("openai-chat")
-        expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      const settings = {
+        apiKey: "fixture",
+        baseURL: "https://gateway.example/v1",
+        reasoningEffort: "high" as const,
+      }
+      const natives = [
+        [Baseten.baseten(settings).model("test-model"), "baseten"],
+        [DeepSeek.deepseek(settings).model("test-model"), "deepseek"],
+        [Fireworks.fireworks(settings).model("test-model"), "fireworks"],
+      ] as const
+      for (const [selected, id] of natives) {
+        expect(String(selected.provider)).toBe(id)
+        expect(selected.api.name).toBe("chat-completions")
+        expect(selected.api.metadataKey).toBe(id)
+        expect(internal(selected.api).protocol.id).toBe("openai-chat")
+        expect(selected.api.baseURL).toBe(settings.baseURL)
         const input = {
           prompt: "Use a tool.",
           maxTokens: 48,
@@ -118,7 +130,7 @@ describe("native OpenAI-compatible providers", () => {
         const generic = yield* compileRequest(
           ai.request({
             ...input,
-            model: OpenAICompatible.configure({ ...settings, provider: provider.id }).model("test-model"),
+            model: OpenAICompatible.openaiCompatible({ ...settings, provider: id }).model("test-model"),
           }),
         )
         expect(native.body).toEqual(generic.body)
@@ -126,21 +138,23 @@ describe("native OpenAI-compatible providers", () => {
     }),
   )
 
-  test("preserves native DeepInfra provider and route identity", () => {
-    const deepinfra = DeepInfra.configure({ apiKey: "fixture" }).model("google/gemma-3-27b-it")
+  test("preserves native DeepInfra provider and API identity", () => {
+    const deepinfra = DeepInfra.deepinfra({ apiKey: "fixture" }).model("google/gemma-3-27b-it")
     expect(deepinfra).toMatchObject({
       provider: "deepinfra",
       compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning_content" },
-      route: { id: "deepinfra-chat", protocol: "openai-chat" },
     })
-    expect(deepinfra.route.endpoint.baseURL).toBe("https://api.deepinfra.com/v1/openai")
+    expect(deepinfra.api.name).toBe("chat-completions")
+    expect(deepinfra.api.metadataKey).toBe("deepinfra")
+    expect(internal(deepinfra.api).protocol.id).toBe("openai-chat")
+    expect(deepinfra.api.baseURL).toBe("https://api.deepinfra.com/v1/openai")
   })
 
   it.effect("applies native provider request defaults even with a custom gateway URL", () =>
     Effect.gen(function* () {
       const together = yield* compileRequest(
         ai.request({
-          model: TogetherAI.configure({ apiKey: "fixture", baseURL: "https://gateway.example/v1" }).model("llama"),
+          model: TogetherAI.model("llama", { apiKey: "fixture", baseURL: "https://gateway.example/v1" }),
           prompt: "Use a tool.",
           maxTokens: 32,
           tools: [
@@ -161,7 +175,7 @@ describe("native OpenAI-compatible providers", () => {
 
       const cerebras = yield* compileRequest(
         ai.request({
-          model: Cerebras.configure({ apiKey: "fixture", baseURL: "https://gateway.example/v1" }).model("qwen"),
+          model: Cerebras.model("qwen", { apiKey: "fixture", baseURL: "https://gateway.example/v1" }),
           maxTokens: 48,
           messages: [
             Message.user("Think first."),
@@ -196,7 +210,7 @@ describe("native OpenAI-compatible providers", () => {
       "https://gateway.example/v1/openai",
       "https://gateway.example/v1/openai/",
     ]) {
-      expect(DeepInfra.configure({ apiKey: "fixture", baseURL }).model("gemma").route.endpoint.baseURL).toBe(
+      expect(DeepInfra.deepinfra({ apiKey: "fixture", baseURL }).model("gemma").api.baseURL).toBe(
         "https://gateway.example/v1/openai",
       )
     }
@@ -212,10 +226,10 @@ describe("native OpenAI-compatible providers", () => {
         reasoningEffort: "high",
       })
 
-      expect(selected.route.endpoint.baseURL).toBe("https://gateway.example/v1")
-      expect(selected.options?.headers).toEqual({ "x-application": "opencode" })
+      expect(selected.api.baseURL).toBe("https://gateway.example/v1")
+      expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
-      expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
+      expect(selected.options?.native).toEqual({ reasoningEffort: "high" })
     }
   })
 
@@ -223,49 +237,49 @@ describe("native OpenAI-compatible providers", () => {
     Effect.gen(function* () {
       const scenarios = [
         {
-          model: Baseten.configure().model("model"),
+          model: Baseten.baseten().model("model"),
           env: { BASETEN_API_KEY: "baseten-secret" },
           token: "baseten-secret",
           url: "https://inference.baseten.co/v1/chat/completions",
         },
         {
-          model: DeepSeek.configure().model("deepseek-chat"),
+          model: DeepSeek.deepseek().model("deepseek-chat"),
           env: { DEEPSEEK_API_KEY: "deepseek-secret" },
           token: "deepseek-secret",
           url: "https://api.deepseek.com/v1/chat/completions",
         },
         {
-          model: Fireworks.configure().model("model"),
+          model: Fireworks.fireworks().model("model"),
           env: { FIREWORKS_API_KEY: "fireworks-secret" },
           token: "fireworks-secret",
           url: "https://api.fireworks.ai/inference/v1/chat/completions",
         },
         {
-          model: TogetherAI.configure().model("llama"),
+          model: TogetherAI.togetherai().model("llama"),
           env: { TOGETHER_API_KEY: "together-primary", TOGETHER_AI_API_KEY: "together-legacy" },
           token: "together-primary",
           url: "https://api.together.xyz/v1/chat/completions",
         },
         {
-          model: TogetherAI.configure().model("llama"),
+          model: TogetherAI.togetherai().model("llama"),
           env: { TOGETHER_AI_API_KEY: "together-legacy" },
           token: "together-legacy",
           url: "https://api.together.xyz/v1/chat/completions",
         },
         {
-          model: Cerebras.configure().model("qwen"),
+          model: Cerebras.cerebras().model("qwen"),
           env: { CEREBRAS_API_KEY: "cerebras-secret" },
           token: "cerebras-secret",
           url: "https://api.cerebras.ai/v1/chat/completions",
         },
         {
-          model: DeepInfra.configure().model("gemma"),
+          model: DeepInfra.deepinfra().model("gemma"),
           env: { DEEPINFRA_API_KEY: "deepinfra-secret" },
           token: "deepinfra-secret",
           url: "https://api.deepinfra.com/v1/openai/chat/completions",
         },
         {
-          model: Groq.configure().model("llama"),
+          model: Groq.groq().model("llama"),
           env: { GROQ_API_KEY: "groq-secret" },
           token: "groq-secret",
           url: "https://api.groq.com/openai/v1/chat/completions",
@@ -291,7 +305,7 @@ describe("native OpenAI-compatible providers", () => {
             ),
           ),
           Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: scenario.env }))),
-          Effect.tap((response) => Effect.sync(() => expect(response.text).toBe("Hello"))),
+          Effect.tap((response) => Effect.sync(() => expect(Message.text(response.message)).toBe("Hello"))),
         ),
       )
     }),

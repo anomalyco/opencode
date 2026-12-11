@@ -10,6 +10,7 @@ import type { Location } from "@opencode/schema/location"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { isDeepStrictEqual } from "node:util"
+import { isSqlError } from "effect/sql/SqlError"
 import { Durable } from "@opencode/schema/durable-event-manifest"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
@@ -19,7 +20,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
 export type Unsubscribe = Effect.Effect<void>
 
-export const latestSequence = Effect.fn("Bus.latestSequence")(function* (
+export const latestSequence = Effect.fnUntraced(function* (
   db: Database.Interface["db"],
   aggregateID: string,
 ) {
@@ -99,24 +100,37 @@ export const versionedType = Event.versionedType
 export const durable = Event.durable
 export const ephemeral = Event.ephemeral
 
-export interface PublishOptions {
+export interface PublishOptions<E = never> {
   readonly id?: Event.ID
   readonly metadata?: Record<string, unknown>
   readonly location?: Location.Ref
   readonly global?: boolean
-  /** Local operational projection committed atomically with a new durable event. Not replayed or serialized. */
-  readonly commit?: (seq: number) => Effect.Effect<void>
+  /**
+   * Local operational projection committed atomically with a new durable event. Not replayed or serialized.
+   * A failure rolls back the transaction, publishes nothing and surfaces from `publish`.
+   */
+  readonly commit?: (seq: number) => Effect.Effect<void, E>
 }
 
-export type PublishInput<D extends Event.DurableDefinition = Event.DurableDefinition> = readonly [
+export type PublishInput<D extends Event.DurableDefinition = Event.DurableDefinition, E = never> = readonly [
   definition: D,
   data: Event.Data<D>,
-  options?: PublishOptions,
+  options?: PublishOptions<E>,
 ]
 
-export type PublishResult<I extends readonly PublishInput[]> = {
-  readonly [K in keyof I]: I[K] extends PublishInput<infer D> ? Event.Payload<D> : never
+type AnyPublishInput = PublishInput<Event.DurableDefinition, unknown>
+
+export type PublishResult<I extends readonly AnyPublishInput[]> = {
+  readonly [K in keyof I]: I[K] extends PublishInput<infer D, unknown> ? Event.Payload<D> : never
 }
+
+export type PublishError<I extends readonly AnyPublishInput[]> = I[number][2] extends infer O
+  ? O extends { readonly commit?: infer C }
+    ? C extends (seq: number) => Effect.Effect<void, infer E>
+      ? E
+      : never
+    : never
+  : never
 
 /** Marker/event union emitted by `log`. */
 export type LogItem = Event.Payload | EventLog.Synced
@@ -148,14 +162,14 @@ const isDefinition = (input: Event.Definition | readonly Event.Definition[]): in
   !Array.isArray(input)
 
 export interface Interface {
-  readonly publish: <D extends Event.Definition>(
+  readonly publish: <D extends Event.Definition, E = never>(
     definition: D,
     data: Event.Data<D>,
-    options?: PublishOptions,
-  ) => Effect.Effect<Event.Payload<D>>
-  readonly publishAll: <const I extends readonly [PublishInput, ...PublishInput[]]>(
+    options?: PublishOptions<E>,
+  ) => Effect.Effect<Event.Payload<D>, E>
+  readonly publishAll: <const I extends readonly [AnyPublishInput, ...AnyPublishInput[]]>(
     events: I,
-  ) => Effect.Effect<PublishResult<I>>
+  ) => Effect.Effect<PublishResult<I>, PublishError<I>>
   readonly subscribe: Subscribe
   /**
    * Durable, ordered per-aggregate log read. Forked aggregates may reserve an
@@ -171,7 +185,8 @@ export interface Interface {
   }) => Stream.Stream<LogItem>
   /** @deprecated Use `subscribe()` and consume the returned stream. */
   readonly listen: (listener: Subscriber) => Effect.Effect<Unsubscribe>
-  readonly project: <D extends Event.Definition>(definition: D, projector: Subscriber<D>) => Effect.Effect<void>
+  /** Registers a projector run inside each event's commit; the returned effect unregisters it. */
+  readonly project: <D extends Event.Definition>(definition: D, projector: Subscriber<D>) => Effect.Effect<Unsubscribe>
   readonly replay: (
     event: SerializedEvent,
     options?: { readonly publish?: boolean; readonly ownerID?: string; readonly strictOwner?: boolean },
@@ -287,8 +302,8 @@ export function configured(options?: Options) {
           }),
         )
 
-        function commitDurableEvent(
-          definition: Event.Definition,
+        function commitDurableEvent<E = never>(
+          definition: Event.DurableDefinition,
           event: Event.Payload,
           input?: {
             readonly seq: number
@@ -296,11 +311,10 @@ export function configured(options?: Options) {
             readonly ownerID?: string
             readonly strictOwner?: boolean
           },
-          commit?: (seq: number) => Effect.Effect<void>,
+          commit?: (seq: number) => Effect.Effect<void, E>,
         ) {
           return Effect.gen(function* () {
             const durable = definition.durable
-            if (!durable) return yield* Effect.void
             const aggregateID = yield* requireAggregateID(event.type, durable.aggregate, event.data)
             if (input && input.aggregateID !== aggregateID) {
               yield* Effect.die(
@@ -433,7 +447,7 @@ export function configured(options?: Options) {
                       }),
                     { behavior: "immediate" },
                   )
-                  .pipe(Effect.orDie)
+                  .pipe(Effect.catchIf(isSqlError, Effect.die))
                 if (committed) {
                   committed.route()
                   yield* Effect.forEach(
@@ -448,10 +462,10 @@ export function configured(options?: Options) {
           })
         }
 
-        function publishEvent<D extends Event.Definition>(
+        function publishEvent<D extends Event.Definition, E>(
           definition: D,
           event: Event.Payload<D>,
-          commit?: PublishOptions["commit"],
+          commit?: PublishOptions<E>["commit"],
         ) {
           return Effect.gen(function* () {
             if (!definition.durable && commit)
@@ -462,11 +476,7 @@ export function configured(options?: Options) {
                 }),
               )
             if (definition.durable) {
-              const aggregateID = (event.data as Record<string, unknown>)[definition.durable.aggregate]
-              if (typeof aggregateID !== "string")
-                return yield* commitDurableEvent(definition, event as Event.Payload, undefined, commit).pipe(
-                  Effect.as(event),
-                )
+              const aggregateID = yield* requireAggregateID(event.type, definition.durable.aggregate, event.data)
               return yield* durableLocks.withLock(aggregateID)(
                 Effect.gen(function* () {
                   const committed = yield* commitDurableEvent(definition, event as Event.Payload, undefined, commit)
@@ -507,7 +517,11 @@ export function configured(options?: Options) {
           })
         }
 
-        const makePayload = (definition: Event.Definition, data: unknown, options: PublishOptions | undefined) =>
+        const makePayload = (
+          definition: Event.Definition,
+          data: unknown,
+          options: PublishOptions<unknown> | undefined,
+        ) =>
           Effect.gen(function* () {
             const serviceLocation = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
             const location = options?.global
@@ -526,14 +540,18 @@ export function configured(options?: Options) {
             } as Event.Payload
           })
 
-        function publish<D extends Event.Definition>(definition: D, data: Event.Data<D>, options?: PublishOptions) {
+        function publish<D extends Event.Definition, E = never>(
+          definition: D,
+          data: Event.Data<D>,
+          options?: PublishOptions<E>,
+        ) {
           return Effect.gen(function* () {
             const event = (yield* makePayload(definition, data, options)) as Event.Payload<D>
             return yield* publishEvent(definition, event, options?.commit)
           })
         }
 
-        function publishAll<const I extends readonly [PublishInput, ...PublishInput[]]>(events: I) {
+        function publishAll<const I extends readonly [AnyPublishInput, ...AnyPublishInput[]]>(events: I) {
           return Effect.gen(function* () {
             const payloads = yield* Effect.forEach(events, ([definition, data, options]) =>
               Effect.gen(function* () {
@@ -541,7 +559,8 @@ export function configured(options?: Options) {
                 return {
                   definition,
                   aggregateID,
-                  commit: options?.commit,
+                  // The tuple's own commit types are what PublishError<I> reads; the loop erases them to unknown.
+                  commit: options?.commit as PublishOptions<PublishError<I>>["commit"],
                   event: yield* makePayload(definition, data, options),
                 }
               }),
@@ -633,7 +652,7 @@ export function configured(options?: Options) {
                         }),
                       { behavior: "immediate" },
                     )
-                    .pipe(Effect.orDie)
+                    .pipe(Effect.catchIf(isSqlError, Effect.die))
                   committed.route()
                   yield* Effect.forEach(
                     pubsub.durable.get(aggregateID) ?? [],
@@ -880,14 +899,20 @@ export function configured(options?: Options) {
             })
           })
 
-        const project = <D extends Event.Definition>(definition: D, projector: Subscriber<D>): Effect.Effect<void> =>
+        const project = <D extends Event.Definition>(definition: D, projector: Subscriber<D>): Effect.Effect<Unsubscribe> =>
           Effect.sync(() => {
             const key = definition.durable
               ? versionedType(definition.type, definition.durable.version)
               : definition.type
             const list = projectors.get(key) ?? []
-            list.push((event) => projector(event as Event.Payload<D>))
+            const registered: Subscriber = (event) => projector(event as Event.Payload<D>)
+            list.push(registered)
             projectors.set(key, list)
+            return Effect.sync(() => {
+              const current = projectors.get(key)
+              const index = current?.indexOf(registered) ?? -1
+              if (index >= 0) current?.splice(index, 1)
+            })
           })
 
         return Service.of({

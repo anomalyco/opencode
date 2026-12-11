@@ -3,19 +3,14 @@ import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { RGBA } from "@opentui/core"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
-import { getOpenCodeTheme } from "../../../src/theme"
+import { getOpenCodeClassicTheme } from "../../../src/theme"
 import opencodeSource from "../../../src/theme/assets/opencode.json" with { type: "json" }
 import type { ThemeV1Json } from "@opencode/theme/tui/v1"
 import { ConfigProvider } from "../../../src/config"
 import { ThemeContextProvider, ThemeProvider, type ThemeError, useTheme, useThemes } from "../../../src/context/theme"
+import { until } from "../../fixture/turn"
 
-async function wait(fn: () => boolean) {
-  const started = Date.now()
-  while (!fn()) {
-    if (Date.now() - started > 2000) throw new Error("timed out waiting for theme mode")
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 test("uses an available mode while retaining the pinned preference", async () => {
   const opencodeV1 = opencodeSource as ThemeV1Json
@@ -29,8 +24,8 @@ test("uses an available mode while retaining the pinned preference", async () =>
   darkOnly.theme.background = "#111111"
   darkOnly.theme.text = "#eeeeee"
   const native = {
-    base: { ...getOpenCodeTheme().base, text: { ...getOpenCodeTheme().base.text, base: "#abcdef" } },
-    dark: { hue: getOpenCodeTheme().dark.hue },
+    base: { ...getOpenCodeClassicTheme().base, text: { ...getOpenCodeClassicTheme().base.text, base: "#abcdef" } },
+    dark: { hue: getOpenCodeClassicTheme().dark.hue },
   } as const
   let themes: ReturnType<typeof useThemes> | undefined
 
@@ -89,8 +84,8 @@ test.each([
   [
     "token reference",
     {
-      base: { ...getOpenCodeTheme().base, text: { ...getOpenCodeTheme().base.text, base: "$missing" } },
-      light: getOpenCodeTheme().light,
+      base: { ...getOpenCodeClassicTheme().base, text: { ...getOpenCodeClassicTheme().base.text, base: "$missing" } },
+      light: getOpenCodeClassicTheme().light,
     },
   ],
 ] as const)("falls back to OpenCode when configured V2 theme %s is invalid", async (_label, source) => {

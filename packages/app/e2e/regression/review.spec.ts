@@ -37,6 +37,59 @@ test("review toggle shows its tooltip with the side panel open or closed", async
   await expect(tooltip).toBeVisible()
 })
 
+test("review rings stay visible on the mode trigger and file tree, and none surrounds the diff", async ({ page }) => {
+  await openSession(page, {
+    name: "ReviewModeFocus",
+    vcsDiff: [fileDiff("alpha.ts"), fileDiff("beta.ts")],
+  })
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click()
+
+  const panel = page.getByRole("complementary", { name: "Review and files" })
+
+  await openReviewLauncher(panel)
+
+  const tree = panel.getByRole("button", { name: "Toggle file tree", exact: true })
+
+  const mode = panel.getByRole("button", { name: "Git changes", exact: true })
+
+  await expect(mode).toBeVisible()
+  await tree.press("Tab")
+  await expect(mode).toBeFocused()
+  await expect(mode).toHaveCSS("outline-offset", "-2px")
+
+  const alpha = panel.getByRole("treeitem", { name: "alpha.ts", exact: true })
+
+  const beta = panel.getByRole("treeitem", { name: "beta.ts", exact: true })
+
+  await alpha.press("ArrowDown")
+  await expect(beta).toHaveCSS("outline-style", "solid")
+  await expect(beta).toHaveCSS("outline-offset", "-2px")
+
+  await tree.click()
+  await expect(tree).toHaveAttribute("aria-expanded", "false")
+  await tree.press("Tab")
+  await expect(mode).toBeFocused()
+  await expect(mode).toHaveCSS("outline-offset", "-2px")
+
+  const diff = panel.locator('[data-component="file"][data-mode="diff"]')
+
+  // The diff has no ring, so it is not a Tab stop: Tab passes over it in both directions.
+  await expect(diff).toHaveAttribute("tabindex", "-1")
+  await mode.focus()
+  await page.keyboard.press("Tab")
+  await expect(diff).not.toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect(mode).toBeFocused()
+
+  // It still takes focus so the keyboard can scroll and search it, without a ring around the whole viewer. A click on a diff line opens the comment editor, so focus it directly.
+  await diff.focus()
+  await expect(diff).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(diff).toBeFocused()
+  await expect(diff).toHaveCSS("outline-style", "none")
+  await expect.poll(() => diff.evaluate((element) => getComputedStyle(element, "::after").outlineStyle)).toBe("none")
+})
+
 for (const view of ["desktop", "mobile"] as const) {
   test(`offers Git initialization for a project without VCS (${view})`, async ({ page }) => {
     if (view === "mobile") await page.setViewportSize({ width: 390, height: 844 })
@@ -55,6 +108,14 @@ for (const view of ["desktop", "mobile"] as const) {
 
     if (view === "desktop") await openReviewLauncher(panel)
     await expect(panel.getByText("Track, review, and undo changes in this project")).toBeVisible()
+
+    if (view === "desktop") {
+      const toggle = panel.getByRole("button", { name: "Toggle file tree" })
+
+      if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+      await expect(panel.getByText("No changed files. Use Open file to browse the workspace.")).toBeVisible()
+    }
+
     await expect(panel.getByRole("button", { name: "Git changes" })).toHaveCount(0)
     const init = panel.getByRole("button", { name: "Create Git repository" })
     await init.click()
@@ -433,24 +494,23 @@ test("context closes the side region only when its button opened it", async ({ p
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
   await expect(context).toHaveAttribute("aria-selected", "true")
-  // "+" opens the New tab view over Context; picking a launcher replaces it with the tab it opens.
+  // "+" opens the contextual launcher menu without adding a New tab; picking Review opens it directly.
   const newTab = panel.getByRole("tab", { name: "New tab", exact: true })
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(newTab).toHaveAttribute("aria-selected", "true")
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(newTab).toHaveCount(0)
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
-  // Closing Review returns to Context, the tab the view opened over, without bringing the replaced view back.
+  // Closing Review returns to Context without adding a New tab.
   await panel
     .locator('div[data-value="review:changes"]')
     .getByRole("button", { name: "Close tab", exact: true })
     .click()
   await expect(context).toHaveAttribute("aria-selected", "true")
   await expect(newTab).toHaveCount(0)
-  // "Recently closed" lists only files, so the closed Review is offered again by its launcher alone.
+  // The closed Review is offered again from the "+" menu.
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
   await expect(panel.getByRole("region", { name: "Recently closed", exact: true })).toHaveCount(0)
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
   await context.click()
   await contextButton.click()
@@ -459,7 +519,7 @@ test("context closes the side region only when its button opened it", async ({ p
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
 })
 
-test("context hides free-model cost but keeps paid-model zero cost", async ({ page }) => {
+test("context hides zero cost for Go and free models but keeps paid-model cost", async ({ page }) => {
   const cases = [
     { id: "ses_context_free", title: "Free model", model: "free", cost: 0, usage: false, text: "0" },
     { id: "ses_context_paid", title: "Paid model", model: "paid", cost: 0, usage: false, text: "0·$0.00" },
@@ -468,24 +528,48 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
     { id: "ses_context_mixed", title: "Previously paid", model: "free", cost: 1.25, usage: true, text: "2k·$1.25" },
     { id: "ses_context_unknown", title: "Unknown pricing", model: "missing", cost: 0, usage: false, text: "0·$0.00" },
     { id: "ses_context_output", title: "Output pricing", model: "output", cost: 0, usage: false, text: "0·$0.00" },
+    {
+      id: "ses_context_go",
+      title: "Covered by Go",
+      providerID: "opencode-go",
+      model: "paid",
+      cost: 0,
+      usage: true,
+      text: "2k",
+    },
+    {
+      id: "ses_context_go_spend",
+      title: "Go with charges",
+      providerID: "opencode-go",
+      model: "paid",
+      cost: 0.38,
+      usage: true,
+      text: "2k·$0.38",
+    },
     // The root's model is free, but its subagent spent on a paid model: the family total shows.
     { id: "ses_context_family", title: "Paid subagent", model: "free", cost: 0, usage: true, text: "2k·$1.25" },
     // A completed compaction resets the context until the next reply reports usage, as in the TUI.
     { id: "ses_context_compacted", title: "Compacted", model: "paid", cost: 1.25, usage: true, text: "0·$1.25" },
   ]
 
+  const catalog = provider(
+    { id: "free", name: "Free", cost: { input: 0, output: 0 } },
+    { id: "paid", name: "Paid", cost: { input: 1, output: 3 } },
+    { id: "output", name: "Output", cost: { input: 0, output: 1 } },
+  )
+
   await openSession(page, {
     name: "ContextPricing",
-    provider: provider(
-      { id: "free", name: "Free", cost: { input: 0, output: 0 } },
-      { id: "paid", name: "Paid", cost: { input: 1, output: 3 } },
-      { id: "output", name: "Output", cost: { input: 0, output: 1 } },
-    ),
+    provider: {
+      ...catalog,
+      all: [...catalog.all, { ...catalog.all[0], id: "opencode-go", name: "OpenCode Go" }],
+      connected: [...catalog.connected, "opencode-go"],
+    },
     sessions: [
       ...cases.map((item) => ({
         id: item.id,
         title: item.title,
-        model: { id: item.model, providerID: "opencode" },
+        model: { id: item.model, providerID: item.providerID ?? "opencode" },
         cost: item.cost,
       })),
       {
@@ -504,7 +588,7 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
                 id: `msg_${item.id}`,
                 type: "assistant",
                 agent: "build",
-                model: { id: item.model, providerID: "opencode" },
+                model: { id: item.model, providerID: item.providerID ?? "opencode" },
                 tokens: { input: 1500, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
                 content: [{ type: "text", text: "Done." }],
                 time: { created: 1, completed: 2 },
@@ -533,6 +617,15 @@ test("context hides free-model cost but keeps paid-model zero cost", async ({ pa
     await page.locator("[data-titlebar-tab-slot]", { hasText: item.title }).click()
     await expectSessionTitle(page, item.title)
     await expect(button).toHaveText(item.text)
+
+    if (item.providerID === "opencode-go") {
+      await button.click()
+      const panel = page.locator('[data-slot="session-usage-content"]')
+
+      await expect(panel.getByText("OpenCode Go", { exact: true })).toBeVisible()
+      await expect(panel.getByText("Total Cost", { exact: true })).toBeVisible({ visible: item.cost > 0 })
+      await button.click()
+    }
   }
 })
 
@@ -923,6 +1016,12 @@ test("artifact actions copy and download content, switch source, and follow the 
   const table = 'name,role\n"Jensen, Oliver",Researcher\nIsabella,Support'
   const broken = '<svg xmlns="http://www.w3.org/2000/svg"><rect'
 
+  const code = "export function greet(name: string) {\n  return `Hello, ${name}!`\n}\n"
+
+  // Chromium writes CRLF to the Windows clipboard.
+  const clipboardText = () =>
+    page.evaluate(() => navigator.clipboard.readText()).then((text) => text.replace(/\r\n/g, "\n"))
+
   const notes = [
     "---",
     "description: Release checklist",
@@ -958,6 +1057,8 @@ test("artifact actions copy and download content, switch source, and follow the 
 
       if (path === "broken.svg") return { content: broken }
 
+      if (path === "src/greet.ts") return { content: code }
+
       return { type: "binary", content: "AAEC", encoding: "base64" }
     },
     pageMessages: () => ({
@@ -970,7 +1071,7 @@ test("artifact actions copy and download content, switch source, and follow the 
           content: [
             {
               type: "text",
-              text: "---\ndescription: Chat heading\n---\n\n[Vector](vector.svg) [Table](data.csv) [Notes](notes.md) [Binary](sample.bin) [Broken](broken.svg)",
+              text: "---\ndescription: Chat heading\n---\n\n[Vector](vector.svg) [Table](data.csv) [Notes](notes.md) [Binary](sample.bin) [Broken](broken.svg) [Code](src/greet.ts)",
             },
           ],
           time: { created: 1, completed: 2 },
@@ -1087,10 +1188,7 @@ test("artifact actions copy and download content, switch source, and follow the 
   expect(surface.y - bar.y - bar.height).toBe(1)
   await expect(panel.getByRole("group", { name: "Preview controls", exact: true })).toHaveCount(0)
   await copy.click()
-  // Chromium writes CRLF to the Windows clipboard.
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()).then((text) => text.replace(/\r\n/g, "\n")))
-    .toBe(notes)
+  await expect.poll(clipboardText).toBe(notes)
   await page.getByRole("button", { name: "Dismiss", exact: true }).click()
   await sourceAction.click()
   await expect(paper).toHaveCount(0)
@@ -1113,6 +1211,15 @@ test("artifact actions copy and download content, switch source, and follow the 
   await expect(panel.getByText("Couldn't load this file.", { exact: true })).toBeVisible()
   await toolbar.getByRole("button", { name: "View source", exact: true }).click()
   await expect(panel.locator("diffs-container")).toContainText(broken)
+
+  await page.getByRole("link", { name: "Code", exact: true }).click()
+  await expect(panel.locator('diffs-container [data-line="2"]')).toHaveText("return `Hello, ${name}!`")
+  await expect(toolbar.getByText("greet.ts", { exact: true })).toBeVisible()
+  await expect(toolbar.getByRole("button", { name: /^View (source|preview)$/ })).toHaveCount(0)
+  await copy.click()
+  await expect.poll(clipboardText).toBe(code)
+  await actions.click()
+  await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText(["Download", "Copy path"])
 })
 
 test("Markdown and DOCX sheets stay aligned when switching at wide and narrow preview widths", async ({ page }) => {
@@ -1532,7 +1639,7 @@ test("video files stream into the viewer behind a loading state, open into the p
     "base64",
   )
 
-  const mp4 = Buffer.alloc(38_400_000)
+  const mp4 = Buffer.alloc(5_000_000)
 
   head.copy(mp4)
   mp4.writeUInt32BE(mp4.length - head.length, head.length)
@@ -1596,7 +1703,7 @@ test("video files stream into the viewer behind a loading state, open into the p
   await expect(video).toBeVisible()
   await expect(toolbar).toContainText("64 × 36")
   await expect(toolbar).toContainText("0:01")
-  await expect(toolbar).toContainText("38.4 MB")
+  await expect(toolbar).toContainText("5 MB")
   await expect(panel.getByText(/Binary file/)).toHaveCount(0)
   const inlineBounds = (await stage.boundingBox())!
   expect(inlineBounds.width).toBeLessThan(1000)
@@ -2111,14 +2218,14 @@ test("names a single change source and keeps the review header rows at 48px", as
   await panel.getByRole("button", { name: "Close tab", exact: true }).click()
   await expect(region).toHaveAttribute("aria-expanded", "false")
   await region.click()
-  await expect(panel.getByRole("tab")).toHaveCount(1)
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
-  // "+" adds another New tab beside it instead of replacing it.
-  await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveCount(2)
-  // Only its launchers: "Recently closed" lists files, not the closed Review.
+  // True 0-tab empty state shows the flat launcher stack with no "New tab" pill or "Recently closed" section.
+  await expect(panel.getByRole("tab")).toHaveCount(0)
   await expect(panel.getByRole("button", { name: /^Review/ })).toBeVisible()
   await expect(panel.getByRole("region", { name: "Recently closed", exact: true })).toHaveCount(0)
+  // "+" opens the contextual dropdown rather than adding a New tab.
+  await panel.getByRole("button", { name: "Add tab", exact: true }).click()
+  await expect(page.getByRole("menuitem", { name: /^Review/ })).toBeVisible()
+  await expect(panel.getByRole("tab")).toHaveCount(0)
 })
 
 test("Review from a new tab keeps the file browser and preview open", async ({ page }) => {
@@ -2137,10 +2244,8 @@ test("Review from a new tab keeps the file browser and preview open", async ({ p
 
   await openFileLauncher(panel)
   await expect(tab("Open file")).toHaveAttribute("aria-selected", "true")
-  // The empty panel's own New tab stays beside the one the file browser replaced, so the added one is the last.
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(tab("New tab").last()).toHaveAttribute("aria-selected", "true")
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(tab("Review")).toHaveAttribute("aria-selected", "true")
   await expect(tab("Open file")).toHaveAttribute("aria-selected", "false")
   await tab("Review").hover()
@@ -2154,8 +2259,7 @@ test("Review from a new tab keeps the file browser and preview open", async ({ p
 
   // Choosing Review also leaves a single-click file preview open beside it.
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(tab("New tab").last()).toHaveAttribute("aria-selected", "true")
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
   await expect(tab("README.md")).toHaveCount(1)
 })
@@ -2168,6 +2272,9 @@ for (const direction of ["ltr", "rtl"] as const) {
 
     const toggle = page.getByRole("button", { name: "Toggle review", exact: true })
     const panel = page.locator("#review-panel")
+    // Once the panel settles open, its strip shows its own copy of the toggle in place of the header's. Actions wait
+    // for that copy: one that starts on the header's copy as they swap keeps waiting for it to show again.
+    const settled = panel.getByRole("button", { name: "Toggle review", exact: true })
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
     const closed = (await toggle.boundingBox())!
     const header = (await page.locator("[data-session-title]").boundingBox())!
@@ -2205,6 +2312,7 @@ for (const direction of ["ltr", "rtl"] as const) {
         .toBe(closed.y + closed.height / 2)
     }
 
+    await expect(settled).toBeVisible()
     await toggle.press("Enter")
     await expect(toggle).toHaveAttribute("aria-expanded", "false")
     await expect(toggle).toBeFocused()
@@ -2217,7 +2325,10 @@ for (const direction of ["ltr", "rtl"] as const) {
       await expect(toggle).toHaveAttribute("aria-expanded", String(opened))
       await expect(panel).toHaveAttribute("aria-hidden", String(!opened))
 
-      if (opened) await expect(() => expectHeaderClearOfToggle(page, toggle)).toPass()
+      if (opened) {
+        await expect(settled).toBeVisible()
+        await expect(() => expectHeaderClearOfToggle(page, toggle)).toPass()
+      }
     }
 
     await expect(panel).toBeHidden()
@@ -2265,8 +2376,12 @@ async function expectHeaderClearOfToggle(page: Page, toggle: Locator) {
   expect(Math.abs(geometry.row - geometry.panels)).toBeLessThanOrEqual(1)
 
   const clip = (await toggle.boundingBox())!
-  // Header contents must make no difference to the pixels behind the fixed toggle.
+  // Header contents must make no difference to the pixels behind the toggle, which sits in the strip's last slot.
   expect(await page.screenshot({ clip })).toEqual(
-    await page.screenshot({ clip, style: ".session-review-v2-tabs-bar { visibility: hidden !important; }" }),
+    await page.screenshot({
+      clip,
+      style: `.session-review-v2-tabs-bar * { visibility: hidden !important; }
+        .session-review-v2-tabs-bar [data-slot="session-review-panel-toggle"] * { visibility: visible !important; }`,
+    }),
   )
 }

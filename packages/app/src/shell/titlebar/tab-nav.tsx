@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack, type Ref } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack, type JSX, type Ref } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Predicate } from "effect"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -15,7 +15,16 @@ import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
 import type { SessionInfo } from "@opencode/client/promise"
 import { showToast } from "@/shell/notifications/toast"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
+import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
+import {
+  isMacContextClick,
+  SidebarBulkMenuItems,
+  sidebarSelectableItem,
+  useSidebarSelection,
+  type SidebarSelectableHandlers,
+} from "./sidebar-selection"
 import { sessionTabTitle } from "./tab-title"
 import { TabPreviewPopover } from "./tab-popover"
 import {
@@ -61,8 +70,13 @@ function TabCloseMenuItems(props: TabCloseActions & { orientation?: "horizontal"
   )
 }
 
+type SessionTabActions = TabCloseActions & {
+  onDelete: () => void
+}
+
+/** A session row: an open tab with its close actions, or a list row with its own menu that can start the inline rename. */
 export function TabNavItem(
-  props: TabCloseActions & {
+  props: (SessionTabActions | { menu: (rename: () => void) => JSX.Element }) & {
     ref?: Ref<HTMLDivElement>
     href: string
     server: ServerConnection.Key
@@ -76,12 +90,14 @@ export function TabNavItem(
     label?: string
     /** Hides the project avatar under a header that already names the project; shortcut hints still show. */
     hideAvatar?: boolean
+    /** Marks a session whose notifications are muted. */
+    muted?: boolean
+    /** Menu items shown above an open tab's own. */
+    menuItems?: () => JSX.Element
+    /** Runs on a middle click for a row without close actions, such as a pinned session. */
+    onMiddleClick?: () => void
     fallbackTitle?: string
     fallbackDirectory?: string
-    /** Shows a title at once: the optimistic one, or the one to restore when its save fails. */
-    onRememberTitle: (sessionID: string, title: string | undefined) => void
-    onSaveTitle: (sessionID: string, title: string, signal: AbortSignal) => Promise<void>
-    onDelete: () => void
     onNavigate: () => void
     active?: boolean
     suppressNavigation?: boolean
@@ -89,9 +105,35 @@ export function TabNavItem(
     pressed?: boolean
     hidden?: boolean
     orientation?: "horizontal" | "vertical"
+    contextMenuExtra?: () => JSX.Element
+    selection?: SidebarSelectableHandlers
   },
 ) {
   const language = useLanguage()
+  const sidebarSelection = useSidebarSelection()
+  const actions = "onClose" in props ? props : undefined
+
+  createEffect(() => {
+    if (props.orientation !== "vertical" || !sidebarSelection) return
+    const key = props.selection?.key
+
+    if (!key) return
+
+    onCleanup(
+      sidebarSelection.register(
+        sidebarSelectableItem({
+          key,
+          active: () => !!props.active,
+          handlers: () => props.selection,
+          session: () => (props.session ? { server: props.server, session: props.session } : undefined),
+        }),
+      ),
+    )
+  })
+
+  const multiSelected = () =>
+    props.orientation === "vertical" && !!props.selection && !!sidebarSelection?.isSelected(props.selection.key)
+
   const [renameState, setRenameState] = createSignal(INITIAL_TAB_RENAME_STATE)
   const editing = () => isTabRenaming(renameState())
   const [titleOverflowing, setTitleOverflowing] = createSignal(false)
@@ -104,13 +146,39 @@ export function TabNavItem(
   const closeTab = (event: MouseEvent) => {
     event.preventDefault()
     event.stopPropagation()
-    props.onClose()
+    actions?.onClose()
   }
 
   const servers = useServers()
   const serverCtx = useServerCtx(() => servers.list.find((item) => ServerConnection.key(item) === props.server))
 
   const exporter = createSessionExporter()
+  const titleRegenerator = useSessionTitleRegenerator()
+
+  const regeneratingTitle = () =>
+    !!props.session && titleRegenerator.regenerating({ server: props.server, sessionID: props.session.id })
+
+  // Shows the optimistic title, or the one to restore when its save fails.
+  const rememberTitle = (sessionID: string, title: string | undefined) => {
+    const ctx = serverCtx()
+    const current = ctx?.data.session.get(sessionID) ?? (props.session?.id === sessionID ? props.session : undefined)
+
+    if (current) ctx?.data.session.remember({ ...current, title })
+  }
+
+  // A pointer resting on a row usually clicks it next, so its transcript loads during the dwell. Passing over loads nothing.
+  let intent: number | undefined
+
+  const hover = (hovered: boolean) => {
+    window.clearTimeout(intent)
+    const ctx = serverCtx()
+    const session = props.session
+
+    if (!hovered || !ctx || !session || props.active || ctx.sdk.connection.status() !== "connected") return
+    intent = window.setTimeout(() => void ctx.data.session.message.sync(session.id).catch(() => undefined), 100)
+  }
+
+  onCleanup(() => window.clearTimeout(intent))
 
   // The project icon stays put; status shows where the close button appears on hover.
   const status = () => {
@@ -118,11 +186,14 @@ export function TabNavItem(
 
     if (!props.session) return
 
-    if (props.active && !serverCtx()?.notification.session.manuallyUnread(props.session.id)) return
+    const shown = !props.active || !!serverCtx()?.notification.session.manuallyUnread(props.session.id)
 
-    if (props.attention) return "attention"
+    if (shown && props.attention) return "attention"
 
-    if (!props.unread) return
+    // A muted session shows its bell in place of the unread dot, the selected one included.
+    if (props.muted) return "muted"
+
+    if (!shown || !props.unread) return
 
     // As in the inbox, an unread run that ended in failure gets the danger dot instead of the accent one.
     return props.session.outcome === "failed" ? "failed" : "unread"
@@ -168,7 +239,7 @@ export function TabNavItem(
 
   // Only label the server when multiple servers are connected, and never the current one.
   const serverLabel = createMemo(() => {
-    if (servers.list.length <= 1) return
+    if (servers.visible.length <= 1) return
     const conn = servers.list.find((item) => ServerConnection.key(item) === props.server)
 
     return conn ? servers.tag(conn) : undefined
@@ -193,7 +264,11 @@ export function TabNavItem(
   const [popoverOpen, setPopoverOpen] = createSignal(false)
 
   const previewBlocked = () =>
-    !!props.dragging || selectTabPreviewBlocked(renameState()) || !!props.pressed || !props.session
+    !!props.dragging ||
+    selectTabPreviewBlocked(renameState()) ||
+    !!props.pressed ||
+    !props.session ||
+    (props.orientation === "vertical" && (sidebarSelection?.count() ?? 0) > 1)
 
   const measureTitleOverflow = () => {
     if (!titleEl || editing()) {
@@ -271,7 +346,7 @@ export function TabNavItem(
       return
     }
 
-    if (effect.type === "session.remember") return props.onRememberTitle(effect.sessionID, effect.title)
+    if (effect.type === "session.remember") return rememberTitle(effect.sessionID, effect.title)
 
     if (effect.type === "save.start") {
       const attempt = effect.attempt
@@ -283,7 +358,15 @@ export function TabNavItem(
       )
 
       saves.set(attempt, { controller, timer })
-      void props.onSaveTitle(effect.sessionID, effect.title, controller.signal).then(
+      const ctx = serverCtx()
+      void (
+        ctx
+          ? ctx.sdk.api.session.update(
+              { sessionID: effect.sessionID, title: effect.title },
+              { signal: controller.signal },
+            )
+          : Promise.reject(new Error(language.t("common.requestFailed")))
+      ).then(
         () => {
           clearSave(attempt)
           dispatchRename({ type: "save.succeeded", attempt, title: effect.title })
@@ -347,7 +430,7 @@ export function TabNavItem(
       source,
       sessionID: props.session?.id,
       title: props.session?.title ?? "",
-      enabled: !props.dragging,
+      enabled: !props.dragging && !regeneratingTitle(),
     })
 
   // Reads the title's text first, so the machine saves what the field shows.
@@ -408,10 +491,14 @@ export function TabNavItem(
       data-avatar={props.hideAvatar ? "hidden" : undefined}
       class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[6px] px-1.5 [container-type:inline-size]"
       classList={{ invisible: props.hidden }}
+      data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
+      data-selected={multiSelected() ? "true" : undefined}
       data-active={props.active}
       data-status={status()}
       data-dragging={props.dragging}
       data-state={props.active || props.pressed ? "pressed" : undefined}
+      onPointerEnter={() => hover(true)}
+      onPointerLeave={() => hover(false)}
       onMouseDown={(event) => {
         if (event.button !== MIDDLE_MOUSE_BUTTON) return
         event.preventDefault()
@@ -419,7 +506,13 @@ export function TabNavItem(
       }}
       onAuxClick={(event) => {
         if (event.button !== MIDDLE_MOUSE_BUTTON) return
-        closeTab(event)
+
+        if (actions) return closeTab(event)
+
+        if (!props.onMiddleClick) return
+        event.preventDefault()
+        event.stopPropagation()
+        props.onMiddleClick()
       }}
     >
       <Show when={promptPulse()} keyed>
@@ -432,19 +525,31 @@ export function TabNavItem(
         aria-expanded={selectTabMenuOpen(renameState())}
         data-slot="tab-link"
         data-titlebar-tab-link
+        aria-current={props.active ? "page" : undefined}
         href={props.href}
         draggable={false}
         onDragStart={(event) => {
           event.preventDefault()
           event.stopPropagation()
         }}
+        onContextMenu={() => {
+          if (props.orientation === "vertical" && props.selection) sidebarSelection?.prepareContextMenu(props.selection.key)
+        }}
         onMouseDown={(event) => {
           // Navigate on mousedown to shave the press-release delay off tab switches.
-          if (event.button !== 0) return
+          if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
 
           if (editing()) return
 
+          if (
+            props.orientation === "vertical" &&
+            props.selection &&
+            sidebarSelection?.handlePointerDown(props.selection.key, event)
+          )
+            return
+
           if (props.suppressNavigation) return
+          sidebarSelection?.clear()
           props.onNavigate()
         }}
         onClick={(event) => {
@@ -455,7 +560,15 @@ export function TabNavItem(
 
           if (editing()) return
 
+          if (
+            props.orientation === "vertical" &&
+            props.selection &&
+            sidebarSelection?.handleClick(props.selection.key, event)
+          )
+            return
+
           if (props.suppressNavigation) return
+          sidebarSelection?.clear()
           props.onNavigate()
         }}
         class="flex h-full min-w-0 flex-1 flex-row items-center gap-1.5 text-[13px] font-medium text-v2-text-text-faint group-data-[active='true']:text-v2-text-text-base group-data-[editing='true']:text-v2-text-text-base [-webkit-user-drag:none]"
@@ -536,25 +649,28 @@ export function TabNavItem(
         )}
       </Show>
 
-      <div data-slot="tab-close">
+      <div data-slot="tab-close" classList={{ "pointer-events-none": !actions }}>
         <span data-slot="tab-status" aria-hidden="true">
           <ActivityRing data-mark="busy" />
           <span data-mark="attention" data-slot="tab-status-dot" />
           <span data-mark="unread" data-slot="tab-status-dot" />
           <span data-mark="failed" data-slot="tab-status-dot" />
+          <MutedIcon data-mark="muted" />
         </span>
-        <IconButton
-          size="small"
-          variant="ghost-muted"
-          class="hover-reveal relative z-10"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-          }}
-          onClick={closeTab}
-          icon={<Icon name="xmark-small" />}
-          aria-label={language.t("common.closeTab")}
-        />
+        <Show when={actions}>
+          <IconButton
+            size="small"
+            variant="ghost-muted"
+            class="hover-reveal relative z-10"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            onClick={closeTab}
+            icon={<Icon name="close" />}
+            aria-label={language.t("common.closeTab")}
+          />
+        </Show>
       </div>
     </div>
   )
@@ -597,34 +713,89 @@ export function TabNavItem(
             armAfter(current.attempt, 1)
           }}
         >
-          <Menu.Item disabled={!props.session} onSelect={() => startRename("menu")}>
-            {language.t("common.rename")}
-          </Menu.Item>
-          <Menu.Item
-            disabled={!props.session || exporter.exporting({ server: props.server, sessionID: props.session.id })}
-            onSelect={() => {
-              const session = props.session
+          {props.orientation === "vertical" && props.selection && sidebarSelection?.isBulkMenu(props.selection.key) ? (
+            <SidebarBulkMenuItems />
+          ) : "menu" in props ? (
+            props.menu(() => startRename("menu"))
+          ) : (
+            <>
+              <Show when={props.menuItems}>
+                {(items) => (
+                  <>
+                    {items()()}
+                    <Menu.Separator />
+                  </>
+                )}
+              </Show>
+              <Menu.Item disabled={!props.session || regeneratingTitle()} onSelect={() => startRename("menu")}>
+                {language.t("common.rename")}
+              </Menu.Item>
+              <Menu.Item
+                disabled={!props.session || !!props.session.parentID || editing() || regeneratingTitle()}
+                onSelect={() => {
+                  const session = props.session
 
-              if (session) exporter.export({ server: props.server, sessionID: session.id })
-            }}
-          >
-            {language.t("common.export")}…
-          </Menu.Item>
-          <SessionReadMenuItem server={props.server} session={props.session} />
-          <Menu.Separator />
-          <TabCloseMenuItems
-            orientation={props.orientation}
-            onClose={props.onClose}
-            onCloseOthers={props.onCloseOthers}
-            onCloseAfter={props.onCloseAfter}
-          />
-          <Menu.Separator />
-          <Menu.Item disabled={!props.session} onSelect={props.onDelete}>
-            {language.t("common.delete")}…
-          </Menu.Item>
+                  if (session)
+                    titleRegenerator.regenerate({
+                      server: props.server,
+                      sessionID: session.id,
+                      previousTitle: session.title,
+                    })
+                }}
+              >
+                {language.t("common.regenerateTitle")}
+              </Menu.Item>
+              <Show when={props.contextMenuExtra}>{(extra) => extra()()}</Show>
+              <SessionReadMenuItem server={props.server} session={props.session} />
+              <Menu.Separator />
+              <SessionCopyMenu server={props.server} session={props.session} />
+              <Menu.Item
+                disabled={!props.session || exporter.exporting({ server: props.server, sessionID: props.session.id })}
+                onSelect={() => {
+                  const session = props.session
+
+                  if (session) exporter.export({ server: props.server, sessionID: session.id })
+                }}
+              >
+                {language.t("common.export")}…
+              </Menu.Item>
+              <Menu.Separator />
+              <TabCloseMenuItems
+                orientation={props.orientation}
+                onClose={props.onClose}
+                onCloseOthers={props.onCloseOthers}
+                onCloseAfter={props.onCloseAfter}
+              />
+              <Menu.Separator />
+              <Menu.Item disabled={!props.session} onSelect={props.onDelete}>
+                {language.t("common.delete")}…
+              </Menu.Item>
+            </>
+          )}
         </Menu.Context.Content>
       </Menu.Context.Portal>
     </Menu.Context>
+  )
+}
+
+/** The bell-slash a muted session shows where its status and close button sit. */
+export function MutedIcon(props: { "data-mark"?: string; class?: string }) {
+  return (
+    <svg
+      data-mark={props["data-mark"]}
+      class={props.class}
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <path
+        d="M11.8903 4.13451C11.8879 4.1287 11.8854 4.12291 11.8829 4.11711M11.8829 4.11711C11.2378 2.611 9.74194 1.55566 7.99993 1.55566C5.66838 1.55566 3.77771 3.44633 3.77771 5.77789V9.55566C3.77771 10.5379 2.98215 11.3334 1.99993 11.3334H4.6666M11.8829 4.11711L4.6666 11.3334M11.8829 4.11711L14.2222 1.77789M4.6666 11.3334L1.77771 14.2223M8.43744 11.3334H13.9999C13.0177 11.3334 12.2222 10.5379 12.2222 9.55566V7.54873M9.33327 13.675C9.06704 14.135 8.56962 14.4446 7.99993 14.4446C7.43024 14.4446 6.93282 14.135 6.6666 13.675"
+        stroke="currentColor"
+      />
+    </svg>
   )
 }
 
@@ -643,11 +814,32 @@ export function DraftTabItem(
     pressed?: boolean
     hidden?: boolean
     orientation?: "horizontal" | "vertical"
+    contextMenuExtra?: () => JSX.Element
+    selection?: Pick<SidebarSelectableHandlers, "key" | "tab">
   },
 ) {
   const language = useLanguage()
+  const sidebarSelection = useSidebarSelection()
 
   const [menu, setMenu] = createStore({ open: false })
+
+  createEffect(() => {
+    if (props.orientation !== "vertical" || !sidebarSelection) return
+    const key = props.selection?.key
+
+    if (!key) return
+
+    onCleanup(
+      sidebarSelection.register({
+        key,
+        active: () => !!props.active,
+        tab: () => props.selection?.tab?.(),
+      }),
+    )
+  })
+
+  const multiSelected = () =>
+    props.orientation === "vertical" && !!props.selection && !!sidebarSelection?.isSelected(props.selection.key)
 
   const closeTab = (event: MouseEvent) => {
     event.preventDefault()
@@ -663,6 +855,8 @@ export function DraftTabItem(
         }}
         data-titlebar-tab
         data-slot="titlebar-tab-item"
+        data-sidebar-select-key={sidebarSelection && props.orientation === "vertical" ? props.selection?.key : undefined}
+        data-selected={multiSelected() ? "true" : undefined}
         data-orientation={props.orientation ?? "horizontal"}
         data-active={props.active}
         data-dragging={props.dragging}
@@ -692,11 +886,22 @@ export function DraftTabItem(
             event.preventDefault()
             event.stopPropagation()
           }}
+          onContextMenu={() => {
+            if (props.orientation === "vertical" && props.selection) sidebarSelection?.prepareContextMenu(props.selection.key)
+          }}
           onMouseDown={(event) => {
             // Navigate on mousedown to shave the press-release delay off tab switches.
-            if (event.button !== 0) return
+            if (event.button !== 0 || (sidebarSelection && isMacContextClick(event))) return
+
+            if (
+              props.orientation === "vertical" &&
+              props.selection &&
+              sidebarSelection?.handlePointerDown(props.selection.key, event)
+            )
+              return
 
             if (props.suppressNavigation) return
+            sidebarSelection?.clear()
             props.onNavigate()
           }}
           onClick={(event) => {
@@ -705,7 +910,15 @@ export function DraftTabItem(
             // Mouse navigation already happened on mousedown; detail 0 means keyboard activation.
             if (event.detail > 0) return
 
+            if (
+              props.orientation === "vertical" &&
+              props.selection &&
+              sidebarSelection?.handleClick(props.selection.key, event)
+            )
+              return
+
             if (props.suppressNavigation) return
+            sidebarSelection?.clear()
             props.onNavigate()
           }}
           class="flex h-full min-w-0 flex-1 flex-row items-center gap-1.5 text-[13px] font-medium text-v2-text-text-faint group-data-[active='true']:text-v2-text-text-base [-webkit-user-drag:none]"
@@ -765,19 +978,36 @@ export function DraftTabItem(
             }}
             class="hover-reveal relative z-10"
             onClick={closeTab}
-            icon={<Icon name="xmark-small" />}
+            icon={<Icon name="close" />}
             aria-label={language.t("common.closeTab")}
           />
         </div>
       </div>
       <Menu.Context.Portal>
         <Menu.Context.Content>
-          <TabCloseMenuItems
-            orientation={props.orientation}
-            onClose={props.onClose}
-            onCloseOthers={props.onCloseOthers}
-            onCloseAfter={props.onCloseAfter}
-          />
+          <Show
+            when={props.orientation === "vertical" && props.selection && sidebarSelection?.isBulkMenu(props.selection.key)}
+            fallback={
+              <>
+                <Show when={props.contextMenuExtra}>
+                  {(extra) => (
+                    <>
+                      {extra()()}
+                      <Menu.Separator />
+                    </>
+                  )}
+                </Show>
+                <TabCloseMenuItems
+                  orientation={props.orientation}
+                  onClose={props.onClose}
+                  onCloseOthers={props.onCloseOthers}
+                  onCloseAfter={props.onCloseAfter}
+                />
+              </>
+            }
+          >
+            <SidebarBulkMenuItems />
+          </Show>
         </Menu.Context.Content>
       </Menu.Context.Portal>
     </Menu.Context>
