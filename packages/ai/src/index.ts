@@ -1,4 +1,4 @@
-import { Effect, Layer, ManagedRuntime, Schema, Stream, Struct } from "effect"
+import { ConfigProvider, Context, Effect, Layer, ManagedRuntime, Schema, Stream, Struct } from "effect"
 import { layerFetch, layerMiddleware, layerWith, withMiddleware, type Services } from "./ai.js"
 import {
   Decision,
@@ -210,7 +210,11 @@ const make = (options: ClientOptions = {}) => {
   const runtime = () => (made ??= ManagedRuntime.make(clientLayer(options)))
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime().runPromise(abortable(scoped(effect, options?.middleware), options?.signal))
+    runtime().runPromise(
+      abortable(scoped(effect, options?.middleware), options?.signal).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
+      ),
+    )
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
@@ -219,9 +223,10 @@ const make = (options: ClientOptions = {}) => {
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
             const events = scoped(stream, options?.middleware)
-            if (signal === undefined) return events.pipe(Stream.provideContext(context))
+            const provided = Context.add(context, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())
+            if (signal === undefined) return events.pipe(Stream.provideContext(provided))
             if (signal.aborted) return Stream.fail(signal.reason)
-            return events.pipe(Stream.interruptWhen(abortEffect(signal)), Stream.provideContext(context))
+            return events.pipe(Stream.interruptWhen(abortEffect(signal)), Stream.provideContext(provided))
           }),
         ),
       ),

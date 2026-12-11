@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
-import { Effect, Stream } from "effect"
-import { HttpClient, HttpClientRequest } from "effect/http"
+import { ConfigProvider, Effect, Stream } from "effect"
+import { Headers, HttpClient, HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
-import { ai, StreamEvent } from "../src/effect.js"
+import { ai, Provider, Secret, StreamEvent } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { BedrockAuth } from "../src/protocols/utils/bedrock-auth.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
@@ -270,5 +271,115 @@ describe("Api.make", () => {
         )
       expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
+  )
+
+  it.effect(
+    "resolves provider apiKey, env defaults, Secret, per-request overrides, and leaves non-key auth undefined",
+    () =>
+      Effect.gen(function* () {
+        const seen: Array<string | undefined> = []
+        const capture = Api.make({
+          name: "capture",
+          kind: "language",
+          stream: (_request, context) =>
+            Effect.sync(() => seen.push(context.apiKey)).pipe(
+              Effect.as(Stream.make(StreamEvent.finish({ reason: "stop" }))),
+              Stream.unwrap,
+            ),
+        })
+        const run = (request: ReturnType<typeof ai.request>, env: Record<string, string> = {}) =>
+          ai
+            .stream(request)
+            .pipe(
+              Stream.runCollect,
+              Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
+              Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+            )
+
+        const bare = Provider.make({ id: "bare", apis: { language: capture } })
+        const keyed = Provider.make({
+          id: "keyed",
+          auth: Provider.apiKey(["CUSTOM_PRIMARY_KEY", "CUSTOM_FALLBACK_KEY"], { authToken: true }),
+          apis: { language: capture },
+        })
+        const sigv4 = Provider.make({
+          id: "sigv4",
+          apis: {
+            language: capture.with({
+              auth: BedrockAuth.auth(
+                { credentials: { accessKeyId: "AKIA", secretAccessKey: "secret" }, region: "us-east-1" },
+                { mode: "sigv4" },
+              ),
+            }),
+          },
+        })
+        const oauth = Provider.make({
+          id: "oauth",
+          apis: {
+            language: capture.with({
+              auth: Auth.custom((input) => Effect.succeed(Headers.set(input.headers, "authorization", "Bearer tok"))),
+            }),
+          },
+        })
+
+        // Provider-level key (both with and without declared Provider.apiKey)
+        yield* run(ai.request({ model: bare({ apiKey: "sk-bare" }).model("m"), prompt: "hi" }))
+        yield* run(ai.request({ model: keyed({ apiKey: "sk-keyed" }).model("m"), prompt: "hi" }))
+        // Secret at provider level
+        yield* run(ai.request({ model: keyed({ apiKey: Secret.make("sk-secret") }).model("m"), prompt: "hi" }))
+        // Env default (first set var wins)
+        yield* run(ai.request({ model: keyed().model("m"), prompt: "hi" }), { CUSTOM_FALLBACK_KEY: "sk-env" })
+        // Per-request override (string and Secret) wins over provider key and env
+        yield* run(
+          ai.request({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "sk-request" }),
+        )
+        yield* run(
+          ai.request({
+            model: keyed().model("m"),
+            prompt: "hi",
+            apiKey: Secret.make("sk-request-secret"),
+          }),
+          { CUSTOM_PRIMARY_KEY: "sk-env" },
+        )
+        // Keyless and apiKey: false give undefined
+        yield* run(ai.request({ model: bare().model("m"), prompt: "hi" }))
+        yield* run(ai.request({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" }), {
+          CUSTOM_PRIMARY_KEY: "sk-env",
+        })
+        // Non-key auth (authToken, AWS SigV4, OAuth) gives undefined
+        yield* run(
+          ai.request({
+            model: keyed({ authToken: "bearer-token" } as Provider.Settings & Provider.AuthTokenSettings).model("m"),
+            prompt: "hi",
+          }),
+          { CUSTOM_PRIMARY_KEY: "sk-env" },
+        )
+        yield* run(ai.request({ model: sigv4({ apiKey: "sk-ignored" }).model("m"), prompt: "hi" }))
+        yield* run(ai.request({ model: oauth({ apiKey: "sk-ignored" }).model("m"), prompt: "hi" }))
+
+        expect(seen).toEqual([
+          "sk-bare",
+          "sk-keyed",
+          "sk-secret",
+          "sk-env",
+          "sk-request",
+          "sk-request-secret",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ])
+
+        // Missing env key fails with Authentication like built-in APIs
+        const missing = yield* run(ai.request({ model: keyed().model("m"), prompt: "hi" })).pipe(Effect.flip)
+        expect(missing.reason).toMatchObject({ _tag: "Authentication", message: "CUSTOM_FALLBACK_KEY is not set" })
+
+        // Printed placeholder secret fails with Authentication like built-in APIs
+        const redacted = yield* run(
+          ai.request({ model: keyed({ apiKey: Secret.make("<redacted>") }).model("m"), prompt: "hi" }),
+        ).pipe(Effect.flip)
+        expect(redacted.reason).toMatchObject({ _tag: "Authentication" })
+      }),
   )
 })

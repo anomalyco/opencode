@@ -2167,7 +2167,9 @@ const text = await ai.text({ model: local({ apiKey: false }).model("llama-3.3-70
 package doesn't speak natively. A provider serves it like a built-in API, `with` included. `stream` gets the request
 already normalized: tool namespaces flattened (definitions, past calls and results, a forced choice), chronological
 system messages turned into `<system-update>` user text in place, tool updates folded into `request.tools`, and tool
-schemas as given. The model is `request.model`, and the context carries the request's `apiKey`.
+schemas as given. The model is `request.model`, and `context.apiKey` is the resolved API key (the request's `apiKey`,
+else the provider's key or environment variable; `undefined` for keyless or non-key auth such as AWS SigV4,
+OAuth/token flows, or `authToken`).
 
 From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`. Its context also has a
 `fetch` that behaves like `fetch`, returning every response with failed statuses included, and a `signal` that aborts

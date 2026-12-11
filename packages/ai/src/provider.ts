@@ -279,9 +279,10 @@ const credential = <A extends Apis>(input: Input<A>, settings: Settings & Provid
   const env = new Map<ReadonlyArray<string>, AuthSource>()
   return (auth: Auth.Authentication | undefined): AuthSource => {
     if (bearer !== undefined) return bearer
-    if (auth === undefined || !Auth.isApiKey(auth)) return sourceOf(auth)
+    if (auth !== undefined && !Auth.isApiKey(auth)) return sourceOf(auth)
     if (settings.apiKey === false) return NONE
     if (key !== undefined) return key
+    if (auth === undefined) return NONE
     const vars = env.get(auth.env) ?? sourceOf(auth)
     env.set(auth.env, vars)
     return vars
