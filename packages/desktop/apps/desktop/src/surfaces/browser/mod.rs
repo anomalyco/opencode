@@ -20,6 +20,8 @@ pub mod context_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cookie_import;
 #[cfg(not(target_arch = "wasm32"))]
+mod cookie_migration;
+#[cfg(not(target_arch = "wasm32"))]
 mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod extensions;

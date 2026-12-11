@@ -142,6 +142,8 @@ pub(super) fn cmd_name(cmd: &Cmd) -> &'static str {
         Cmd::State { .. } => "a state row",
         Cmd::ClearState { .. } => "clearing a namespace",
         Cmd::GetState { .. } => "reading a state row",
+        Cmd::ClaimState { .. } => "claiming a state row",
+        Cmd::ReleaseStateClaim { .. } => "releasing a state claim",
         Cmd::Doc { .. } => "a document",
         Cmd::Blob { .. } => "a blob",
         Cmd::Window { .. } => "a window frame",

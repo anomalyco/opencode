@@ -291,6 +291,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
     if !quiet
         || !b.devtools.is_empty()
         || !b.cookies.is_idle()
+        || (app.persists() && b.cookies.needs_migration_start(connected, ready, host.engine_cookies()))
         || (connected && ready && host.engine_cookies() && b.cookies.has_disk_count_active())
         || b.app_icons.has_landed()
         || !b.preview_bindings.is_empty()

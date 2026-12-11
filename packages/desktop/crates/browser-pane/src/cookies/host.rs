@@ -56,7 +56,26 @@ impl BrowserHost {
         partition: Option<String>,
         cookies: Vec<WireCookie>,
     ) -> Option<u64> {
-        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesSet { request_id, partition, cookies })
+        self.import_profile_cookies_guarded(partition, cookies, false, false)
+    }
+
+    /// Writes `cookies` with optional write-time guards: `only_if_empty` aborts without writing if
+    /// the target store already holds any non-probe cookie, and `preserve_existing` skips cookies
+    /// whose normalized `(host, path, name)` already exists in the store.
+    pub fn import_profile_cookies_guarded(
+        &mut self,
+        partition: Option<String>,
+        cookies: Vec<WireCookie>,
+        only_if_empty: bool,
+        preserve_existing: bool,
+    ) -> Option<u64> {
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesSet {
+            request_id,
+            partition,
+            cookies,
+            only_if_empty,
+            preserve_existing,
+        })
     }
 
     /// "Sign out everywhere": clears all cookies, HTTP auth credentials, certificate exceptions,

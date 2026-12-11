@@ -205,6 +205,10 @@ pub enum HostMsg {
         #[serde(default)]
         partition: Option<String>,
         cookies: Vec<WireCookie>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_if_empty: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preserve_existing: bool,
     },
     ProfileCookieDelete {
         request_id: u64,

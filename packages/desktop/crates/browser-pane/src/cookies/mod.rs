@@ -13,6 +13,10 @@ pub mod chromium;
 #[cfg(feature = "engine")]
 pub mod database;
 #[cfg(feature = "engine")]
+pub mod electron;
+#[cfg(all(feature = "engine", target_os = "linux"))]
+mod electron_linux;
+#[cfg(feature = "engine")]
 pub mod firefox;
 pub mod format;
 pub mod host;
@@ -140,11 +144,15 @@ pub enum ProfileEvent {
     CookiesListed {
         request_id: u64,
         cookies: Vec<WireCookie>,
+        error: Option<String>,
     },
     CookiesImported {
         request_id: u64,
         imported: u32,
         failed: u32,
+        skipped_existing: u32,
+        aborted_nonempty: bool,
+        error: Option<String>,
     },
     ProbeReady {
         request_id: u64,

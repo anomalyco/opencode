@@ -571,10 +571,12 @@ dependencies = [
 name = "browser-pane"
 version = "0.0.1"
 dependencies = [
+ "async-io",
  "authenticode",
  "base64 0.22.1",
  "browser-extensions",
  "browser-policy",
+ "futures-lite",
  "libc",
  "memchr",
  "net-trust",
@@ -591,6 +593,7 @@ dependencies = [
  "uds_windows",
  "ureq",
  "windows",
+ "zbus",
 ]
 
 [[package]]

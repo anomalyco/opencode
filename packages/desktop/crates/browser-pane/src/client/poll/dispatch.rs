@@ -312,18 +312,29 @@ impl BrowserHost {
             }
             EngineMsg::ContextMenu { tab_id, menu } => { self.push_context_menu(tab_id, menu); changed = true; }
             EngineMsg::PageDiagnostic { tab_id, level, event, fields } => { self.push_diagnostic(tab_id, level, event, fields); changed = true; }
-            EngineMsg::ProfileCookies { request_id, cookies } => {
+            EngineMsg::ProfileCookies { request_id, cookies, error } => {
                 self.profile_events.push_back(crate::cookies::ProfileEvent::CookiesListed {
                     request_id,
                     cookies,
+                    error,
                 });
                 changed = true;
             }
-            EngineMsg::ProfileCookiesImported { request_id, imported, failed } => {
+            EngineMsg::ProfileCookiesImported {
+                request_id,
+                imported,
+                failed,
+                skipped_existing,
+                aborted_nonempty,
+                error,
+            } => {
                 self.profile_events.push_back(crate::cookies::ProfileEvent::CookiesImported {
                     request_id,
                     imported,
                     failed,
+                    skipped_existing,
+                    aborted_nonempty,
+                    error,
                 });
                 changed = true;
             }

@@ -253,6 +253,12 @@ pub enum HostMsg {
         #[serde(default)]
         partition: Option<String>,
         cookies: Vec<WireCookie>,
+        /// When true, abort without writing if the target store already holds any non-probe cookie.
+        #[serde(default)]
+        only_if_empty: bool,
+        /// When true, skip cookies whose normalized `(host, path, name)` already exists in the store.
+        #[serde(default)]
+        preserve_existing: bool,
     },
     /// Deletes a single cookie by URL and name and flushes the store.
     ProfileCookieDelete {
@@ -469,8 +475,23 @@ pub enum EngineMsg {
     /// A tab whose first navigation became the person's download, now placed (or cancelled):
     /// nothing to show (official `chromium.ts:1076-1083`).
     DownloadOnlyTab { tab_id: u64 },
-    ProfileCookies { request_id: u64, cookies: Vec<WireCookie> },
-    ProfileCookiesImported { request_id: u64, imported: u32, failed: u32 },
+    ProfileCookies {
+        request_id: u64,
+        cookies: Vec<WireCookie>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProfileCookiesImported {
+        request_id: u64,
+        imported: u32,
+        failed: u32,
+        #[serde(default)]
+        skipped_existing: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        aborted_nonempty: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     ProfileProbeReady { request_id: u64, written: bool, cache_dir: String },
     ProfileActionDone { request_id: u64, ok: bool },
     /// Requests bytes for a remote workspace or artifact preview from the app host (server

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::mpsc::SyncSender;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -387,6 +387,12 @@ impl Writer {
                 };
                 done(res);
             }
+            Cmd::ClaimState { name, key, value, can_claim, gate, done } => {
+                done(self.claim_state(name, key, value, can_claim, &gate));
+            }
+            Cmd::ReleaseStateClaim { name, key, expected, done } => {
+                done(self.release_state_claim(name, key, expected));
+            }
             Cmd::LoadDocs { keys, done } => rows::load_docs(&self.conn, &self.cache, keys, done),
             Cmd::LoadOutbox { done } => {
                 if let Ok(all) = sql::read_outbox(&self.conn) {
@@ -416,6 +422,114 @@ impl Writer {
         false
     }
 
+
+    fn claim_state(
+        &mut self,
+        name: String,
+        key: String,
+        value: Arc<str>,
+        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        gate: &AtomicU8,
+    ) -> crate::StateClaim {
+        if gate.load(Ordering::Acquire) == super::CLAIM_CANCELLED {
+            return crate::StateClaim::Unavailable;
+        }
+        if wb::has_pending(&self.state) {
+            self.commit_buffered();
+            if wb::has_pending(&self.state) {
+                return crate::StateClaim::Unavailable;
+            }
+        }
+        if gate
+            .compare_exchange(
+                super::CLAIM_PENDING,
+                super::CLAIM_RUNNING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return crate::StateClaim::Unavailable;
+        }
+        let now = (self.clock)();
+        let boot = crate::in_boot_record(&name, &key);
+        let unstamp = boot && self.stamp == Stamp::Carried;
+        let result = (|| -> rusqlite::Result<crate::StateClaim> {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            let outcome = sql::claim_state_cas(&tx, &name, &key, value.as_ref(), now, can_claim)?;
+            if matches!(outcome, crate::StateClaim::Claimed) {
+                if unstamp {
+                    super::boot_record::unstamp(&tx)?;
+                }
+                tx.commit()?;
+            }
+            Ok(outcome)
+        })();
+        note(&result);
+        match result {
+            Ok(crate::StateClaim::Claimed) => {
+                stats::record_tx(true);
+                stats::record_state(name.len() + key.len() + value.len());
+                self.written += 1;
+                self.note_boot_write(unstamp, boot);
+                self.sqlite_bytes.store(rows::query_sqlite_memory_estimate(&self.conn), Ordering::Relaxed);
+                self.cache().set(&name, key, Some(value));
+                crate::StateClaim::Claimed
+            }
+            Ok(crate::StateClaim::Rejected(existing)) => {
+                let mut cache = self.cache();
+                if matches!(cache.get(&name, &key), crate::Lookup::Ready(ref cur) if *cur != existing) {
+                    cache.set(&name, key, existing.clone());
+                }
+                crate::StateClaim::Rejected(existing)
+            }
+            Ok(crate::StateClaim::Unavailable) | Err(_) => crate::StateClaim::Unavailable,
+        }
+    }
+
+    fn release_state_claim(&mut self, name: String, key: String, expected: String) -> bool {
+        if wb::has_pending(&self.state) {
+            self.commit_buffered();
+            if wb::has_pending(&self.state) {
+                return false;
+            }
+        }
+        let boot = crate::in_boot_record(&name, &key);
+        let unstamp = boot && self.stamp == Stamp::Carried;
+        let result = (|| -> rusqlite::Result<bool> {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            let released = sql::release_state_claim_cas(&tx, &name, &key, &expected)?;
+            if released {
+                if unstamp {
+                    super::boot_record::unstamp(&tx)?;
+                }
+                tx.commit()?;
+            }
+            Ok(released)
+        })();
+        note(&result);
+        match result {
+            Ok(true) => {
+                stats::record_tx(true);
+                stats::record_state(name.len() + key.len());
+                self.written += 1;
+                self.note_boot_write(unstamp, boot);
+                self.sqlite_bytes.store(rows::query_sqlite_memory_estimate(&self.conn), Ordering::Relaxed);
+                self.cache().set(&name, key, None);
+                true
+            }
+            Ok(false) => {
+                if let Ok(live) = sql::read_state_row(&self.conn, &name, &key) {
+                    let mut cache = self.cache();
+                    if matches!(cache.get(&name, &key), crate::Lookup::Ready(ref cur) if *cur != live) {
+                        cache.set(&name, key, live);
+                    }
+                }
+                false
+            }
+            Err(_) => false,
+        }
+    }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner)

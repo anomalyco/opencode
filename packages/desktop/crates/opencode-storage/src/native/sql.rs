@@ -85,6 +85,55 @@ pub fn read_state_row(conn: &Connection, name: &str, key: &str) -> rusqlite::Res
         .optional()
 }
 
+/// Atomic SQLite compare-and-set on `state(name, key)` inside an active `BEGIN IMMEDIATE`
+/// transaction: reads the committed row, checks `can_claim`, and performs an explicit conditional
+/// write (`INSERT OR IGNORE` when absent, `UPDATE ... WHERE value = ?` when replacing), winning
+/// only when SQLite reports `changes == 1`.
+pub fn claim_state_cas(
+    tx: &Connection,
+    name: &str,
+    key: &str,
+    value: &str,
+    now_ms: i64,
+    can_claim: impl FnOnce(Option<&str>) -> bool,
+) -> rusqlite::Result<crate::StateClaim> {
+    let existing = read_state_row(tx, name, key)?;
+    if !can_claim(existing.as_deref()) {
+        return Ok(crate::StateClaim::Rejected(existing));
+    }
+    let changed = match existing.as_deref() {
+        None => tx
+            .prepare_cached(
+                "INSERT OR IGNORE INTO state (name, key, value, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![name, key, value, now_ms])?,
+        Some(prev) => tx
+            .prepare_cached(
+                "UPDATE state SET value = ?3, updated_at = ?4 WHERE name = ?1 AND key = ?2 AND value = ?5",
+            )?
+            .execute(params![name, key, value, now_ms, prev])?,
+    };
+    if changed == 1 {
+        Ok(crate::StateClaim::Claimed)
+    } else {
+        Ok(crate::StateClaim::Rejected(read_state_row(tx, name, key)?))
+    }
+}
+
+/// Atomically deletes `state(name, key)` inside an active `BEGIN IMMEDIATE` transaction only
+/// when its committed `value` still matches `expected`. Returns `true` iff `changes == 1`.
+pub fn release_state_claim_cas(
+    tx: &Connection,
+    name: &str,
+    key: &str,
+    expected: &str,
+) -> rusqlite::Result<bool> {
+    let changed = tx
+        .prepare_cached("DELETE FROM state WHERE name = ?1 AND key = ?2 AND value = ?3")?
+        .execute(params![name, key, expected])?;
+    Ok(changed == 1)
+}
+
 pub fn put_document(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<bool> {
     let changed = match value {
         Some(v) => conn

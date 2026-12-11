@@ -260,3 +260,53 @@ fn netscape_row(line: &str) -> NetscapeLine {
         same_site: CookieSameSite::Unspecified,
     })
 }
+
+/// Conservative JSON framing envelope overhead outside cookie elements for `ProfileCookiesSet`.
+const WIRE_ENVELOPE_BYTES: usize = 512;
+
+struct JsonByteCounter(usize);
+
+impl std::io::Write for JsonByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_cookie_json_bytes(cookie: &WireCookie) -> usize {
+    let mut counter = JsonByteCounter(0);
+    if serde_json::to_writer(&mut counter, cookie).is_ok() {
+        counter.0
+    } else {
+        cookie.host.len() + cookie.name.len() + cookie.value.len() + cookie.path.len() + 256
+    }
+}
+
+/// Splits `cookies` into batches of at most `max_cookies` cookies and at most `max_bytes` exact
+/// serialized JSON bytes (including envelope framing, commas, and JSON escaping).
+pub fn chunk_for_wire(cookies: Vec<WireCookie>, max_cookies: usize, max_bytes: usize) -> Vec<Vec<WireCookie>> {
+    let mut out: Vec<Vec<WireCookie>> = Vec::new();
+    let mut current: Vec<WireCookie> = Vec::new();
+    let mut bytes = WIRE_ENVELOPE_BYTES;
+    for c in cookies {
+        let comma = usize::from(!current.is_empty());
+        let size = serialized_cookie_json_bytes(&c);
+        if !current.is_empty()
+            && (current.len() >= max_cookies || bytes.saturating_add(comma).saturating_add(size) > max_bytes)
+        {
+            out.push(std::mem::take(&mut current));
+            bytes = WIRE_ENVELOPE_BYTES;
+        }
+        let sep = usize::from(!current.is_empty());
+        bytes = bytes.saturating_add(sep).saturating_add(size);
+        current.push(c);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}

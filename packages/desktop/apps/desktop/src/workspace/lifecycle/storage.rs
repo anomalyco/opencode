@@ -367,6 +367,40 @@ pub fn set(name: &str, key: &str, value: String) { put(name, key, Some(Arc::from
 pub fn set_json(name: &str, key: &str, value: &Value) { set(name, key, value.to_string()); }
 pub fn delete(name: &str, key: &str) { put(name, key, None); }
 
+/// Atomically claims `name`/`key` via synchronous SQLite CAS (`BEGIN IMMEDIATE`) when
+/// on-disk storage is ready and `can_claim` accepts the committed row. Serializes sibling
+/// windows and separate OS processes atomically.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn try_claim(
+    name: &str,
+    key: &str,
+    value: String,
+    can_claim: impl FnOnce(Option<&str>) -> bool + Send + 'static,
+) -> opencode_storage::StateClaim {
+    let Some(storage) = ready_storage() else {
+        return opencode_storage::StateClaim::Unavailable;
+    };
+    storage.state().try_claim(name, key, value, can_claim)
+}
+
+/// Atomically removes `name`/`key` only if its current resident value equals `expected`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn release_claim(name: &str, key: &str, expected: &str) -> bool {
+    let Some(storage) = ready_storage() else {
+        return false;
+    };
+    storage.state().release_claim(name, key, expected)
+}
+
+/// Sets `name`/`key` to `value` and requests an immediate WAL commit on the storage thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_and_commit(name: &str, key: &str, value: String) {
+    set(name, key, value);
+    if let Some(storage) = ready_storage() {
+        storage.commit_soon();
+    }
+}
+
 fn put(name: &str, key: &str, value: Option<Arc<str>>) {
     with(
         |s| match &value {

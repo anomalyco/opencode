@@ -60,7 +60,7 @@ pub use cache::{ColdRead, Lookup};
 pub use model::{FlushReason, FlushReport, ImportGroup, OutboxAttachment, OutboxRow, WindowFrame};
 pub use outbox::{OutboxBuild, OutboxEntry, OutboxPut, OutboxRead, OutboxStore, OutboxUpdate};
 pub use plugins::{HOST_KEY_PREFIX, PluginRecord, PluginStore};
-pub use stores::{CacheStore, DocumentStore, PreviewStore, StateStore, WindowStore};
+pub use stores::{CacheStore, DocumentStore, PreviewStore, StateClaim, StateStore, WindowStore};
 
 /// Why writes to the database fail, while they keep failing: the disk is full, or something else
 /// (the error's words). What failed stays in memory and is written again once a write succeeds
@@ -247,6 +247,22 @@ pub(crate) enum Cmd {
     ClearState { name: String },
     #[cfg(not(target_arch = "wasm32"))]
     GetState { name: String, key: String, done: Box<dyn FnOnce(ColdRead) + Send> },
+    #[cfg(not(target_arch = "wasm32"))]
+    ClaimState {
+        name: String,
+        key: String,
+        value: Arc<str>,
+        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+        gate: Arc<std::sync::atomic::AtomicU8>,
+        done: Box<dyn FnOnce(StateClaim) + Send>,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    ReleaseStateClaim {
+        name: String,
+        key: String,
+        expected: String,
+        done: Box<dyn FnOnce(bool) + Send>,
+    },
     /// `rev`: the draft journal's revision of this text (0 for a document it doesn't record).
     Doc {
         key: String,
@@ -408,6 +424,27 @@ impl Storage {
 
     pub(crate) fn read_state_cold(&self, name: &str, key: &str) -> ColdRead {
         self.inner.backend.read_state_cold(name, key)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_backing(&self) -> bool {
+        self.inner.backend.has_backing()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn claim_state_sync(
+        &self,
+        name: &str,
+        key: &str,
+        value: Arc<str>,
+        can_claim: Box<dyn FnOnce(Option<&str>) -> bool + Send>,
+    ) -> StateClaim {
+        self.inner.backend.claim_state_sync(name, key, value, can_claim)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn release_state_claim_sync(&self, name: &str, key: &str, expected: &str) -> bool {
+        self.inner.backend.release_state_claim_sync(name, key, expected)
     }
 
     /// Approximate SQLite memory usage in bytes: exact `sqlite3_memory_used()` when

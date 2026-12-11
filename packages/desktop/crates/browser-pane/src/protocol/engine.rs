@@ -95,8 +95,23 @@ pub enum EngineMsg {
         #[serde(default)]
         software_frames: bool,
     },
-    ProfileCookies { request_id: u64, cookies: Vec<WireCookie> },
-    ProfileCookiesImported { request_id: u64, imported: u32, failed: u32 },
+    ProfileCookies {
+        request_id: u64,
+        cookies: Vec<WireCookie>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProfileCookiesImported {
+        request_id: u64,
+        imported: u32,
+        failed: u32,
+        #[serde(default)]
+        skipped_existing: u32,
+        #[serde(default)]
+        aborted_nonempty: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     ProfileProbeReady { request_id: u64, written: bool, cache_dir: String },
     ProfileActionDone { request_id: u64, ok: bool },
     /// Requests bytes for a remote workspace or artifact preview from the app host.

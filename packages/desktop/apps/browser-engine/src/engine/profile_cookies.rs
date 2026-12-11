@@ -17,8 +17,22 @@ impl EngineManager {
             HostMsg::ProfileCookiesList { request_id, partition } => {
                 self.cookies.list(&self.contexts, partition.as_deref(), request_id, self.out_tx.clone());
             }
-            HostMsg::ProfileCookiesSet { request_id, partition, cookies } => {
-                self.cookies.set_batch(&self.contexts, partition.as_deref(), cookies, request_id, self.out_tx.clone());
+            HostMsg::ProfileCookiesSet {
+                request_id,
+                partition,
+                cookies,
+                only_if_empty,
+                preserve_existing,
+            } => {
+                self.cookies.set_batch(
+                    &self.contexts,
+                    partition.as_deref(),
+                    cookies,
+                    only_if_empty,
+                    preserve_existing,
+                    request_id,
+                    self.out_tx.clone(),
+                );
             }
             HostMsg::ProfileCookieDelete { request_id, partition, url, name } => {
                 self.cookies.delete_one(&self.contexts, partition.as_deref(), &url, &name, request_id, self.out_tx.clone());
@@ -116,9 +130,12 @@ impl EngineManager {
             for mgr in &managers {
                 let part = counted.part();
                 let left = left.clone();
-                crate::cookies::visit_all(mgr, false, move |cookies| {
-                    left.fetch_add(cookies.len(), std::sync::atomic::Ordering::AcqRel);
-                    part(true);
+                crate::cookies::visit_all(mgr, false, move |res| match res {
+                    Ok(cookies) => {
+                        left.fetch_add(cookies.len(), std::sync::atomic::Ordering::AcqRel);
+                        part(true);
+                    }
+                    Err(_) => part(false),
                 });
             }
         }));
