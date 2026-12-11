@@ -2023,6 +2023,7 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
+          cache: "none",
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
           ],
