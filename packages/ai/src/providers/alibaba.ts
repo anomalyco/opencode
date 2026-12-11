@@ -5,7 +5,7 @@ import { AlibabaMessages } from "../protocols/alibaba-messages.js"
 import { AlibabaResponses } from "../protocols/alibaba-responses.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { Provider } from "../provider.js"
-import { ProviderConfigurationError, ProviderID, ToolDefinition } from "../schema/index.js"
+import { ProviderID, ToolDefinition, AIError } from "../schema/index.js"
 
 export type Region =
   | "ap-southeast-1"
@@ -51,7 +51,9 @@ export const alibaba = ({
         ? hosts.get(region)
         : `${workspaceID}.${region}.maas.aliyuncs.com`
   const invalid = (message: string) =>
-    Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("alibaba"), message }))
+    Effect.fail(
+      new AIError({ reason: new AIError.ProviderConfiguration({ provider: ProviderID.make("alibaba"), message }) }),
+    )
   const at = (path: string) => {
     // Like `baseURL ?? computed`, where a null baseURL skips the region checks.
     if (baseURL !== undefined) return baseURL ?? `https://${host}${path}`

@@ -1,10 +1,11 @@
 import { Schema, type Effect } from "effect"
-import type {
-  AIError,
-  LanguageModelSanitizerCompatibility,
-  StreamEvent,
-  LLMRequest,
-  ProtocolID,
+import {
+  mergeJsonRecords,
+  type AIError,
+  type LanguageModelSanitizerCompatibility,
+  type StreamEvent,
+  type LLMRequest,
+  type ProtocolID,
 } from "../schema/index.js"
 import { flattenRequest } from "../protocols/shared.js"
 import type { ToolUpdateEncoding } from "../tool-updates.js"
@@ -51,10 +52,19 @@ export interface Protocol<Body, Frame, Event, State> {
   readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
   /** Tool changes `body.from` can send in place of `Message.tools(...)` markers; wrappers around another `body.from` must forward it. */
   readonly toolUpdates?: ToolUpdateEncoding
+  /** Whether `body.from` sends async tools and `running` results; other routes fold them into ordinary calls. Wrappers around another `body.from` must forward it. */
+  readonly asyncTools?: boolean
   /** Whether `body.from` sends tool namespaces natively; otherwise `make` hands it flattened requests. Wrappers around another `body.from` must forward it. */
   readonly namespaces?: boolean
   /** Tool schema sanitizer for every model on this protocol unless the model's compatibility sets one; wrappers around another `body.from` must forward it. */
   readonly sanitizer?: LanguageModelSanitizerCompatibility
+  /**
+   * The `native` keys this API types, which `body.from` maps or drops; `withNative` sends every other key as written.
+   * Wrappers around another `body.from` must add the keys they read.
+   */
+  readonly nativeKeys: ReadonlyArray<string>
+  /** The body field unknown `native` keys merge into, instead of the top level. Wrappers must forward it. */
+  readonly nativeField?: string
 }
 
 export interface ProtocolBody<Body> {
@@ -92,6 +102,24 @@ export const make = <Body, Frame, Event, State>(
   input.namespaces
     ? input
     : { ...input, body: { ...input.body, from: (request) => input.body.from(flattenRequest(request)) } }
+
+/** `body` with the request's unknown `native` keys merged under it: a field `body.from` mapped wins a collision. */
+export const withNative = <Body>(
+  protocol: Pick<Protocol<Body, unknown, unknown, unknown>, "nativeKeys" | "nativeField">,
+  request: LLMRequest,
+  body: Body,
+): Body => {
+  const unknown = Object.fromEntries(
+    Object.entries(request.native ?? {}).filter(
+      ([key, value]) => value !== undefined && !protocol.nativeKeys.includes(key),
+    ),
+  )
+  if (Object.keys(unknown).length === 0) return body
+  const record = body as Record<string, unknown>
+  const field = protocol.nativeField
+  if (field === undefined) return mergeJsonRecords(unknown, record) as Body
+  return { ...record, [field]: mergeJsonRecords(unknown, record[field] as Record<string, unknown> | undefined) } as Body
+}
 
 export const jsonEvent = <const S extends Schema.Top>(schema: S) => Schema.fromJsonString(schema)
 

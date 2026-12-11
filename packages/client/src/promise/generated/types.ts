@@ -101,6 +101,8 @@ export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
 
+export type CredentialID = string
+
 export type SessionMessageNative = { [x: string]: JsonValue }
 
 export type SessionMessageToolStateStreaming = { status: "streaming"; input: string }
@@ -284,8 +286,6 @@ export type IntegrationID = string
 export type IntegrationMethodID = string
 
 export type IntegrationEnvMethod = { type: "env"; names: Array<string> }
-
-export type CredentialID = string
 
 export type ConnectionStatus = { status: "needs_auth"; message: string; url?: string }
 
@@ -1353,6 +1353,7 @@ export type SessionMessageCompactionCompleted = {
   status: "completed"
   reason: "auto" | "manual"
   model?: ModelRef
+  credentialID?: CredentialID
   native?: SessionMessageNative
   summary: string
   cost?: MoneyUSD
@@ -1761,6 +1762,7 @@ export type SessionStepStarted = {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     snapshot?: SnapshotID
     started: number
   }
@@ -1963,6 +1965,7 @@ export type SessionCompactionEnded = {
     sessionID: SessionID
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative1
     text: string
     cost?: MoneyUSD
@@ -3066,15 +3069,18 @@ export type ConfigEntry =
           model_speeds?: boolean
           full_codemode?: boolean
           codemode_repl?: boolean
+          codemode_shell_timeout?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
           compaction_jobs?: boolean
+          session_tools?: boolean
           sqlite_fts?: boolean
           litellm?: boolean
-          go_notices?: boolean
+          portkey?: boolean
+          kong?: boolean
           browser_stream_tunnel?: boolean
           identities?: boolean
           rich_media?: boolean
@@ -3258,6 +3264,7 @@ export type AutomationInfo = {
   lastRunAt?: number
   lastOutcome?: AutomationOutcome
   lastOutput?: string
+  timeout?: AutomationDuration
   running?: boolean
   state?: JsonValue
   time: { created: number; updated: number }
@@ -3272,6 +3279,7 @@ export type SessionMessageAssistant = {
   type: "assistant"
   agent: AgentID
   model: ModelRef
+  credentialID?: CredentialID
   content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
   snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
@@ -5327,6 +5335,8 @@ export type ExperimentalAutomationCreateInput = {
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
   readonly expires?: string | undefined
+  readonly timeout?: string | undefined
+  readonly state?: JsonValue | undefined
 }
 
 export type ExperimentalAutomationCreateOutput = { data: AutomationInfo }["data"]
@@ -5341,6 +5351,42 @@ export type ExperimentalAutomationListOutput = { data: Array<AutomationInfo> }["
 export type ExperimentalAutomationGetInput = { readonly automationID: string }
 
 export type ExperimentalAutomationGetOutput = { data: AutomationInfo }["data"]
+
+export type ExperimentalAutomationUpdateInput = {
+  readonly automationID: string
+  readonly name?: string | undefined
+  readonly trigger?:
+    | (
+        | { readonly type: "at"; readonly at: string; readonly tz?: string }
+        | { readonly type: "every"; readonly every: string; readonly tz?: string }
+        | { readonly type: "cron"; readonly cron: string; readonly tz?: string }
+        | {
+            readonly type: "event"
+            readonly server: string
+            readonly event: string
+            readonly args?: { readonly [x: string]: JsonValue }
+          }
+      )
+    | undefined
+  readonly action?:
+    | (
+        | {
+            readonly type: "prompt"
+            readonly prompt: string
+            readonly to?:
+              | { readonly session: string; readonly subagent?: never; readonly model?: never }
+              | { readonly subagent: string; readonly session?: never; readonly model?: string }
+          }
+        | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
+        | { readonly type: "shell"; readonly command: string }
+      )
+    | undefined
+  readonly expires?: string | false | undefined
+  readonly timeout?: string | false | undefined
+  readonly state?: JsonValue | undefined
+}
+
+export type ExperimentalAutomationUpdateOutput = { data: AutomationInfo }["data"]
 
 export type ExperimentalAutomationPauseInput = { readonly automationID: string }
 

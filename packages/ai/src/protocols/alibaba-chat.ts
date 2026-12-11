@@ -52,6 +52,7 @@ export const capabilities = { tools: { strict: false } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "alibaba-chat",
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   body: {
     from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
       const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})

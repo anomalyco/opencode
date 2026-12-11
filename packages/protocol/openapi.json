@@ -13903,6 +13903,99 @@
         "description": "Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
         "summary": "Get automation"
       },
+      "patch": {
+        "tags": ["experimental"],
+        "operationId": "experimental.automation.update",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError | SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
+        "summary": "Update automation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Automation.UpdatePayload"
+              }
+            }
+          },
+          "required": true
+        }
+      },
       "delete": {
         "tags": ["experimental"],
         "operationId": "experimental.automation.delete",
@@ -19809,7 +19902,9 @@
             "minLength": 1,
             "description": "Code Mode JavaScript run on each trigger with no model (32 KB output cap). Call tools statically as tools.<ns>.<tool>(...) or tools[\"ns-name\"].tool(...); each is authorized once at creation to run unattended. A shell command still running at its timeout is stopped and the call throws; it never moves to the background. Receives input = { state, now, runs, args } (also globals): state starts null, now is epoch ms, runs counts earlier runs. Event triggers also receive input.event = { id, timestamp, data }; data follows the event type's payloadSchema. Return nothing, or { state?, done?, send? }. JSON state is kept for the next run; done: true stops. lastOutput shows the delivery target and any logs. Return at most one send per run. { send: { prompt } } steers the creating session; { send: { prompt, to: { subagent, model? } } } starts a permitted child that does not report back, where model \"providerID/modelID\" (or \"providerID/modelID#variant\") picks the child's model. No session IDs. Omit send to stay quiet. A rejected send commits neither state nor done. Example code string: if (runs < 2) return; return { done: true, send: { prompt: \"Three checks elapsed. Review the build.\" } }"
           },
-          "args": {}
+          "args": {
+            "description": "JSON passed to every run as input.args."
+          }
         },
         "required": ["type", "code"],
         "additionalProperties": false
@@ -19836,7 +19931,15 @@
             "$ref": "#/components/schemas/Automation.ActionInput"
           },
           "expires": {
-            "type": "string"
+            "type": "string",
+            "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
+          },
+          "timeout": {
+            "type": "string",
+            "description": "Max run duration for code and shell only, like \"10 minutes\" (no limit if unset)."
+          },
+          "state": {
+            "description": "Initial JSON state (`input.state` for code actions). Defaults to `null`."
           }
         },
         "required": ["name", "trigger", "action"],
@@ -19900,6 +20003,9 @@
           "lastOutput": {
             "type": "string"
           },
+          "timeout": {
+            "$ref": "#/components/schemas/Automation.Duration"
+          },
           "running": {
             "type": "boolean"
           },
@@ -19938,7 +20044,14 @@
             "description": "The message the target Session receives, with enough context to act on it without this conversation."
           },
           "to": {
-            "$ref": "#/components/schemas/Automation.Target"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Automation.Target"
+              },
+              {
+                "description": "Where the prompt goes: { session: \"ses_...\" }, or { subagent: \"<agent>\", model?: \"providerID/modelID\" | \"providerID/modelID#variant\" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session."
+              }
+            ]
           }
         },
         "required": ["type", "prompt"],
@@ -20031,7 +20144,8 @@
             "description": "An instant with an offset, a wall-clock time in tz such as \"2026-10-27T09:00\", or \"in 10 minutes\"."
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "at"],
@@ -20048,7 +20162,8 @@
             "type": "string"
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "cron"],
@@ -20087,7 +20202,8 @@
             "$ref": "#/components/schemas/Automation.Duration"
           },
           "tz": {
-            "type": "string"
+            "type": "string",
+            "description": "IANA time zone. Defaults to the configured timezone, then the server's local zone."
           }
         },
         "required": ["type", "every"],
@@ -20108,6 +20224,48 @@
             "$ref": "#/components/schemas/Automation.Trigger.Event"
           }
         ]
+      },
+      "Automation.UpdatePayload": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A short label shown in lists."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Automation.Trigger"
+          },
+          "action": {
+            "$ref": "#/components/schemas/Automation.ActionInput"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "When it stops for good: an instant, a wall-clock time in tz, \"in 8 hours\", or false to remove."
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean",
+                "enum": [false]
+              }
+            ],
+            "description": "Max run duration for code and shell only, like \"10 minutes\", or false to remove."
+          },
+          "state": {}
+        },
+        "additionalProperties": false
       },
       "AutomationNotFoundErrorEncoded": {
         "type": "object",
@@ -21270,6 +21428,9 @@
               "codemode_repl": {
                 "type": "boolean"
               },
+              "codemode_shell_timeout": {
+                "type": "boolean"
+              },
               "codemode_agents": {
                 "type": "boolean"
               },
@@ -21288,13 +21449,19 @@
               "compaction_jobs": {
                 "type": "boolean"
               },
+              "session_tools": {
+                "type": "boolean"
+              },
               "sqlite_fts": {
                 "type": "boolean"
               },
               "litellm": {
                 "type": "boolean"
               },
-              "go_notices": {
+              "portkey": {
+                "type": "boolean"
+              },
+              "kong": {
                 "type": "boolean"
               },
               "browser_stream_tunnel": {
@@ -28844,6 +29011,9 @@
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
           },
+          "credentialID": {
+            "$ref": "#/components/schemas/Credential.ID"
+          },
           "content": {
             "type": "array",
             "items": {
@@ -29083,6 +29253,9 @@
           },
           "model": {
             "$ref": "#/components/schemas/Model.Ref"
+          },
+          "credentialID": {
+            "$ref": "#/components/schemas/Credential.ID"
           },
           "native": {
             "$ref": "#/components/schemas/Session.Message.Native"
@@ -33778,6 +33951,9 @@
               "model": {
                 "$ref": "#/components/schemas/Model.Ref"
               },
+              "credentialID": {
+                "$ref": "#/components/schemas/Credential.ID"
+              },
               "native": {
                 "$ref": "#/components/schemas/Session.Message.Native"
               },
@@ -35792,6 +35968,9 @@
               },
               "model": {
                 "$ref": "#/components/schemas/Model.Ref"
+              },
+              "credentialID": {
+                "$ref": "#/components/schemas/Credential.ID"
               },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"

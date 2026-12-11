@@ -114,7 +114,7 @@ describe("Speech", () => {
           Speech.generate({ model, text: "Hi", format: "pcm" }).pipe(Effect.flip),
         ),
       ).pipe(Effect.provide(layer(() => Effect.die("An unsupported request reached the network"))))
-      expect(errors.map((error) => error.reason._tag)).toEqual(["UnsupportedOperation", "UnsupportedOperation"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["Unsupported", "Unsupported"])
     }),
   )
 
@@ -133,13 +133,13 @@ describe("Speech", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.instructions"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.format"],
-          ["UnsupportedOperation", "media.voice"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.instructions"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.format"],
+          ["Unsupported", "media.voice"],
         ],
       )
       expect(errors[1].reason).toMatchObject({ provider: "openai", route: "openai-speech" })
@@ -178,9 +178,9 @@ describe("Speech", () => {
       ).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network"))))
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.timestamps"],
-          ["UnsupportedOperation", "media.timestamps"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.timestamps"],
+          ["Unsupported", "media.timestamps"],
         ],
       )
     }),
@@ -206,13 +206,13 @@ describe("Speech", () => {
         ].map((effect) => Effect.flip(effect)),
       )
 
-      expect(truncated.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(truncated.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(truncated.reason.http?.status).toBe(200)
-      expect(invalid.reason).toMatchObject({ _tag: "InvalidProviderOutput", body: badFrame })
+      expect(invalid.reason).toMatchObject({ _tag: "InvalidOutput", body: badFrame })
       expect(invalid.reason.http?.status).toBe(200)
       expect(provider.reason).toMatchObject({ _tag: "InvalidRequest", body: JSON.stringify(cartesiaError) })
       expect(provider.message).toBe("Cartesia stream failed (Invalid model): Nope")
-      expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: blocked })
+      expect(policy.reason).toMatchObject({ _tag: "ContentFilter", body: blocked })
     }),
   )
 

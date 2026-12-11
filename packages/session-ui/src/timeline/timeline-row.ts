@@ -72,7 +72,8 @@ export namespace TimelineRow {
    * `free-limit` marks OpenCode Zen's daily free allowance running out and `go-limit` an OpenCode Go subscription's
    * usage limit. `budget-limit` marks an OpenCode Console budget
    * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `go-ended`,
-   * `go-lapsed` and `go-paused` mark OpenCode Go refusing for its subscription's standing with a step to offer.
+   * `go-lapsed` and `go-paused` mark OpenCode Go refusing for its subscription's standing with a step to offer, and
+   * `go-balance` and `balance` an empty balance behind Go's Use balance or OpenCode API billing.
    * `resetAt` is when the allowance, budget or paused Go comes back, if known.
    */
   export class Error extends Data.TaggedClass("Error")<{
@@ -83,8 +84,8 @@ export namespace TimelineRow {
     goWindow?: "5 hour" | "weekly" | "monthly"
     goUseBalance?: string
     goUpgrade?: string
-    goTeams?: boolean
-    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goProduct?: "go-plus" | "go-teams"
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
     goActionURL?: string
   }> {}
 
@@ -191,7 +192,7 @@ export namespace TimelineRow {
       other.goWindow === row.goWindow &&
       other.goUseBalance === row.goUseBalance &&
       other.goUpgrade === row.goUpgrade &&
-      other.goTeams === row.goTeams &&
+      other.goProduct === row.goProduct &&
       other.goActionKind === row.goActionKind &&
       other.goActionURL === row.goActionURL,
     Retry: (row) => (other: TimelineRow) =>
@@ -269,8 +270,8 @@ export type TimelineRowMap = {
     goWindow?: "5 hour" | "weekly" | "monthly"
     goUseBalance?: string
     goUpgrade?: string
-    goTeams?: boolean
-    goActionKind?: "renew" | "pay" | "update_payment" | "resume"
+    goProduct?: "go-plus" | "go-teams"
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
     goActionURL?: string
   }
   CompactionQueued: { userMessageID: string; inboxID: string }

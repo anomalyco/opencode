@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber, Queue, Stream } from "effect"
+import { Duration, Effect, Fiber, Queue, Stream } from "effect"
 import { Headers } from "effect/http"
 import { TestClock } from "effect/testing"
-import { ai, AIError, Message, TransportError, WebSocket } from "../src/effect.js"
+import { ai, AIError, Message, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { ChannelObservation, WebSocketChannelExchange } from "../src/route/transport/index.js"
@@ -48,7 +48,7 @@ const exchange = (
   },
 })
 
-const run = (pool: WebSocket.Pool, session: string, item: WebSocketChannelExchange, idleTimeout?: number) =>
+const run = (pool: WebSocket.Pool, session: string, item: WebSocketChannelExchange, idleTimeout?: Duration.Input) =>
   Effect.gen(function* () {
     const execution = yield* WebSocketPool.executor(pool, { session, idleTimeout }).execute(item)
     return Array.from(yield* Stream.runCollect(execution.frames.pipe(Stream.onEnd(execution.complete))))
@@ -58,7 +58,7 @@ const refused: WebSocket.Connector = {
   connect: () =>
     Effect.fail(
       new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "refused",
           transport: "websocket",
           operation: "request",
@@ -116,7 +116,7 @@ describe("WebSocket pool", () => {
         const checkpoints: unknown[] = []
         const pool = yield* WebSocket.pool({ connector: fixture.connector })
         const error = new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: "rejected",
             transport: "websocket",
             operation: "read",
@@ -173,14 +173,59 @@ describe("WebSocket pool", () => {
       )
       yield* TestClock.adjust(100)
       const error = yield* Fiber.join(fiber)
-      expect(error.reason._tag === "Transport" && error.reason.code).toBe("idle-timeout")
+      expect(error.reason._tag === "Network" && error.reason.code).toBe("idle-timeout")
       // A call's own idleTimeout wins over the request's.
       const override = yield* run(pool, "b", { ...exchange("second"), request }, 50).pipe(
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
       )
       yield* TestClock.adjust(50)
-      expect((yield* Fiber.join(override)).reason._tag).toBe("Transport")
+      expect((yield* Fiber.join(override)).reason._tag).toBe("Network")
+    }),
+  )
+
+  it.effect("takes Durations for its connect timeout, rotation age and idle timeout", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const events: string[] = []
+      const pool = yield* WebSocket.pool({
+        connector: fixture.connector,
+        rotateAfter: Duration.seconds(10),
+        onEvent: (event) => Effect.sync(() => events.push(event.type)),
+      })
+      yield* run(pool, "a", exchange("first"))
+      // The pool's 10 seconds win over the exchange's 1 second.
+      yield* TestClock.adjust("5 seconds")
+      yield* run(pool, "a", exchange("second"))
+      yield* TestClock.adjust("5 seconds")
+      yield* run(pool, "a", exchange("third"))
+      expect(events.filter((type) => type === "rotation")).toHaveLength(1)
+
+      const hanging = yield* WebSocket.pool({
+        connector: { connect: () => Effect.never },
+        connectTimeout: "2 seconds",
+        fallback: "never",
+      })
+      const connect = yield* run(hanging, "b", exchange("hung")).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust("2 seconds")
+      expect((yield* Fiber.join(connect)).reason).toMatchObject({ _tag: "Network", code: "connect-timeout" })
+
+      const silent = yield* WebSocket.pool({
+        connector: {
+          connect: () => Effect.succeed({ send: () => Effect.void, receive: Stream.never, close: Effect.void }),
+        },
+      })
+      const idle = yield* run(silent, "c", exchange("idle"), Duration.seconds(3)).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust("2999 millis")
+      expect(idle.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 millis")
+      expect((yield* Fiber.join(idle)).reason).toMatchObject({ _tag: "Network", code: "idle-timeout" })
     }),
   )
 

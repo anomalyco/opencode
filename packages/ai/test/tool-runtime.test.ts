@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, ToolCallPart } from "../src/effect.js"
+import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
@@ -14,8 +14,9 @@ import * as TestToolRuntime from "./lib/tool-runtime.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -204,6 +205,36 @@ describe("AI tools", () => {
           result: { type: "text", value: "count:2" },
         }),
       ])
+    }),
+  )
+
+  it.effect("keeps empty toModelOutput arrays as empty content instead of falling back to raw output", () =>
+    Effect.gen(function* () {
+      const redactedObject = tool({
+        name: "redacted_object",
+        description: "Hide structured output.",
+        input: Schema.Struct({}),
+        output: Schema.Struct({ secret: Schema.String }),
+        execute: () => Effect.succeed({ secret: "top-secret" }),
+        toModelOutput: () => [],
+      })
+      const redactedText = tool({
+        name: "redacted_text",
+        description: "Hide string output.",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("top-secret"),
+        toModelOutput: () => [],
+      })
+
+      expect(
+        (yield* ToolRuntime.dispatch([redactedObject], StreamEvent.toolCall({ id: "c1", name: "redacted_object", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
+      expect(
+        (yield* ToolRuntime.dispatch([redactedText], StreamEvent.toolCall({ id: "c2", name: "redacted_text", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
     }),
   )
 
@@ -567,7 +598,7 @@ describe("AI tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: LanguageModel.make({
+          model: languageModel({
             id: "claude-sonnet-4-5",
             provider: "anthropic",
             api: AnthropicMessages.api.with({
@@ -649,7 +680,7 @@ describe("AI tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-5.5",
             provider: "openai",
             api: OpenAIResponses.api.with({
@@ -844,7 +875,7 @@ describe("AI tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: LanguageModel.make({
+            model: languageModel({
               id: "claude-sonnet-4-5",
               provider: "anthropic",
               api: AnthropicMessages.api.with({

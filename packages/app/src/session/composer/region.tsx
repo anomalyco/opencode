@@ -261,7 +261,13 @@ export function createActiveSessionRegion(input: {
 
     if (!sessionID || event.data.sessionID !== sessionID) return
 
-    if (type !== "provider.free-limit" && type !== "provider.go-limit" && type !== "provider.go-access") return
+    if (
+      type !== "provider.free-limit" &&
+      type !== "provider.go-limit" &&
+      type !== "provider.go-access" &&
+      type !== "provider.go-active"
+    )
+      return
 
     const messages = input.session.history.messages()
     const end = messages.findIndex((item) => item.id === event.data.assistantMessageID)

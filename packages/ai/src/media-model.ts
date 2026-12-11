@@ -6,7 +6,7 @@ import { resolve } from "./route/credential.js"
 import { Endpoint, type EndpointPart } from "./route/endpoint.js"
 import { MediaProtocol } from "./route/media-protocol.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, HttpTimeout, InvalidRequestError, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
+import { AIError, HttpTimeout, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
 import { Secret } from "./secret.js"
 
 /**
@@ -62,7 +62,7 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
       error instanceof AIError
         ? error
         : new AIError({
-            reason: new InvalidRequestError({
+            reason: new AIError.InvalidRequest({
               message: error instanceof Error ? error.message : String(error),
               cause: error,
             }),

@@ -2,7 +2,6 @@ import { Effect, Stream } from "effect"
 import {
   AIError,
   AssistantMessage,
-  InvalidProviderOutputError,
   type TextResponse,
   ResponseFold,
   Message,
@@ -240,9 +239,9 @@ export function collect<E, R>(
         if (finish === undefined)
           return Effect.fail(
             new AIError({
-              reason: new InvalidProviderOutputError({
+              reason: new AIError.Provider({
                 message: "The stream ended without a finish event.",
-                classification: "incomplete-stream",
+                problem: "incomplete-stream",
               }),
             }),
           )

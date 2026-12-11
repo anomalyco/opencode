@@ -158,7 +158,7 @@ const layer = Layer.effect(
                       agent: selected.agent.id,
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model.ref)
+                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
                     const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
@@ -385,7 +385,7 @@ const layer = Layer.effect(
               Effect.sync(() => {
                 if (mediaRecoveries <= 0) return false
                 const media = SessionModelRequest.measureMedia(request.messages)
-                if (failure.details.kind === "media-limit") {
+                if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]
                     .filter((v): v is string => Boolean(v))
                     .join("\n")

@@ -8,7 +8,7 @@ import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { LLMRequest, OpenString } from "../schema/index.js"
 
 export type MessagesOptionsInput = {
   /** M3 defaults to disabled; M2.x always thinks. */
@@ -32,10 +32,16 @@ const ChatOptions = Schema.Struct({
   reasoningSplit: Schema.optional(Schema.Boolean),
 })
 
-export type ChatOptionsInput = typeof ChatOptions.Encoded
+export type ChatOptionsInput = {
+  /** M3 defaults to adaptive; M2.x always thinks. */
+  readonly thinking?: { readonly type: OpenString<"adaptive" | "disabled"> } | undefined
+  /** Separates reasoning from text. Defaults to true. */
+  readonly reasoningSplit?: boolean | undefined
+}
 
 const chatProtocol = Protocol.make({
   id: "minimax-chat",
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(ChatOptions.fields)],
   body: {
     from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
       const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})

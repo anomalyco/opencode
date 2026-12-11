@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -12,6 +12,7 @@ import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -120,7 +121,8 @@ it.effect("Alibaba resolves explicit auth, API keys, and regional environment cr
       const provider = Alibaba.alibaba({ region: "ap-southeast-1", ...item.config })
       for (const api of apis) {
         const base = provider.model("qwen3.8-max", { api })
-        const model = "auth" in item ? LanguageModel.update(base, { api: base.api.with({ auth: item.auth }) }) : base
+        const model =
+          "auth" in item ? languageModel({ ...base, auth: undefined, api: base.api.with({ auth: item.auth }) }) : base
         const request = ai.request({ model, prompt: "Hello" })
         const headers = yield* resolve(internal(request.model.api).auth, request.model.auth)
           .apply({ request, method: "POST", url: "https://fixture", body: "{}", headers: Headers.empty })

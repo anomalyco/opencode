@@ -13,8 +13,14 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionSchema } from "@opencode/core/session/schema"
+import { Location } from "@opencode/core/location"
+import { Project } from "@opencode/core/project"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Money } from "@opencode/schema/money"
 import { AI, ai } from "@opencode/ai/effect"
-import { Effect, Exit, Schedule, Schema } from "effect"
+import { DateTime, Effect, Exit, Schedule, Schema } from "effect"
 import { identityProvider, seconds } from "./fixture/oidc"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
@@ -140,8 +146,8 @@ describe("Identity", () => {
       expect((yield* integrations.list()).map((integration) => integration.id)).not.toContain(acme)
       // A provider without an integration of its own gets one under its name, with just that method.
       expect(yield* integrations.get(acmeAI)).toMatchObject({ name: "Acme AI", methods: [method] })
-      // One with its own methods gets it first.
-      expect((yield* integrations.get(gateway))?.methods).toEqual([method, { type: "key", label: "API key" }])
+      // One with its own methods offers only the identity's: its token is what the provider sends.
+      expect((yield* integrations.get(gateway))?.methods).toEqual([method])
       const provider = yield* providers.get(Provider.ID.make("acme-ai"))
       expect(provider?.experimental?.identity).toBe("acme")
       expect(provider?.integrationID).toBeUndefined()
@@ -236,6 +242,55 @@ describe("Identity", () => {
       expect(yield* identities.token("acme")).toBe("access-3")
       expect(yield* identities.token("acme")).toBe("access-3")
       expect(idp.state.tokens).toHaveLength(3)
+    }),
+  )
+
+  it.live("keeps connections made with a provider's own methods while it offers only the identity's", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      const credentials = yield* Credential.Service
+      yield* credentials.create({
+        integrationID: gateway,
+        label: "Old key",
+        value: Credential.Key.make({ type: "key", key: "sk" }),
+      })
+      yield* withGateway(idp.issuer)
+
+      expect((yield* (yield* Integration.Service).get(gateway))?.methods).toEqual([
+        { id: viaAcme, type: "oauth", label: "Sign in with Acme SSO" },
+      ])
+      expect(yield* connections(gateway)).toMatchObject([{ type: "credential", label: "Old key", method: "key" }])
+    }),
+  )
+
+  it.live("asks to sign in to the identity when the selected model went with the sign-out", () =>
+    Effect.gen(function* () {
+      const idp = identityProvider()
+      yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
+      yield* withGateway(idp.issuer)
+      const models = yield* SessionRunnerModel.Service
+      // The provider's models are gone, as a gateway's discovered ones are after signing out.
+      const select = (providerID: string) =>
+        failure(
+          models.select(
+            SessionSchema.Info.make({
+              id: SessionSchema.ID.make("ses_identity"),
+              projectID: Project.ID.global,
+              cost: Money.USD.zero,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+              location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+              model: Model.Ref.make({ providerID: Provider.ID.make(providerID), id: Model.ID.make("chat") }),
+            }),
+            () => Effect.succeed([]),
+          ),
+        )
+
+      expect(yield* select("acme-ai")).toContain("Sign in to Acme SSO in /connect.")
+      expect(yield* select("openai")).toContain("Model unavailable: openai/chat")
+      yield* signIn()
+      expect(yield* select("acme-ai")).toContain("Model unavailable: acme-ai/chat")
     }),
   )
 

@@ -3,7 +3,7 @@ import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import { Effect, Schema, Stream } from "effect"
 import * as v from "valibot"
 import { z } from "zod"
-import { ai, LanguageModel, StreamEvent, Message } from "../src/effect.js"
+import { ai, StreamEvent, Message } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
@@ -15,6 +15,7 @@ import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 type OpenAIChatBody = {
   readonly tool_choice?: unknown
@@ -25,7 +26,7 @@ type OpenAIChatBody = {
   }>
 }
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -202,7 +203,7 @@ describe("ai.generate with schema", () => {
         .pipe(Effect.provide(layer), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial?.text).toBe('{"value":"not-a-number"}')
     }),
   )
 })
@@ -269,14 +270,14 @@ describe("ai.generate with a Standard Schema", () => {
         .pipe(Effect.provide(answering('{"value":"not-a-number"}', [])), Effect.flip)
 
       expect(error.message).toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.input).toEqual({ value: "not-a-number" })
+      expect(error.partial?.text).toBe('{"value":"not-a-number"}')
     }),
   )
 })
 
 describe("schema on ai.stream and ai.loop", () => {
   const City = Schema.Struct({ city: Schema.String })
-  const scripted = testEffect(TestLLM.testLayer())
+  const scripted = testEffect(TestLLM.layer())
   const echo = tool({
     name: "echo",
     description: "Echo a value.",
@@ -284,21 +285,34 @@ describe("schema on ai.stream and ai.loop", () => {
     execute: ({ value }) => Effect.succeed(value),
   })
 
-  scripted.effect("reports the token limit instead of a decode error when output is cut off", () =>
+  scripted.effect("ai.object names why it has no answer instead of a decode error", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.complete(
-          { reason: "length" },
-          StreamEvent.toolCall({ id: "call-1", name: "generate_object", input: {} }),
-        ),
-      )
-
-      const error = yield* ai.generate({ model, prompt: "Pick a city.", schema: City, maxTokens: 1 }).pipe(Effect.flip)
-
-      expect(error.message).toContain("output hit the token limit")
-      expect(error.message).not.toContain("schema decode failed")
-      expect(error.partial && Message.toolCalls(error.partial.message)[0]?.name).toBe("generate_object")
+      const call = (input: unknown) => StreamEvent.toolCall({ id: "call-1", name: "generate_object", input })
+      const cases = [
+        {
+          finish: { reason: "length" },
+          events: [call({})],
+          reason: { _tag: "Incomplete", finish: { reason: "length" } },
+        },
+        {
+          finish: { reason: "content-filter", raw: "SAFETY" },
+          events: [],
+          reason: { _tag: "Incomplete", finish: { reason: "content-filter", raw: "SAFETY" } },
+        },
+        { finish: { reason: "stop" }, events: [], reason: { _tag: "StructuredOutput", problem: "missing" } },
+        {
+          finish: { reason: "tool-calls" },
+          events: [call({ city: 1 })],
+          reason: { _tag: "StructuredOutput", problem: "decode" },
+        },
+      ] as const
+      for (const item of cases) {
+        yield* client.push(TestLLM.complete(item.finish, ...item.events))
+        const error = yield* ai.object({ model, prompt: "Pick a city.", schema: City }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject(item.reason)
+        expect(error.isRetryable).toBe(false)
+      }
     }),
   )
 
@@ -376,25 +390,71 @@ describe("schema on ai.stream and ai.loop", () => {
     }),
   )
 
-  scripted.effect("ai.text fails with the partial answer when the model stops early", () =>
+  scripted.effect("ai.text and ai.object reject built requests and tools at runtime without sending", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
+      const built = ai.request({ model, prompt: "Say hello." })
+      const withTools = ai.request({ model, prompt: "Say hello.", tools: [echo] })
+
       const cases = [
-        { reason: "length", raw: "max_tokens", details: { kind: "output-limit", maxTokens: 3 } },
-        { reason: "content-filter", raw: "content_filter", details: { kind: "content-filter" } },
+        // @ts-expect-error Built requests are rejected at compile time and runtime.
+        ai.text(built),
+        // @ts-expect-error Built requests with tools are rejected at compile time and runtime.
+        ai.text(withTools),
+        // @ts-expect-error Spread built requests keep `tools` and are rejected at compile time and runtime.
+        ai.text({ ...built, messages: built.messages }),
+        // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", tools: [] }),
+        // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", toolChoice: "auto" }),
+        // @ts-expect-error Built requests with `schema` are rejected at compile time and runtime.
+        ai.object({ ...built, schema: City }),
+        // @ts-expect-error Built requests with tools and `schema` are rejected at compile time and runtime.
+        ai.object({ ...withTools, schema: City }),
+        // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+        ai.object({ model, prompt: "Pick a city.", tools: [echo], schema: City }),
+        // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+        ai.object({ model, prompt: "Pick a city.", toolChoice: "auto", schema: City }),
+        ai.text({ model, messages: [Message.tools({ add: [echo] }), Message.user("Say hello.")] }),
+        ai.text({ model, messages: [Message.make(Message.tools({ add: [echo] })), Message.user("Say hello.")] }),
+        ai.object({ model, messages: [Message.tools({ add: [echo] }), Message.user("Pick a city.")], schema: City }),
+      ]
+      for (const call of cases) {
+        const error = yield* call.pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+        expect(error.message).toContain("ai.generate")
+      }
+      expect(yield* client.requests()).toHaveLength(0)
+    }),
+  )
+
+  scripted.effect("ai.text returns only a complete answer, even an empty one, and fails on any other stop", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const text = (value: string) => [
+        StreamEvent.textStart({ id: "text-1" }),
+        StreamEvent.textDelta({ id: "text-1", text: value }),
+        StreamEvent.textEnd({ id: "text-1" }),
+      ]
+      for (const answer of ["Hello", ""]) {
+        yield* client.push(TestLLM.complete({ reason: "stop" }, ...(answer === "" ? [] : text(answer))))
+        expect(yield* ai.text({ model, prompt: "Say hello." })).toBe(answer)
+      }
+      const finishes = [
+        { reason: "length", raw: "max_tokens" },
+        { reason: "content-filter", raw: "content_filter" },
+        { reason: "content-filter", raw: "refusal" },
+        { reason: "tool-calls", raw: "tool_calls" },
+        { reason: "error", raw: "ERROR" },
+        { reason: "unknown", raw: "PAUSED" },
       ] as const
-      for (const item of cases) {
-        yield* client.push(
-          TestLLM.complete(
-            { reason: item.reason, raw: item.raw },
-            StreamEvent.textStart({ id: "text-1" }),
-            StreamEvent.textDelta({ id: "text-1", text: "Hel" }),
-            StreamEvent.textEnd({ id: "text-1" }),
-          ),
-        )
-        const error = yield* ai.text({ model, prompt: "Say hello.", maxTokens: 3 }).pipe(Effect.flip)
-        expect(error.details).toMatchObject({ ...item.details, partial: "Hel", raw: item.raw })
+      for (const finish of finishes) {
+        yield* client.push(TestLLM.complete(finish, ...text("Hel")))
+        const error = yield* ai.text({ model, prompt: "Say hello." }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject({ _tag: "Incomplete", finish })
+        expect(error.partial?.text).toBe("Hel")
         expect(error.isRetryable).toBe(false)
+        if (finish.raw === "refusal") expect(error.message).toBe("The model refused")
       }
     }),
   )

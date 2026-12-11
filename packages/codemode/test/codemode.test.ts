@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
+import { Runtime } from "psychoscript"
 import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
@@ -1572,5 +1573,27 @@ describe("CodeMode public contract", () => {
       expect(result.ok).toBe(false)
       if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
     }
+  })
+})
+
+describe("CodeMode globalThis", () => {
+  test("is an object whose properties bare names reach in a one-shot script", async () => {
+    const result = await Effect.runPromise(
+      CodeMode.make({}).execute("const before = typeof globalThis; globalThis.x = 1; x += 1; [before, x, typeof missing]"),
+    )
+    expect(result).toMatchObject({ ok: true, value: ["object", 2, "undefined"] })
+  })
+
+  test("persists across session cells, and a session that seeded its own is adopted on restore", async () => {
+    const session = CodeMode.make({}).experimental.session()
+    await Effect.runPromise(session.eval("globalThis.x = 1"))
+    expect(await Effect.runPromise(session.eval("x + 1"))).toMatchObject({ ok: true, value: 2 })
+
+    // Before psychoscript had a global object, OpenCode seeded `const globalThis = {}` as the session's first cell.
+    const seeded = Runtime.make().experimental.session()
+    await seeded.eval("const globalThis = {}")
+    await seeded.eval("globalThis.kept = 9")
+    const restored = await Effect.runPromise(CodeMode.make({}).experimental.restore(seeded.save()))
+    expect(await Effect.runPromise(restored.eval("kept"))).toMatchObject({ ok: true, value: 9 })
   })
 })

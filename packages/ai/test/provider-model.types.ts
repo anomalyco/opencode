@@ -1,4 +1,6 @@
+import { ai } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
+import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
 import { Google } from "../src/providers/google.js"
 import { Groq } from "../src/providers/groq.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -45,3 +47,11 @@ Groq.groq(groqConfig)
 XAI.xai(xaiConfig)
 VercelAIGateway.vercelAIGateway(gatewayConfig)
 OpenAICompatible.openaiCompatible(compatibleConfig)
+
+const cfMessages = CloudflareAIGateway.cloudflareAIGateway({ accountId: "acc" }).model("claude-opus-5-5", {
+  api: "messages",
+})
+true satisfies Same<NativeOptionsOf<typeof cfMessages>, Anthropic.AnthropicNativeOptionsInput>
+ai.request({ model: cfMessages, prompt: "hi", native: { thinking: { type: "adaptive" } } })
+// @ts-expect-error Cloudflare AI Gateway messages takes Anthropic options, not arbitrary thinking values.
+ai.request({ model: cfMessages, prompt: "hi", native: { thinking: 123 } })

@@ -823,11 +823,14 @@ describe("CodeModeRepl", () => {
           .pipe(Effect.orDie)
         expect(bRow).toBeDefined()
 
-        // Isolated across sessions and does not leak bare identifiers.
-        expect(yield* run(sidA, "a2", "Object.keys(globalThis)")).toMatchObject({ ok: true, value: [] })
+        // Isolated across sessions, and bare names reach its properties in later cells.
+        expect(yield* run(sidA, "a2", "[Object.keys(globalThis), typeof x]")).toMatchObject({
+          ok: true,
+          value: [[], "undefined"],
+        })
         expect(
-          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x]"),
-        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "undefined"] })
+          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x, fn(x)]"),
+        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "number", 84] })
 
         // Warm eviction + SQLite restore preserves both data and guest closures.
         setup.repl.forget(sidB)
@@ -961,7 +964,7 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("seeds globalThis when restoring a persisted snapshot created without it", () =>
+  it.live("restores a persisted snapshot saved outside the REPL with its globalThis", () =>
     Effect.gen(function* () {
       const setup = yield* setupDb
       const sid = Session.ID.make("ses_gt_legacy")
@@ -996,7 +999,7 @@ describe("CodeModeRepl", () => {
               runtime: rt,
               extensions: [],
               modeKey: "full:plain",
-              code: "globalThis.added = prior + 1; [prior, globalThis.added, Object.keys(globalThis)]",
+              code: "globalThis.added = prior + 1; [prior, added, Object.keys(globalThis)]",
               bindings: undefined,
             })
             .run(),
@@ -1281,7 +1284,7 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("fork overwrite prunes prior refs and warm-empty sessions report isEmpty", () =>
+  it.live("fork overwrite prunes prior refs and a warm session whose cells declared nothing is not empty", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
       const [src, dst, empty] = [
@@ -1300,7 +1303,7 @@ describe("CodeModeRepl", () => {
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
 
       yield* fx.prog(empty, "e1", "1 + 1").run()
-      expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(true)
+      expect(yield* fx.repl.isEmpty(fx.db, empty, "full:plain")).toBe(false)
     }).pipe(Effect.scoped),
   )
 
@@ -1411,12 +1414,35 @@ describe("CodeModeRepl", () => {
         .run()
         .pipe(Effect.orDie)
       expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(true)
+      // The step before this cell already reported the old row, so a cell that declares nothing reports nothing more.
+      expect(yield* fx.prog(sid, "first", "1 + 1").run()).toMatchObject({ ok: true, value: 2 })
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(false)
       expect(yield* fx.prog(sid, "fresh", "const fresh = 1; typeof prior").run()).toMatchObject({
         ok: true,
         value: "undefined",
       })
       fx.repl.forget(sid)
       expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(false)
+
+      // A current row looks restorable before the cell, so the fresh REPL that replaces it when restore fails reports it.
+      const broken = Session.ID.make("ses_repl_unrestorable")
+      yield* fx.insertSession(broken)
+      const build = (yield* CodeMode.make({}).experimental.session().save()).header.build
+      yield* fx.db
+        .insert(CodeModeReplSessionTable)
+        .values({
+          session_id: broken,
+          visible_seq: 1,
+          root_blob,
+          bytes: 2,
+          metadata: { mode: "full:plain", build },
+          time_updated: NOW,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      expect(yield* fx.repl.isEmpty(fx.db, broken, "full:plain")).toBe(false)
+      expect(yield* fx.prog(broken, "after", "1 + 1").run()).toMatchObject({ ok: true, value: 2 })
+      expect(yield* fx.repl.isEmpty(fx.db, broken, "full:plain")).toBe(true)
     }).pipe(Effect.scoped),
   )
 })

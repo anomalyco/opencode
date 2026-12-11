@@ -1486,11 +1486,14 @@ const step = (state: ParserState, event: AnthropicEvent) => {
  * and the streaming-event state machine shared by Anthropic-compatible and
  * Vertex-hosted Messages routes.
  */
+export const nativeKeys = Object.keys(Options.fields)
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: Protocol.jsonEvent(AnthropicEvent),
     initial: (request) => ({

@@ -339,6 +339,7 @@ export namespace Step {
       assistantMessageID: SessionMessage.ID,
       agent: Agent.ID,
       model: Model.Ref,
+      credentialID: SessionMessage.Assistant.fields.credentialID,
       snapshot: Snapshot.ID.pipe(optional),
       /** Request dispatch time, before waiting for provider output. */
       started: NonNegativeInt,
@@ -637,6 +638,7 @@ export namespace Compaction {
       ...Base,
       reason: Started.data.fields.reason,
       model: SessionMessage.CompactionCompleted.fields.model,
+      credentialID: SessionMessage.CompactionCompleted.fields.credentialID,
       native: SessionMessage.CompactionCompleted.fields.native,
       text: Schema.String,
       // Repeats the internal `session.usage.recorded` figures: that event never reaches clients, and it

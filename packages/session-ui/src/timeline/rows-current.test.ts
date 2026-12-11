@@ -1849,13 +1849,83 @@ describe("current session timeline rows", () => {
     expect(refused({ workspace: "wrk_go", reason: "lapsed", action })).toMatchObject({ kind: "go-lapsed" })
     expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-teams", action })).toMatchObject({
       kind: "go-ended",
-      goTeams: true,
+      goProduct: "go-teams",
     })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go-plus", action })).toMatchObject({
+      kind: "go-ended",
+      goProduct: "go-plus",
+    })
+    expect(refused({ workspace: "wrk_go", reason: "ended", product: "go", action })).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-ended",
+        goActionKind: "renew",
+        goActionURL: "https://opencode.ai/console/wrk_go/go?comeback=1",
+      }),
+    )
     expect(
       refused({ workspace: "wrk_go", reason: "paused", resumesAt: "2027-01-10T00:00:00.000Z", action }),
     ).toMatchObject({ kind: "go-paused", resetAt: Date.UTC(2027, 0, 10) })
     // Without an offered step it stays the plain error.
     expect(refused({ workspace: "wrk_go", reason: "none" })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
+    )
+  })
+
+  test("reads OpenCode Console's empty balance as a line with its Add balance step, and other 402s as errors", () => {
+    const user = { id: "msg_user", type: "user", text: "prompt", time: { created: 1 } } satisfies SessionMessageInfo
+    const message = "Your OpenCode Go limit is used up. Use balance is on, but your balance is empty."
+    const billing = "https://opencode.ai/console/wrk_go/billing?credits=1"
+
+    const refused = (metadata: { workspace?: string; source?: string; action?: { kind: string; url: string } }) =>
+      Timeline.constructSessionMessageRows(
+        [
+          user,
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { id: "glm-5", providerID: "opencode-go" },
+            content: [],
+            finish: "error",
+            error: {
+              type: "provider.quota",
+              message,
+              status: 402,
+              response: {
+                body: JSON.stringify({ type: "error", error: { type: "CreditsError", message }, metadata }),
+              },
+            },
+            time: { created: 2, completed: 3 },
+          },
+        ],
+        true,
+        { type: "idle" },
+      ).rows.at(-1)
+
+    expect(
+      refused({ workspace: "wrk_go", source: "go_balance", action: { kind: "add_balance", url: billing } }),
+    ).toEqual(
+      new TimelineRow.Error({
+        userMessageID: "msg_user",
+        text: message,
+        kind: "go-balance",
+        goActionKind: "add_balance",
+        goActionURL: billing,
+      }),
+    )
+    expect(refused({ workspace: "wrk_go", source: "balance" })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message, kind: "balance" }),
+    )
+    // A step this client doesn't know, a link off OpenCode Console or a body without Console's metadata stays an error.
+    expect(refused({ workspace: "wrk_go", source: "go_balance", action: { kind: "top_up", url: billing } })).toEqual(
+      new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
+    )
+    expect(
+      refused({ source: "go_balance", action: { kind: "add_balance", url: "https://example.com/billing" } }),
+    ).toEqual(new TimelineRow.Error({ userMessageID: "msg_user", text: message }))
+    expect(refused({ workspace: "wrk_go" })).toEqual(
       new TimelineRow.Error({ userMessageID: "msg_user", text: message }),
     )
   })
@@ -1922,7 +1992,7 @@ describe("current session timeline rows", () => {
         product: "go-teams",
         action: { kind: "extra_usage", url: `${page}?use_balance=1` },
       }),
-    ).toMatchObject({ goUseBalance: `${page}?use_balance=1`, goUpgrade: undefined, goTeams: true })
+    ).toMatchObject({ goUseBalance: `${page}?use_balance=1`, goUpgrade: undefined, goProduct: "go-teams" })
     expect(limited({ workspace: "wrk_go", limitName: "monthly", product: "go" })).toMatchObject({
       goUseBalance: undefined,
       goUpgrade: undefined,

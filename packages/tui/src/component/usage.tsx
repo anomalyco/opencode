@@ -17,7 +17,6 @@ import {
   formatDay,
   formatReset,
   goActionLabel,
-  goPlan,
   goWindowName,
   limitScope,
   modelUsage,
@@ -52,8 +51,6 @@ export function useUsageLimits() {
       void data.location.usage.sync(ref()).catch(() => undefined)
     },
     models: () => data.location.model.list(ref()) ?? [],
-    /** Whether Go refusals show the next step OpenCode Console offers (`go_notices`). */
-    goNotices: () => data.location.flag("go_notices", ref()),
     usage,
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
@@ -301,7 +298,7 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
     const name =
       limits.models().find((item) => item.providerID === value.model.providerID && item.id === value.model.id)?.name ??
       value.model.id
-    const go = goNotice(error, resets, limits.goNotices(), limits.fromConsole(value.model.providerID))
+    const go = goNotice(error, resets, limits.fromConsole(value.model.providerID))
     if (go) return { ...go, key: shortcut() ?? "/models" }
     if (error.type === "provider.go-limit")
       return {
@@ -328,23 +325,21 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
 }
 
 /**
- * With `go_notices`, a Go refusal, usage limit or empty balance says what happened, when Go comes back, and links the
- * steps OpenCode Console offers in its metadata. Without an offered step it is left to the notice or error line shown
- * before, except that a limit or empty balance names who can take the step.
+ * A Go refusal, usage limit or empty balance says what happened, when Go comes back, and links the steps OpenCode
+ * Console offers in its metadata. Without an offered step it is left to the notice or error line shown before, except
+ * that a limit or empty balance names who can take the step.
  */
-function goNotice(
-  error: NonNullable<SessionMessageAssistant["error"]>,
-  resets: string,
-  enabled: boolean,
-  fromConsole: boolean,
-) {
-  if (!enabled) return
+function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, fromConsole: boolean) {
+  // Console's free limit says the workspace has Go while this client is still on a free model: the fix is to pick a
+  // Go model, not a step in Console's metadata.
+  if (error.type === "provider.go-active")
+    return { title: "OpenCode Go is active", body: "Switch to an OpenCode Go model with" }
   // Any provider can answer 402 with a body, so only OpenCode Console's own gets Go's wording.
   const funding = error.status === 402 && fromConsole
   if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
   const refusal = GoRefusal.decode(error.response?.body)
   if (!refusal) return
-  const plan = goPlan(refusal.product)
+  const plan = GoRefusal.planName(refusal.product)
   const links = [refusal.action, refusal.secondary].flatMap((action) =>
     action ? [{ label: `${goActionLabel(action.kind, plan)}:`, href: action.url }] : [],
   )

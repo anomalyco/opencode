@@ -3,9 +3,10 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 const route = MediaProtocol.identity({ id: "minimax-video", name: "MiniMax Video", provider: "minimax" })
 /** The API host without a version; video is served under `/v2`. */
@@ -88,21 +89,28 @@ const STATUS = {
 const FAILURE: Readonly<Record<string, MediaProtocol.Failure>> = {
   1002: "RateLimit",
   1004: "Authentication",
+  // 1026 flags the input and 1027 the generated video.
+  1026: "ContentFilter",
+  1027: "ContentFilter",
   1039: "RateLimit",
   2013: "InvalidRequest",
   2049: "Authentication",
 }
 const INSUFFICIENT_BALANCE = 1008
-// 1026 flags the input and 1027 the generated video.
-const CONTENT_POLICY = new Set(["1026", "1027"])
 
 type Output = Effect.Success<ReturnType<typeof route.text>>
 
 const failed = (output: Output, name: string, code: string | number | undefined, detail: string | undefined) => {
   const message = `${name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
-  if (code !== undefined && CONTENT_POLICY.has(String(code))) return output.contentPolicy(message)
   if (code !== undefined && Number(code) === INSUFFICIENT_BALANCE)
-    return new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
+    return new AIError({
+      reason: new AIError.QuotaExceeded({
+        message,
+        body: output.body,
+        http: output.http,
+        code: reportedCode(output.body, output.http),
+      }),
+    })
   return output.failed(message, MediaProtocol.failure(FAILURE, code))
 }
 

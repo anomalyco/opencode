@@ -4,11 +4,11 @@ import { ai } from "../src/effect.js"
 import { polling } from "../src/generation.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as Endpoint from "../src/route/endpoint.js"
-import { LanguageModel } from "../src/schema/index.js"
+import { languageModel } from "./lib/model.js"
 
 const request = () =>
   ai.request({
-    model: LanguageModel.make({
+    model: languageModel({
       id: "model-1",
       provider: "test",
       api: OpenAIChat.api,

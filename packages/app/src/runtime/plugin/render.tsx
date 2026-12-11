@@ -42,7 +42,7 @@ import { appLinkRoute, createAppLinks } from "./app-links"
 import { PluginContext } from "@opencode/plugin/gui/host"
 import { usePluginHost, type Item } from "./host"
 import { createLinkCheck } from "./link-check"
-import { webHref } from "./web-href"
+import { webClick } from "./web-href"
 
 /**
  * Renders one plugin contribution with its context and error isolation: a contribution that throws records the
@@ -196,9 +196,9 @@ export function PluginLinks(props: ParentProps<{ session: MountedSession; active
 }
 
 /**
- * Offers a plain click on a web link in the session screen (its conversation and side panels) to the LinkHandler
- * contributions first, as `Links.open({ href, session })`. A click with a modifier key, or one no handler takes, keeps
- * the link's own behavior: the system browser.
+ * Offers a plain or Shift click on a web link in the session screen (its conversation and side panels) to the
+ * LinkHandler contributions first, as `Links.open({ href, session, alternate })`, `alternate` set for Shift. A click with
+ * another modifier key, or one no handler takes, keeps the link's own behavior: the system browser.
  */
 export function createWebLinks(session: () => MountedSession) {
   const host = usePluginHost()
@@ -219,22 +219,11 @@ export function createWebLinks(session: () => MountedSession) {
   })
 
   makeEventListener(document, "click", (event) => {
-    const href = webLink(event, session)
+    const link = webClick(event, session().server.url)
 
-    if (href && host.links.open({ href, session: session() })) event.preventDefault()
+    if (link && host.links.open({ href: link.href, session: session(), alternate: link.alternate || undefined }))
+      event.preventDefault()
   })
-}
-
-function webLink(event: MouseEvent, session: () => MountedSession) {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-    return
-  const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null
-
-  // `data-pane-row` holds the conversation and the side panels; dialogs and menus render outside it.
-  if (!(anchor instanceof HTMLAnchorElement) || !anchor.closest("[data-pane-row]") || anchor.hasAttribute("download"))
-    return
-
-  return webHref(anchor.getAttribute("href") ?? "", session().server.url)
 }
 
 /**

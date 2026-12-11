@@ -300,6 +300,7 @@ export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 export const protocol = Protocol.make({
   id: "venice-chat",
   body: { from: fromRequest },
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   stream: {
     event: Schema.Union([Schema.Literal("[DONE]"), Protocol.jsonEvent(Event)]),
     initial: (request): State => ({

@@ -133,6 +133,14 @@ const executor = (seen: Array<string>, requested?: (url: string) => void) =>
   )
 
 describe("AI promise client", () => {
+  test("the default client has no dispose to kill its shared runtime", () => {
+    expect("dispose" in ai).toBe(false)
+    expect(Symbol.asyncDispose in ai).toBe(false)
+    // @ts-expect-error The default client cannot be disposed with `await using`.
+    const disposable: AsyncDisposable = ai
+    void disposable
+  })
+
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
@@ -215,7 +223,7 @@ describe("AI promise client", () => {
     expect(response.videos[0]).toBeInstanceOf(Media.Asset)
     expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation" },
+      reason: { _tag: "Unsupported" },
     })
 
     expect(seen).toEqual([
@@ -242,7 +250,7 @@ describe("AI promise client", () => {
     expect(reasons).toEqual(
       ["start", "status", "result", "cancel"].map((operation) =>
         expect.objectContaining({
-          reason: expect.objectContaining({ _tag: "UnsupportedOperation", operation: `image.${operation}` }),
+          reason: expect.objectContaining({ _tag: "Unsupported", operation: `image.${operation}` }),
         }),
       ),
     )
@@ -281,7 +289,7 @@ describe("AI promise client", () => {
     expect(await ai.transcription.status(assemblyai, job.id)).toEqual({ status: "completed" })
     expect((await ai.transcription.result(assemblyai, job.id)).text).toBe("Hello there.")
     expect(await ai.transcription.cancel(assemblyai, job.id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation", operation: "transcription.cancel" },
+      reason: { _tag: "Unsupported", operation: "transcription.cancel" },
     })
     await ai.dispose()
   })
@@ -647,15 +655,18 @@ describe("AI promise client", () => {
         ),
       ),
     })
+    const execute = async () => "hello"
     const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
-      execute: async () => "hello",
+      execute,
     })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
+    expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -730,9 +741,55 @@ describe("AI promise client", () => {
       // @ts-expect-error Untyped callers on routes without a compact endpoint must reject with AIError.
       .compact(ai.request({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }))
       .catch((error: unknown) => error)
-    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("UnsupportedOperation")
+    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("Unsupported")
     expect(paths).toHaveLength(2)
     await ai.dispose()
+  })
+
+  test("text and object reject built requests and tools at runtime without sending", async () => {
+    const seen: Array<string> = []
+    const client = AI.make({ fetch: executor(seen) })
+    const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    const built = client.request({ model, prompt: "Hello" })
+    const City = Schema.Struct({ city: Schema.String })
+
+    const calls = [
+      // @ts-expect-error Built requests are rejected at compile time and runtime.
+      () => client.text(built),
+      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+      () => client.text({ model, prompt: "Hello", tools: [] }),
+      // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+      () => client.text({ model, prompt: "Hello", toolChoice: "auto" }),
+      // @ts-expect-error Built requests with `schema` are rejected at compile time and runtime.
+      () => client.object({ ...built, schema: City }),
+      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+      () => client.object({ model, prompt: "Pick a city.", tools: [], schema: City }),
+      () =>
+        client.text({
+          model,
+          messages: [
+            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
+            Message.user("Hello"),
+          ],
+        }),
+      () =>
+        client.object({
+          model,
+          messages: [
+            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
+            Message.user("Pick a city."),
+          ],
+          schema: City,
+        }),
+    ]
+    for (const call of calls) {
+      const error = await call().catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(AIError)
+      expect(error instanceof AIError && error.reason._tag).toBe("InvalidRequest")
+      expect(error instanceof AIError && error.message).toContain("ai.generate")
+    }
+    expect(seen).toEqual([])
+    await client.dispose()
   })
 
   test("the default client is created lazily", () => {
@@ -740,5 +797,55 @@ describe("AI promise client", () => {
     expect(typeof ai.image.generate).toBe("function")
     expect(typeof ai.video.start).toBe("function")
     expect(typeof ai.speech.generate).toBe("function")
+  })
+
+  test("await using closes the client's own WebSocket pool when the block exits", async () => {
+    const state = { opens: 0, closes: 0 }
+    const closed = Promise.withResolvers<void>()
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, server) => (server.upgrade(request) ? undefined : new Response("upgrade", { status: 426 })),
+      websocket: {
+        open: () => void state.opens++,
+        close: () => {
+          state.closes++
+          closed.resolve()
+        },
+        message: (socket) => {
+          const item = { type: "message", id: "msg_1", role: "assistant", status: "completed" }
+          const frames = [
+            { type: "response.created", response: { id: "resp_1" } },
+            { type: "response.output_item.added", output_index: 0, item },
+            { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "Hi" },
+            {
+              type: "response.output_item.done",
+              output_index: 0,
+              item: { ...item, content: [{ type: "output_text", text: "Hi" }] },
+            },
+            { type: "response.completed", response: { id: "resp_1", status: "completed" } },
+          ]
+          frames.forEach((frame) => socket.send(JSON.stringify(frame)))
+        },
+      },
+    })
+    try {
+      const model = OpenAI.openai({ apiKey: "test", baseURL: server.url.toString() }).model("gpt-5.3-codex")
+      {
+        await using client = AI.make({
+          fetch: handlerFetch(() => Effect.die("unexpected HTTP")),
+          webSocket: true,
+        })
+        const response = await client.generate({ model, prompt: "hi" }, { webSocket: { session: "chat" } })
+        expect(Message.text(response.message)).toBe("Hi")
+        expect(state.opens).toBe(1)
+        expect(state.closes).toBe(0)
+      }
+      await closed.promise
+      expect(state.opens).toBe(1)
+      expect(state.closes).toBe(1)
+    } finally {
+      await server.stop(true)
+    }
   })
 })
