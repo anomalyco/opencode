@@ -40,7 +40,7 @@ const REVIEW_KEYS: &[Trigger] = &[
         key: 'f',
         label: "Toggle file tree",
         run: |s, _| {
-            s.workspace_panes.panel_sidebar.opened = !s.workspace_panes.panel_sidebar.opened;
+            s.workspace_panes.panel_sidebar.review_opened = !s.workspace_panes.panel_sidebar.review_opened;
         },
     },
     Trigger {

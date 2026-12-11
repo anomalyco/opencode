@@ -111,7 +111,7 @@ pub(crate) fn pane_pose_bottom_corners(
     let _ = certified_html_page(app, session_id, &path)?;
     let ps = rune::Tracked::untracked(&app.workspace_panes.panel_sidebar);
     let single_pane = crate::plugin_host::native::sidebar::PanelSidebar::is_single_pane(pane_w);
-    let opened = ps.is_opened(pane_w);
+    let opened = ps.is_opened(crate::plugin_host::native::sidebar::Tree::Files, pane_w);
     if single_pane && opened {
         return None;
     }
@@ -150,7 +150,7 @@ pub(crate) fn pose_chrome_stamp(app: &App) -> u64 {
         view_sid,
         app.effective_zoom_untracked().to_bits(),
         opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
-        ps.opened,
+        ps.files_tree_shown,
         ps.side,
         ps.narrow_pane,
         ps.width.map(f32::to_bits),

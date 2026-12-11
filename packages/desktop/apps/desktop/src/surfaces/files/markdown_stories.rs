@@ -41,7 +41,7 @@ pub fn init(s: &mut App) {
     *s.kernel.slots.get_mut(&super::FILES) = Default::default();
     let mut tx = Tx::default();
     s.open_workspace_file(PROPOSAL, false, None, &mut tx);
-    s.workspace_panes.panel_sidebar.opened = false;
+    s.workspace_panes.panel_sidebar.files_tree_shown = false;
     let Some(sid) = s.active_session_id().map(str::to_owned) else { return };
     match *s.fixture_run.variant {
         1 => s.toggle_rendered(&sid, PROPOSAL, &mut tx),

@@ -419,7 +419,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
             let pane_w = super::native::sidebar::current_panel_width(app);
             let single = super::native::sidebar::PanelSidebar::is_single_pane(pane_w);
             let ps = &app.workspace_panes.panel_sidebar;
-            (ps.opened, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side).hash(&mut h);
+            (ps.review_opened, ps.files_tree_shown, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side).hash(&mut h);
         }
         Dep::Plugin(id) => app
             .plugins

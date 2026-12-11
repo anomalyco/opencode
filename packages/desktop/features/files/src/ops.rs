@@ -467,12 +467,22 @@ pub fn open_html_in_browser(host: &mut dyn FilesHost, sid: &str, path: &str, tx:
 /// Opens `path` from the Files sidebar tree/filter: routes workspace HTML files to the browser
 /// pane when [`FilesHost::opens_as_page`] is true (`packages/gui-plugins/src/file/renderer.tsx`),
 /// otherwise opens the file in the Files viewer.
+/// Where a file was opened from, which decides whether the tree beside it stays shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenOrigin {
+    /// The Files sidebar: its tree, or what its filter finds.
+    Sidebar,
+    /// Anywhere else: Open file, quick open, a link, the agent's `open_file`.
+    Elsewhere,
+}
+
+/// Opens `path` picked in the Files sidebar (its tree or its filter's results).
 pub fn open_workspace_file_or_page(host: &mut dyn FilesHost, path: &str, preview: bool, tx: &mut Tx) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
     if host.opens_as_page(path) {
         open_html_in_browser(host, &sid, path, tx);
     } else {
-        open_workspace_file_for_session(host, &sid, path, preview, None, true, tx);
+        open_workspace_file_from(host, &sid, path, preview, None, true, OpenOrigin::Sidebar, tx);
     }
 }
 
@@ -489,12 +499,19 @@ pub fn open_workspace_file_at(host: &mut dyn FilesHost, path: &str, preview: boo
 pub fn open_workspace_file_for_session(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx,
 ) {
+    open_workspace_file_from(host, sid, path, preview, lines, steal_focus, OpenOrigin::Elsewhere, tx);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_workspace_file_from(
+    host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, origin: OpenOrigin, tx: &mut Tx,
+) {
     // A skill's or a machine's file is no file of the folder the browser pane can show.
     if lines.is_none() && !crate::data::is_virtual(path) && host.opens_as_page(path) {
         host.open_workspace_preview(sid, path, tx);
         return;
     }
-    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, tx);
+    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, origin, tx);
 }
 
 /// Opens `path` directly in the Files viewer (preserving Markdown/image/SVG/video/CSV/Office
@@ -503,7 +520,7 @@ pub fn open_workspace_file_for_session(
 pub fn open_workspace_file_viewer(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx,
 ) {
-    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, tx);
+    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, false, OpenOrigin::Elsewhere, tx);
 }
 
 /// Prepares `path` in `sid` for a fresh agent preview open, mirroring `watch::reload` for videos
@@ -544,7 +561,7 @@ pub fn prepare_preview_reload(host: &mut dyn FilesHost, sid: &str, path: &str) -
 pub fn open_workspace_file_source(
     host: &mut dyn FilesHost, sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, tx: &mut Tx,
 ) {
-    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, true, tx);
+    open_workspace_file_in_viewer(host, sid, path, preview, lines, steal_focus, true, OpenOrigin::Elsewhere, tx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -556,6 +573,7 @@ fn open_workspace_file_in_viewer(
     lines: Option<(u32, u32)>,
     steal_focus: bool,
     force_source: bool,
+    origin: OpenOrigin,
     tx: &mut Tx,
 ) {
     // Snapshot existing concrete `file:` tabs (including restored-on-launch preview tabs) before
@@ -606,6 +624,7 @@ fn open_workspace_file_in_viewer(
     // Last, after `scroll_to_lines`'s `tx.instant()`: a side region this opens flies on
     // `SIDE_SPRING` (`show_pane_tab`). Removes the transient `file:open` tab once a concrete
     // file is picked (`file/renderer.tsx:128`).
+    host.file_tab_opening(sid, origin);
     host.open_side_tab(sid, &file_tab_key(path), preview, steal_focus, true, tx);
     // Preview-tab replacement in `features/panels` overwrites the slot without firing
     // `on_side_tab_closing`, so drop displaced file buffers and server watches immediately.

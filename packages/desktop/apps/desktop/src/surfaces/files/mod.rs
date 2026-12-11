@@ -253,7 +253,7 @@ impl FilesHost for App {
             return Some(sid);
         }
         let pane_w = crate::plugin_host::native::sidebar::current_panel_width(self);
-        self.workspace_panes.panel_sidebar.is_opened(pane_w).then_some(sid)
+        self.workspace_panes.panel_sidebar.is_opened(crate::plugin_host::native::sidebar::Tree::Files, pane_w).then_some(sid)
     }
 
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
@@ -298,6 +298,15 @@ impl FilesHost for App {
             }
         }
         tabs
+    }
+
+    fn file_tab_opening(&mut self, sid: &str, origin: crate::files::ops::OpenOrigin) {
+        // The Open file launcher's tree is Open file's: a pick there opens the file with its tree
+        // shut, as from anywhere else. Only the tree beside an open file keeps itself shown.
+        let from_launcher = self.session_open_file_tabs(sid).1.as_deref() == Some(data::OPEN_TAB_ID);
+        if origin == crate::files::ops::OpenOrigin::Elsewhere || from_launcher {
+            self.workspace_panes.panel_sidebar.files_tree_shown = false;
+        }
     }
 
     fn open_side_tab(
