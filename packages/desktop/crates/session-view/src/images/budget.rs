@@ -125,6 +125,58 @@ pub(super) const MD_BYTES_BUDGET: usize = 6 << 20;
 pub(super) const MD_REST_BYTES_BUDGET: usize = 4 << 20;
 #[cfg(target_arch = "wasm32")]
 pub(super) const MD_REST_BYTES_BUDGET: usize = 2 << 20;
+/// Tight compressed `media:` ref byte ceiling kept for the active session on `wasm32` hidden
+/// rest (all decoded pixels drop to `0 B` via `RefSlot::Decoded -> RefSlot::Held`, non-active
+/// sessions' refetchable refs drop immediately, and active-session refs stay within `1 MiB`).
+#[cfg(target_arch = "wasm32")]
+pub(super) const HIDDEN_REF_BYTES_BUDGET: usize = 1 << 20;
+/// Tight compressed markdown image byte ceiling kept for the active server on `wasm32` hidden
+/// rest (`0 B` decoded pixels; `0 B` encoded bytes on parked or no-surface servers).
+#[cfg(target_arch = "wasm32")]
+pub(super) const HIDDEN_MD_BYTES_BUDGET: usize = 1 << 20;
+
+/// Explicit visibility state machine for `wasm32` media stores.
+///
+/// While `Hidden`, view queries short-circuit without decoding pixels or spawning HTTP refetches
+/// (preventing Rune's post-`on_visibility(false)` `commit_dom_frame` from repopulating caches),
+/// and late async fetches drop cleanly without decoding or bypassing the hidden byte cap.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VisibilityMode {
+    #[default]
+    Visible,
+    Hidden,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VisibilityEvent {
+    Hide,
+    Show,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VisibilityEffect {
+    None,
+    /// Transitioned `Hidden -> Visible`: caller must bump revisions and invalidate views.
+    Resumed,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn step_visibility(state: &mut VisibilityMode, event: VisibilityEvent) -> VisibilityEffect {
+    match (*state, event) {
+        (_, VisibilityEvent::Hide) => {
+            *state = VisibilityMode::Hidden;
+            VisibilityEffect::None
+        }
+        (VisibilityMode::Hidden, VisibilityEvent::Show) => {
+            *state = VisibilityMode::Visible;
+            VisibilityEffect::Resumed
+        }
+        (VisibilityMode::Visible, VisibilityEvent::Show) => VisibilityEffect::None,
+    }
+}
 /// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
 pub(super) const MD_MAX_FAILED_ENTRIES: usize = 256;
 
@@ -317,6 +369,8 @@ pub(super) enum PeerScope {
 pub(super) struct StoreSlot {
     pub(super) id: u64,
     pub(super) clock: ResidencyClock,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) visibility: Cell<VisibilityMode>,
     /// Whether this store's `Media` fetcher is wired so evicted `media:` refs can be refetched.
     /// Offline fixtures (`fixture_media`) stay `false` and are never evicted locally or as peers.
     pub(super) can_refetch: Cell<bool>,

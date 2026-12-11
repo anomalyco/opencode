@@ -42,13 +42,11 @@ fn strip_shared_tool_files(
     });
 }
 
-/// Clears cold chunks via `PackEvent::Clear` (unregistering `LIVE_COLD_USERS` before
-/// `retain_global_user_messages` runs), drops shared tool-part `Arc` clones so `prune_orphan_inline`
-/// immediately reclaims closed-tab inline pixels, and offloads heavy `Transcript` + sole-owner
-/// attachment buffers onto the shared `bg-drop` worker.
-pub(in super::super) fn drop_transcripts_off_ui(mut transcripts: Vec<opencode_kit::model::Transcript>) {
+fn prepare_transcripts_for_drop(
+    transcripts: &mut Vec<opencode_kit::model::Transcript>,
+) -> Vec<opencode_kit::model::Attachment> {
     let mut bg_files = Vec::new();
-    for t in &mut transcripts {
+    for t in &mut *transcripts {
         t.clear_cold();
         for msg in &mut t.messages {
             match msg {
@@ -59,9 +57,26 @@ pub(in super::super) fn drop_transcripts_off_ui(mut transcripts: Vec<opencode_ki
         }
     }
     transcripts.retain(|t| !t.messages.is_empty());
+    bg_files
+}
+
+/// Clears cold chunks via `PackEvent::Clear` (unregistering `LIVE_COLD_USERS` before
+/// `retain_global_user_messages` runs), drops shared tool-part `Arc` clones so `prune_orphan_inline`
+/// immediately reclaims closed-tab inline pixels, and offloads heavy `Transcript` + sole-owner
+/// attachment buffers onto the shared `bg-drop` worker.
+pub(in super::super) fn drop_transcripts_off_ui(mut transcripts: Vec<opencode_kit::model::Transcript>) {
+    let bg_files = prepare_transcripts_for_drop(&mut transcripts);
     if !transcripts.is_empty() || !bg_files.is_empty() {
         opencode_ui::drop_off_ui((transcripts, bg_files));
     }
+}
+
+/// Synchronous drop variant used on `wasm32` tab hide so hibernated transcripts and attachment
+/// buffers free Wasm linear memory immediately before iOS Safari suspends the event loop.
+#[cfg(target_arch = "wasm32")]
+pub(in super::super) fn drop_transcripts_now(mut transcripts: Vec<opencode_kit::model::Transcript>) {
+    let bg_files = prepare_transcripts_for_drop(&mut transcripts);
+    drop((transcripts, bg_files));
 }
 
 fn record_attachments(
@@ -187,6 +202,17 @@ pub(in super::super) fn sweep_media_store(
     has_surface: bool,
     other_shown: &[String],
 ) {
+    #[cfg(target_arch = "wasm32")]
+    if mode.is_hidden_rest() {
+        if is_initial && has_surface {
+            let active_refs = collect_visible_ref_hashes(s, other_shown);
+            let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
+            Tracked::untracked(&s.composer_ext.attach.store).rest_hidden(pinned, &active_refs, true);
+        } else {
+            Tracked::untracked(&s.composer_ext.attach.store).rest_hidden(&[], &HashSet::new(), false);
+        }
+        return;
+    }
     if !has_surface {
         s.composer_ext.attach.store.rest_pixels();
     } else if mode == SweepMode::FullRest || (mode == SweepMode::Maintenance && !is_initial) {

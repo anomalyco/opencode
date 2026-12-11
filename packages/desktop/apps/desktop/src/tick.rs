@@ -780,7 +780,9 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         storage::flush(opencode_storage::FlushReason::Hide, false);
     }
     #[cfg(target_arch = "wasm32")]
-    if !shown {
+    if shown {
+        crate::shell::memory_reclaim::resume_visible(s, tx);
+    } else {
         crate::shell::memory_reclaim::rest_all(s, tx);
     }
 }

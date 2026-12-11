@@ -335,8 +335,23 @@ impl MediaStore {
     /// Drops all decoded CPU pixels across inline, `media:` refs, and markdown pictures.
     pub fn rest_pixels(&self) { self.slot.rest_pixels(&self.media); }
 
+    /// `wasm32` tab-hide reclaim: demotes all decoded CPU thumbnail pixels to `0 B`
+    /// (`RefSlot::Decoded -> Held`), retains compressed `ref_bytes` only for the active session
+    /// up to `1 MiB`, and releases evicted buffers synchronously.
+    #[cfg(target_arch = "wasm32")]
+    pub fn rest_hidden(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>, keep_active_bytes: bool) {
+        self.slot.rest_hidden(&self.media, self.viewing_pin(), pinned, active_ref_hashes, keep_active_bytes);
+    }
+
+    /// Transitions `wasm32` media caches from `Hidden -> Visible` on `visibility(true)`, bumping
+    /// `media`/`markdown` versions when resuming from hidden so views re-decode cleanly.
+    #[cfg(target_arch = "wasm32")]
+    pub fn resume_visible(&self) -> bool { self.slot.resume_visible(&self.media) }
+
     pub fn adopt(&self, prepared: &[PreparedImage]) {
         if prepared.is_empty() { return; }
+        #[cfg(target_arch = "wasm32")]
+        if self.slot.is_hidden() { return; }
         let mut images = self.slot.images.borrow_mut();
         images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > cache::self_byte_refs(&e.prepared.image));
         let (parked, now) = (self.slot.clock.is_parked(), self.slot.clock.next_tick());
@@ -388,6 +403,8 @@ impl MediaStore {
     /// Decoded thumbnail handle for `a`, scaled to fit `max_pt` logical points at the current
     /// display scale so CPU RAM never holds full 4K/5K RGBA mip chains for small timeline tiles.
     pub fn image_sized(&self, a: &Attachment, max_pt: f32) -> Option<Image> {
+        #[cfg(target_arch = "wasm32")]
+        if self.slot.is_hidden() { return None; }
         if !decodable(&a.mime) {
             return None;
         }
@@ -474,6 +491,8 @@ impl MediaStore {
 
     /// Queries or starts a full-resolution lightbox load without inserting into the thumbnail LRU.
     pub(crate) fn full_load(&self, a: &Attachment) -> FullLoad {
+        #[cfg(target_arch = "wasm32")]
+        if self.slot.is_hidden() { return FullLoad::Fetching; }
         if !decodable(&a.mime) {
             return FullLoad::Unavailable;
         }
@@ -515,9 +534,16 @@ impl MediaStore {
     /// `retry.requested`).
     pub fn retry(&self, a: &Attachment) {
         let Some(hash) = &a.media else { return };
-        let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(state.get(hash), Some(Fetched::Failed(_))) {
-            state.remove(hash);
+        let removed = {
+            let mut state = self.media.state.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(state.get(hash), Some(Fetched::Failed(_))) {
+                state.remove(hash).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.media.bump_version();
         }
     }
 

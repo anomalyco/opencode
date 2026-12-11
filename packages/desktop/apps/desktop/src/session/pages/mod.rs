@@ -99,7 +99,7 @@ impl State {
         self.pool = Some(pages);
     }
 
-    fn evict_ready_and_bridges(&mut self, keep: impl Fn(&str) -> bool, clean_weak: bool) {
+    fn evict_ready_and_bridges(&mut self, keep: impl Fn(&str) -> bool, clean_weak: bool, sync_drop: bool) {
         let mut dropped = Vec::new();
         if let Some(pool) = &self.pool {
             pool.with_queue_mut((), |q| {
@@ -112,26 +112,35 @@ impl State {
             });
         }
         let dropped_bridges: Vec<_> = self.bridges.extract_if(|id, _| !keep(id)).map(|(_, h)| h).collect();
-        if !dropped.is_empty() || !dropped_bridges.is_empty() { opencode_ui::drop_off_ui((dropped, dropped_bridges)); }
+        if sync_drop { drop((dropped, dropped_bridges)); }
+        else if !dropped.is_empty() || !dropped_bridges.is_empty() { opencode_ui::drop_off_ui((dropped, dropped_bridges)); }
         self.gaps.retain(|id, _| keep(id));
         self.cursor_recovered.retain(|id| keep(id));
         self.revert_replace.retain(|id, _| keep(id));
     }
 
     /// `App::rest`: keeps only pages, histories, gaps, and bridges for sessions `keep` names.
-    pub fn rest(&mut self, keep: &dyn Fn(&str) -> bool) {
+    pub fn rest(&mut self, keep: &dyn Fn(&str) -> bool) { self.rest_inner(keep, false); }
+
+    pub(super) fn rest_inner(&mut self, keep: &dyn Fn(&str) -> bool, sync_drop: bool) {
         self.sync.retain(keep);
         let server = self.server().to_owned();
-        self.evict_ready_and_bridges(keep, true);
+        self.evict_ready_and_bridges(keep, true, sync_drop);
         self.histories.retain(&server, keep);
         self.cold_pack.get_mut().retain(keep);
     }
 
     /// Drops one closed session's prefetched page, history, gap, and bridge immediately.
-    pub fn forget(&mut self, id: &str) {
+    pub fn forget(&mut self, id: &str) { self.forget_inner(id, false); }
+
+    /// `wasm32` tab-hide variant: drops evicted loaded pages and reconnect bridges synchronously.
+    #[cfg(target_arch = "wasm32")]
+    pub fn forget_now(&mut self, id: &str) { self.forget_inner(id, true); }
+
+    fn forget_inner(&mut self, id: &str, sync_drop: bool) {
         self.sync.forget(id);
         let server = self.server().to_owned();
-        self.evict_ready_and_bridges(|k| k != id, false);
+        self.evict_ready_and_bridges(|k| k != id, false, sync_drop);
         self.histories.forget(&server, id);
         self.clear_near_top(Some(id));
         self.cold_pack.get_mut().forget(id);

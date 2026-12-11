@@ -7,6 +7,7 @@ use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
+use super::maintenance::SweepMode;
 use crate::{App, Route, files, windows};
 
 /// Borrowed per-server liveness predicate that avoids rebuilding `Catalog` or cloning
@@ -194,6 +195,12 @@ pub(super) fn retain_global_user_messages(s: &App) {
     if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn retain_global_user_messages_now(s: &App) {
+    let evicted = with_live_user_messages(s, |messages| opencode_kit::model::retain_user_messages_detached(&|id| messages.contains(id)));
+    drop(evicted);
+}
+
 /// Two-sweep grace retention for `USER_FILES` during active 30 s sweeps (single-window only):
 /// returns `true` when at least one entry remains in `GraceOnce` awaiting its confirming sweep.
 /// Skips collecting message IDs when `USER_FILES` is empty.
@@ -267,14 +274,22 @@ pub(super) enum UserRetainAction {
 /// Steps the per-window `UserRetainState` machine and executes immediate (`full_rest`) or
 /// two-sweep grace (`USER_FILES`, single-window active sweep) retention.
 pub(super) fn run_user_retain(
-    s: &mut App, current: Vec<u64>, removed_any: bool, full_rest: bool, other_unreported: bool, input_waiting: bool,
+    s: &mut App, current: Vec<u64>, removed_any: bool, mode: SweepMode, other_unreported: bool, input_waiting: bool,
 ) {
+    let full_rest = mode.is_full_rest();
     let now = *s.clock;
     let safe = !other_unreported && (full_rest || (!s.any_other_live_window() && !input_waiting));
     let ev = UserRetainEvent::Sweep { current, removed_any, full_rest, safe, now };
     match step_user_retain(&mut s.kernel.slots.get_or_default(&super::SWEEP).user_retain, ev) {
         UserRetainAction::None => {}
-        UserRetainAction::FullRetain => retain_global_user_messages(s),
+        UserRetainAction::FullRetain => {
+            #[cfg(target_arch = "wasm32")]
+            if mode.is_hidden_rest() {
+                retain_global_user_messages_now(s);
+                return;
+            }
+            retain_global_user_messages(s);
+        }
         UserRetainAction::GraceRetain => {
             let ev = UserRetainEvent::GraceDone { has_graced: retain_global_user_files_grace(s), now };
             step_user_retain(&mut s.kernel.slots.get_or_default(&super::SWEEP).user_retain, ev);

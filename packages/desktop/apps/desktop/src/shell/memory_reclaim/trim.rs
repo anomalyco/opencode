@@ -44,6 +44,11 @@ fn step_closed_review(state: &mut ClosedReviewState, event: ClosedReviewEvent) -
             *state = ClosedReviewState::Cooled { seq };
             ReviewSweepMode::ClosedRelease
         }
+        #[cfg(target_arch = "wasm32")]
+        (_, ClosedReviewEvent::Sweep { mode: SweepMode::HiddenRest, seq, .. }) => {
+            *state = ClosedReviewState::Cooled { seq };
+            ReviewSweepMode::ClosedRelease
+        }
         (ClosedReviewState::Open, ClosedReviewEvent::Sweep { now, mode: SweepMode::Active, seq }) => {
             *state = ClosedReviewState::Cooling { since: now, seq };
             ReviewSweepMode::ClosedPinned
@@ -145,6 +150,8 @@ pub(super) fn review_sweep_plan(s: &mut App, mode: SweepMode) -> ReviewSweepPlan
     }
     let check = match mode {
         SweepMode::Maintenance | SweepMode::FullRest => true,
+        #[cfg(target_arch = "wasm32")]
+        SweepMode::HiddenRest => true,
         SweepMode::Active if !review_mode.is_shown() => {
             let (sid, dir, srv) = active_session_dir_server(s);
             let ctx = ReviewSweepContext {
@@ -182,7 +189,7 @@ pub(super) fn prune_review(
     if !has_state && review_gone.is_empty() {
         return;
     }
-    let force = mode == SweepMode::FullRest || !review_gone.is_empty();
+    let force = mode.is_full_rest() || !review_gone.is_empty();
     let review_mode = plan.mode;
     let active_closed = mode == SweepMode::Active && !review_mode.is_shown();
     if !force && mode != SweepMode::Maintenance && !active_closed {
@@ -201,7 +208,7 @@ pub(super) fn prune_review(
         active_server: active_server.as_deref(),
         visible_sessions: &visible_refs,
     };
-    let trim_inactive = matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) || active_closed;
+    let trim_inactive = mode.is_rest_or_maintenance() || active_closed;
     let shown_refs: HashSet<&str> = kept_ids.iter().map(String::as_str).collect();
     if !force
         && !s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(|r| {
@@ -228,6 +235,8 @@ pub(super) fn prune_files(s: &mut App, mode: SweepMode) {
         SweepMode::Active => crate::files::FilesSweepMode::ActiveClosed,
         SweepMode::Maintenance => crate::files::FilesSweepMode::Maintenance,
         SweepMode::FullRest => crate::files::FilesSweepMode::FullRest,
+        #[cfg(target_arch = "wasm32")]
+        SweepMode::HiddenRest => crate::files::FilesSweepMode::FullRest,
     };
     let should_sweep = match s.kernel.slots.try_untracked(&crate::files::FILES) {
         Some(pane) if !pane.sessions.is_empty() => {
@@ -254,7 +263,7 @@ pub(super) fn prune_files(s: &mut App, mode: SweepMode) {
 /// Trims cold `TurnDiffs` entries after an untracked `has_trimmable` pre-check so clean windows
 /// never bump `Tracked<TurnDiffs>`.
 pub(super) fn trim_turn_diffs(s: &mut App, mode: SweepMode) {
-    let full_rest = mode == SweepMode::FullRest;
+    let full_rest = mode.is_full_rest();
     let active_sid = match Tracked::untracked(&s.route) {
         Route::Session { id, .. } => Some(id.as_str()),
         _ => None,
@@ -321,8 +330,8 @@ fn is_server_live(s: &App, server: &opencode_kit::servers::ServerKey) -> bool {
 
 fn trim_restore(s: &mut App, mode: SweepMode) {
     let clock = *s.clock;
-    let force_deferred = mode == SweepMode::FullRest;
-    let allow_boot_trim = matches!(mode, SweepMode::Maintenance | SweepMode::FullRest);
+    let force_deferred = mode.is_full_rest();
+    let allow_boot_trim = mode.is_rest_or_maintenance();
     let has_work = {
         let can_drop_boot = |srv: &opencode_kit::servers::ServerKey| is_server_live(s, srv);
         let boot_gate =
@@ -349,7 +358,7 @@ fn trim_restore(s: &mut App, mode: SweepMode) {
 }
 
 fn trim_catalog(s: &App, mode: SweepMode) {
-    if !matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) {
+    if !mode.is_rest_or_maintenance() {
         return;
     }
     let Some(catalog) = s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG) else {
@@ -375,7 +384,7 @@ fn trim_catalog(s: &App, mode: SweepMode) {
 }
 
 fn trim_home_project_sessions(s: &mut App, mode: SweepMode) {
-    if !matches!(mode, SweepMode::Maintenance | SweepMode::FullRest)
+    if !mode.is_rest_or_maintenance()
         || matches!(Tracked::untracked(&s.route), Route::Home)
     {
         return;

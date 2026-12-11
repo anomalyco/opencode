@@ -257,7 +257,17 @@ pub(super) fn user_message_ids(ready: &VecDeque<ReadyEntry>) -> Vec<String> {
 impl super::State {
     /// Rests pages to `keep`, additionally capping parked servers' `Adopted` stubs to `PARKED_META_ENTRIES`.
     pub fn rest_with(&mut self, keep: &dyn Fn(&str) -> bool, parked: bool) {
-        self.rest(keep);
+        self.rest_with_inner(keep, parked, false);
+    }
+
+    /// `wasm32` tab-hide variant: drops evicted loaded pages and reconnect bridges synchronously.
+    #[cfg(target_arch = "wasm32")]
+    pub fn rest_with_now(&mut self, keep: &dyn Fn(&str) -> bool, parked: bool) {
+        self.rest_with_inner(keep, parked, true);
+    }
+
+    fn rest_with_inner(&mut self, keep: &dyn Fn(&str) -> bool, parked: bool, sync_drop: bool) {
+        self.rest_inner(keep, sync_drop);
         if !parked {
             return;
         }

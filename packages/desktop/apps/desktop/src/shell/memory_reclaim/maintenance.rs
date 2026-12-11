@@ -90,6 +90,8 @@ use rune::Tracked;
 
 use crate::{App, Route};
 
+#[cfg(target_arch = "wasm32")]
+pub(super) use media::drop_transcripts_now;
 pub(super) use media::{
     drop_transcripts_off_ui, on_tab_switched, sweep_media_store, trim_media_after_tab_close,
 };
@@ -107,6 +109,32 @@ pub(super) enum SweepMode {
     Maintenance,
     /// Full `App::on_rest` idle pass (`10 s` zero redraws).
     FullRest,
+    /// `wasm32` tab-hide / screen-lock rest pass: `0 B` decoded thumbnail pixels, `1 MiB`
+    /// active-session `ref_bytes` cap, and synchronous heap release before browser suspension.
+    #[cfg(target_arch = "wasm32")]
+    HiddenRest,
+}
+
+impl SweepMode {
+    pub(super) fn is_full_rest(self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            matches!(self, Self::FullRest | Self::HiddenRest)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self == Self::FullRest
+        }
+    }
+
+    pub(super) fn is_rest_or_maintenance(self) -> bool {
+        self != Self::Active
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn is_hidden_rest(self) -> bool {
+        self == Self::HiddenRest
+    }
 }
 
 /// Explicit state machine scheduling the 5-minute quiet maintenance cadence across active sweeps.
@@ -287,6 +315,18 @@ pub(super) fn run_tail_hooks(
                 }
                 crate::surfaces::browser::rpc::trim_cold_captures(s);
             }
+            let scheduler = s.kernel.scheduler.clone();
+            if scheduler.rest_names().next().is_some() {
+                scheduler.run_rest(s, &|id| kept_ids.contains(id));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        SweepMode::HiddenRest => {
+            storage_cold_trim::mark_trimmed();
+            trim_session_view_tls(s, true);
+            rune_kit::markdown::trim_unused();
+            rune_kit::syntax::trim_unused();
+            let _ = crate::plugin_host::runtime::precompile::evict_unused_ready(s, true);
             let scheduler = s.kernel.scheduler.clone();
             if scheduler.rest_names().next().is_some() {
                 scheduler.run_rest(s, &|id| kept_ids.contains(id));

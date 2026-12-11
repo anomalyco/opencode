@@ -4,6 +4,8 @@
 //! a web image and an external link's favicon (`markdown.tsx`'s `markExternalLinkFavicons`)
 //! from the web. Each is fetched once on a worker thread and decoded by Rune's image cache.
 
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -15,6 +17,8 @@ use rune::{Image, ImageCache, Pixels, Waker};
 use crate::media::parse::{favicon_host, has_image_suffix, percent_decode_path, percent_encode};
 
 use super::FullLoad;
+#[cfg(target_arch = "wasm32")]
+use super::budget::{VisibilityEffect, VisibilityEvent, VisibilityMode, step_visibility};
 use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, GLOBAL_MD_REST_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_MAX_FAILED_ENTRIES, MD_PIXEL_BUDGET, MD_REST_BYTES_BUDGET, MD_REST_PIXEL_BUDGET, PeerScope, Residency, ResidencyClock, TrimOutcome};
 use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, cap_matching, decode_thumb, dimensions, display_scale, evict_lru_while, is_recent_frame, live_weight, load_full, md_effective_pt, shrink_map};
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
@@ -149,6 +153,10 @@ type FetchedEntry = (Source, Result<Landed, String>);
 pub struct MdStore {
     id: u64,
     clock: ResidencyClock,
+    #[cfg(target_arch = "wasm32")]
+    visibility: Cell<VisibilityMode>,
+    #[cfg(target_arch = "wasm32")]
+    worker_visibility: Arc<Mutex<VisibilityMode>>,
     fetcher: RefCell<Fetcher>,
     cache: RefCell<Option<Arc<ImageCache>>>,
     slots: RefCell<HashMap<Source, Slot>>,
@@ -165,6 +173,10 @@ impl Default for MdStore {
         Self {
             id: budget::next_store_id(),
             clock: ResidencyClock::default(),
+            #[cfg(target_arch = "wasm32")]
+            visibility: Cell::new(VisibilityMode::Visible),
+            #[cfg(target_arch = "wasm32")]
+            worker_visibility: Arc::new(Mutex::new(VisibilityMode::Visible)),
             fetcher: RefCell::default(),
             cache: RefCell::default(),
             slots: RefCell::default(),
@@ -254,9 +266,14 @@ impl MdStore {
         Some(self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes))))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn is_hidden(&self) -> bool { self.visibility.get() == VisibilityMode::Hidden }
+
     /// Queries or starts a full-resolution lightbox load without inserting into the thumbnail LRU.
     /// Drains already-completed background reads first and kicks off a refetch if bytes were evicted.
     pub(crate) fn full_load(&self, directory: Option<&str>, src: &str) -> FullLoad {
+        #[cfg(target_arch = "wasm32")]
+        if self.is_hidden() { return FullLoad::Fetching; }
         let _ = self.land_no_trim();
         let Some(source) = image_source(directory, src) else { return FullLoad::Unavailable };
         if let Some(hit) = self.load_from_slot(&source) {
@@ -343,6 +360,8 @@ impl MdStore {
     }
 
     fn get(&self, source: Source, max_pt: f32) -> Option<Image> {
+        #[cfg(target_arch = "wasm32")]
+        if self.is_hidden() { return None; }
         self.land();
         let now = self.clock.next_tick();
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
@@ -384,6 +403,39 @@ impl MdStore {
         let bumped = self.trim_with_global(0, MD_REST_BYTES_BUDGET, None, GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, false, PeerScope::ParkedOnly, true);
         if demoted && !bumped { self.version.fetch_add(1, Ordering::AcqRel); }
         shrink_map(&mut self.slots.borrow_mut(), 0);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn step_vis(&self, ev: VisibilityEvent) -> VisibilityEffect {
+        let mut vis = self.visibility.get();
+        let eff = step_visibility(&mut vis, ev);
+        self.visibility.set(vis);
+        *self.worker_visibility.lock().unwrap_or_else(|e| e.into_inner()) = vis;
+        eff
+    }
+
+    /// `wasm32` tab-hide reclaim: suspends fetches/decodes, demotes pixels to `0 B`, caps bytes.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn rest_hidden(&self, bytes_budget: usize, pin: Option<(Option<&str>, &str)>) {
+        let _ = self.step_vis(VisibilityEvent::Hide);
+        self.landed.store(false, Ordering::Release);
+        let pool = match &*self.fetcher.borrow() { Fetcher::Running { pool, .. } => Some(pool.clone()), _ => None };
+        if let Some(pool) = pool { pool.lock().unwrap_or_else(|e| e.into_inner()).0.clear(); }
+        let _ = self.land_no_trim();
+        let mut demoted = false;
+        { let mut slots = self.slots.borrow_mut(); slots.retain(|_, s| !matches!(s, Slot::Fetching)); for slot in slots.values_mut() { demoted |= slot.demote().is_some(); } }
+        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
+        let bumped = self.trim_with_global(0, bytes_budget, pin_src.as_ref(), 0, budget::HIDDEN_MD_BYTES_BUDGET, false, PeerScope::ParkedOnly, true);
+        if demoted && !bumped { self.version.fetch_add(1, Ordering::AcqRel); }
+        shrink_map(&mut self.slots.borrow_mut(), 0);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn resume_visible(&self) -> bool {
+        if self.step_vis(VisibilityEvent::Show) != VisibilityEffect::Resumed { return false; }
+        self.slots.borrow_mut().retain(|_, s| !matches!(s, Slot::Fetching));
+        self.version.fetch_add(1, Ordering::AcqRel);
+        true
     }
 
     /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings while preserving
@@ -452,6 +504,12 @@ impl MdStore {
 
     /// Drains finished reader entries into `slots` without running LRU eviction.
     fn land_no_trim(&self) -> Option<Source> {
+        #[cfg(target_arch = "wasm32")]
+        if self.is_hidden() {
+            let dropped = std::mem::take(&mut *self.fetched.lock().unwrap_or_else(|e| e.into_inner()));
+            drop(dropped);
+            return None;
+        }
         let Ok(mut slots) = self.slots.try_borrow_mut() else {
             return None;
         };
@@ -488,7 +546,11 @@ impl MdStore {
                 Fetcher::Ready { waker, .. } | Fetcher::Running { waker, .. } => waker.clone(),
             };
             let (landed, version) = (self.landed.clone(), self.version.clone());
+            #[cfg(target_arch = "wasm32")]
+            let worker_vis = self.worker_visibility.clone();
             *self.cache.borrow_mut() = Some(Arc::new(ImageCache::new(Arc::new(move || {
+                #[cfg(target_arch = "wasm32")]
+                if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { return; }
                 notify_landed(&version, &landed, Some(&waker));
             }))));
         }
@@ -531,6 +593,8 @@ impl MdStore {
         p.1 += 1;
         drop(p);
         let (fetched, landed, version) = (self.fetched.clone(), self.landed.clone(), self.version.clone());
+        #[cfg(target_arch = "wasm32")]
+        let worker_vis = self.worker_visibility.clone();
         let pool_w = pool.clone();
         if rune::task::spawn("markdown-media-read", move || {
             let mut active = ActiveGuard { pool: pool_w.clone(), armed: true };
@@ -547,10 +611,14 @@ impl MdStore {
                     }
                 };
                 let (source, max_pt, scale) = next;
+                #[cfg(target_arch = "wasm32")]
+                if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { continue; }
                 let bytes = match &source {
                     Source::File { directory, path } => (fetch.files)(directory, path),
                     Source::Web(url) => (fetch.web)(url),
                 };
+                #[cfg(target_arch = "wasm32")]
+                if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { drop(bytes); continue; }
                 let read = bytes.map(|bytes| {
                     let bytes: Arc<[u8]> = bytes.into();
                     let size = dimensions(&bytes);

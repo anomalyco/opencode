@@ -18,8 +18,14 @@ use crate::detail::{Category, Detail, Placement};
 use crate::turns::{self, Block, Entry, Step};
 
 const CHUNK: usize = 64;
+#[cfg(not(target_arch = "wasm32"))]
 const KEPT: usize = 64;
+#[cfg(target_arch = "wasm32")]
+const KEPT: usize = 16;
+#[cfg(not(target_arch = "wasm32"))]
 const REST_KEPT: usize = 4;
+#[cfg(target_arch = "wasm32")]
+const REST_KEPT: usize = 1;
 
 type Flags = (Detail, bool, bool, bool, bool, u32);
 

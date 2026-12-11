@@ -8,16 +8,19 @@ use rune::Tracked;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    BUSY_RECHECK_SECS, CLICK_EVICT_DEFER_SECS, CLOCK_EPS, CoolKind, SessionKey, TabWarmth,
-    WARM_BACKGROUND_TABS, WarmthInput, WarmthOutcome, step_warmth,
+    BUSY_RECHECK_SECS, CLICK_EVICT_DEFER_SECS, CLOCK_EPS, CoolKind, SessionKey, SweepPolicy,
+    TabWarmth, WARM_BACKGROUND_TABS, WarmthInput, WarmthOutcome, step_warmth,
 };
 use crate::{App, Route, Source, windows};
 
-fn warm_mru_tabs(s: &App, active_tab: Option<&SessionKey>, recent: &[SessionKey]) -> FxHashSet<SessionKey> {
+fn warm_mru_tabs(s: &App, active_tab: Option<&SessionKey>, recent: &[SessionKey], budget: usize) -> FxHashSet<SessionKey> {
+    if budget == 0 {
+        return FxHashSet::default();
+    }
     let tabs = Tracked::untracked(&s.tabs);
     recent.iter()
         .filter(|k| active_tab != Some(*k) && tabs.iter().any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1))
-        .take(WARM_BACKGROUND_TABS)
+        .take(budget)
         .cloned()
         .collect()
 }
@@ -30,11 +33,14 @@ fn active_opening_from(s: &App) -> Option<SessionKey> {
 }
 
 pub(super) fn scan_active_only(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64) -> Option<f64> {
-    let warm_mru = warm_mru_tabs(s, active_tab, recent);
+    let warm_mru = warm_mru_tabs(s, active_tab, recent, WARM_BACKGROUND_TABS);
     let active_key = crate::servers::runtime::active(s).clone();
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let opening_from = active_opening_from(s);
-    let r = eval_current_server(s, &active_key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now, false);
+    let r = eval_current_server(
+        s, &active_key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now,
+        SweepPolicy::Timed { apply_evict: false },
+    );
     let mut earliest = if r.evict.is_empty() { r.earliest_due } else { min_due(r.earliest_due, Some(now + CLICK_EVICT_DEFER_SECS)) };
     for (_, w) in warmth.iter().filter(|((srv, _), _)| *srv != active_key) {
         let d = match *w {
@@ -50,11 +56,12 @@ pub(super) fn scan_active_only(s: &mut App, active_tab: Option<&SessionKey>, rec
     earliest
 }
 
-pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, apply_evict: bool) -> Option<f64> {
+pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, recent: &[SessionKey], warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, policy: SweepPolicy) -> Option<f64> {
+    let apply_evict = policy.apply_evict();
     let keys = s.checkout.keys();
     let key_set: FxHashSet<&ServerKey> = keys.iter().collect();
     warmth.retain(|(srv, _), _| key_set.contains(srv));
-    let warm_mru = warm_mru_tabs(s, active_tab, recent);
+    let warm_mru = warm_mru_tabs(s, active_tab, recent, policy.warm_budget());
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     // Capture before swapping halves: a cross-server tab open holds `opening.from` on the active half.
     let opening_from = active_opening_from(s);
@@ -64,7 +71,7 @@ pub(super) fn run_all_servers(s: &mut App, active_tab: Option<&SessionKey>, rece
 
     for key in &keys {
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
-            let r = eval_current_server(s, key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now, apply_evict);
+            let r = eval_current_server(s, key, opening_from.as_ref(), other_unreported, &warm_mru, warmth, now, policy);
             let due = if !apply_evict && !r.evict.is_empty() {
                 min_due(r.earliest_due, Some(now + CLICK_EVICT_DEFER_SECS))
             } else {
@@ -175,8 +182,10 @@ struct ServerReport {
 #[allow(clippy::too_many_arguments)]
 fn eval_current_server(
     s: &mut App, server: &ServerKey, opening_from: Option<&SessionKey>, other_unreported: bool,
-    warm_mru: &FxHashSet<SessionKey>, warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, apply_evict: bool,
+    warm_mru: &FxHashSet<SessionKey>, warmth: &mut FxHashMap<SessionKey, TabWarmth>, now: f64, policy: SweepPolicy,
 ) -> ServerReport {
+    let apply_evict = policy.apply_evict();
+    let immediate_idle = policy.immediate_idle();
     let resident: Vec<String> = Tracked::untracked(&s.transcripts).keys().cloned().collect();
     let resident_set: FxHashSet<&str> = resident.iter().map(String::as_str).collect();
     warmth.retain(|(srv, sid), _| srv != server || resident_set.contains(sid.as_str()));
@@ -232,7 +241,7 @@ fn eval_current_server(
             Entry::Occupied(e) => Some(*e.get()),
             Entry::Vacant(_) => None,
         };
-        match step_warmth(prev, input, now) {
+        match step_warmth(prev, input, now, immediate_idle) {
             WarmthOutcome::Keep { state, due } => {
                 match entry {
                     Entry::Occupied(mut e) => {
@@ -277,6 +286,13 @@ fn eval_current_server(
         }
         let mut dropped_transcripts = Vec::new();
         for sid in &evict {
+            #[cfg(target_arch = "wasm32")]
+            if immediate_idle {
+                s.pages.forget_now(sid);
+            } else {
+                s.pages.forget(sid);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             s.pages.forget(sid);
             if let Some(t) = s.transcript_edits.remove(&mut s.transcripts, sid) {
                 dropped_transcripts.push(t);
@@ -285,6 +301,13 @@ fn eval_current_server(
                 s.context_windows.forget(server.as_str(), sid);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        if immediate_idle {
+            crate::shell::memory_reclaim::drop_transcripts_now(dropped_transcripts);
+        } else {
+            crate::shell::memory_reclaim::drop_transcripts_off_ui(dropped_transcripts);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         crate::shell::memory_reclaim::drop_transcripts_off_ui(dropped_transcripts);
     }
     warm_ids.extend(active_ids);

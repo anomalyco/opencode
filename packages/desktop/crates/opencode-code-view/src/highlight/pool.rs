@@ -355,6 +355,15 @@ pub(crate) fn remove_if_content(key: SessionKey, content_id: u64) { cancel_and_f
 pub fn sweep_syntax_pool(full_rest: bool) {
     if full_rest {
         let cancelled = cancel_jobs(CancelFilter::All, POOL.get().is_some());
+        #[cfg(target_arch = "wasm32")]
+        let cleared_or_contended = POOL.get().is_some()
+            && try_lock_pool_drained().is_none_or(|(mut state, mut dropped)| {
+                let cleared = !dropped.is_empty() || state.clear_into(&mut dropped);
+                drop(state);
+                drop(dropped);
+                cleared
+            });
+        #[cfg(not(target_arch = "wasm32"))]
         let cleared_or_contended = POOL.get().is_some()
             && try_with_pool_off_ui(|state, dropped| !dropped.is_empty() || state.clear_into(dropped))
                 .unwrap_or(true);

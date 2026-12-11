@@ -17,6 +17,8 @@ use self::keep::{
     hash_transcript_key, push_surviving_hashes, retain_global_user_messages, run_user_retain,
     stale_slot_keys, step_user_retain,
 };
+#[cfg(target_arch = "wasm32")]
+use self::maintenance::drop_transcripts_now as drop_transcripts_sync;
 use self::maintenance::{
     MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
     reset_on_rest, run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
@@ -163,13 +165,38 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     }
 }
 
+/// Whether this window is currently hidden (updated by `plugin_host.visibility` before
+/// `tick::visibility` invokes `rest_all` on `wasm32`), distinguishing immediate tab-hide /
+/// screen-lock reclaim from visible foreground idle rest without modifying `tick.rs`.
+#[cfg(target_arch = "wasm32")]
+fn is_window_hidden(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY)
+        .is_some_and(|v| !v.is_visible())
+}
+
 /// `App::on_rest`: full rest across active and parked servers, registered rest hooks, and
 /// platform heap purging/compaction. Disarms periodic sweep and resets the 5-minute maintenance clock.
+///
+/// On `wasm32`, when the tab is hidden (`visibility(false)`), immediately hibernates idle
+/// background tabs (`0` warm slots) and completed subagents, demotes all decoded thumbnail pixels
+/// to `0 B`, clears `syntax_pool`, and drops evicted payloads synchronously before browser suspension;
+/// visible foreground idle rest keeps `WARM_BACKGROUND_TABS = 1` and warm thumbnails untouched.
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = record_input_activity(s, InputEvent::Rested);
     reset_on_rest(s);
-    sweep_all(s, SweepMode::FullRest, tx.clock(), false);
+    #[cfg(target_arch = "wasm32")]
+    let mode = if is_window_hidden(s) {
+        crate::shell::tab_hibernate::hibernate_hidden(s);
+        SweepMode::HiddenRest
+    } else {
+        SweepMode::FullRest
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let mode = SweepMode::FullRest;
+    sweep_all(s, mode, tx.clock(), false);
     opencode_storage::trim_cold();
     #[cfg(target_arch = "wasm32")]
     opencode_platform::web_fetch::clear();
@@ -189,6 +216,26 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     false
 }
 
+/// `wasm32` `visibility(true)`: flips active and parked `MediaStore` / `MdStore` caches back
+/// from `VisibilityMode::Hidden` to `Visible`, bumps media/markdown versions when resuming from
+/// hidden, and touches `Tracked<MediaStore>` so cached regions and row memos re-decode on frame 0.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn resume_visible(s: &mut App, tx: &mut rune::Tx) {
+    let keys = s.checkout.keys();
+    let mut any_resumed = false;
+    for key in &keys {
+        let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
+            if Tracked::untracked(&s.composer_ext.attach.store).resume_visible() {
+                Tracked::touch(&s.composer_ext.attach.store);
+                any_resumed = true;
+            }
+        });
+    }
+    if any_resumed {
+        tx.instant();
+    }
+}
+
 /// Immediate cleanup when switching to another tab: closes any open lightbox, drains parked peer
 /// pixels, and dehydrates departing-tab pixels while pinning the incoming tab's warm images.
 pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
@@ -197,6 +244,11 @@ pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
 
 pub(crate) fn drop_transcripts_off_ui(transcripts: Vec<opencode_kit::model::Transcript>) {
     offload_transcripts(transcripts);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn drop_transcripts_now(transcripts: Vec<opencode_kit::model::Transcript>) {
+    drop_transcripts_sync(transcripts);
 }
 
 /// Immediate cleanup when closing a session tab: unloads its transcript, page cache, review diffs,
@@ -307,7 +359,7 @@ struct SweepAccum {
 }
 
 fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
-    let full_rest = mode == SweepMode::FullRest;
+    let full_rest = mode.is_full_rest();
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let initial_active = crate::servers::runtime::active(s).clone();
     let keys = s.checkout.keys();
@@ -341,7 +393,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     }
     trim::trim_turn_diffs(s, mode);
     opencode_code_view::sweep_syntax_pool(full_rest);
-    run_user_retain(s, acc.transcript_hashes, acc.removed_any, full_rest, other_unreported, input_waiting);
+    run_user_retain(s, acc.transcript_hashes, acc.removed_any, mode, other_unreported, input_waiting);
     // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
     // question dock, and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
     if full_rest && s.tabs.is_empty() && !matches!(&*s.route, Route::Session { .. } | Route::Draft(_)) {
@@ -351,7 +403,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
         s.kernel.slots.get(&crate::app::MATH).rest();
     }
     run_tail_hooks(s, mode, &acc.kept_ids, now, input_waiting);
-    if matches!(mode, SweepMode::FullRest | SweepMode::Maintenance) {
+    if mode.is_rest_or_maintenance() {
         opencode_kit::model::release_tls_zstd_contexts();
     }
 }
@@ -364,7 +416,6 @@ fn sweep_current_server(
     candidates: Option<&HashSet<String>>,
     acc: &mut SweepAccum,
 ) {
-    let full_rest = mode == SweepMode::FullRest;
     let active_server = crate::servers::runtime::active(s).clone();
     let other_shown = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &active_server);
     let (any_tab_here, route_here, draft_route_here, gone) = {
@@ -395,11 +446,18 @@ fn sweep_current_server(
             keep.extend_all(&mut acc.kept_ids, Some(&mut acc.keep_dirs));
         }
         let keep_id = |id: &str| (other_unreported && transcripts.contains_key(id)) || keep.is_kept(id);
-        if full_rest || mode == SweepMode::Maintenance || !gone.is_empty() {
+        if mode.is_rest_or_maintenance() || !gone.is_empty() {
+            #[cfg(target_arch = "wasm32")]
+            if mode.is_hidden_rest() {
+                s.pages.rest_with_now(&keep_id, !is_initial);
+            } else {
+                s.pages.rest_with(&keep_id, !is_initial);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             s.pages.rest_with(&keep_id, !is_initial);
             s.context_windows.retain(active_server.as_str(), &keep_id);
         } else { Tracked::untracked(&s.pages).trim_active(&keep_id, !is_initial); }
-        if !is_initial || matches!(mode, SweepMode::Maintenance | SweepMode::FullRest) {
+        if !is_initial || mode.is_rest_or_maintenance() {
             let mut keep_dirs: Vec<&str> = Vec::new();
             for t in tabs {
                 if t.server == active_server && !t.directory.is_empty() && !keep_dirs.contains(&t.directory.as_str()) {
@@ -432,6 +490,13 @@ fn sweep_current_server(
     }
     acc.removed_any |= !gone.is_empty();
     let dropped_transcripts: Vec<_> = gone.iter().filter_map(|id| s.transcript_edits.remove(&mut s.transcripts, id)).collect();
+    #[cfg(target_arch = "wasm32")]
+    if mode.is_hidden_rest() {
+        drop_transcripts_sync(dropped_transcripts);
+    } else {
+        offload_transcripts(dropped_transcripts);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     offload_transcripts(dropped_transcripts);
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);

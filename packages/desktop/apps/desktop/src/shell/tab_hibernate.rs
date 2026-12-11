@@ -51,6 +51,57 @@ const CLOCK_EPS: f64 = 1e-6;
 
 type SessionKey = (ServerKey, String);
 
+/// Eviction policy for a hibernation sweep (mutually exclusive modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SweepPolicy {
+    /// Normal foreground sweep: preserve [`WARM_BACKGROUND_TABS`] MRU background tabs and
+    /// respect [`TAB_IDLE_SECS`] / [`SUBAGENT_IDLE_SECS`] cooling grace.
+    Timed { apply_evict: bool },
+    /// Immediate `wasm32` hidden-tab reclaim: `0` warm background tabs and `0 s` idle grace,
+    /// dropping evicted transcripts synchronously before iOS Safari suspends timers.
+    #[cfg(target_arch = "wasm32")]
+    ImmediateHidden,
+}
+
+impl SweepPolicy {
+    pub(super) fn apply_evict(self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        match self {
+            Self::Timed { apply_evict } => apply_evict,
+            Self::ImmediateHidden => true,
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Self::Timed { apply_evict } = self;
+            apply_evict
+        }
+    }
+
+    pub(super) fn warm_budget(self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self == Self::ImmediateHidden { 0 } else { WARM_BACKGROUND_TABS }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = self;
+            WARM_BACKGROUND_TABS
+        }
+    }
+
+    pub(super) fn immediate_idle(self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self == Self::ImmediateHidden
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = self;
+            false
+        }
+    }
+}
+
 /// Idle session category determining its hibernation grace window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoolKind { Subagent, BackgroundTab }
@@ -76,7 +127,7 @@ enum WarmthInput { Active, Busy { recheck: bool }, WarmMru, Idle(CoolKind) }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum WarmthOutcome { Keep { state: TabWarmth, due: Option<f64> }, Evict { idle_since: f64, kind: CoolKind } }
 
-fn step_warmth(prev: Option<TabWarmth>, input: WarmthInput, now: f64) -> WarmthOutcome {
+fn step_warmth(prev: Option<TabWarmth>, input: WarmthInput, now: f64, immediate_idle: bool) -> WarmthOutcome {
     let since = match prev {
         Some(TabWarmth::Cooling { idle_since, .. }) => idle_since,
         Some(TabWarmth::WarmMru { left_at }) => left_at,
@@ -90,6 +141,9 @@ fn step_warmth(prev: Option<TabWarmth>, input: WarmthInput, now: f64) -> WarmthO
         },
         WarmthInput::WarmMru => WarmthOutcome::Keep { state: TabWarmth::WarmMru { left_at: since }, due: None },
         WarmthInput::Idle(kind) => {
+            if immediate_idle {
+                return WarmthOutcome::Evict { idle_since: since, kind };
+            }
             let due = since + kind.grace_secs();
             if now + CLOCK_EPS >= due {
                 WarmthOutcome::Evict { idle_since: since, kind }
@@ -226,7 +280,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         step_phase(&mut state.phase, PhaseEvent::Tick { now })
     } else {
         let next_due = if Fingerprint::full_scan(prev_fp, fp) {
-            run_all_servers(s, active_tab, &state.recent_tabs, &mut state.warmth, now, false)
+            run_all_servers(s, active_tab, &state.recent_tabs, &mut state.warmth, now, SweepPolicy::Timed { apply_evict: false })
         } else {
             scan_active_only(s, active_tab, &state.recent_tabs, &mut state.warmth, now)
         };
@@ -234,7 +288,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
     };
     let final_effect = match effect {
         PhaseEffect::RunSweep => {
-            let next_due = run_all_servers(s, active_tab, &state.recent_tabs, &mut state.warmth, now, true);
+            let next_due = run_all_servers(s, active_tab, &state.recent_tabs, &mut state.warmth, now, SweepPolicy::Timed { apply_evict: true });
             step_phase(&mut state.phase, PhaseEvent::Swept { next_due })
         }
         other => other,
@@ -245,6 +299,30 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         tx.wake_at(due);
     }
     false
+}
+
+/// Immediately hibernates all non-routed, non-busy background tabs (`0` warm MRU slots) and
+/// completed non-routed subagents when a `wasm32` browser tab hides/locks, before iOS Safari
+/// freezes JS timers and Jetsam inspects resident memory.
+///
+/// Preserves `App::tabs`, `App::sessions` metadata (backfilling missing subagent models), scroll
+/// positions, drafts, the active routed session, and any running/busy session.
+#[cfg(target_arch = "wasm32")]
+pub fn hibernate_hidden(s: &mut App) {
+    let now = *s.clock;
+    if !now.is_finite() || Tracked::untracked(&s.fixture_run.stage).is_some() {
+        return;
+    }
+    let mut state = std::mem::take(s.kernel.slots.get_or_default(&HIBERNATE));
+    state.active_tab = update_recent_tabs(s, &mut state.recent_tabs);
+    let active_tab = state.active_tab.as_ref();
+    let next_due = run_all_servers(s, active_tab, &state.recent_tabs, &mut state.warmth, now, SweepPolicy::ImmediateHidden);
+    // Do not arm a background timer while hidden; if a busy aux-recheck session remains
+    // (`next_due.is_some()`), clear `observed` so the first visible `poll` re-observes and arms
+    // `tx.wake_at(due)`.
+    state.phase = SweepPhase::Idle;
+    state.observed = next_due.is_none().then(|| Fingerprint::capture(s));
+    *s.kernel.slots.get_or_default(&HIBERNATE) = state;
 }
 
 fn update_recent_tabs(s: &mut App, recent: &mut Vec<SessionKey>) -> Option<SessionKey> {
