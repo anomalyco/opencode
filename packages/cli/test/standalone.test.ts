@@ -3,6 +3,37 @@ import path from "node:path"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { isolatedEnv } from "./fixture/environment"
 
+test("standalone api lists a configured model on the first request", async () => {
+  await using project = await tmpdir("opencode-cli-standalone-catalog-")
+  await Bun.write(
+    path.join(project.path, "opencode.json"),
+    JSON.stringify({
+      providers: {
+        fixtures: {
+          name: "Fixture Provider",
+          npm: "@ai-sdk/openai-compatible",
+          options: { baseURL: "http://127.0.0.1:9/v1", apiKey: "fixture" },
+          models: { example: { name: "Example Model" } },
+        },
+      },
+    }),
+  )
+
+  const query = new URLSearchParams({ "location[directory]": project.path })
+  const child = Bun.spawn([process.execPath, "src/index.ts", "api", "GET", `/api/model?${query}`, "--standalone"], {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(project.path),
+    stderr: "pipe",
+  })
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 })
+  expect(JSON.parse(stdout).data).toContainEqual(expect.objectContaining({ providerID: "fixtures", id: "example" }))
+})
+
 test("standalone server exits when its owner is killed", async () => {
   // Windows can hold the server's files briefly after it exits; the fixture retries removal on EBUSY.
   await using root = await tmpdir("opencode-cli-standalone-")

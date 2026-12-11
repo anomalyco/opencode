@@ -1,9 +1,11 @@
 import { EOL } from "node:os"
-import { Effect, Option } from "effect"
+import { Effect, Option, Result } from "effect"
+import { OpenCode } from "@opencode/client"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { ServerConnection } from "../../services/server-connection"
+import { waitForPlugins } from "../../services/plugin-startup"
 
 const methods = new Set(["delete", "get", "head", "options", "patch", "post", "put"])
 
@@ -33,8 +35,24 @@ export default Runtime.handler(
     const body = Option.getOrUndefined(input.data)
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
+    const url = new URL(request.path, endpoint.url)
+    if (
+      server.standalone &&
+      request.method === "GET" &&
+      (url.pathname === "/api/model" || url.pathname === "/api/provider")
+    ) {
+      const locationHeader = headers.get("x-opencode-directory")
+      const directory =
+        url.searchParams.get("location[directory]") ||
+        (locationHeader
+          ? Result.try(() => decodeURIComponent(locationHeader)).pipe(Result.getOrElse(() => locationHeader))
+          : process.cwd())
+      const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+      yield* waitForPlugins(client, directory)
+    }
+
     const response = yield* Effect.tryPromise(() =>
-      fetch(new URL(request.path, endpoint.url), {
+      fetch(url, {
         method: request.method,
         headers,
         body,
