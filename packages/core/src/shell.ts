@@ -773,26 +773,86 @@ const layer = () =>
         withRun(id, (run) => Deferred.await(run.done).pipe(Effect.tap(annotate))),
       )
 
+      // Output past a file that stopped at its limit continues in the end its writer kept, as long as that lasts.
+      // Positions stay those of the whole output, so a follower at the file's end goes on there; between the file's end
+      // and the kept end, if the kept end is shorter than what followed the file, nothing is left.
+      const followKept = Effect.fnUntraced(function* (
+        run: Run,
+        kept: ShellCapture.OutputTail,
+        fileSize: number,
+        cursor: number,
+        limit: number,
+      ) {
+        const running = run.info.status === "running"
+        const total = kept.size
+        const base = total - kept.bytes.length
+        const redactor = (yield* flags.enabled("env_secrets"))
+          ? yield* envSecrets.redactor(location.project.id)
+          : undefined
+        const overlap = redactor?.active ? redactor.maxNeedleLength : 0
+        // Past a gap, start after a character or secret the gap cuts into.
+        const floor = base > fileSize ? base + overlap : base
+        const skipped = cursor < floor
+        if (Math.max(cursor, floor) >= total) return { output: "", cursor: total, size: total, truncated: true }
+        const at = Math.max(cursor, floor) - base
+        const first = skipped ? characterStart(kept.bytes, at) : (splitCharacter(kept.bytes, at, running)?.end ?? at)
+        // A running command can still complete a character or secret at its end; leave it out until it does.
+        const to = Math.min(first + limit, running ? Math.max(first, kept.bytes.length - overlap) : kept.bytes.length)
+        const split = splitCharacter(kept.bytes, to, running)
+        const end = split && split.start === first && split.end !== undefined ? split.end : (split?.start ?? to)
+        const body = kept.bytes.toString("utf8", first, end)
+        const page = { cursor: base + end, size: total, truncated: true }
+        if (!redactor?.active || body.length === 0) return { output: body, ...page }
+        const prefixFrom = Math.max(0, base + first - overlap)
+        const fromFile =
+          base <= fileSize && prefixFrom < base
+            ? yield* run.process.output.read(prefixFrom, base - prefixFrom)
+            : undefined
+        const prefix = Buffer.concat([
+          fromFile ?? Buffer.alloc(0),
+          kept.bytes.subarray(Math.max(0, prefixFrom - base), first),
+        ])
+        return {
+          output: redactor.window(prefix.toString("utf8"), body, kept.bytes.toString("utf8", end, end + overlap), {
+            emitLeading: false,
+          }),
+          ...page,
+        }
+      })
+
+      // The end kept past a file that stopped at its limit, once there is one.
+      const overflow = (run: Run, fileSize: number) =>
+        run.process.output.tail
+          ? run.process.output
+              .tail(fileSize)
+              .pipe(Effect.map((kept) => (kept && kept.size > fileSize ? kept : undefined)))
+          : Effect.succeed(undefined)
+
       const output = Effect.fnUntraced(function* (id: Shell.ID, input?: Shell.OutputInput) {
         const run = (yield* locateRun(id)).run
         const cursor = input?.cursor ?? 0
         const limit = input?.limit ?? 65536
         const running = run.info.status === "running"
         const known = run.process.output.knownSize?.()
-        if (known !== undefined && cursor >= known) return { output: "", cursor: known, size: known, truncated: false }
+        if (known !== undefined && cursor >= known && limit > 0) {
+          const kept = yield* overflow(run, known)
+          if (kept) return yield* followKept(run, kept, known, cursor, limit)
+          return { output: "", cursor: known, size: known, truncated: false }
+        }
         const start = Math.max(0, cursor)
         if (limit <= 0) {
-          if (known !== undefined) return { output: "", cursor: start, size: known, truncated: false }
-          const sliced = yield* run.process.output.slice(0, 0)
-          if (sliced.unreadable) {
+          const sliced = known === undefined ? yield* run.process.output.slice(0, 0) : { size: known }
+          if ("unreadable" in sliced && sliced.unreadable) {
             const end = start >= Number.MAX_SAFE_INTEGER ? sliced.size : start
             return { output: "", cursor: end, size: end, truncated: false }
           }
+          const fileSize = sliced.size
+          const size = (yield* overflow(run, fileSize))?.size ?? fileSize
           return {
             output: "",
-            cursor: cursor >= sliced.size ? sliced.size : start,
-            size: sliced.size,
-            truncated: false,
+            cursor: cursor >= size ? size : start,
+            size,
+            truncated: size > fileSize,
           }
         }
         // A UTF-8 character can straddle either edge by up to three bytes.
@@ -808,11 +868,13 @@ const layer = () =>
           return { output: "", cursor: end, size: end, truncated: false }
         }
         const size = sliced.size
-        if (cursor >= size) return { output: "", cursor: size, size, truncated: false }
         // A file that stopped at its limit ends at a cut, like a running command's: a character or secret it cuts into
-        // is left out. Nothing follows it, so the page that reaches what's left out skips it.
-        const kept = run.process.output.tail ? yield* run.process.output.tail(size) : undefined
-        const capped = kept !== undefined && kept.size > size
+        // is left out. The page that reaches what's left out skips to the file's end, where the kept end goes on.
+        const kept = yield* overflow(run, size)
+        if (kept && cursor >= size) return yield* followKept(run, kept, size, cursor, limit)
+        if (cursor >= size) return { output: "", cursor: size, size, truncated: false }
+        const capped = kept !== undefined
+        const total = kept?.size ?? size
         const cut = running || capped
         const bytes = sliced.bytes
         const from = start - offset
@@ -825,7 +887,7 @@ const layer = () =>
           return {
             output: bytes.toString("utf8", first, end),
             cursor: nextCursor,
-            size,
+            size: total,
             truncated: capped,
           }
         }
@@ -834,7 +896,7 @@ const layer = () =>
           return {
             output: bytes.toString("utf8", first, end),
             cursor: nextCursor,
-            size,
+            size: total,
             truncated: capped,
           }
         }
@@ -850,7 +912,7 @@ const layer = () =>
           return {
             output: "",
             cursor: skip ? size : start,
-            size,
+            size: total,
             truncated: capped,
           }
         }
@@ -867,7 +929,7 @@ const layer = () =>
             emitLeading: false,
           }),
           cursor: safeCursor,
-          size,
+          size: total,
           truncated: capped,
         }
       })

@@ -108,15 +108,13 @@ const makeRemoteEnv = (
 }
 
 /** A remote environment whose commands start only when the test lets them and exit only when it says so. */
-const makeControlledFileEnv = (
-  options: {
-    readonly id?: string
-    readonly home?: string
-    readonly holdSpawn?: Deferred.Deferred<void>
-    readonly onSpawned?: Deferred.Deferred<void>
-    readonly onInterrupted?: Deferred.Deferred<void>
-  } = {},
-) => {
+const makeControlledFileEnv = (options: {
+  readonly id?: string
+  readonly home?: string
+  readonly holdSpawn?: Deferred.Deferred<void>
+  readonly onSpawned?: Deferred.Deferred<void>
+  readonly onInterrupted?: Deferred.Deferred<void>
+} = {}) => {
   const memory = makeMemoryDriver()
   const baseFiles = Environment.makeFiles(memory)
   const runs: Array<{
@@ -1340,8 +1338,17 @@ describe("Shell worker-owned remote output files", () => {
         expect(text).toEndWith(
           `éé\nend é!\n\n[output file ${info.file} stopped early: output reached the 7 byte limit]`,
         )
-        // Paging the file leaves out the character it cuts into, and ends there.
-        expect(yield* shell.output(info.id)).toEqual({ output: "start ", cursor: 7, size: 7, truncated: true })
+        // Paging the file leaves out the character it cuts into; following on from its end reads the kept end.
+        expect(yield* shell.output(info.id)).toEqual({
+          output: "start ",
+          cursor: 7,
+          size: output.length,
+          truncated: true,
+        })
+        const kept = yield* shell.output(info.id, { cursor: 7, limit: 100_000 })
+        expect(kept).toMatchObject({ cursor: output.length, size: output.length, truncated: true })
+        expect(kept.output).not.toContain("\uFFFD")
+        expect(kept.output).toEndWith("éé\nend é!\n")
       }).pipe(Effect.provide(shellLayer([toolOutputConfig(200_000)])))
     }),
   )
@@ -1361,7 +1368,7 @@ describe("Shell worker-owned remote output files", () => {
           })
           yield* shell.wait(info.id)
           const whole = yield* shell.output(info.id)
-          expect(whole).toMatchObject({ cursor: limit, size: limit, truncated: true })
+          expect(whole).toMatchObject({ cursor: limit, size: output.length, truncated: true })
           let cursor = 0
           let paged = ""
           while (cursor < limit) {
@@ -1374,6 +1381,15 @@ describe("Shell worker-owned remote output files", () => {
             expect(text).toStartWith("before\n")
             expect(text).not.toContain(secret.slice(0, 8))
           }
+          // Following on from the file's end, the kept end doesn't give away the secret's last character either.
+          const rest = yield* shell.output(info.id, { cursor })
+          expect(rest).toEqual({
+            output: expect.stringMatching(/ after\nFINAL\n$/),
+            cursor: output.length,
+            size: output.length,
+            truncated: true,
+          })
+          expect(rest.output).not.toContain(`${secret.at(-1)} after`)
         }),
       )
     }),

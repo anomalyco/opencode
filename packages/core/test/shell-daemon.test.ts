@@ -262,6 +262,42 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("lets a follower at the output file's limit go on reading the end the daemon kept", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const info = yield* shell.create({ shell: "/bin/sh", command: "flood" })
+          env.daemon.output(1, lines(10))
+          env.daemon.limit(1)
+          // A follower caught up with the file, like the shell viewers after their first page.
+          const limit = Environment.MAX_OUTPUT_FILE_BYTES
+          expect(yield* shell.output(info.id, { cursor: limit })).toEqual({
+            output: "",
+            cursor: limit,
+            size: limit,
+            truncated: false,
+          })
+          env.daemon.output(1, `${lines(3000)}FINAL ERROR\n`)
+          const page = yield* shell.output(info.id, { cursor: limit })
+          expect(page.truncated).toBe(true)
+          expect(page.output).toEndWith("line 3000\nFINAL ERROR\n")
+          expect(page.cursor).toBe(page.size)
+          env.daemon.output(1, "after\n")
+          expect(yield* shell.output(info.id, { cursor: page.cursor })).toEqual({
+            output: "after\n",
+            cursor: page.size + 6,
+            size: page.size + 6,
+            truncated: true,
+          })
+          env.daemon.exit(1, 1)
+          yield* shell.wait(info.id)
+          expect(yield* shell.output(info.id, { cursor: page.size + 6 })).toMatchObject({ output: "", truncated: true })
+        }),
+      )
+    }),
+  )
+
   it.live("reports a command lost with the daemon as killed, with what it wrote", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
