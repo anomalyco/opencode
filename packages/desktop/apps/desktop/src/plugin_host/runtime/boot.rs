@@ -415,6 +415,17 @@ fn start_one_later(app: &mut App, tx: &mut Tx) {
     // waits for one piece.
     let Some(first) = app.plugins.boot.later().first() else { return };
     if let Some(entry) = first.manifest.app.clone()
+        && first.error.is_none()
+        && runs_here(&first.manifest)
+        && !app.plugins.disabled.contains(&first.manifest.id)
+        && first.manifest.id != "opencode"
+        && !(first.tier == Tier::User && sources::builtin_ids().any(|b| b == first.manifest.id.as_str()))
+        && Trust::at_launch(
+            first.tier.needs_trust(),
+            first.hash.as_deref().unwrap_or_default(),
+            app.plugins.trusted.get(&first.manifest.id),
+        )
+        .allows()
         && !app_half::runs(&first.manifest.id)
         && stores::answers_for(&first.manifest.id)
     {

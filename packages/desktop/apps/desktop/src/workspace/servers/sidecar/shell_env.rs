@@ -23,6 +23,13 @@ static SHELL_ENV: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();
 /// AppImage for their own (`packages/client/src/service-contender.ts:13-14`, `opencode#67594`).
 const APPIMAGE_ENV: &[&str] = &["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
 
+/// Collects inherited UTF-8 environment variables without panicking on non-UTF-8 OS bytes.
+fn utf8_env_vars() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
+}
+
 fn strip_appimage_env(env: &mut BTreeMap<String, String>) {
     for key in APPIMAGE_ENV {
         env.remove(*key);
@@ -34,7 +41,7 @@ fn strip_appimage_env(env: &mut BTreeMap<String, String>) {
 /// (`packages/desktop/src/main/lifecycle/environment.ts:49-60,136-147`,
 /// `packages/client/src/service-contender.ts:13-25`, `opencode#67594`).
 pub(super) fn service_env(isolated: bool) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = utf8_env_vars();
     strip_appimage_env(&mut env);
     #[cfg(unix)]
     if let Some(shell_env) = SHELL_ENV.get_or_init(load_unix_shell_env) {
@@ -47,7 +54,7 @@ pub(super) fn service_env(isolated: bool) -> BTreeMap<String, String> {
 /// Same as [`service_env`], but on Unix only merges the login-shell environment if it has already
 /// been probed so quitting the app never blocks on a shell subprocess.
 pub(super) fn cached_service_env(isolated: bool) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = utf8_env_vars();
     strip_appimage_env(&mut env);
     #[cfg(unix)]
     if let Some(Some(shell_env)) = SHELL_ENV.get() {
@@ -88,7 +95,7 @@ pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
     #[cfg(unix)]
     {
         let shell_env = SHELL_ENV.get_or_init(load_unix_shell_env).as_ref()?;
-        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        let mut env = utf8_env_vars();
         strip_appimage_env(&mut env);
         for (k, v) in shell_env {
             env.insert(k.clone(), v.clone());

@@ -14,6 +14,7 @@
 #![deny(unsafe_code)]
 
 mod cli;
+mod probe;
 mod process;
 mod pty_handoff;
 mod service;

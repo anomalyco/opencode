@@ -179,7 +179,9 @@ pub fn ensure(
     sources: Sources,
     compiled: Option<Compiled>,
 ) {
-    if QUIT_PHASE.get() != AppQuitPhase::Running {
+    if QUIT_PHASE.get() != AppQuitPhase::Running
+        || !opencode_plugin_runtime::boot::runs_here(manifest, services::app::channel())
+    {
         return;
     }
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
@@ -735,6 +737,8 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         };
         let id = found.manifest.id.as_str();
         if runs(id)
+            || found.error.is_some()
+            || !opencode_plugin_runtime::boot::runs_here(&found.manifest, services::app::channel())
             || app_ref.plugins.disabled.contains(id)
             || !super::sources::contributions(id).contains(&"MenubarItem")
             || (!found.manifest.stores.is_empty() && !crate::plugin_host::stores::answers_for(id))

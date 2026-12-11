@@ -81,6 +81,9 @@ pub(super) fn compile_sources(
 pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
     let Some(i) = app.plugins.find(id) else { return false };
     let p = &app.plugins.list[i];
+    if !p.life.listed() || !opencode_plugin_runtime::boot::runs_here(&p.manifest, services::app::channel()) {
+        return false;
+    }
     let Some(entry) = p.manifest.app.clone() else { return false };
     if app_half::runs(id) || !stores::answers_for(id) {
         return false;
