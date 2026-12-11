@@ -31,7 +31,7 @@ bytes = "1"
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 indexmap = { version = "2", features = ["serde"] }
-proptest = "1"
+tear-pbt = { git = "https://github.com/anomalyco/tear", branch = "dev" }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 ring = "0.17"

@@ -1,5 +1,5 @@
-//! Property tests verifying every streaming protocol's decode-and-fold produces the exact
-//! same `TextResponse` for a real cassette body under random rechunking.
+//! Property tests powered by `tear-pbt` verifying every streaming protocol's decode-and-fold
+//! produces the exact same `TextResponse` for a real cassette body under random rechunking.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -12,7 +12,7 @@ use opencode_ai::transport::{
 };
 use opencode_ai::{Client, Request, TextResponse};
 use opencode_ai_replay::{BodyEncoding, Interaction, load_cassette};
-use proptest::prelude::*;
+use tear_pbt::prelude::*;
 
 static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_current_thread()
@@ -77,7 +77,7 @@ fn split_bytes_at_cuts(raw: &Bytes, raw_cuts: &[usize]) -> Vec<Bytes> {
     if raw.is_empty() {
         return vec![Bytes::new()];
     }
-    let mut cuts: Vec<usize> = raw_cuts.iter().map(|&c| c % (raw.len() + 1)).collect();
+    let mut cuts: Vec<usize> = raw_cuts.iter().map(|&c| c.min(raw.len())).collect();
     cuts.sort_unstable();
     let mut chunks = Vec::with_capacity(cuts.len() + 1);
     let mut start = 0usize;
@@ -112,22 +112,34 @@ fn decode_and_fold(
 fn assert_rechunk_invariant(cassette_name: &str, request: Request) {
     let recorded = first_http_response(cassette_name);
     let baseline = decode_and_fold(&request, vec![recorded.bytes.clone()], &recorded.headers);
+    let len = recorded.bytes.len();
+    let stride_cuts: Vec<usize> = (0..=len).step_by(7).collect();
 
-    let mut runner =
-        proptest::test_runner::TestRunner::new(proptest::test_runner::Config::with_cases(32));
-    let strategy = prop::collection::vec(any::<usize>(), 1..64);
-    runner
-        .run(&strategy, |cuts| {
+    property(
+        r#gen::vec(r#gen::usize_range(0..=len), 1..=64),
+        |cx, cuts| {
             let chunks = split_bytes_at_cuts(&recorded.bytes, &cuts);
+            cx.collect_in(
+                "chunk_count",
+                if chunks.len() <= 4 {
+                    "1..=4"
+                } else if chunks.len() <= 16 {
+                    "5..=16"
+                } else {
+                    "17+"
+                },
+            );
             let actual = decode_and_fold(&request, chunks, &recorded.headers);
             prop_assert_eq!(actual, baseline.clone());
-            Ok(())
-        })
-        .expect("rechunking invariant holds");
+        },
+    )
+    .example(vec![1])
+    .example(stride_cuts)
+    .check();
 }
 
 #[cfg(feature = "cerebras")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn openai_chat_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::cerebras::provider()
         .api_key("fixture")
@@ -139,7 +151,7 @@ fn openai_chat_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "openai")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn openai_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::openai::provider()
         .api_key("fixture")
@@ -151,7 +163,7 @@ fn openai_responses_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "openrouter")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn open_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::openrouter::provider()
         .api_key("fixture")
@@ -167,7 +179,7 @@ fn open_responses_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "xai")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn xai_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::xai::provider()
         .api_key("fixture")
@@ -177,7 +189,7 @@ fn xai_responses_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "alibaba")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn alibaba_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::alibaba::provider("ap-southeast-1")
         .expect("alibaba provider")
@@ -194,7 +206,7 @@ fn alibaba_responses_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "meta")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn meta_responses_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::meta::provider()
         .api_key("fixture")
@@ -210,7 +222,7 @@ fn meta_responses_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "anthropic")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn anthropic_messages_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::anthropic::provider()
         .api_key("fixture")
@@ -222,7 +234,7 @@ fn anthropic_messages_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "amazon-bedrock")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn bedrock_converse_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::amazon_bedrock::builder()
         .api_key("fixture")
@@ -237,7 +249,7 @@ fn bedrock_converse_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "google")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn gemini_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::google::provider()
         .api_key("fixture")
@@ -249,7 +261,7 @@ fn gemini_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "google")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn google_interactions_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::google::provider()
         .api_key("fixture")
@@ -265,7 +277,7 @@ fn google_interactions_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "cohere")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn cohere_chat_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::cohere::provider()
         .api_key("fixture")
@@ -277,7 +289,7 @@ fn cohere_chat_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "mistral")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn mistral_chat_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::mistral::provider()
         .api_key("fixture")
@@ -289,7 +301,7 @@ fn mistral_chat_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "venice")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn venice_chat_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::venice::provider()
         .api_key("fixture")
@@ -301,7 +313,7 @@ fn venice_chat_decode_and_fold_is_rechunk_invariant() {
 }
 
 #[cfg(feature = "vercel-ai-gateway")]
-#[test]
+#[tear_pbt::test(runs = 32)]
 fn gateway_decode_and_fold_is_rechunk_invariant() {
     let model = opencode_ai::providers::vercel_ai_gateway::provider()
         .api_key("fixture")

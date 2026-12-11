@@ -1,7 +1,13 @@
-//! Property tests covering incremental decoders, partial JSON parsing, and error classification.
+//! Property tests powered by `tear-pbt` covering incremental decoders, partial JSON parsing,
+//! error classification, and data URL parsing.
+//!
+//! Re-run with `PBT_SEED=<seed>`, `PBT_REPLAY=tpbt1_...`, `PBT_PROFILE=nightly`, or
+//! `PBT_STATS=1` to reproduce failures or inspect generator distributions.
 
-use proptest::prelude::*;
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
+use tear_pbt::prelude::*;
 
 use crate::classify::{
     ProviderFailureInput, aws_error_type, classify_provider_failure, is_context_overflow_message,
@@ -10,6 +16,7 @@ use crate::classify::{
 };
 use crate::error::{AiError, HttpContext};
 use crate::partial_json::{allow, parse_partial_json, repair_json};
+use crate::schema::media::MediaAsset;
 use crate::transport::sse::{SseDecoder, SseEvent, SseOptions};
 
 /// Split `bytes` at arbitrary cut offsets (including duplicate cuts to exercise empty chunks).
@@ -39,93 +46,127 @@ fn decode_sse_chunks(chunks: &[&[u8]], options: SseOptions) -> crate::Result<Vec
     Ok(events)
 }
 
-fn arb_line_ending() -> impl Strategy<Value = &'static str> {
-    prop_oneof![Just("\n"), Just("\r\n"), Just("\r")]
+fn gen_sse_text_piece() -> Gen<String> {
+    r#gen::one_of([
+        r#gen::constant("hello".to_owned()),
+        r#gen::constant("🌍🚀éñ中文".to_owned()),
+        r#gen::constant("[DONE]".to_owned()),
+        r#gen::constant("null".to_owned()),
+        r#gen::constant(": keepalive".to_owned()),
+        r#gen::constant(r#"{"delta":"a\nb","emoji":"🎉"}"#.to_owned()),
+        r#gen::string().max_len(24),
+    ])
 }
 
-fn arb_sse_text_piece() -> impl Strategy<Value = String> {
-    prop_oneof![
-        Just("hello".to_owned()),
-        Just("🌍🚀éñ中文".to_owned()),
-        Just("[DONE]".to_owned()),
-        Just("null".to_owned()),
-        Just(": keepalive".to_owned()),
-        Just(r#"{"delta":"a\nb","emoji":"🎉"}"#.to_owned()),
-        "[ -~\u{00A0}-\u{024F}\u{1F300}-\u{1F64F}]{0,24}",
-    ]
+fn gen_sse_line() -> Gen<String> {
+    r#gen::one_of([
+        r#gen::constant(String::new()),
+        gen_sse_text_piece().map(|t| format!(": {t}")),
+        r#gen::constant_from(["message", "custom", "ping", "content_block_delta", ""])
+            .map(|e| format!("event: {e}")),
+        r#gen::constant_from(["message", "custom"]).map(|e| format!("event:{e}")),
+        gen_sse_text_piece().map(|d| format!("data: {d}")),
+        gen_sse_text_piece().map(|d| format!("data:{d}")),
+        gen_sse_text_piece().map(|id| format!("id: {id}")),
+        r#gen::constant("id: has\0null".to_owned()),
+        r#gen::constant("retry: 1000".to_owned()),
+        r#gen::constant("unknown-field-without-colon".to_owned()),
+    ])
 }
 
-fn arb_sse_line() -> impl Strategy<Value = String> {
-    prop_oneof![
-        Just(String::new()),
-        arb_sse_text_piece().prop_map(|t| format!(": {t}")),
-        prop_oneof!["message", "custom", "ping", "content_block_delta", ""]
-            .prop_map(|e| format!("event: {e}")),
-        prop_oneof!["message", "custom"].prop_map(|e| format!("event:{e}")),
-        arb_sse_text_piece().prop_map(|d| format!("data: {d}")),
-        arb_sse_text_piece().prop_map(|d| format!("data:{d}")),
-        arb_sse_text_piece().prop_map(|id| format!("id: {id}")),
-        Just("id: has\0null".to_owned()),
-        Just("retry: 1000".to_owned()),
-        Just("unknown-field-without-colon".to_owned()),
-    ]
-}
-
-fn arb_sse_document() -> impl Strategy<Value = Vec<u8>> {
-    (
-        any::<bool>(),
-        prop::collection::vec((arb_sse_line(), arb_line_ending()), 0..24),
-        prop::option::of(arb_sse_line()),
-    )
-        .prop_map(|(bom, lines, trailing)| {
-            let mut doc = String::new();
-            if bom {
-                doc.push('\u{FEFF}');
-            }
-            for (line, ending) in lines {
-                doc.push_str(&line);
-                doc.push_str(ending);
-            }
-            if let Some(tail) = trailing {
-                doc.push_str(&tail);
-            }
-            doc.into_bytes()
-        })
-}
-
-fn arb_sse_options() -> impl Strategy<Value = SseOptions> {
-    (any::<bool>(), 0u8..3).prop_map(|(include_done, filter_kind)| SseOptions {
-        include_done,
-        allowed_events: match filter_kind {
-            0 => None,
-            1 => Some(vec!["message", "custom"]),
-            _ => Some(vec!["custom", "content_block_delta"]),
-        },
+fn gen_sse_document() -> Gen<Vec<u8>> {
+    let line_ending = r#gen::constant_from(["\n", "\r\n", "\r"]);
+    r#gen::tuple((
+        r#gen::bool(),
+        r#gen::vec(r#gen::tuple((gen_sse_line(), line_ending)), 0..=24),
+        r#gen::option(gen_sse_line()),
+    ))
+    .map(|(bom, lines, trailing)| {
+        let mut doc = String::new();
+        if bom {
+            doc.push('\u{FEFF}');
+        }
+        for (line, ending) in lines {
+            doc.push_str(&line);
+            doc.push_str(ending);
+        }
+        if let Some(tail) = trailing {
+            doc.push_str(&tail);
+        }
+        doc.into_bytes()
     })
 }
 
-proptest! {
-    #[test]
-    fn sse_decoder_is_chunk_invariant_for_valid_utf8(
-        bytes in arb_sse_document(),
-        cuts in prop::collection::vec(any::<usize>(), 0..32),
-        options in arb_sse_options(),
-    ) {
+fn gen_sse_options() -> Gen<SseOptions> {
+    r#gen::tuple((r#gen::bool(), r#gen::u8_range(0..=2))).map(|(include_done, filter_kind)| {
+        SseOptions {
+            include_done,
+            allowed_events: match filter_kind {
+                0 => None,
+                1 => Some(vec!["message", "custom"]),
+                _ => Some(vec!["custom", "content_block_delta"]),
+            },
+        }
+    })
+}
+
+fn gen_cuts_for(len: usize, max_cuts: usize) -> Gen<Vec<usize>> {
+    r#gen::vec(r#gen::usize_range(0..=len), 0..=max_cuts)
+}
+
+#[tear_pbt::test]
+fn sse_decoder_is_chunk_invariant_for_valid_utf8() {
+    let case_gen = gen_sse_document().flat_map(|bytes| {
+        let len = bytes.len();
+        r#gen::tuple((
+            r#gen::constant(bytes),
+            gen_cuts_for(len, 32),
+            gen_sse_options(),
+        ))
+    });
+
+    property(case_gen, |cx, (bytes, cuts, options)| {
         let baseline = decode_sse_chunks(&[bytes.as_slice()], options.clone());
         let chunks = split_at_cuts(&bytes, &cuts);
         let chunked = decode_sse_chunks(&chunks, options);
+        cx.collect_in(
+            "sse_bom",
+            if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                "with-bom"
+            } else {
+                "no-bom"
+            },
+        );
         prop_assert_eq!(baseline.is_ok(), chunked.is_ok());
         if let (Ok(a), Ok(b)) = (baseline, chunked) {
             prop_assert_eq!(a, b);
         }
-    }
+    })
+    .example((
+        "\u{feff}data: hello 🌍\r\n\r\ndata: [DONE]\n\n"
+            .as_bytes()
+            .to_vec(),
+        (0..=36).collect(),
+        SseOptions {
+            include_done: true,
+            allowed_events: None,
+        },
+    ))
+    .check();
+}
 
-    #[test]
-    fn sse_decoder_is_chunk_invariant_for_arbitrary_utf8_strings(
-        text in ".*",
-        cuts in prop::collection::vec(any::<usize>(), 0..32),
-        options in arb_sse_options(),
-    ) {
+#[tear_pbt::test]
+fn sse_decoder_is_chunk_invariant_for_arbitrary_utf8_strings() {
+    let case_gen = r#gen::string().max_len(96).flat_map(|text| {
+        let len = text.len();
+        r#gen::tuple((
+            r#gen::constant(text),
+            gen_cuts_for(len, 32),
+            gen_sse_options(),
+        ))
+    });
+
+    property(case_gen, |_cx, (text, cuts, options)| {
         let bytes = text.as_bytes();
         let baseline = decode_sse_chunks(&[bytes], options.clone());
         let chunks = split_at_cuts(bytes, &cuts);
@@ -134,22 +175,35 @@ proptest! {
         if let (Ok(a), Ok(b)) = (baseline, chunked) {
             prop_assert_eq!(a, b);
         }
-    }
+    })
+    .check();
+}
 
-    #[test]
-    fn sse_decoder_never_panics_on_arbitrary_bytes_and_matches_error_status(
-        bytes in prop::collection::vec(any::<u8>(), 0..256),
-        cuts in prop::collection::vec(any::<usize>(), 0..32),
-        options in arb_sse_options(),
-    ) {
+#[tear_pbt::test]
+fn sse_decoder_never_panics_on_arbitrary_bytes_and_matches_error_status() {
+    let case_gen = r#gen::bytes_len(0..=256).flat_map(|bytes| {
+        let len = bytes.len();
+        r#gen::tuple((
+            r#gen::constant(bytes),
+            gen_cuts_for(len, 32),
+            gen_sse_options(),
+        ))
+    });
+
+    property(case_gen, |cx, (bytes, cuts, options)| {
         let baseline = decode_sse_chunks(&[bytes.as_slice()], options.clone());
         let chunks = split_at_cuts(&bytes, &cuts);
         let chunked = decode_sse_chunks(&chunks, options);
+        cx.collect_in(
+            "sse_raw_outcome",
+            if baseline.is_ok() { "ok" } else { "err" },
+        );
         prop_assert_eq!(baseline.is_ok(), chunked.is_ok());
         if let (Ok(a), Ok(b)) = (baseline, chunked) {
             prop_assert_eq!(a, b);
         }
-    }
+    })
+    .check();
 }
 
 #[cfg(feature = "amazon-bedrock")]
@@ -239,69 +293,69 @@ mod aws_eventstream_properties {
         frame
     }
 
-    fn arb_extra_header() -> impl Strategy<Value = (String, RawHeader)> {
-        let name = prop_oneof![
-            Just("x-bool".to_owned()),
-            Just("x-num".to_owned()),
-            Just("x-bin".to_owned()),
-            Just("x-str".to_owned()),
-            Just("x-ts".to_owned()),
-            Just("x-uuid".to_owned()),
-        ];
-        let val = prop_oneof![
-            Just(RawHeader::BoolTrue),
-            Just(RawHeader::BoolFalse),
-            any::<i8>().prop_map(RawHeader::Byte),
-            any::<i16>().prop_map(RawHeader::Short),
-            any::<i32>().prop_map(RawHeader::Int),
-            any::<i64>().prop_map(RawHeader::Long),
-            prop::collection::vec(any::<u8>(), 0..16).prop_map(RawHeader::Binary),
-            "[a-zA-Z0-9_.-]{0,16}".prop_map(RawHeader::String),
-            any::<i64>().prop_map(RawHeader::Timestamp),
-            any::<[u8; 16]>().prop_map(RawHeader::Uuid),
-        ];
-        (name, val)
+    fn gen_extra_header() -> Gen<(String, RawHeader)> {
+        let name = r#gen::constant_from([
+            "x-bool".to_owned(),
+            "x-num".to_owned(),
+            "x-bin".to_owned(),
+            "x-str".to_owned(),
+            "x-ts".to_owned(),
+            "x-uuid".to_owned(),
+        ]);
+        let val = r#gen::one_of([
+            r#gen::constant(RawHeader::BoolTrue),
+            r#gen::constant(RawHeader::BoolFalse),
+            i8::arbitrary().map(RawHeader::Byte),
+            i16::arbitrary().map(RawHeader::Short),
+            i32::arbitrary().map(RawHeader::Int),
+            i64::arbitrary().map(RawHeader::Long),
+            r#gen::bytes_len(0..=16).map(RawHeader::Binary),
+            r#gen::alphanumeric().max_len(16).map(RawHeader::String),
+            i64::arbitrary().map(RawHeader::Timestamp),
+            <[u8; 16]>::arbitrary().map(RawHeader::Uuid),
+        ]);
+        r#gen::tuple((name, val))
     }
 
-    fn arb_valid_eventstream_frame() -> impl Strategy<Value = Vec<u8>> {
-        (
-            prop_oneof![Just("event"), Just("exception"), Just("ignored")],
-            prop_oneof![
-                Just("messageStart"),
-                Just("contentBlockDelta"),
-                Just("messageStop"),
-                Just("throttlingException"),
-            ],
-            prop::collection::vec(arb_extra_header(), 0..4),
-            any::<bool>(),
-            "[a-zA-Z0-9 _.,!🌍]{0,24}",
-        )
-            .prop_map(|(msg_type, event_type, mut extras, with_padding, text)| {
-                let mut headers = vec![(
-                    ":message-type".to_owned(),
-                    RawHeader::String(msg_type.to_owned()),
-                )];
-                if msg_type == "event" {
-                    headers.push((
-                        ":event-type".to_owned(),
-                        RawHeader::String(event_type.to_owned()),
-                    ));
-                } else if msg_type == "exception" {
-                    headers.push((
-                        ":exception-type".to_owned(),
-                        RawHeader::String(event_type.to_owned()),
-                    ));
-                }
-                headers.append(&mut extras);
+    fn gen_valid_eventstream_frame() -> Gen<Vec<u8>> {
+        r#gen::tuple((
+            r#gen::constant_from(["event", "exception", "ignored"]),
+            r#gen::constant_from([
+                "messageStart",
+                "contentBlockDelta",
+                "messageStop",
+                "throttlingException",
+            ]),
+            r#gen::vec(gen_extra_header(), 0..=4),
+            r#gen::bool(),
+            r#gen::string().max_len(24),
+        ))
+        .map(|(msg_type, event_type, mut extras, with_padding, text)| {
+            let mut headers = vec![(
+                ":message-type".to_owned(),
+                RawHeader::String(msg_type.to_owned()),
+            )];
+            if msg_type == "event" {
+                headers.push((
+                    ":event-type".to_owned(),
+                    RawHeader::String(event_type.to_owned()),
+                ));
+            } else if msg_type == "exception" {
+                headers.push((
+                    ":exception-type".to_owned(),
+                    RawHeader::String(event_type.to_owned()),
+                ));
+            }
+            headers.append(&mut extras);
 
-                let mut obj = Map::new();
-                obj.insert("text".to_owned(), Value::String(text));
-                if with_padding {
-                    obj.insert("p".to_owned(), Value::String("padding".to_owned()));
-                }
-                let payload = serde_json::to_vec(&Value::Object(obj)).unwrap_or_default();
-                encode_arbitrary_frame(&headers, &payload)
-            })
+            let mut obj = Map::new();
+            obj.insert("text".to_owned(), Value::String(text));
+            if with_padding {
+                obj.insert("p".to_owned(), Value::String("padding".to_owned()));
+            }
+            let payload = serde_json::to_vec(&Value::Object(obj)).unwrap_or_default();
+            encode_arbitrary_frame(&headers, &payload)
+        })
     }
 
     fn decode_eventstream_chunks(chunks: Vec<Vec<u8>>) -> crate::Result<Vec<EventStreamFrame>> {
@@ -321,30 +375,45 @@ mod aws_eventstream_properties {
         })
     }
 
-    proptest! {
-        #[test]
-        fn aws_eventstream_is_chunk_invariant_for_valid_frames(
-            frames in prop::collection::vec(arb_valid_eventstream_frame(), 0..8),
-            cuts in prop::collection::vec(any::<usize>(), 0..40),
-        ) {
+    #[tear_pbt::test]
+    fn aws_eventstream_is_chunk_invariant_for_valid_frames() {
+        let case_gen = r#gen::vec(gen_valid_eventstream_frame(), 0..=8).flat_map(|frames| {
             let full: Vec<u8> = frames.into_iter().flatten().collect();
+            let len = full.len();
+            r#gen::tuple((r#gen::constant(full), gen_cuts_for(len, 40)))
+        });
+
+        property(case_gen, |cx, (full, cuts)| {
             let baseline = decode_eventstream_chunks(vec![full.clone()]);
             let chunks: Vec<Vec<u8>> = split_at_cuts(&full, &cuts)
                 .into_iter()
                 .map(|s| s.to_vec())
                 .collect();
             let chunked = decode_eventstream_chunks(chunks);
+            cx.collect_in(
+                "aws_frame_stream",
+                if full.is_empty() {
+                    "empty"
+                } else {
+                    "non-empty"
+                },
+            );
             prop_assert_eq!(baseline.is_ok(), chunked.is_ok());
             if let (Ok(a), Ok(b)) = (baseline, chunked) {
                 prop_assert_eq!(a, b);
             }
-        }
+        })
+        .check();
+    }
 
-        #[test]
-        fn aws_eventstream_never_panics_on_arbitrary_bytes(
-            bytes in prop::collection::vec(any::<u8>(), 0..256),
-            cuts in prop::collection::vec(any::<usize>(), 0..32),
-        ) {
+    #[tear_pbt::test]
+    fn aws_eventstream_never_panics_on_arbitrary_bytes() {
+        let case_gen = r#gen::bytes_len(0..=256).flat_map(|bytes| {
+            let len = bytes.len();
+            r#gen::tuple((r#gen::constant(bytes), gen_cuts_for(len, 32)))
+        });
+
+        property(case_gen, |_cx, (bytes, cuts)| {
             let baseline = decode_eventstream_chunks(vec![bytes.clone()]);
             let chunks: Vec<Vec<u8>> = split_at_cuts(&bytes, &cuts)
                 .into_iter()
@@ -355,98 +424,84 @@ mod aws_eventstream_properties {
             if let (Ok(a), Ok(b)) = (baseline, chunked) {
                 prop_assert_eq!(a, b);
             }
-        }
+        })
+        .check();
     }
 }
 
-fn arb_json_like_string() -> impl Strategy<Value = String> {
-    let token = prop_oneof![
-        Just("{".to_owned()),
-        Just("}".to_owned()),
-        Just("[".to_owned()),
-        Just("]".to_owned()),
-        Just(":".to_owned()),
-        Just(",".to_owned()),
-        Just("\"".to_owned()),
-        Just("\\".to_owned()),
-        Just("\\u".to_owned()),
-        Just("\\u00".to_owned()),
-        Just("\\n".to_owned()),
-        Just("\\x".to_owned()),
-        Just("null".to_owned()),
-        Just("true".to_owned()),
-        Just("false".to_owned()),
-        Just("-".to_owned()),
-        Just("1e".to_owned()),
-        Just("1.5E+".to_owned()),
-        Just("0".to_owned()),
-        Just(" ".to_owned()),
-        Just("\t".to_owned()),
-        Just("\n".to_owned()),
-        Just("\x00".to_owned()),
-        Just("\x1f".to_owned()),
-        Just("🎉".to_owned()),
-        Just("é".to_owned()),
-        Just("中".to_owned()),
-        "[a-zA-Z0-9_]{1,6}",
-    ];
-    prop::collection::vec(token, 0..48).prop_map(|parts| parts.concat())
+fn gen_json_like_string() -> Gen<String> {
+    let token = r#gen::one_of([
+        r#gen::constant_from([
+            "{", "}", "[", "]", ":", ",", "\"", "\\", "\\u", "\\u00", "\\n", "\\x", "null", "true",
+            "false", "-", "1e", "1.5E+", "0", " ", "\t", "\n", "\x00", "\x1f", "🎉", "é", "中",
+        ])
+        .map(str::to_owned),
+        r#gen::alphanumeric().min_len(1).max_len(6),
+    ]);
+    r#gen::vec(token, 0..=48).map(|parts| parts.concat())
 }
 
-fn arb_json_value() -> impl Strategy<Value = Value> {
-    let leaf = prop_oneof![
-        Just(Value::Null),
-        any::<bool>().prop_map(Value::Bool),
-        (-1_000_000i64..1_000_000i64).prop_map(|n| Value::Number(n.into())),
-        "[a-zA-Z0-9 _.,!\n\t🌍é中]{0,20}".prop_map(Value::String),
-    ];
-    leaf.prop_recursive(4, 32, 6, |inner| {
-        prop_oneof![
-            prop::collection::vec(inner.clone(), 0..6).prop_map(Value::Array),
-            prop::collection::vec(("[a-z_]{1,8}", inner), 0..6)
-                .prop_map(|entries| Value::Object(entries.into_iter().collect())),
-        ]
+fn gen_json_value() -> Gen<Value> {
+    let leaf = r#gen::one_of([
+        r#gen::constant(Value::Null),
+        r#gen::bool().map(Value::Bool),
+        r#gen::i64_range(-1_000_000..=1_000_000).map(|n| Value::Number(n.into())),
+        r#gen::string().max_len(20).map(Value::String),
+    ]);
+    r#gen::recursive_with_depth(leaf, 4, |inner| {
+        r#gen::one_of([
+            r#gen::vec(inner.clone(), 0..=6).map(Value::Array),
+            r#gen::vec(
+                r#gen::tuple((r#gen::alphanumeric().min_len(1).max_len(8), inner)),
+                0..=6,
+            )
+            .map(|entries| Value::Object(entries.into_iter().collect())),
+        ])
     })
 }
 
-proptest! {
-    #[test]
-    fn partial_json_never_panics_on_arbitrary_strings(
-        input in ".*",
-        allow_partial in any::<u32>(),
-    ) {
-        let _ = repair_json(&input);
-        let _ = parse_partial_json(&input, allow_partial);
-    }
+#[tear_pbt::test]
+fn partial_json_never_panics_on_arbitrary_strings() {
+    property(
+        r#gen::tuple((r#gen::string().max_len(128), u32::arbitrary())),
+        |_cx, (input, allow_partial)| {
+            let _ = repair_json(&input);
+            let _ = parse_partial_json(&input, allow_partial);
+        },
+    )
+    .example(("{🎉}".to_owned(), allow::ALL))
+    .example((r#"{é"}"#.to_owned(), allow::ALL))
+    .check();
+}
 
-    #[test]
-    fn partial_json_never_panics_on_json_biased_strings(
-        input in arb_json_like_string(),
-        allow_partial in prop_oneof![
-            Just(0u32),
-            Just(allow::ALL),
-            Just(allow::OBJ | allow::STR),
-            Just(allow::ARR | allow::NUM),
-            any::<u32>(),
-        ],
-    ) {
-        let _ = repair_json(&input);
-        let _ = parse_partial_json(&input, allow_partial);
-    }
+#[tear_pbt::test]
+fn partial_json_never_panics_on_json_biased_strings() {
+    let allow_gen = r#gen::one_of([
+        r#gen::constant_from([
+            0u32,
+            allow::ALL,
+            allow::OBJ | allow::STR,
+            allow::ARR | allow::NUM,
+        ]),
+        u32::arbitrary(),
+    ]);
+    property(
+        r#gen::tuple((gen_json_like_string(), allow_gen)),
+        |cx, (input, allow_partial)| {
+            let _ = repair_json(&input);
+            let parsed = parse_partial_json(&input, allow_partial);
+            cx.collect_in(
+                "partial_json_outcome",
+                if parsed.is_ok() { "ok" } else { "err" },
+            );
+        },
+    )
+    .check();
+}
 
-    #[test]
-    fn data_url_and_media_make_never_panic_on_arbitrary_strings(
-        input in ".*",
-    ) {
-        let _ = crate::schema::media::MediaAsset::parse_data_url(&input);
-        let _ = crate::schema::media::MediaAsset::from_data_url(&input);
-        let _ = crate::schema::media::MediaAsset::make(input.as_str(), None);
-    }
-
-    #[test]
-    fn partial_json_round_trips_valid_json_and_all_utf8_prefixes_never_panic(
-        value in arb_json_value(),
-    ) {
+#[tear_pbt::test]
+fn partial_json_round_trips_valid_json_and_all_utf8_prefixes_never_panic() {
+    property(gen_json_value(), |_cx, value| {
         let encoded = serde_json::to_string(&value).expect("serialize json");
         let decoded = parse_partial_json(&encoded, allow::ALL);
         prop_assert_eq!(decoded, Ok(value));
@@ -456,106 +511,139 @@ proptest! {
             let _ = parse_partial_json(prefix, allow::ALL);
             let _ = parse_partial_json(prefix, 0);
         }
-    }
+    })
+    .check();
 }
 
-fn arb_status() -> impl Strategy<Value = Option<u16>> {
-    prop_oneof![
-        Just(None),
-        Just(Some(200)),
-        Just(Some(400)),
-        Just(Some(401)),
-        Just(Some(402)),
-        Just(Some(403)),
-        Just(Some(408)),
-        Just(Some(409)),
-        Just(Some(413)),
-        Just(Some(422)),
-        Just(Some(429)),
-        Just(Some(500)),
-        Just(Some(502)),
-        Just(Some(503)),
-        Just(Some(529)),
-        any::<u16>().prop_map(Some),
-    ]
+#[tear_pbt::test]
+fn data_url_and_media_make_never_panic_on_arbitrary_strings() {
+    property(r#gen::string().max_len(128), |_cx, input| {
+        let _ = MediaAsset::parse_data_url(&input);
+        let _ = MediaAsset::from_data_url(&input);
+        let _ = MediaAsset::make(input.as_str(), None);
+    })
+    .example("ééé".to_owned())
+    .example("éééé".to_owned())
+    .example("🎉🎉".to_owned())
+    .example("http://é".to_owned())
+    .example("https:/é".to_owned())
+    .check();
 }
 
-fn arb_header_entry() -> impl Strategy<Value = (String, String)> {
-    let key = prop_oneof![
-        Just("retry-after".to_owned()),
-        Just("retry-after-ms".to_owned()),
-        Just("x-amzn-errortype".to_owned()),
-        Just("x-should-retry".to_owned()),
-        Just("x-ratelimit-limit-requests".to_owned()),
-        Just("x-ratelimit-remaining-tokens".to_owned()),
-        Just("x-ratelimit-reset-requests".to_owned()),
-        Just("anthropic-ratelimit-tokens-limit".to_owned()),
-        Just("anthropic-ratelimit-tokens-remaining".to_owned()),
-        Just("anthropic-ratelimit-tokens-reset".to_owned()),
-        "[a-z0-9-]{0,24}",
-    ];
-    let val = prop_oneof![
-        Just("0".to_owned()),
-        Just("-5.5".to_owned()),
-        Just("1e308".to_owned()),
-        Just("NaN".to_owned()),
-        Just("inf".to_owned()),
-        Just("false".to_owned()),
-        Just("true".to_owned()),
-        Just("com.amazon.bedrock#ThrottlingException:http://internal".to_owned()),
-        ".{0,48}",
-    ];
-    (key, val)
+fn gen_status() -> Gen<Option<u16>> {
+    r#gen::one_of([
+        r#gen::constant_from([
+            None,
+            Some(200),
+            Some(400),
+            Some(401),
+            Some(402),
+            Some(403),
+            Some(408),
+            Some(409),
+            Some(413),
+            Some(422),
+            Some(429),
+            Some(500),
+            Some(502),
+            Some(503),
+            Some(529),
+        ]),
+        u16::arbitrary().map(Some),
+    ])
 }
 
-proptest! {
-    #[test]
-    fn error_classification_never_panics_on_arbitrary_status_and_bodies(
-        status in arb_status(),
-        message in ".*",
-        raw_body in prop::option::of(".*"),
-        data in prop::option::of(arb_json_value()),
-        headers in prop::collection::btree_map(
-            arb_header_entry().prop_map(|(k, _)| k),
-            arb_header_entry().prop_map(|(_, v)| v),
-            0..8,
-        ),
-        retry_after_ms in prop::option::of(any::<u64>()),
-    ) {
-        if let Some(body) = raw_body.as_deref() {
-            let _ = provider_error_message(body);
-            let _ = provider_codes_from_str(body);
-        }
-        if let Some(val) = data.as_ref() {
-            let _ = provider_codes_from_value(val);
-        }
-        let _ = is_context_overflow_message(&message);
-        let _ = aws_error_type(headers.get("x-amzn-errortype").map(String::as_str));
-        let parsed_retry = parse_retry_after_ms(&headers);
-        let rate_limit = parse_rate_limit_details(&headers);
-        let http = status.map(|s| HttpContext {
-            url: "https://api.example.test/v1".to_owned(),
-            status: s,
-            headers: headers.clone(),
-        });
-        let _ = reported_code(raw_body.as_deref(), http.as_ref());
+fn gen_headers() -> Gen<BTreeMap<String, String>> {
+    let key = r#gen::one_of([
+        r#gen::constant_from([
+            "retry-after",
+            "retry-after-ms",
+            "x-amzn-errortype",
+            "x-should-retry",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-reset-requests",
+            "anthropic-ratelimit-tokens-limit",
+            "anthropic-ratelimit-tokens-remaining",
+            "anthropic-ratelimit-tokens-reset",
+        ])
+        .map(str::to_owned),
+        r#gen::alphanumeric().max_len(24),
+    ]);
+    let val = r#gen::one_of([
+        r#gen::constant_from([
+            "0",
+            "-5.5",
+            "1e308",
+            "NaN",
+            "inf",
+            "false",
+            "true",
+            "com.amazon.bedrock#ThrottlingException:http://internal",
+        ])
+        .map(str::to_owned),
+        r#gen::string().max_len(48),
+    ]);
+    r#gen::btree_map(key, val, 0..=8)
+}
 
-        let reason = classify_provider_failure(ProviderFailureInput {
-            message,
-            status,
-            raw_body,
-            data,
-            http,
-            retry_after_ms: retry_after_ms.or(parsed_retry),
-            rate_limit,
-        });
-        let err = AiError::new(reason);
-        let _ = err.is_retryable();
-        let _ = err.is_context_overflow();
-        let _ = err.retry_after_ms();
-        let _ = err.code();
-        let _ = err.to_string();
-    }
+#[tear_pbt::test]
+fn error_classification_never_panics_on_arbitrary_status_and_bodies() {
+    let input_gen = r#gen::tuple((
+        gen_status(),
+        r#gen::string().max_len(96),
+        r#gen::option(r#gen::string().max_len(128)),
+        r#gen::option(gen_json_value()),
+        gen_headers(),
+        r#gen::option(u64::arbitrary()),
+    ));
+
+    property(
+        input_gen,
+        |cx, (status, message, raw_body, data, headers, retry_after_ms)| {
+            if let Some(body) = raw_body.as_deref() {
+                let _ = provider_error_message(body);
+                let _ = provider_codes_from_str(body);
+            }
+            if let Some(val) = data.as_ref() {
+                let _ = provider_codes_from_value(val);
+            }
+            let _ = is_context_overflow_message(&message);
+            let _ = aws_error_type(headers.get("x-amzn-errortype").map(String::as_str));
+            let parsed_retry = parse_retry_after_ms(&headers);
+            let rate_limit = parse_rate_limit_details(&headers);
+            let http = status.map(|s| HttpContext {
+                url: "https://api.example.test/v1".to_owned(),
+                status: s,
+                headers: headers.clone(),
+            });
+            let _ = reported_code(raw_body.as_deref(), http.as_ref());
+
+            let reason = classify_provider_failure(ProviderFailureInput {
+                message,
+                status,
+                raw_body,
+                data,
+                http,
+                retry_after_ms: retry_after_ms.or(parsed_retry),
+                rate_limit,
+            });
+            let err = AiError::new(reason);
+            cx.collect_in(
+                "retryable",
+                if err.is_retryable() {
+                    "retryable"
+                } else {
+                    "non-retryable"
+                },
+            );
+            let _ = err.is_context_overflow();
+            let _ = err.retry_after_ms();
+            let _ = err.code();
+            let _ = err.to_string();
+        },
+    )
+    .check();
 }
 
 #[test]
