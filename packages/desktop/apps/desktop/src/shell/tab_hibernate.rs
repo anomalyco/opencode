@@ -33,14 +33,20 @@ use crate::{App, Route, Source, windows};
 use sweep::{run_all_servers, scan_active_only};
 
 const SUBAGENT_IDLE_SECS: f64 = 30.0;
+#[cfg(not(target_arch = "wasm32"))]
 const TAB_IDLE_SECS: f64 = 90.0;
+#[cfg(target_arch = "wasm32")]
+const TAB_IDLE_SECS: f64 = 30.0;
 /// Bounded re-check cadence only for rare transient auxiliary holds outside `Fingerprint`
 /// (`submit::Held`, `echoes`, `QUEUE_OPS`, `REWIND`, `FORK`, `SHELLS`, unsettled transcript).
 const BUSY_RECHECK_SECS: f64 = 60.0;
 /// Short grace when an observation finds an already-overdue session (e.g. pushed out of the
-/// 2-tab MRU buffer) so tab-switch click frames never double-scan or evict synchronously.
+/// MRU buffer) so tab-switch click frames never double-scan or evict synchronously.
 const CLICK_EVICT_DEFER_SECS: f64 = 1.0;
+#[cfg(not(target_arch = "wasm32"))]
 const WARM_BACKGROUND_TABS: usize = 2;
+#[cfg(target_arch = "wasm32")]
+const WARM_BACKGROUND_TABS: usize = 1;
 const CLOCK_EPS: f64 = 1e-6;
 
 type SessionKey = (ServerKey, String);

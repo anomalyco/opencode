@@ -24,9 +24,12 @@ use rune_theme_opencode::icons as ic;
 use crate::data::ReviewFileMeta;
 use crate::{ReviewHost, SessionReview};
 
-/// Total retained diff bytes across a session's open narrow accordions (`8 MiB`). At least one
-/// (the most recently opened) file always stays open even when it exceeds this budget alone.
+/// Total retained diff bytes across a session's open narrow accordions (`8 MiB` native / `2 MiB` wasm32).
+/// At least one (the most recently opened) file always stays open even when it exceeds this budget alone.
+#[cfg(not(target_arch = "wasm32"))]
 const NARROW_OPEN_MAX_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+const NARROW_OPEN_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Baseline structural allocation estimate per open inline `DiffDocState` (rows, keys, maps).
 const NARROW_DOC_BASE_BYTES: usize = 2048;
 

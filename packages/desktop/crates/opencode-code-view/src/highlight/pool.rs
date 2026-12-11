@@ -14,11 +14,20 @@ use super::queue::{
 };
 
 /// Maximum live [`SyntaxSession`] instances retained simultaneously in the shared LRU pool.
+#[cfg(not(target_arch = "wasm32"))]
 pub const SYNTAX_POOL_MAX_SESSIONS: usize = 4;
-/// Maximum aggregate heap bytes across active pooled [`SyntaxSession`]s (12 MiB).
+#[cfg(target_arch = "wasm32")]
+pub const SYNTAX_POOL_MAX_SESSIONS: usize = 2;
+/// Maximum aggregate heap bytes across active pooled [`SyntaxSession`]s (12 MiB native / 3 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 pub const SYNTAX_POOL_MAX_BYTES: usize = 12 * 1024 * 1024;
-/// Target aggregate byte ceiling enforced during periodic 30 s active sweeps (1.5 MiB).
+#[cfg(target_arch = "wasm32")]
+pub const SYNTAX_POOL_MAX_BYTES: usize = 3 * 1024 * 1024;
+/// Target aggregate byte ceiling enforced during periodic 30 s active sweeps (1.5 MiB native / 512 KiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 pub const SYNTAX_POOL_ACTIVE_SWEEP_BYTES: usize = 1536 * 1024;
+#[cfg(target_arch = "wasm32")]
+pub const SYNTAX_POOL_ACTIVE_SWEEP_BYTES: usize = 512 * 1024;
 /// Minimum evicted session bytes before offloading `SyntaxSession` drop from the UI thread.
 const OFF_UI_DROP_MIN_BYTES: usize = 64 * 1024;
 

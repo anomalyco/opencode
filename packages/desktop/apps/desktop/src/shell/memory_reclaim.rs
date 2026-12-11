@@ -171,6 +171,8 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     reset_on_rest(s);
     sweep_all(s, SweepMode::FullRest, tx.clock(), false);
     opencode_storage::trim_cold();
+    #[cfg(target_arch = "wasm32")]
+    opencode_platform::web_fetch::clear();
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();

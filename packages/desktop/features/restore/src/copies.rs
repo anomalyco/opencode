@@ -25,10 +25,16 @@ use rune::Tx;
 use crate::{RestoreHost, RestoreRoute};
 
 /// How many sessions keep a copy (open tabs and the recently shown).
+#[cfg(not(target_arch = "wasm32"))]
 const KEEP: usize = 30;
+#[cfg(target_arch = "wasm32")]
+const KEEP: usize = 8;
 /// How much of a session a copy keeps: what a reader scrolls back through offline.
 pub(crate) const MESSAGES: usize = 200;
+#[cfg(not(target_arch = "wasm32"))]
 const BYTES: usize = 2 << 20;
+#[cfg(target_arch = "wasm32")]
+const BYTES: usize = 512 << 10;
 /// Minimum interval between background `rune.copy` SQLite writes for the same session.
 /// Urgent flushes (tab switch away, tab close, cross-server switch, hide/close, quit) bypass this.
 const COPY_COOLDOWN_SECS: f64 = 120.0;
@@ -36,8 +42,11 @@ const COPY_COOLDOWN_SECS: f64 = 120.0;
 const COOLDOWN_EPS: f64 = 1e-3;
 /// Upper bound on buffered sessions in [`Copies::deferred`] before flushing the oldest entry.
 const MAX_DEFERRED_SESSIONS: usize = 8;
-/// Upper bound on total compressed bytes buffered in [`Copies::deferred`] (`1 MiB`).
+/// Upper bound on total compressed bytes buffered in [`Copies::deferred`] (`1 MiB` native / `512 KiB` wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_DEFERRED_BYTES: usize = 1 << 20;
+#[cfg(target_arch = "wasm32")]
+const MAX_DEFERRED_BYTES: usize = 512 << 10;
 /// The copies, most recently written first (`[server, session]` pairs).
 const INDEX: (&str, &str) = ("rune.copies", "index");
 /// Replaceable keyed wake for deferred copy cooldowns and preview route settle (`"rst_copy"`).

@@ -10,9 +10,18 @@ use opencode_kit::{client::Server, model::{Message, WireMessagePage}};
 use rune::Waker;
 
 const STILL_TRYING: &str = "OpenCode isn't answering. Still trying.";
+#[cfg(not(target_arch = "wasm32"))]
 const ENTRIES: usize = 6;
+#[cfg(target_arch = "wasm32")]
+const ENTRIES: usize = 2;
+#[cfg(not(target_arch = "wasm32"))]
 const MEMORY_BYTES: usize = 16 << 20;
+#[cfg(target_arch = "wasm32")]
+const MEMORY_BYTES: usize = 4 << 20;
+#[cfg(not(target_arch = "wasm32"))]
 pub const WARM: usize = 2;
+#[cfg(target_arch = "wasm32")]
+pub const WARM: usize = 0;
 const NEAR_TOP: f32 = 200.0;
 
 mod bridge;

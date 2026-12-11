@@ -173,18 +173,29 @@ impl Reload {
 /// High-water retention ceiling for total `ServerData::sessions` rows after merging a fresh
 /// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
 /// always kept even when their combined count exceeds this ceiling.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_RETAINED_SESSIONS: usize = 1_000;
+/// Matches the newest-500 page fetch size so fresh refreshes avoid fruitless pruning passes while
+/// still capping historical accumulation at half the desktop ceiling on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+const MAX_RETAINED_SESSIONS: usize = 500;
 
 /// Independent retention budget for unarchived root sessions (`parent.is_none() && archived.is_none()`)
 /// so large protected subagent trees on open tabs cannot starve older active roots out of memory.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_RETAINED_ROOTS: usize = 1_000;
+#[cfg(target_arch = "wasm32")]
+const MAX_RETAINED_ROOTS: usize = 500;
 
 /// Maximum descendant depth protected beneath an active family root (matches
 /// `shell/memory_reclaim/keep.rs` and `session_cost`).
 const MAX_FAMILY_DEPTH: usize = 32;
 
 /// Minimum `sessions` vector capacity retained before `shrink_to` reclaims peak list spikes.
+#[cfg(not(target_arch = "wasm32"))]
 const MIN_SHRINK_CAPACITY: usize = 256;
+#[cfg(target_arch = "wasm32")]
+const MIN_SHRINK_CAPACITY: usize = 128;
 
 /// Slack above `floor` that triggers `shrink_to` to reclaim excess `sessions` capacity.
 const SHRINK_TRIGGER_SLACK: usize = 64;

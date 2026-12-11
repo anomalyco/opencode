@@ -58,9 +58,15 @@ use super::machines::HistoryEvent;
 use crate::{App, Route};
 
 /// Hot message window kept uncompressed on idle background tabs (`0.00 ms` instant tab switch).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const BG_KEEP_TAIL: usize = 24;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const BG_KEEP_TAIL: usize = 12;
 /// Tighter hot tail allowed on idle background tabs when the packable prefix retains `>= 64 KiB`.
+#[cfg(not(target_arch = "wasm32"))]
 const BG_HEAVY_KEEP_TAIL: usize = 16;
+#[cfg(target_arch = "wasm32")]
+const BG_HEAVY_KEEP_TAIL: usize = 8;
 /// Packable older-turn retained-byte threshold enabling [`BG_HEAVY_KEEP_TAIL`] on background tabs.
 const BG_HEAVY_MIN_BYTES: usize = 64 * 1024;
 /// Hysteresis above `BG_KEEP_TAIL` so we do not pack tiny 1–8 message prefixes on short tabs.
@@ -71,11 +77,17 @@ const BG_IDLE: Duration = Duration::from_secs(15);
 const ANCHOR_MARGIN: usize = 12;
 
 /// Generous hot tail kept uncompressed on an idle bottom-pinned active tab.
+#[cfg(not(target_arch = "wasm32"))]
 const ACTIVE_KEEP_TAIL: usize = 48;
+#[cfg(target_arch = "wasm32")]
+const ACTIVE_KEEP_TAIL: usize = 24;
 /// Hysteresis above `ACTIVE_KEEP_TAIL` before count-based active packing begins.
 const ACTIVE_MIN_PACK_EXTRA: usize = 8;
 /// Tighter active hot tail when complete turns above it retain at least [`ACTIVE_HEAVY_MIN_BYTES`].
+#[cfg(not(target_arch = "wasm32"))]
 const ACTIVE_HEAVY_KEEP_TAIL: usize = 24;
+#[cfg(target_arch = "wasm32")]
+const ACTIVE_HEAVY_KEEP_TAIL: usize = 12;
 /// Packable older-turn retained-byte threshold enabling [`ACTIVE_HEAVY_KEEP_TAIL`] on active tabs.
 const ACTIVE_HEAVY_MIN_BYTES: usize = 256 * 1024;
 /// Minimum messages kept hot strictly above the active tab's first visible turn row.

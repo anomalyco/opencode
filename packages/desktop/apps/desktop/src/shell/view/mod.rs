@@ -152,6 +152,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // Desktop's `(max-width: 767px)`: the shell's width, read once it crosses or while narrow.
     let width = cx.layout_with("zoom", move |r| r[2].min(crate::narrow::machine::BREAKPOINT));
     let was_narrow = s.layout.narrow.is_narrow();
+    #[cfg(target_arch = "wasm32")]
+    let narrow = width.map_or(was_narrow, |w| s.layout.narrow.measure(w)) && s.fixture_run.stage.is_none();
+    #[cfg(not(target_arch = "wasm32"))]
     let narrow = width.is_some_and(|w| s.layout.narrow.measure(w)) && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
         let reading = narrow.then(|| s.active_session_id()).flatten()

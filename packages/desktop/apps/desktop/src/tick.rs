@@ -774,9 +774,8 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
     true
 }
 
-/// A window shown or hidden: hidden, dirty restore and draft state flushes asynchronously
-/// without waiting for it, launch snapshots obey [`HIDE_SNAPSHOT_COOLDOWN_SECS`], and active
-/// streams skip forced mid-turn preview rewrites (close and quit still save unconditionally).
+/// A window shown or hidden: hidden flushes restore/draft state asynchronously (obeying
+/// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
@@ -786,12 +785,15 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
         let _ = s.hydrate_restore();
         s.poll_restore(true);
         s.poll_preview(false);
-        let now = *s.clock;
-        if hide_snapshot_due(s, now) {
+        if hide_snapshot_due(s, *s.clock) {
             launch::saved_list::save(s);
             launch::saved_catalog::save(s);
             launch::saved_gutters::save(s);
         }
         storage::flush(opencode_storage::FlushReason::Hide, false);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if !shown {
+        crate::shell::memory_reclaim::rest_all(s, tx);
     }
 }

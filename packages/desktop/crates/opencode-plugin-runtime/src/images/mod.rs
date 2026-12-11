@@ -20,10 +20,16 @@ use trim::SourceTrimPin;
 const MAX_READERS: usize = 4;
 /// Maximum source-keyed plugin images kept across rest (favicons, web/data URLs).
 const MAX_SOURCE_ENTRIES: usize = 128;
-/// Maximum decoded pixel bytes kept for source-keyed plugin images while active (64 MiB).
+/// Maximum decoded pixel bytes kept for source-keyed plugin images while active (64 MiB native / 8 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_ACTIVE_SOURCE_PIXELS: usize = 64 << 20;
-/// Maximum decoded pixel bytes kept for source-keyed plugin images across rest (16 MiB).
+#[cfg(target_arch = "wasm32")]
+const MAX_ACTIVE_SOURCE_PIXELS: usize = 8 << 20;
+/// Maximum decoded pixel bytes kept for source-keyed plugin images across rest (16 MiB native / 2 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_REST_SOURCE_PIXELS: usize = 16 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const MAX_REST_SOURCE_PIXELS: usize = 2 << 20;
 /// Maximum width or height of a plugin RGBA surface (matches Rune's atlas limit).
 const MAX_SURFACE_SIDE: u32 = 8192;
 /// Maximum width or height for direct un-mipped `Pixels::set` streaming; larger surfaces fall back
@@ -31,18 +37,30 @@ const MAX_SURFACE_SIDE: u32 = 8192;
 const MAX_DIRECT_SURFACE_SIDE: u32 = 4096;
 /// Maximum downscale side for `Images:Load` / `Images:LoadWorkspace` `maxSize` option.
 const MAX_SCALED_SIDE: u32 = 4096;
-/// Maximum byte size of a single RGBA surface (64 MiB: fits 4K DCI 33.75 MiB, 5K Studio 56.25 MiB, and 4096² direct).
+/// Maximum byte size of a single RGBA surface (64 MiB native / 8 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SURFACE_BYTES: usize = 64 << 20;
+#[cfg(target_arch = "wasm32")]
+const MAX_SURFACE_BYTES: usize = 8 << 20;
 /// Maximum live RGBA surfaces held concurrently by one plugin.
 const MAX_PLUGIN_SURFACES: usize = 64;
-/// Maximum combined RGBA surface bytes held concurrently by one plugin (64 MiB: one 5K Studio or two 4K UHD frames).
+/// Maximum combined RGBA surface bytes held concurrently by one plugin (64 MiB native / 8 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_SURFACE_BYTES: usize = 64 << 20;
+#[cfg(target_arch = "wasm32")]
+const MAX_PLUGIN_SURFACE_BYTES: usize = 8 << 20;
 /// Maximum VM-scoped encoded images (e.g. `Embeds:CaptureAsync` screenshots) kept per plugin.
 const MAX_PLUGIN_VM_IMAGES: usize = 32;
-/// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (64 MiB: fits 5K captures, -50% from 128 MiB).
+/// Maximum combined encoded/decoded bytes for VM-scoped images per plugin (64 MiB native / 8 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 64 << 20;
-/// Maximum decoded/encoded bytes kept per plugin for idle non-visible VM-scoped images across quiet maintenance (2 MiB).
+#[cfg(target_arch = "wasm32")]
+const MAX_PLUGIN_VM_IMAGE_BYTES: usize = 8 << 20;
+/// Maximum decoded/encoded bytes kept per plugin for idle non-visible VM-scoped images across quiet maintenance (2 MiB native / 1 MiB wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_REST_VM_IMAGE_BYTES: usize = 2 << 20;
+#[cfg(target_arch = "wasm32")]
+const MAX_REST_VM_IMAGE_BYTES: usize = 1 << 20;
 /// Idle age after which unpinned non-visible VM-scoped decoded images become eligible for maintenance eviction (5 min).
 const IDLE_VM_IMAGE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 

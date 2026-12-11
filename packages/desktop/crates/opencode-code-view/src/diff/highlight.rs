@@ -18,7 +18,10 @@ use crate::highlight::{
 };
 use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, lang_for_path};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_FULL_TEXT_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+pub const MAX_FULL_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// Default cap on unindexed non-active `Side::New` texts kept in `deferred` for live working-tree
 /// single-file diffs (`ChangeMode::Git` with `only.is_some()`). `PreparedDiff::strip_sources()`
 /// strips `FileDiff` source bodies, so switching to an uncached live Git file falls back to an

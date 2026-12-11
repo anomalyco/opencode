@@ -41,28 +41,55 @@ use super::markdown::MdStore;
 use super::{Dragged, Fetched, InlineEntry, MediaGarbage, Viewing};
 
 /// Global decoded CPU pixel ceiling (inline + `media:` refs) across all live `MediaStore`s while
-/// active. Keeps single-server `PIXEL_BUDGET` (`12 MiB`) unconstrained and avoids two active
-/// windows thrashing each other while bounding 4+ servers.
+/// active. Keeps single-server `PIXEL_BUDGET` (`12 MiB` native / `6 MiB` wasm32) unconstrained
+/// and avoids two active windows thrashing each other while bounding 4+ servers.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_PIXEL_BUDGET: usize = 20 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_PIXEL_BUDGET: usize = 6 << 20;
 /// Global decoded CPU pixel ceiling enforced across `self` and `Parked` peers on tab switch.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_TAB_SWITCH_PIXEL_BUDGET: usize = 8 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_TAB_SWITCH_PIXEL_BUDGET: usize = 3 << 20;
 /// Global decoded CPU pixel ceiling enforced against the caller and `Parked` peers on idle rest
 /// and active-server quiet maintenance.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_REST_PIXEL_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_REST_PIXEL_BUDGET: usize = 2 << 20;
 /// Global encoded `media:` ref byte ceiling while active (hard across `Parked` peers; soft
 /// across simultaneously `Active` windows so another window's live bytes are never dropped).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_REF_BYTES_BUDGET: usize = 24 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_REF_BYTES_BUDGET: usize = 6 << 20;
 /// Global encoded `media:` ref byte ceiling enforced against the caller and `Parked` peers on rest.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_REST_REF_BYTES_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_REST_REF_BYTES_BUDGET: usize = 2 << 20;
 /// Global decoded markdown CPU pixel ceiling across all live `MdStore`s while active.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_MD_PIXEL_BUDGET: usize = 16 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_MD_PIXEL_BUDGET: usize = 4 << 20;
 /// Global decoded markdown CPU pixel ceiling enforced against the caller and `Parked` peers on rest.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_MD_REST_PIXEL_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_MD_REST_PIXEL_BUDGET: usize = 1 << 20;
 /// Global encoded markdown byte ceiling while active (hard across `Parked` peers; soft across
 /// simultaneously `Active` windows so memoized `TurnText` rows keep live bytes).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_MD_BYTES_BUDGET: usize = 24 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_MD_BYTES_BUDGET: usize = 6 << 20;
 /// Global encoded markdown byte ceiling enforced against the caller and `Parked` peers on rest.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const GLOBAL_MD_REST_BYTES_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const GLOBAL_MD_REST_BYTES_BUDGET: usize = 2 << 20;
 
 /// Decoded CPU pixel floor for a parked server store (`0`: drop re-decodable RGBA8 tiles while keeping encoded bytes).
 pub(super) const PARKED_PIXEL_BUDGET: usize = 0;
@@ -71,18 +98,33 @@ pub(super) const PARKED_REF_BYTES_BUDGET: usize = 1 << 20;
 /// Decoded markdown pixel floor for a parked server store (`0`: drop re-decodable RGBA8 tiles while keeping encoded bytes).
 pub(super) const MD_PARKED_PIXEL_BUDGET: usize = 0;
 /// Warm encoded markdown byte floor kept by a parked server store.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MD_PARKED_BYTES_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const MD_PARKED_BYTES_BUDGET: usize = 1 << 20;
 /// Maximum decoded CPU pixel bytes kept in `MdStore` (recent-frame images are always pinned).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MD_PIXEL_BUDGET: usize = 16 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const MD_PIXEL_BUDGET: usize = 4 << 20;
 /// Tighter decoded pixel budget kept when resting (recent-frame images remain pinned).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MD_REST_PIXEL_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const MD_REST_PIXEL_BUDGET: usize = 1 << 20;
 /// Maximum encoded bytes kept in `MdStore` across `Decoding` and `Held` slots while active.
 /// Every `Source` is either `File` or public HTTP(S) `Web` (`image_source` rejects `data:` URIs),
 /// so evicted offscreen bytes cleanly refetch on scroll-back or lightbox `full_load`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MD_BYTES_BUDGET: usize = 24 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const MD_BYTES_BUDGET: usize = 6 << 20;
 /// Tighter encoded bytes kept in `MdStore` at idle rest (`trim_rest`, keeping recent-frame and
 /// open lightbox entries pinned) and on 0-tab/parked servers (`MdStore::rest`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const MD_REST_BYTES_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const MD_REST_BYTES_BUDGET: usize = 2 << 20;
 /// Cap on cached `Slot::Failed` records (e.g. dead favicons / missing paths).
 pub(super) const MD_MAX_FAILED_ENTRIES: usize = 256;
 

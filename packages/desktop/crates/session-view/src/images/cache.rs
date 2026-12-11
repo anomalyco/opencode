@@ -32,26 +32,44 @@ pub const FAVICON_MAX_PT: f32 = 32.0;
 /// screenshot-heavy sessions never decode off-screen images on the UI thread or self-evict.
 pub(super) const PREPARE_MAX_IMAGES: usize = 6;
 /// Maximum decoded thumbnail pixel budget eagerly prepared/awaited on session open.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const PREPARE_PIXEL_BUDGET: usize = 6 << 20;
+#[cfg(target_arch = "wasm32")]
+pub(super) const PREPARE_PIXEL_BUDGET: usize = 3 << 20;
 
 /// Maximum decoded CPU pixel bytes kept in `MediaStore` (inline + `media:` refs combined).
 /// Current-frame images are always protected by `evict_pixels`, so visible tiles never flicker.
+#[cfg(not(target_arch = "wasm32"))]
 pub const PIXEL_BUDGET: usize = 12 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const PIXEL_BUDGET: usize = 6 << 20;
 /// Tight warm decoded pixel ceiling kept across tab switches (`trim_on_tab_switch`): dehydrates
 /// departing-tab tiles (`RefSlot::Decoded -> RefSlot::Held`) while keeping compressed `ref_bytes`
 /// intact for fast switch-back and leaving destination-tab pixels pinned.
+#[cfg(not(target_arch = "wasm32"))]
 pub const TAB_SWITCH_PIXEL_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const TAB_SWITCH_PIXEL_BUDGET: usize = 2 << 20;
 /// Tighter decoded pixel budget kept on idle rest and active-server quiet maintenance
 /// (keeps 1–2 recent 2× thumbnails warm while demoting older/background tiles to `RefSlot::Held`).
+#[cfg(not(target_arch = "wasm32"))]
 pub const REST_PIXEL_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const REST_PIXEL_BUDGET: usize = 2 << 20;
 /// Maximum encoded `media:` ref bytes kept in `MediaStore` while active.
 /// `refs` holds only server-backed `media:<hash>` blobs (inline/`data:` attachments live in
 /// `Attachment.bytes` and are never evicted here).
+#[cfg(not(target_arch = "wasm32"))]
 pub const REF_BYTES_BUDGET: usize = 24 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const REF_BYTES_BUDGET: usize = 6 << 20;
 /// Tighter encoded `media:` ref bytes kept at idle rest (`rest`, with current-frame and open
 /// lightbox entries pinned) and on 0-tab/parked servers (`rest_pixels`). Offscreen entries
 /// refetch on demand via `Media::get` / `full_load` when scrolled back or opened in lightbox.
+#[cfg(not(target_arch = "wasm32"))]
 pub const REST_REF_BYTES_BUDGET: usize = 4 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const REST_REF_BYTES_BUDGET: usize = 2 << 20;
 /// Cap on auxiliary metadata caches (`ref_sizes`, `shas`, and failed `Media.state` records).
 pub const MAX_META_ENTRIES: usize = 256;
 
@@ -61,12 +79,24 @@ pub const MAX_META_ENTRIES: usize = 256;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const STREAM_ANIMATIONS_OVER_BYTES: u64 = 4 << 20;
 
+/// Maximum single-frame decoded RGBA8 bytes permitted for an animated image on `wasm32`
+/// (`16 MiB`, covering 1920x1200+ lightbox GIFs without hitting Rune's 256 MiB desktop ceiling).
+#[cfg(target_arch = "wasm32")]
+pub(crate) const WASM_ANIM_FRAME_MAX_BYTES: u64 = 16 << 20;
+
+/// Maximum multi-frame RGBA8 + mip-chain bytes retained eagerly for an animated GIF/WebP/APNG on
+/// `wasm32` (`8 MiB`), falling back cleanly to frame 0 still above this threshold.
+#[cfg(target_arch = "wasm32")]
+pub(crate) const WASM_ANIM_MAX_BYTES: u64 = 8 << 20;
+
 /// Per-load decode limits for `session-view` animated images: native streams over 4 MiB; `wasm32`
-/// has no streaming decoder so `u64::MAX` (clamped to 256 MiB) keeps scaled web animations playing.
+/// caps multi-frame animation retention at 8 MiB and single-frame decode at 16 MiB.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new().with_stream_animations_over(STREAM_ANIMATIONS_OVER_BYTES);
 #[cfg(target_arch = "wasm32")]
-pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new().with_stream_animations_over(u64::MAX);
+pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new()
+    .with_max_alloc(WASM_ANIM_FRAME_MAX_BYTES)
+    .with_stream_animations_over(WASM_ANIM_MAX_BYTES);
 
 /// Maximum pixel count (width × height) for inline timeline animations kept animated via
 /// `load_scaled_with_limits`. Above this (e.g. a 4K animated WebP), thumbnails decode frame 0
@@ -203,11 +233,11 @@ pub(crate) fn decode_thumb(cache: &ImageCache, bytes: Arc<[u8]>, mime: &str, siz
     (image, max_px, scaled_weight(size, max_px))
 }
 
-/// Decodes an image at full source resolution for the lightbox viewer. On native, animated
-/// GIF/WebP/APNG payloads use `load_with_limits` with `ANIM_STREAM_LIMITS` to stream over 4 MiB;
-/// SVGs, static rasters, and `wasm32` loads use plain `load` to share cached `ImageCache` entries.
+/// Decodes an image at full source resolution for the lightbox viewer. Animated GIF/WebP/APNG
+/// payloads use `load_with_limits` with `ANIM_STREAM_LIMITS` (streaming over 4 MiB on native;
+/// capped at 8 MiB eager decode on `wasm32`); SVGs and static rasters use plain `load` to share
+/// cached `ImageCache` entries.
 pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>) -> Image {
-    #[cfg(not(target_arch = "wasm32"))]
     if !is_svg_bytes(&bytes) && is_animated_bytes(&bytes, "") {
         return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS);
     }

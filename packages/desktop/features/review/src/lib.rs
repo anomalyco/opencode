@@ -187,13 +187,19 @@ pub(crate) const REVIEW_CACHE_CAP: usize = 4;
 /// Total changed lines / hunk bytes pinned across `ReviewPane.cache` snapshots (shared via `Rc`
 /// with live same-directory `SessionReview`s; still capped so closed tabs do not retain unbounded diffs).
 pub(crate) const REVIEW_CACHE_MAX_LINES: usize = 20_000;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const REVIEW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const REVIEW_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum cached `/api/vcs` records kept hot while active across worktrees and servers.
 pub(crate) const VCS_CACHE_CAP: usize = 64;
 /// Resident `SessionReview` entries kept hot; older inactive sessions drop off the UI thread.
 pub(crate) const REVIEW_SESSIONS_CAP: usize = 4;
-/// Total retained bytes allowed across inactive background `SessionReview` entries (`16 MiB`).
+/// Total retained bytes allowed across inactive background `SessionReview` entries (`16 MiB` native / `2 MiB` wasm32).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const REVIEW_SESSIONS_MAX_INACTIVE_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const REVIEW_SESSIONS_MAX_INACTIVE_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) fn meta_lines(meta: &[Arc<ReviewFileMeta>]) -> usize {
     meta.iter().fold(0usize, |acc, m| acc.saturating_add(m.additions as usize).saturating_add(m.deletions as usize))

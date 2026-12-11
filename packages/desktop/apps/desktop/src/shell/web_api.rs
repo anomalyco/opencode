@@ -6,6 +6,9 @@ use rune::{AppHandle, AppSpec, Tx, Waker};
 use crate::{App, Route};
 
 pub const LATE_FONTS: &[&str] = crate::LATE_FONTS;
+pub fn is_commit_mono_font(url: &str) -> bool {
+    crate::appearance::fonts::is_commit_mono_url(url)
+}
 #[cfg(feature = "web-preview")]
 pub const PREVIEW_STORY: &str = crate::stories::COMPOSER_STORY_PATH;
 
@@ -37,6 +40,9 @@ pub fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     crate::poll(s, now, tx)
 }
+pub fn rest(s: &mut App, tx: &mut Tx) -> bool {
+    App::rest(s, tx)
+}
 pub fn storage_start() {
     crate::storage::start();
 }
@@ -61,8 +67,22 @@ pub fn launch_ready(s: &mut App, tx: &mut Tx) -> bool {
 pub fn view_scale(s: &App) -> f32 {
     crate::windows::view_scale(s)
 }
-pub fn set_window_scale(s: &mut App, scale: f32) {
+pub fn set_window_scale(s: &mut App, scale: f32) -> bool {
+    if rune::Tracked::untracked(&s.window).scale.to_bits() == scale.to_bits() {
+        return false;
+    }
     s.window.scale = scale;
+    true
+}
+/// Seeds narrow layout state from the initial CSS viewport width before Frame 0 so phones render
+/// the narrow layout immediately instead of shaping an 820 pt desktop layout and discarding it.
+pub fn seed_narrow(s: &mut App, css_width: f32) {
+    let zoom = s.effective_zoom().clamp(0.25, 4.0);
+    let width = (css_width / zoom).min(crate::narrow::machine::BREAKPOINT);
+    if width.is_finite() && width > 0.0 {
+        let narrow = s.layout.narrow.measure(width);
+        session_view::style::set_narrow(narrow);
+    }
 }
 pub fn set_inbox_wake(s: &mut App, wake: Waker) {
     s.launch.inbox_wake = Some(wake);

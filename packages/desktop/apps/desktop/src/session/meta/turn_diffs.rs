@@ -20,12 +20,18 @@ const READY_CAP: usize = 16;
 /// Approximate heap-byte budget across all cached `State::Ready` entries. Eviction under this
 /// budget skips entries viewed in the current or previous view epoch so 2+ simultaneously mounted
 /// multi-MiB rows never thrash in a refetch loop (`READY_CAP` is still strictly enforced).
+#[cfg(not(target_arch = "wasm32"))]
 const READY_MAX_BYTES: usize = 8 << 20;
+#[cfg(target_arch = "wasm32")]
+const READY_MAX_BYTES: usize = 2 << 20;
 /// Cap on remembered `State::Failed` entries so offline/error runs cannot grow `states` forever.
 const FAILED_CAP: usize = 64;
 /// Target heap-byte ceiling retained across off-tab `State::Ready` entries during active
 /// 30-second and 5-minute maintenance sweeps (active-tab entries keep `READY_MAX_BYTES`).
+#[cfg(not(target_arch = "wasm32"))]
 const COLD_TRIM_BUDGET: usize = 1 << 20;
+#[cfg(target_arch = "wasm32")]
+const COLD_TRIM_BUDGET: usize = 512 << 10;
 /// Drop evicted or forgotten `Box<[TurnDiffFile]>` slices off the UI thread at or above this size.
 const OFF_THREAD_DROP_BYTES: usize = 256 << 10;
 /// Minimum `HashMap` capacity kept before `shrink_to_fit` runs on `states`.

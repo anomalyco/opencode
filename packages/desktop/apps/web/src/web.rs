@@ -4,12 +4,14 @@
 //! shared link never traps the module. The page (index.html) takes a password out of its address
 //! before it loads this, and hands it to [`start`].
 
+use std::cell::Cell;
+
 use opencode_desktop::{App, web_api};
 use wasm_bindgen::{JsCast, closure::Closure, prelude::wasm_bindgen};
 
 use crate::browser_history;
 
-#[wasm_bindgen(inline_js = "export function initialPointer() {\n  const hoverNone = matchMedia('(hover: none)').matches;\n  const coarse = matchMedia('(pointer: coarse)').matches;\n  return (hoverNone ? 1 : 0) | (hoverNone && coarse ? 2 : 0);\n}\nexport function initialCpuCanvasOnly() {\n  return !(globalThis.navigator && 'gpu' in globalThis.navigator) || globalThis.RUNE_CPU_FIRST === 'only';\n}\nexport function watchPermanentCpuCanvas(onPermanent) {\n  if (typeof PerformanceObserver === 'undefined') return;\n  const marks = new Set(['web.gpu.failed', 'web.handover.failed', 'web.gpu.lost']);\n  const obs = new PerformanceObserver(list => {\n    for (const entry of list.getEntries()) {\n      if (marks.has(entry.name)) {\n        obs.disconnect();\n        onPermanent();\n        return;\n      }\n    }\n  });\n  try { obs.observe({ type: 'mark', buffered: true }); } catch {}\n}\nexport function watchKeyboardDismiss(onDismiss) {\n  let touchDown = 0;\n  window.addEventListener('touchstart', () => { touchDown++; }, { passive: true, capture: true });\n  const end = () => { touchDown = Math.max(0, touchDown - 1); };\n  window.addEventListener('touchend', end, { passive: true, capture: true });\n  window.addEventListener('touchcancel', end, { passive: true, capture: true });\n  window.addEventListener('focusout', ev => {\n    const tag = ev.target?.tagName;\n    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return;\n    queueMicrotask(() => {\n      if (touchDown > 0) return;\n      const a = document.activeElement?.tagName;\n      if (a === 'TEXTAREA' || a === 'INPUT') return;\n      onDismiss();\n    });\n  });\n}\n")]
+#[wasm_bindgen(inline_js = "export function initialPointer() {\n  const hoverNone = matchMedia('(hover: none)').matches;\n  const coarse = matchMedia('(pointer: coarse)').matches;\n  return (hoverNone ? 1 : 0) | (hoverNone && coarse ? 2 : 0);\n}\nexport function initialCpuCanvasOnly() {\n  return !(globalThis.navigator && 'gpu' in globalThis.navigator) || globalThis.RUNE_CPU_FIRST === 'only';\n}\nexport function watchPermanentCpuCanvas(onPermanent) {\n  if (typeof PerformanceObserver === 'undefined') return;\n  const marks = new Set(['web.gpu.failed', 'web.handover.failed', 'web.gpu.lost']);\n  const obs = new PerformanceObserver(list => {\n    for (const entry of list.getEntries()) {\n      if (marks.has(entry.name)) {\n        obs.disconnect();\n        onPermanent();\n        return;\n      }\n    }\n  });\n  try { obs.observe({ type: 'mark', buffered: true }); } catch {}\n}\nexport function watchKeyboardDismiss(onDismiss) {\n  let touchDown = 0;\n  window.addEventListener('touchstart', () => { touchDown++; }, { passive: true, capture: true });\n  const end = () => { touchDown = Math.max(0, touchDown - 1); };\n  window.addEventListener('touchend', end, { passive: true, capture: true });\n  window.addEventListener('touchcancel', end, { passive: true, capture: true });\n  window.addEventListener('focusout', ev => {\n    const tag = ev.target?.tagName;\n    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return;\n    queueMicrotask(() => {\n      if (touchDown > 0) return;\n      const a = document.activeElement?.tagName;\n      if (a === 'TEXTAREA' || a === 'INPUT') return;\n      onDismiss();\n    });\n  });\n}\nexport function watchDevicePixelRatio(onChange) {\n  const read = () => {\n    const dpr = window.devicePixelRatio;\n    return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 0;\n  };\n  let last = read();\n  let media = null;\n  const watch = () => {\n    media?.removeEventListener('change', check);\n    media = null;\n    if (last <= 0 || typeof matchMedia !== 'function') return;\n    let m = matchMedia(`(resolution: ${last}dppx)`);\n    if (!m.matches) {\n      const wk = matchMedia(`(-webkit-device-pixel-ratio: ${last})`);\n      if (wk.matches) m = wk;\n    }\n    media = m;\n    media.addEventListener('change', check, { once: true });\n  };\n  const check = () => {\n    const next = read();\n    if (next === last) { watch(); return; }\n    last = next;\n    watch();\n    if (next > 0) onChange(next);\n  };\n  watch();\n  window.addEventListener('resize', check, { passive: true });\n  window.visualViewport?.addEventListener('resize', check, { passive: true });\n}\n")]
 extern "C" {
     #[wasm_bindgen(js_name = initialPointer)]
     fn initial_pointer() -> u32;
@@ -19,6 +21,14 @@ extern "C" {
     fn watch_permanent_cpu_canvas(on_permanent: &js_sys::Function);
     #[wasm_bindgen(js_name = watchKeyboardDismiss)]
     fn watch_keyboard_dismiss(on_dismiss: &js_sys::Function);
+    #[wasm_bindgen(js_name = watchDevicePixelRatio)]
+    fn watch_device_pixel_ratio(on_change: &js_sys::Function);
+}
+
+thread_local! {
+    /// Cached `window.devicePixelRatio`, initialized once at boot and updated by resize / DPR
+    /// media-query listeners so `poll` never crosses JS FFI on every frame.
+    static CACHED_DPR: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 #[cfg(feature = "playground")]
@@ -123,6 +133,7 @@ pub fn start(password: Option<String>) {
     opencode_ui::style::set_permanent_cpu_canvas(cpu_only);
     // The dictionaries beside the page (`spell/`, scripts/web.ps1).
     rune::spell::set_web_dictionaries(&["en-US"]);
+    CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
     let args = page_args();
     rune::tooling::Args::parse_from(args.clone());
@@ -144,21 +155,27 @@ pub fn start(password: Option<String>) {
         };
         let app = web_api::LATE_FONTS
             .iter()
+            .copied()
+            .filter(|&url| !web_api::is_commit_mono_font(url))
             .fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
         let handle = app.handle();
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
         opencode_i18n::on_loaded(move || i18n_wake());
         browser_history::listen(handle.clone());
+        sync_device_scale(handle.clone());
         sync_keyboard_dismiss(handle.clone());
         if !cpu_only {
             sync_permanent_cpu_canvas(handle.clone());
         }
         web_api::attach_perf(app, move || {
             let mut s = web_api::new_preview_app();
-            if let Some(dpr) = device_scale() {
-                web_api::set_window_scale(&mut s, dpr);
+            if let Some(dpr) = CACHED_DPR.get() {
+                let _ = web_api::set_window_scale(&mut s, dpr);
                 opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
+            }
+            if let Some(width) = viewport_width() {
+                web_api::seed_narrow(&mut s, width);
             }
             web_api::set_inbox_wake(&mut s, wake);
             s
@@ -170,6 +187,7 @@ pub fn start(password: Option<String>) {
                 ready || opened
             });
         })
+        .on_rest(web_api::rest)
         .run();
     }
     #[cfg(not(feature = "playground"))]
@@ -189,12 +207,17 @@ pub fn start(password: Option<String>) {
         web_api::launch_defer();
         web_api::launch_start_first_reads();
         let app_spec = rune::AppSpec { families: web_api::launch_families(), poll: Some(poll), ..web_api::spec(web_api::new_app) };
-        let app = web_api::LATE_FONTS.iter().fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
+        let app = web_api::LATE_FONTS
+            .iter()
+            .copied()
+            .filter(|&url| !web_api::is_commit_mono_font(url))
+            .fold(web_api::rune_app(app_spec).args(args), |app, url| app.font_url_later(url));
         let handle = app.handle();
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
         opencode_i18n::on_loaded(move || i18n_wake());
         browser_history::listen(handle.clone());
+        sync_device_scale(handle.clone());
         sync_keyboard_dismiss(handle.clone());
         if !cpu_only {
             sync_permanent_cpu_canvas(handle.clone());
@@ -202,9 +225,12 @@ pub fn start(password: Option<String>) {
         flush_on_pagehide();
         web_api::attach_perf(app, move || {
             let mut s = web_api::new_app();
-            if let Some(dpr) = device_scale() {
-                web_api::set_window_scale(&mut s, dpr);
+            if let Some(dpr) = CACHED_DPR.get() {
+                let _ = web_api::set_window_scale(&mut s, dpr);
                 opencode_ui::scroller::set_device_scale(web_api::view_scale(&s));
+            }
+            if let Some(width) = viewport_width() {
+                web_api::seed_narrow(&mut s, width);
             }
             web_api::set_inbox_wake(&mut s, wake);
             s
@@ -213,19 +239,53 @@ pub fn start(password: Option<String>) {
             web_api::storage_presented();
             handle.update_if(web_api::launch_ready);
         })
+        .on_rest(web_api::rest)
         .run();
     }
 }
 
 /// The page's device pixel ratio, when the browser gives a usable one.
 fn device_scale() -> Option<f32> {
-    web_sys::window().map(|w| w.device_pixel_ratio() as f32).filter(|&v| v > 0.0)
+    web_sys::window()
+        .map(|w| w.device_pixel_ratio() as f32)
+        .filter(|&v| v.is_finite() && v > 0.0)
+}
+
+/// The page's initial CSS viewport width (`window.innerWidth`), when the browser gives a usable one.
+fn viewport_width() -> Option<f32> {
+    web_sys::window()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .filter(|&v| v.is_finite() && v > 0.0)
+}
+
+/// Keeps `CACHED_DPR` and `App::window.scale` synced on resize, visual-viewport resize, and DPR
+/// media-query changes without crossing JS FFI on every `poll`.
+fn sync_device_scale(handle: rune::AppHandle<App>) {
+    let on_change = Closure::<dyn FnMut(f64)>::new(move |dpr: f64| {
+        let dpr = dpr as f32;
+        if !dpr.is_finite() || dpr <= 0.0 {
+            return;
+        }
+        CACHED_DPR.set(Some(dpr));
+        handle.update_if(move |s, _| {
+            if web_api::set_window_scale(s, dpr) {
+                opencode_ui::scroller::set_device_scale(web_api::view_scale(s));
+                true
+            } else {
+                false
+            }
+        });
+    });
+    watch_device_pixel_ratio(on_change.as_ref().unchecked_ref());
+    on_change.forget();
 }
 
 /// The app's poll, then the browser's history catching up with where it went.
 fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
-    if let Some(dpr) = device_scale() {
-        web_api::set_window_scale(s, dpr);
+    if let Some(dpr) = CACHED_DPR.get() {
+        let _ = web_api::set_window_scale(s, dpr);
     }
     let changed = web_api::poll(s, now, tx);
     browser_history::sync(s);
