@@ -1,14 +1,19 @@
+import { AI } from "@opencode/ai/effect"
 // #region decisions
+import { NodeFileSystem } from "@effect/platform-node"
 import { Effect } from "effect"
-import { AI, ai } from "@opencode/ai/effect"
+import { fileURLToPath } from "node:url"
+import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
-// #endregion
 
-// #region decisions
-export const program = ai.decision
-  .generate({
+const program = Effect.gen(function* () {
+  const photo = yield* ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+  return yield* ai.decision.generate({
     model: openai().decision("gpt-6-luna"),
-    input: [{ type: "text", text: "I was charged twice. Please refund the duplicate payment." }],
+    input: [
+      { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
+      { type: "media", media: photo },
+    ],
     questions: [
       { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
       {
@@ -25,7 +30,13 @@ export const program = ai.decision
       },
     ],
   })
-  .pipe(Effect.map((response) => response.answers))
+}).pipe(Effect.provide(NodeFileSystem.layer))
 // #endregion
 
-if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))
+export { program }
+
+if (import.meta.main) {
+  const response = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
+  const [refund, department, urgency] = response.answers
+  console.log(refund, department, urgency)
+}

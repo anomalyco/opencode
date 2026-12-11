@@ -62,12 +62,21 @@ const dedent = (lines: ReadonlyArray<string>) => {
 }
 
 /** README with every `<!-- example: key -->` block replaced by its snippet. */
-export const renderReadme = (readme: string, map = snippets()) =>
-  readme.replace(/(<!-- example: (\S+) -->\n)```ts\n[\s\S]*?\n```/g, (_, marker: string, key: string) => {
-    const snippet = map[key]
-    if (snippet === undefined) throw new Error(`README references missing example region ${key}`)
-    return `${marker}\`\`\`ts\n${snippet.code}\n\`\`\``
-  })
+export const renderReadme = (readme: string, map = snippets()) => {
+  const markers = readme.match(/^<!-- example: \S+ -->$/gm)?.length ?? 0
+  let rendered = 0
+  const result = readme.replace(
+    /^(<!-- example: (\S+) -->\n\s*)```ts\n[\s\S]*?\n```/gm,
+    (_, marker: string, key: string) => {
+      const snippet = map[key]
+      if (snippet === undefined) throw new Error(`README references missing example region ${key}`)
+      rendered++
+      return `${marker}\`\`\`ts\n${snippet.code}\n\`\`\``
+    },
+  )
+  if (rendered !== markers) throw new Error("Every <!-- example: ... --> marker must be followed by a ts code block")
+  return result
+}
 
 const entryPoints = {
   "@opencode/ai": "../src/index.ts",

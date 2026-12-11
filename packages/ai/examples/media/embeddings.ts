@@ -1,5 +1,8 @@
 import { AI } from "@opencode/ai"
+// #region embeddings
+// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 import { openai } from "@opencode/ai/providers"
+// #endregion
 
 export async function main(fetch?: typeof globalThis.fetch) {
   const ai = AI.make({ fetch })

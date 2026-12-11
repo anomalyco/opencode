@@ -548,14 +548,20 @@ values, or a `score` on ordered levels, each with the probability of every optio
 <!-- example: media/decisions.effect#decisions -->
 
 ```ts
+import { NodeFileSystem } from "@effect/platform-node"
 import { Effect } from "effect"
-import { AI, ai } from "@opencode/ai/effect"
+import { fileURLToPath } from "node:url"
+import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
-export const program = ai.decision
-  .generate({
+const program = Effect.gen(function* () {
+  const photo = yield* ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+  return yield* ai.decision.generate({
     model: openai().decision("gpt-6-luna"),
-    input: [{ type: "text", text: "I was charged twice. Please refund the duplicate payment." }],
+    input: [
+      { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
+      { type: "media", media: photo },
+    ],
     questions: [
       { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
       {
@@ -572,9 +578,7 @@ export const program = ai.decision
       },
     ],
   })
-  .pipe(Effect.map((response) => response.answers))
-
-if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))
+}).pipe(Effect.provide(NodeFileSystem.layer))
 ```
 
 `input` is a JSON object or an ordered list of `text`, `json` and `media` parts. Answers come back in question order.
@@ -620,6 +624,9 @@ Embedding models turn each value into a vector, returned in value order.
 <!-- example: media/embeddings#embeddings -->
 
 ```ts
+// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
+import { openai } from "@opencode/ai/providers"
+
 const response = await ai.embedding.generate({
   model: openai().embedding("text-embedding-3-small"),
   values: ["I was charged twice.", "How do I reset my password?"],
@@ -1662,6 +1669,11 @@ the requests sent by code under test:
 <!-- example: testing/test-llm.effect#test-llm -->
 
 ```ts
+import { Effect } from "effect"
+import { ai, Message } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+import { TestLLM } from "@opencode/ai/testing"
+
 const model = openai().model("gpt-4.1-mini")
 
 // Code under test: it only needs `AI`.

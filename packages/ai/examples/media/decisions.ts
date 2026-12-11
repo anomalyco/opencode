@@ -1,12 +1,19 @@
+import { fileURLToPath } from "node:url"
 import { AI } from "@opencode/ai"
+// #region decisions
 import { openai } from "@opencode/ai/providers"
+// #endregion
 
 export async function main(fetch?: typeof globalThis.fetch) {
   const ai = AI.make({ fetch })
   // #region decisions
+  const photo = await ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
   const response = await ai.decision.generate({
     model: openai().decision("gpt-6-luna"),
-    input: [{ type: "text", text: "I was charged twice. Please refund the duplicate payment." }],
+    input: [
+      { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
+      { type: "media", media: photo },
+    ],
     questions: [
       { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
       {
