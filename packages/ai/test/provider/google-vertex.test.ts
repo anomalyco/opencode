@@ -164,6 +164,39 @@ describe("Google Vertex providers", () => {
     }),
   )
 
+  it.effect("sends only the configured Authorization header when apiKey is false", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(
+        ai.request({
+          model: GoogleVertex.googleVertex({
+            apiKey: false,
+            project: "vertex-project",
+            headers: { authorization: "Bearer identity" },
+          }).model("gemini-3.5-flash"),
+          prompt: "Say hello.",
+        }),
+      ).pipe(
+        Effect.provide(
+          dynamicResponse((input) =>
+            Effect.gen(function* () {
+              const request = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              expect(request.headers.get("authorization")).toBe("Bearer identity")
+              expect(request.headers.get("x-goog-api-key")).toBeNull()
+              return input.respond(
+                sseEvents({
+                  candidates: [{ content: { role: "model", parts: [{ text: "Hello." }] }, finishReason: "STOP" }],
+                }),
+                { headers: { "content-type": "text/event-stream" } },
+              )
+            }),
+          ),
+        ),
+      )
+
+      expect(response.text).toBe("Hello.")
+    }),
+  )
+
   it.effect("adds billing labels to Vertex Gemini requests", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(

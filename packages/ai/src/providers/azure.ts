@@ -81,10 +81,16 @@ export const azure = ({
   const query = { "api-version": apiVersion ?? "v1", ...queryParams }
   const proxy =
     baseURL !== undefined && !(URL.canParse(baseURL) && new URL(baseURL).hostname.endsWith(".openai.azure.com"))
-  const key = (header: string) =>
-    Auth.remove("authorization").andThen(
-      Auth.fromAuthentication(Provider.apiKey("AZURE_OPENAI_API_KEY", { header }), settings.apiKey),
-    )
+  // A key replaces any `Authorization` header. `apiKey: false` sends no key, so an `Authorization` header the caller
+  // set (e.g. an identity's token) is kept.
+  const key = (header: string) => {
+    const format = Provider.apiKey("AZURE_OPENAI_API_KEY", { header })
+    const render = (credential: Auth.Credential) =>
+      Auth.remove("authorization").andThen(Auth.fromApiKey(format, credential))
+    return settings.apiKey === false
+      ? Auth.withKey(Auth.none, render)
+      : Auth.withKey(render(Auth.apiKeyCredential(format.env, settings.apiKey)), render)
+  }
   // Deployment-based URLs serve each model under `/deployments/<model>`.
   const openai = {
     ...(useDeploymentBasedUrls

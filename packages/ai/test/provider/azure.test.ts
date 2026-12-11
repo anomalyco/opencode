@@ -68,4 +68,21 @@ describe("Azure Messages", () => {
       expect(messages.headers.get("authorization")).toBeNull()
     }),
   )
+
+  it.effect("keeps a configured Authorization header when apiKey is false", () =>
+    Effect.gen(function* () {
+      const provider = Azure.azure({
+        resourceName: "fixture",
+        apiKey: false,
+        headers: { authorization: "Bearer identity" },
+      })
+      const responses = yield* send(provider.model("gpt-5"))
+      const messages = yield* send(provider.model("claude-haiku-4-5", { api: "messages" }))
+
+      expect(responses.headers.get("authorization")).toBe("Bearer identity")
+      expect(responses.headers.get("api-key")).toBeNull()
+      expect(messages.headers.get("authorization")).toBe("Bearer identity")
+      expect(messages.headers.get("x-api-key")).toBeNull()
+    }),
+  )
 })

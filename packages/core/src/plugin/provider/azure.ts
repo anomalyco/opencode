@@ -445,6 +445,8 @@ export function make(
       // Entra bearer tokens are minted per request from the target URL's scope, so they are injected
       // at the transport hooks rather than stored as a credential.
       const bearer = Effect.fn("AzurePlugin.bearer")(function* (url: string) {
+        // A provider that names an identity sends that identity's token instead, as chat does.
+        if ((yield* providers.get(Provider.ID.azure))?.experimental?.identity !== undefined) return
         const { credential } = yield* activeCredential(ctx, Provider.ID.azure)
         if (credential?.type !== "external" || credential.methodID !== methodID) return
         const target = new URL(url)
