@@ -321,7 +321,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   if (raw.tool === "fetch") return { tool: "webfetch", status, input: pickJson(input, ["url", "method"]) }
 
-  if (raw.tool === "search") return { tool: CODEMODE_SEARCH_TOOL, status, input }
+  if (raw.tool === "search") return { tool: CODEMODE_SEARCH_TOOL, status, input: searchDisplayInput(input) }
 
   if (raw.tool === "agent") {
     const label = Predicate.isString(input.label) && input.label.trim() ? input.label.trim() : undefined
@@ -357,6 +357,18 @@ function firstLine(text: string): string {
   const line = text.trim().split("\n")[0]?.trim() ?? ""
 
   return line.length > 120 ? `${line.slice(0, 119)}…` : line
+}
+
+// Search calls arrive as `{ requests: [...] }`; older sessions stored a single `{ query?, namespace? }`. A row shows the
+// first request.
+function searchDisplayInput(input: Record<string, JsonValue>) {
+  if (!Array.isArray(input.requests)) return input
+
+  const first = input.requests[0]
+
+  if (Predicate.isString(first)) return { query: first }
+
+  return isJsonObject(first) ? first : {}
 }
 
 function isJsonObject(value: JsonValue | undefined): value is Record<string, JsonValue> {

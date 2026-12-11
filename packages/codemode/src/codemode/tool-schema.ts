@@ -43,6 +43,8 @@ const MAX_RENDER_DEPTH = 8
 type RenderContext = {
   readonly definitions: Readonly<Record<string, JsonSchema>>
   readonly pretty: boolean
+  /** Between the fields of an object written on one line. */
+  readonly separator?: string
 }
 
 const hasUnresolvedRef = (schema: JsonSchema, definitions: Readonly<Record<string, JsonSchema>>): boolean => {
@@ -214,7 +216,7 @@ const renderSchema = (
     if (!ctx.pretty) {
       const fields = properties.map(field)
       if (indexType !== undefined) fields.push(`[key: string]: ${indexType}`)
-      return fields.length === 0 ? "{}" : `{ ${fields.join("; ")} }`
+      return fields.length === 0 ? "{}" : `{ ${fields.join(ctx.separator ?? "; ")} }`
     }
 
     if (properties.length === 0 && indexType === undefined) return "{}"
@@ -269,6 +271,37 @@ export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   }
 }
 
+/**
+ * A tool's input, or decoded output, type on one line: `{ a: string, b?: Array<{…}> }`. Each top-level member's type
+ * (or a non-object type as a whole) folds its nested objects into `{…}`, innermost first, until it fits in 40 chars.
+ */
+export const typeLine = <R>(tool: Tool<R>, side: "input" | "output"): string => {
+  try {
+    const document = side === "input" ? inputDocument(tool) : tool.output && schemaDocument(tool.output, true)
+    if (document === undefined) return "unknown"
+    const ctx = { definitions: document.definitions, pretty: false, separator: ", " }
+    const schema = document.schema
+    if (schema.properties === undefined) return fold(renderSchema(schema, ctx))
+    const required = new Set(schema.required ?? [])
+    const members = Object.entries(schema.properties).map(
+      ([name, value]) => `${renderKey(name)}${required.has(name) ? "" : "?"}: ${fold(renderSchema(value, ctx, 1))}`,
+    )
+    return members.length === 0 ? "{}" : `{ ${members.join(", ")} }`
+  } catch {
+    return "unknown"
+  }
+}
+
+const fold = (type: string) => {
+  let text = type
+  while (text.length > 40) {
+    const next = text.replace(/\{(?!…\})[^{}]*\}/, "{…}")
+    if (next === text) return text
+    text = next
+  }
+  return text
+}
+
 /** A freeform tool whose input is one required string field takes that string directly: `tools.patch(patchText: string)`. */
 export const stringParameter = <R>(tool: Tool<R>) => {
   if (!tool.freeform) return undefined
@@ -286,15 +319,17 @@ export const stringParameter = <R>(tool: Tool<R>) => {
   }
 }
 
-const inputDocument = <R>(tool: Tool<R>) => {
-  const document = isEffectSchema(tool.input)
-    ? (Schema.toJsonSchemaDocument(tool.input, { onExcessProperty: "error" }) as {
+const inputDocument = <R>(tool: Tool<R>) => schemaDocument(tool.input, false)
+
+const schemaDocument = (input: SchemaType, decoded: boolean) => {
+  const document = isEffectSchema(input)
+    ? (Schema.toJsonSchemaDocument(decoded ? Schema.toType(input) : input, { onExcessProperty: "error" }) as {
         readonly schema: JsonSchema
         readonly definitions: Readonly<Record<string, JsonSchema>>
       })
     : {
-        schema: tool.input,
-        definitions: { ...(tool.input.definitions ?? {}), ...(tool.input.$defs ?? {}) },
+        schema: input,
+        definitions: { ...(input.definitions ?? {}), ...(input.$defs ?? {}) },
       }
   if (document.schema.$ref === undefined) return document
   const name = definitionName(document.schema.$ref)

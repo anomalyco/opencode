@@ -290,7 +290,7 @@ describe("suspend", () => {
       ],
       [
         "search",
-        `return (await search({ query: "slow" })).items.length`,
+        `return (await search({ query: "slow" })).tools.length`,
         () => searching.promise,
         () => searched.resolve(),
         "search",

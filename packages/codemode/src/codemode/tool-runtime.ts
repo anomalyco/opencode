@@ -11,9 +11,10 @@ import {
   isEmptyInput,
   outputTypeScript,
   stringParameter,
+  typeLine,
 } from "./tool-schema.js"
 import { isNamespace, type Namespace } from "./namespace.js"
-import { type Durable, type ExecuteFn, isTool, type Tool, type ToolContext } from "./tool.js"
+import { type Durable, type ExecuteFn, isTool, make, type Tool, type ToolContext } from "./tool.js"
 import type { Tools } from "./tools.js"
 
 export type Services<T> = ServicesOf<T, []>
@@ -104,25 +105,35 @@ export type ToolDescription = {
   readonly signature: string
 }
 
-const defaultSearchLimit = 10
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
-const SearchInput = Schema.Struct({
+const SearchRequest = Schema.Struct({
   query: Schema.optionalKey(Schema.String),
   namespace: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(PositiveInt),
   offset: Schema.optionalKey(NonNegativeInt),
 })
-const SearchItem = Schema.Struct({
-  path: Schema.String,
-  description: Schema.String,
-  signature: Schema.String,
-})
+type SearchRequest = typeof SearchRequest.Type
+// `search(a, b)`, `search([a, b])` and `search(a)` all arrive as one list of requests.
+const SearchInput = Schema.Struct({ requests: Schema.Array(Schema.Union([Schema.String, SearchRequest])) })
 const SearchOutput = Schema.Struct({
-  items: Schema.Array(SearchItem),
-  remaining: NonNegativeInt,
-  next: Schema.NullOr(Schema.Struct({ offset: NonNegativeInt })),
+  tools: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      description: Schema.String,
+      input: Schema.String,
+      output: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  // Several unfinished requests continue together, as a batch.
+  next: Schema.optionalKey(Schema.Union([SearchRequest, Schema.Array(SearchRequest)])),
+  didYouMean: Schema.optionalKey(Schema.Array(Schema.String)),
+  unknown: Schema.optionalKey(Schema.String),
 })
+
+/** The \`search\` global as host instructions describe it, in the wording models were measured with. */
+export const searchSignature =
+  "search(...requests: Array<string | { query?: string, namespace?: string, limit?: number, offset?: number }>): Promise<{ tools: Array<{ path: string, description: string, input: string, output?: string }>, next?: object }>"
 export const toolExpression = (path: string) =>
   "tools" +
   path
@@ -190,14 +201,25 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
       // Joining the final fragments avoids retaining the rendering's intermediate string ropes in JSC.
       return (signature ??= [
         toolExpression(visible.path),
-        stringParameter(visible.tool)?.signature ??
-          (isEmptyInput(visible.tool) ? "()" : `(${inputTypeScript(visible.tool, true)})`),
+        parameterList(visible.tool),
         `: Promise<${outputTypeScript(visible.tool, true)}>`,
       ].join(""))
     },
   }
 }
 
+const parameterList = <R>(tool: Tool<R>) =>
+  stringParameter(tool)?.signature ?? (isEmptyInput(tool) ? "()" : `(${inputTypeScript(tool, true)})`)
+
+/** A tool's argument and result types as search shows them: in full and documented, or each on one line. */
+const searchTypes = <R>(tool: Tool<R>, full: boolean) => {
+  const output = tool.output === undefined ? undefined : full ? outputTypeScript(tool, true) : typeLine(tool, "output")
+  return {
+    input: !full ? typeLine(tool, "input") : isEmptyInput(tool) ? "{}" : inputTypeScript(tool, true),
+    // A tool that declares no useful result type has no `output`.
+    ...(output === undefined || output === "void" || output === "unknown" ? {} : { output }),
+  }
+}
 /** Tools indexed once per runtime, with discovery materialized on demand. */
 type Prepared<R = never> = {
   readonly root: ToolNode<R>
@@ -213,6 +235,8 @@ type SearchEntry = {
   readonly text: () => Readonly<Record<SearchField, ReadonlyArray<string>>>
   /** Words in the tool's own name (the last path segment). */
   readonly nameLength: number
+  /** The tool's types as search shows them, in full or on one line, rendered when first shown. */
+  readonly types: (full: boolean) => ReturnType<typeof searchTypes>
 }
 
 type SearchField = "namespace" | "name" | "description" | "parameters" | "namespaceDescription"
@@ -446,80 +470,278 @@ const rank = (
     .map(({ entry }) => entry)
 }
 
-// Each tool by its path and by the expression that calls it, for exact-match lookups. Both are unique per tool.
-const exactEntries = new WeakMap<
-  ReadonlyArray<SearchEntry>,
-  { readonly paths: Map<string, SearchEntry>; readonly expressions: Map<string, SearchEntry> }
->()
-const exactLookup = (searchIndex: ReadonlyArray<SearchEntry>) => {
-  const known = exactEntries.get(searchIndex)
-  if (known !== undefined) return known
-  const made = {
-    paths: new Map(searchIndex.map((entry) => [entry.description.path, entry])),
-    expressions: new Map(searchIndex.map((entry) => [toolExpression(entry.description.path), entry])),
-  }
-  exactEntries.set(searchIndex, made)
-  return made
+const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => {
+  let known: Discovery | undefined
+  return make({
+    description: "Search available tools",
+    input: SearchInput,
+    output: SearchOutput,
+    execute: (input) =>
+      Effect.sync(() => {
+        const discovery = (known ??= discover(searchIndex))
+        const pages = input.requests.map((request) =>
+          typeof request === "string" ? routeString(discovery, request) : routeRequest(discovery, request),
+        )
+        // An exact lookup may show a long description, so it gets twice the room.
+        return fitResult(pages, pages.every((page) => page.view === "exact") ? 24 * 1024 : 12 * 1024)
+      }),
+  })
 }
 
-const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
-  _tag: "CodeModeTool",
-  description: "Search available tools",
-  input: SearchInput,
-  output: SearchOutput,
-  execute: (input) =>
-    Effect.sync(() => {
-      const request = input as typeof SearchInput.Type
-      const query = request.query ?? ""
-      const offset = request.offset ?? 0
-      let ns = request.namespace
-      if (ns !== undefined && !searchIndex.some((entry) => entry.description.path.startsWith("tools."))) {
-        if (ns === "tools") ns = undefined
-        else if (ns.startsWith("tools.")) ns = ns.slice("tools.".length)
-      }
-      const inScope = (entry: SearchEntry) =>
-        ns === undefined || entry.description.path === ns || entry.description.path.startsWith(`${ns}.`)
-      const scoped = ns === undefined ? searchIndex : searchIndex.filter(inScope)
-      const trimmed = query.trim()
-      const pathQuery = trimmed.startsWith("tools.") ? trimmed.slice("tools.".length) : trimmed
-      const lookup = exactLookup(searchIndex)
-      const exact =
-        pathQuery === ""
-          ? undefined
-          : [lookup.paths.get(pathQuery), lookup.expressions.get(trimmed)]
-              .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
-              .toSorted((left, right) => left.position - right.position)[0]
-      if (exact !== undefined) {
-        return {
-          items: [{ ...exact.description, path: toolExpression(exact.description.path) }],
-          remaining: 0,
-          next: null,
-        }
-      }
-      const ranked = rank(scoped, pathQuery, searchIndex)
-      const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
-        ...description,
-        path: toolExpression(description.path),
-      }))
-      const remaining = Math.max(0, ranked.length - offset - items.length)
-      return {
-        items,
-        remaining,
-        next: remaining > 0 ? { offset: offset + items.length } : null,
-      }
-    }),
+const discover = (entries: ReadonlyArray<SearchEntry>) => ({
+  entries,
+  paths: new Map(entries.map((entry) => [entry.description.path, entry])),
+  namespaces: [
+    ...new Set(
+      entries.flatMap((entry) => {
+        const segments = entry.description.path.split(".")
+        return segments.slice(1).map((_, index) => segments.slice(0, index + 1).join("."))
+      }),
+    ),
+  ].sort(compareText),
 })
+type Discovery = ReturnType<typeof discover>
 
-/** Exact callable signature of the built-in `search` function, for host-owned instructions. */
-export const searchSignature = (() => {
-  const tool = makeSearchTool([])
-  return `search(query: string | ${inputTypeScript(tool, true)}): ${outputTypeScript(tool, true)}`
-})()
+/**
+ * What one request found. \`view\` is how its tools are shown: \`exact\` and \`full\` with full documented types (an exact
+ * lookup's description longer), \`query\` with a description of up to 300 chars, \`brief\` with its first sentence; the
+ * last two with types on one line. \`next\` continues from the page's first tool.
+ */
+type SearchPage = {
+  readonly entries: ReadonlyArray<SearchEntry>
+  readonly view: "exact" | "full" | "query" | "brief"
+  readonly remaining: number
+  readonly next?: SearchRequest & { readonly offset: number }
+  readonly didYouMean?: ReadonlyArray<string>
+  readonly unknown?: string
+}
 
+const emptyPage: SearchPage = { entries: [], view: "brief", remaining: 0 }
+
+// First match wins: a tool path, a namespace, a unique bare tool name, a missing tool in a namespace, a query.
+const routeString = (discovery: Discovery, raw: string): SearchPage => {
+  const name = pathOf(raw)
+  const exact = discovery.paths.get(name)
+  if (exact !== undefined) return { ...emptyPage, entries: [exact], view: "exact" }
+  if (name === "" || /\s/.test(name)) return queryPage(discovery, raw.trim(), undefined, {})
+  const bare = name.includes(".")
+    ? []
+    : discovery.entries.filter((entry) => entry.description.path.endsWith(`.${name}`))
+  if (bare.length === 1) return { ...emptyPage, entries: bare, view: "exact" }
+  if (!name.includes(".")) {
+    const namespace = resolveNamespace(discovery, name).matched
+    return namespace === undefined
+      ? queryPage(discovery, raw.trim(), undefined, {})
+      : namespacePage(discovery, namespace, {})
+  }
+  // A tool path that doesn't exist: up to 3 tools with close names in its namespace, else the best word matches.
+  const dot = name.lastIndexOf(".")
+  const wanted = name.slice(dot + 1)
+  const namespace = resolveNamespace(discovery, name.slice(0, dot)).matched
+  const named = namespace === undefined ? undefined : discovery.paths.get(`${namespace}.${wanted}`)
+  if (named !== undefined) return { ...emptyPage, entries: [named], view: "exact" }
+  const scoped = scope(discovery, namespace)
+  const close = scoped
+    .map((entry) => ({ entry, distance: editDistance(wanted, entry.description.path.split(".").at(-1) ?? "") }))
+    .filter((candidate) => candidate.distance <= Math.max(2, Math.floor(wanted.length / 3)))
+    .sort((left, right) => left.distance - right.distance || left.entry.position - right.entry.position)
+    .map((candidate) => candidate.entry)
+  const entries = (close.length > 0 ? close : rank(scoped, name.replace(/[._]/g, " "), discovery.entries)).slice(0, 3)
+  return { ...emptyPage, entries, unknown: raw }
+}
+
+const routeRequest = (discovery: Discovery, request: SearchRequest): SearchPage => {
+  const query = request.query?.trim() ?? ""
+  const requested = pathOf(request.namespace ?? "")
+  const exact = discovery.paths.get(pathOf(query))
+  if (requested === "" || requested === "tools") {
+    if (exact !== undefined) return { ...emptyPage, entries: [exact], view: "exact" }
+    // Paging asks for more matches of a query, so only a request without it can name a tool or a namespace.
+    return request.limit === undefined && request.offset === undefined
+      ? routeString(discovery, query)
+      : queryPage(discovery, query, undefined, request)
+  }
+  const resolved = resolveNamespace(discovery, requested)
+  const namespace = resolved.matched
+  if (namespace === undefined) return { ...emptyPage, didYouMean: resolved.candidates }
+  if (query === "") return namespacePage(discovery, namespace, request)
+  const scoped = scope(discovery, namespace)
+  const named = [discovery.paths.get(`${namespace}.${pathOf(query)}`), exact].find(
+    (entry) => entry !== undefined && scoped.includes(entry),
+  )
+  if (named !== undefined) return { ...emptyPage, entries: [named], view: "exact" }
+  return queryPage(discovery, query, namespace, request)
+}
+
+const namespacePage = (discovery: Discovery, namespace: string, request: SearchRequest): SearchPage => {
+  const all = scope(discovery, namespace)
+  const offset = request.offset ?? 0
+  const limit = request.limit ?? 400
+  const entries = all.slice(offset, offset + limit)
+  let size = 0
+  // Every tool in full when the namespace's signatures total at most 6,000 chars, else each on one line.
+  const full = entries.every(
+    (entry) => (size += entry.description.signature.length + clip(entry.description.description, 300).length) <= 6_000,
+  )
+  return {
+    entries,
+    view: full ? "full" : "brief",
+    remaining: Math.max(0, all.length - offset - entries.length),
+    next: { namespace, limit, offset },
+  }
+}
+
+const queryPage = (
+  discovery: Discovery,
+  query: string,
+  namespace: string | undefined,
+  request: SearchRequest,
+): SearchPage => {
+  // A query without searchable words (punctuation, symbols, nothing) matches nothing rather than everything.
+  if (searchWords(query).length === 0) return emptyPage
+  const ranked = rank(scope(discovery, namespace), query, discovery.entries)
+  const offset = request.offset ?? 0
+  const limit = request.limit ?? 5
+  const entries = ranked.slice(offset, offset + limit)
+  return {
+    entries,
+    view: "query",
+    remaining: Math.max(0, ranked.length - offset - entries.length),
+    next: { query, ...(namespace === undefined ? {} : { namespace }), limit, offset },
+  }
+}
+
+/**
+ * The namespace a name means: itself in any case, with \`-\` or spaces as \`_\`, or the one namespace with that whole
+ * segment (\`slack\` → \`acme_slack\`) or within one edit of it (\`slak\` → \`slack\`). Otherwise up to 3 close in spelling
+ * or sharing a word with it.
+ */
+const resolveNamespace = (
+  discovery: Discovery,
+  requested: string,
+): { readonly matched?: string; readonly candidates: ReadonlyArray<string> } => {
+  const wanted = looseName(requested)
+  const segments = (namespace: string) => looseName(namespace).split(/[._]/)
+  const unique = (found: ReadonlyArray<string>) =>
+    found.length === 1 ? { matched: found[0], candidates: found } : { candidates: found.slice(0, 3) }
+  if (wanted === "") return { candidates: [] }
+  const exact = discovery.namespaces.find((namespace) => looseName(namespace) === wanted)
+  if (exact !== undefined) return { matched: exact, candidates: [exact] }
+  const segment = discovery.namespaces.filter((namespace) => segments(namespace).includes(wanted))
+  if (segment.length > 0) return unique(segment)
+  const near =
+    wanted.length < 4
+      ? []
+      : discovery.namespaces.filter((namespace) =>
+          [looseName(namespace), ...segments(namespace)].some(
+            (candidate) => candidate.length >= 4 && editDistance(candidate, wanted) <= 1,
+          ),
+        )
+  if (near.length > 0) return unique(near)
+  const words = splitWords(requested)
+  const candidates = discovery.namespaces
+    .map((namespace) => ({ namespace, distance: editDistance(looseName(namespace), wanted) }))
+    .filter(
+      (candidate) =>
+        candidate.distance <= Math.max(2, Math.floor(wanted.length / 3)) ||
+        splitWords(candidate.namespace).some((word) => words.includes(word)),
+    )
+    .sort((left, right) => left.distance - right.distance)
+  return { candidates: candidates.slice(0, 3).map((candidate) => candidate.namespace) }
+}
+
+const looseName = (name: string) => name.toLowerCase().replace(/[-\s]+/g, "_")
+
+/** The tools in a namespace, including one at the namespace's own path; every tool without one. */
+const scope = (discovery: Discovery, namespace: string | undefined) =>
+  namespace === undefined
+    ? discovery.entries
+    : discovery.entries.filter(
+        (entry) => entry.description.path === namespace || entry.description.path.startsWith(`${namespace}.`),
+      )
+
+/** A tool path in any written form: `ns.tool`, `tools.ns.tool`, `tools.ns["a-b"]`, `ns/tool`, `ns.tool(...)`. */
+const pathOf = (raw: string) =>
+  raw
+    .trim()
+    .replace(/^([^\s(]+)\(.*$/s, "$1")
+    .replace(/\[\s*(["'])(.*?)\1\s*\]/g, ".$2")
+    .replace(/\//g, ".")
+    .replace(/^tools\./, "")
+    .trim()
+
+/**
+ * One result for all pages within `cap` bytes of JSON: as many tools as fit, in request order, never fewer than one.
+ * Each page's `next` continues right after its last tool shown.
+ */
+const fitResult = (pages: ReadonlyArray<SearchPage>, cap: number) => {
+  const tools = pages.flatMap((page, index) =>
+    page.entries.map((entry) => ({
+      index,
+      tool: {
+        path: toolExpression(entry.description.path),
+        description:
+          page.view === "brief"
+            ? clip(
+                /^(?:[^.]|\.(?=\S))*\.?/.exec(entry.description.description.trim().split("\n", 1)[0] ?? "")?.[0] ?? "",
+                80,
+              )
+            : clip(entry.description.description.replace(/\n\s*\n/g, "\n"), page.view === "exact" ? 1200 : 300),
+        ...entry.types(page.view === "exact" || page.view === "full"),
+      },
+    })),
+  )
+  const result = (count: number) => {
+    const shown = pages.map((_, index) => tools.slice(0, count).filter((item) => item.index === index).length)
+    const next = pages.flatMap((page, index) =>
+      page.next === undefined || page.remaining + page.entries.length === shown[index]
+        ? []
+        : [{ ...page.next, offset: page.next.offset + shown[index]! }],
+    )
+    const didYouMean = pages.flatMap((page) => page.didYouMean ?? [])
+    const unknown = pages.find((page) => page.unknown !== undefined)?.unknown
+    return {
+      tools: tools.slice(0, count).map((item) => item.tool),
+      ...(next.length === 0 ? {} : { next: next.length === 1 ? next[0]! : next }),
+      ...(pages.some((page) => page.didYouMean !== undefined) ? { didYouMean: [...new Set(didYouMean)] } : {}),
+      ...(unknown === undefined ? {} : { unknown }),
+    }
+  }
+  let low = Math.min(1, tools.length)
+  let high = tools.length
+  while (low < high) {
+    const middle = (low + high + 1) >> 1
+    if (Buffer.byteLength(JSON.stringify(result(middle))) <= cap) low = middle
+    else high = middle - 1
+  }
+  return result(low)
+}
+
+const clip = (text: string, limit: number) => {
+  const trimmed = text.trim()
+  return trimmed.length > limit ? `${trimmed.slice(0, limit - 1).trimEnd()}…` : trimmed
+}
+/** Edits between two words, counting a swap of neighbouring letters as one (optimal string alignment). */
+const editDistance = (left: string, right: string) => {
+  const rows = Array.from({ length: left.length + 1 }, (_, i) =>
+    Array.from({ length: right.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
+  )
+  for (let i = 1; i <= left.length; i++) {
+    for (let j = 1; j <= right.length; j++) {
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1
+      rows[i]![j] = Math.min(rows[i - 1]![j]! + 1, rows[i]![j - 1]! + 1, rows[i - 1]![j - 1]! + cost)
+      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1])
+        rows[i]![j] = Math.min(rows[i]![j]!, rows[i - 2]![j - 2]! + 1)
+    }
+  }
+  return rows[left.length]![right.length]!
+}
 const toSearchEntry = <R>(visible: VisibleTool<R>, position: number): SearchEntry => {
   const segments = visible.path.split(".")
   const name = segments.at(-1) ?? ""
+  const types: Array<ReturnType<typeof searchTypes> | undefined> = []
   return {
+    types: (full) => (types[Number(full)] ??= searchTypes(visible.tool, full)),
     description: describeTool(visible),
     position,
     text: () => ({
@@ -946,7 +1168,7 @@ export const globals = <R>(
     return made as Host.Fn<R> | Host.DurableFn<R>
   }
 
-  // `search("notes")` is shorthand for `search({ query: "notes" })`.
+  // Each argument is a request, or an array of them.
   let searchTool: Tool | undefined
   const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) => {
     const tool = (searchTool ??= makeSearchTool(prepared.searchIndex))
@@ -954,7 +1176,7 @@ export const globals = <R>(
       "search",
       tool,
       tool.execute as ExecuteFn<unknown, unknown, R>,
-      typeof args[0] === "string" ? [{ query: args[0] }, ...args.slice(1)] : args,
+      [{ requests: args.flatMap((arg) => (Array.isArray(arg) ? arg : [arg])) }],
       call,
       false,
     )

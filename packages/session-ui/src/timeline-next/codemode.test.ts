@@ -150,6 +150,8 @@ describe("Code Mode flattening in New timeline", () => {
             { tool: "llm", status: "completed", input: { label: "Summarize", prompt: "..." } },
             { tool: "Bun", status: "completed", input: { method: "file", path: "/repo/a.ts" } },
             { tool: "Bun", status: "completed", input: { method: "Glob", pattern: "*.ts" } },
+            { tool: "search", status: "completed", input: { requests: ["send mail", { namespace: "slack" }] } },
+            { tool: "search", status: "completed", input: { requests: [{ namespace: "mail" }] } },
           ],
         },
       },
@@ -164,6 +166,12 @@ describe("Code Mode flattening in New timeline", () => {
       CODEMODE_LLM_TOOL,
       "read",
       "glob",
+      CODEMODE_SEARCH_TOOL,
+      CODEMODE_SEARCH_TOOL,
+    ])
+    expect(flat.parts.slice(-2).map((p) => p.content.state.input)).toEqual([
+      { query: "send mail" },
+      { namespace: "mail" },
     ])
     expect(resolveExecutePart([exec], "exec_norm:call:2")?.name).toBe("subagent")
   })

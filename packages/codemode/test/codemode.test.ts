@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
 import { Runtime } from "psychoscript"
-import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
+import { CodeMode, Extension, Host, searchSignature, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
   Effect.runPromise(CodeMode.make({ tools: { host: { call: tool } } }).execute("return await tools.host.call({})"))
@@ -733,7 +733,7 @@ describe("CodeMode schema flexibility", () => {
     expect(result.ok).toBe(true)
     expect(observed).toStrictEqual([{ limit: 5 }])
 
-    const search = await Effect.runPromise(runtime.execute(`return (await search({ query: undefined })).items.length`))
+    const search = await Effect.runPromise(runtime.execute(`return (await search({ query: undefined })).tools.length`))
     expect(search.ok).toBe(true)
   })
 
@@ -836,19 +836,18 @@ describe("CodeMode public contract", () => {
       },
     ])
 
-    const result = await Effect.runPromise(runtime.execute(`return search({ query: "order" })`))
+    const result = await Effect.runPromise(runtime.execute(`return search({ query: "look up order" })`))
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value).toStrictEqual({
-        items: [
+        tools: [
           {
             path: "tools.orders.lookup",
             description: "Look up an order by ID",
-            signature: "tools.orders.lookup({\n  id: string,\n}): Promise<{\n  id: string,\n  status: string,\n}>",
+            input: "{ id: string }",
+            output: "{ id: string, status: string }",
           },
         ],
-        remaining: 0,
-        next: null,
       })
     }
   })
@@ -922,15 +921,14 @@ describe("CodeMode public contract", () => {
     expect(search.ok).toBe(true)
     if (search.ok) {
       expect(search.value).toStrictEqual({
-        items: [
+        tools: [
           {
             path: 'tools.context7["resolve-library-id"]',
             description: "Resolve a library ID",
-            signature: 'tools.context7["resolve-library-id"]({\n  libraryName: string,\n}): Promise<string>',
+            input: "{ libraryName: string }",
+            output: "string",
           },
         ],
-        remaining: 0,
-        next: null,
       })
     }
 
@@ -944,7 +942,7 @@ describe("CodeMode public contract", () => {
       runtime.execute(`return search({ query: 'tools.context7["resolve-library-id"]' })`),
     )
     expect(exact.ok).toBe(true)
-    if (exact.ok) expect(exact.value).toMatchObject({ remaining: 0, next: null })
+    if (exact.ok) expect(exact.value).toMatchObject({ tools: [{ input: "{\n  libraryName: string,\n}" }] })
   })
 
   test("uses one ranked search returning complete tools for large catalogs", async () => {
@@ -975,20 +973,20 @@ describe("CodeMode public contract", () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value).toStrictEqual({
-      items: [
+      tools: [
         {
           path: "tools.thread.uploadFile",
           description: "Upload one readable local file to the current Discord thread",
-          signature: "tools.thread.uploadFile({\n  path: string,\n}): Promise<{\n  sent: boolean,\n}>",
+          input: "{ path: string }",
+          output: "{ sent: boolean }",
         },
         {
           path: "tools.thread.generateImage",
           description: "Generate an image and upload it to the current Discord thread",
-          signature: "tools.thread.generateImage({\n  prompt: string,\n}): Promise<{\n  sent: boolean,\n}>",
+          input: "{ prompt: string }",
+          output: "{ sent: boolean }",
         },
       ],
-      remaining: 0,
-      next: null,
     })
     expect(result.toolCalls).toStrictEqual([{ name: "search" }])
 
@@ -1002,10 +1000,10 @@ describe("CodeMode public contract", () => {
     )
     expect(variants.ok).toBe(true)
     if (variants.ok) {
-      expect((variants.value as Array<{ items: Array<{ path: string }> }>)[0]?.items[0]?.path).toBe(
+      expect((variants.value as Array<{ tools: Array<{ path: string }> }>)[0]?.tools[0]?.path).toBe(
         "tools.thread.uploadFile",
       )
-      expect((variants.value as Array<{ items: Array<{ path: string }> }>)[1]?.items[0]?.path).toBe(
+      expect((variants.value as Array<{ tools: Array<{ path: string }> }>)[1]?.tools[0]?.path).toBe(
         "tools.thread.generateImage",
       )
     }
@@ -1021,7 +1019,7 @@ describe("CodeMode public contract", () => {
     const result = await Effect.runPromise(limited.execute(`search({}); return search({})`))
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.kind).toBe("ToolCallLimitExceeded")
-    expect(observed).toEqual([{ name: "search", input: {}, key: expect.any(String) }])
+    expect(observed).toEqual([{ name: "search", input: { requests: [{}] }, key: expect.any(String) }])
   })
 
   test("search is an opaque, shadowable global like other built-ins", async () => {
@@ -1036,7 +1034,7 @@ describe("CodeMode public contract", () => {
     expect(escaped).toMatchObject({ ok: true, value: {} })
   })
 
-  test("search defaults to 10 results and resolves exact tool paths", async () => {
+  test("a query shows 5 results and resolves exact tool paths", async () => {
     const tool = (index: number) =>
       Tool.make({
         description: `Numbered tool ${index}`,
@@ -1050,33 +1048,23 @@ describe("CodeMode public contract", () => {
       },
     })
 
-    const browse = await Effect.runPromise(runtime.execute(`return search({})`))
-    expect(browse.ok).toBe(true)
-    if (browse.ok) {
-      const value = browse.value as {
-        items: Array<{ path: string }>
-        remaining: number
-        next: { offset: number } | null
-      }
-      expect(value.items).toHaveLength(10)
-      expect(value.remaining).toBe(4)
-      expect(value.next).toStrictEqual({ offset: 10 })
-    }
+    const ranked = await Effect.runPromise(runtime.execute(`return search("numbered tool")`))
+    expect(ranked).toMatchObject({ ok: true, value: { next: { query: "numbered tool", limit: 5, offset: 5 } } })
+    if (ranked.ok) expect((ranked.value as { tools: Array<unknown> }).tools).toHaveLength(5)
 
     for (const query of ["many.tool13", "tools.many.tool13"]) {
       const exact = await Effect.runPromise(runtime.execute(`return search({ query: ${JSON.stringify(query)} })`))
       expect(exact.ok).toBe(true)
       if (exact.ok) {
         expect(exact.value).toStrictEqual({
-          items: [
+          tools: [
             {
               path: "tools.many.tool13",
               description: "Numbered tool 13",
-              signature: "tools.many.tool13({\n  id: string,\n}): Promise<string>",
+              input: "{\n  id: string,\n}",
+              output: "string",
             },
           ],
-          remaining: 0,
-          next: null,
         })
       }
     }
@@ -1104,15 +1092,14 @@ describe("CodeMode public contract", () => {
       expect(exact.ok).toBe(true)
       if (exact.ok) {
         expect(exact.value).toStrictEqual({
-          items: [
+          tools: [
             {
               path: "tools.many.tool13",
               description: "Numbered tool 13",
-              signature: "tools.many.tool13({\n  id: string,\n}): Promise<string>",
+              input: "{\n  id: string,\n}",
+              output: "string",
             },
           ],
-          remaining: 0,
-          next: null,
         })
       }
     }
@@ -1137,9 +1124,9 @@ describe("CodeMode public contract", () => {
     const browse = await Effect.runPromise(runtime.execute(`return search({ query: "", namespace: "github" })`))
     expect(browse.ok).toBe(true)
     if (browse.ok) {
-      const value = browse.value as { items: Array<{ path: string }>; remaining: number }
-      expect(value.remaining).toBe(0)
-      expect(value.items.map((item) => item.path)).toStrictEqual([
+      const value = browse.value as { tools: Array<{ path: string }>; next?: unknown }
+      expect(value.next).toBeUndefined()
+      expect(value.tools.map((item) => item.path)).toStrictEqual([
         "tools.github.create_issue",
         "tools.github.list_issues",
       ])
@@ -1149,14 +1136,14 @@ describe("CodeMode public contract", () => {
     const scoped = await Effect.runPromise(runtime.execute(`return search({ query: "issues", namespace: "linear" })`))
     expect(scoped.ok).toBe(true)
     if (scoped.ok) {
-      const value = scoped.value as { items: Array<{ path: string }>; remaining: number }
-      expect(value.remaining).toBe(0)
-      expect(value.items[0]?.path).toBe("tools.linear.list_issues")
+      const value = scoped.value as { tools: Array<{ path: string }>; next?: unknown }
+      expect(value.next).toBeUndefined()
+      expect(value.tools[0]?.path).toBe("tools.linear.list_issues")
     }
 
     const prefixed = await Effect.runPromise(runtime.execute(`return search({ query: "", namespace: "tools.github" })`))
     expect(prefixed.ok).toBe(true)
-    if (prefixed.ok) expect((prefixed.value as { items: Array<unknown> }).items).toHaveLength(2)
+    if (prefixed.ok) expect((prefixed.value as { tools: Array<unknown> }).tools).toHaveLength(2)
 
     const invalid = await Effect.runPromise(runtime.execute(`return search({ query: "issues", namespace: 7 })`))
     expect(invalid.ok).toBe(false)
@@ -1182,7 +1169,7 @@ describe("CodeMode public contract", () => {
     const search = async (input: unknown) => {
       const result = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify(input)})`))
       if (!result.ok) throw new Error(result.error.message)
-      return (result.value as { items: Array<{ path: string; description: string }> }).items
+      return (result.value as { tools: Array<{ path: string; description: string }> }).tools
     }
 
     expect(await search('tools["a-b"]')).toMatchObject([{ path: 'tools["a-b"]', description: "Dashed" }])
@@ -1217,18 +1204,18 @@ describe("CodeMode public contract", () => {
     const byParameter = await Effect.runPromise(runtime.execute(`return search({ query: "attachment" })`))
     expect(byParameter.ok).toBe(true)
     if (byParameter.ok) {
-      const value = byParameter.value as { items: Array<{ path: string }>; remaining: number }
-      expect(value.remaining).toBe(0)
-      expect(value.items[0]?.path).toBe("tools.files.upload")
+      const value = byParameter.value as { tools: Array<{ path: string }>; next?: unknown }
+      expect(value.next).toBeUndefined()
+      expect(value.tools[0]?.path).toBe("tools.files.upload")
     }
 
     // Substring matching: a partial word ("docum") still hits the description.
     const bySubstring = await Effect.runPromise(runtime.execute(`return search({ query: "docum" })`))
     expect(bySubstring.ok).toBe(true)
     if (bySubstring.ok) {
-      const value = bySubstring.value as { items: Array<{ path: string }>; remaining: number }
-      expect(value.remaining).toBe(0)
-      expect(value.items[0]?.path).toBe("tools.files.upload")
+      const value = bySubstring.value as { tools: Array<{ path: string }>; next?: unknown }
+      expect(value.next).toBeUndefined()
+      expect(value.tools[0]?.path).toBe("tools.files.upload")
     }
   })
 
@@ -1250,8 +1237,8 @@ describe("CodeMode public contract", () => {
     const ranked = await Effect.runPromise(runtime.execute(`return search({ query: "zones" })`))
     expect(ranked.ok).toBe(true)
     if (ranked.ok) {
-      const value = ranked.value as { items: Array<{ path: string }> }
-      expect(value.items.map((item) => item.path)).toStrictEqual(["tools.cloudflare.get_zones"])
+      const value = ranked.value as { tools: Array<{ path: string }> }
+      expect(value.tools.map((item) => item.path)).toStrictEqual(["tools.cloudflare.get_zones"])
     }
   })
 
@@ -1264,9 +1251,11 @@ describe("CodeMode public contract", () => {
         execute: () => Effect.succeed("ok"),
       })
     const top = async (runtime: ReturnType<typeof CodeMode.make>, query: string) => {
-      const result = await Effect.runPromise(runtime.execute(`return search({ query: ${JSON.stringify(query)} })`))
+      const result = await Effect.runPromise(
+        runtime.execute(`return search({ query: ${JSON.stringify(query)}, namespace: "mail" })`),
+      )
       expect(result.ok).toBe(true)
-      return result.ok ? (result.value as { items: Array<{ path: string }> }).items[0]?.path : undefined
+      return result.ok ? (result.value as { tools: Array<{ path: string }> }).tools[0]?.path : undefined
     }
     // Same tools registered in a different order index identically.
     const first = CodeMode.make({
@@ -1308,7 +1297,7 @@ describe("CodeMode public contract", () => {
     const paths = async (query: Record<string, unknown>) => {
       const result = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify(query)})`))
       expect(result.ok).toBe(true)
-      return result.ok ? (result.value as { items: Array<{ path: string }> }).items.map((item) => item.path) : []
+      return result.ok ? (result.value as { tools: Array<{ path: string }> }).tools.map((item) => item.path) : []
     }
 
     // "list" is in every tool; "labels" decides.
@@ -1323,7 +1312,7 @@ describe("CodeMode public contract", () => {
     })
     const top = async (query: string) => {
       const result = await Effect.runPromise(short.execute(`return search(${JSON.stringify({ query })})`))
-      return result.ok ? (result.value as { items: Array<{ path: string }> }).items.map((item) => item.path) : []
+      return result.ok ? (result.value as { tools: Array<{ path: string }> }).tools.map((item) => item.path) : []
     }
     expect((await top("vms"))[0]).toBe("tools.cloud.describe_vm")
     expect(await top("all")).toStrictEqual(["tools.cloud.list_all_issues"])
@@ -1346,7 +1335,7 @@ describe("CodeMode public contract", () => {
     })
     const paths = async (query: string) => {
       const result = await Effect.runPromise(runtime.execute(`return search(${JSON.stringify({ query })})`))
-      return result.ok ? (result.value as { items: Array<{ path: string }> }).items.map((item) => item.path) : []
+      return result.ok ? (result.value as { tools: Array<{ path: string }> }).tools.map((item) => item.path) : []
     }
 
     expect(await paths("记录")).toStrictEqual(["tools.notes.find"])
@@ -1375,25 +1364,25 @@ describe("CodeMode public contract", () => {
     const plural = await Effect.runPromise(runtime.execute(`return search({ query: "issues", namespace: "tracker" })`))
     expect(plural.ok).toBe(true)
     if (plural.ok) {
-      const value = plural.value as { items: Array<{ path: string }>; remaining: number }
-      expect(value.remaining).toBe(0)
-      expect(value.items[0]?.path).toBe("tools.tracker.fetch_all")
+      const value = plural.value as { tools: Array<{ path: string }>; next?: unknown }
+      expect(value.next).toBeUndefined()
+      expect(value.tools[0]?.path).toBe("tools.tracker.fetch_all")
     }
 
     // ...while a true "issues" path match still outranks the singular-only description match.
     const ranked = await Effect.runPromise(runtime.execute(`return search({ query: "issues" })`))
     expect(ranked.ok).toBe(true)
     if (ranked.ok) {
-      const value = ranked.value as { items: Array<{ path: string }>; remaining: number }
-      expect(value.remaining).toBe(0)
-      expect(value.items.map((item) => item.path)).toStrictEqual([
+      const value = ranked.value as { tools: Array<{ path: string }>; next?: unknown }
+      expect(value.next).toBeUndefined()
+      expect(value.tools.map((item) => item.path)).toStrictEqual([
         "tools.github.list_issues",
         "tools.tracker.fetch_all",
       ])
     }
   })
 
-  test("empty query lists everything alphabetically by path", async () => {
+  test("an empty or wordless query finds nothing, and a namespace lists its tools by path", async () => {
     const simple = (description: string) =>
       Tool.make({
         description,
@@ -1408,32 +1397,22 @@ describe("CodeMode public contract", () => {
         alpha: { beta: simple("Middle"), aardvark: simple("First") },
       },
     })
-    const browse = await Effect.runPromise(runtime.execute(`return search({})`))
-    expect(browse.ok).toBe(true)
-    if (browse.ok) {
-      const value = browse.value as { items: Array<{ path: string }>; remaining: number; next: unknown }
-      expect(value.items.map((item) => item.path)).toStrictEqual([
-        "tools.alpha.aardvark",
-        "tools.alpha.beta",
-        "tools.zeta.last",
-      ])
-      expect(value.remaining).toBe(0)
-      expect(value.next).toBeNull()
-    }
-
-    const middle = await Effect.runPromise(runtime.execute(`return search({ limit: 1, offset: 1 })`))
-    expect(middle.ok).toBe(true)
-    if (middle.ok) {
-      expect(middle.value).toMatchObject({
-        items: [{ path: "tools.alpha.beta" }],
-        remaining: 1,
-        next: { offset: 2 },
+    for (const input of ["", "{}", '"?!"', '{ query: "?!", limit: 2 }']) {
+      expect(await Effect.runPromise(runtime.execute(`return search(${input})`))).toMatchObject({
+        ok: true,
+        value: { tools: [] },
       })
     }
 
-    const exhausted = await Effect.runPromise(runtime.execute(`return search({ limit: 1, offset: 3 })`))
-    expect(exhausted.ok).toBe(true)
-    if (exhausted.ok) expect(exhausted.value).toStrictEqual({ items: [], remaining: 0, next: null })
+    const listed = await Effect.runPromise(runtime.execute(`return search("alpha")`))
+    expect(listed).toMatchObject({
+      ok: true,
+      value: { tools: [{ path: "tools.alpha.aardvark" }, { path: "tools.alpha.beta" }] },
+    })
+    expect(await Effect.runPromise(runtime.execute(`return search({ namespace: "alpha", limit: 1 })`))).toMatchObject({
+      ok: true,
+      value: { tools: [{ path: "tools.alpha.aardvark" }], next: { namespace: "alpha", limit: 1, offset: 1 } },
+    })
   })
 
   test("decodes tool input and output before exposing either side", async () => {
@@ -1579,7 +1558,9 @@ describe("CodeMode public contract", () => {
 describe("CodeMode globalThis", () => {
   test("is an object whose properties bare names reach in a one-shot script", async () => {
     const result = await Effect.runPromise(
-      CodeMode.make({}).execute("const before = typeof globalThis; globalThis.x = 1; x += 1; [before, x, typeof missing]"),
+      CodeMode.make({}).execute(
+        "const before = typeof globalThis; globalThis.x = 1; x += 1; [before, x, typeof missing]",
+      ),
     )
     expect(result).toMatchObject({ ok: true, value: ["object", 2, "undefined"] })
   })
@@ -1595,5 +1576,107 @@ describe("CodeMode globalThis", () => {
     await seeded.eval("globalThis.kept = 9")
     const restored = await Effect.runPromise(CodeMode.make({}).experimental.restore(seeded.save()))
     expect(await Effect.runPromise(restored.eval("kept"))).toMatchObject({ ok: true, value: 9 })
+  })
+})
+
+describe("search results", () => {
+  const tool = (description: string, output?: Tool.SchemaType) =>
+    Tool.make({
+      description,
+      input: Schema.Struct({ id: Schema.String, filter: Schema.optionalKey(Schema.Struct({ owner: Schema.String })) }),
+      ...(output === undefined ? {} : { output }),
+      execute: () => Effect.succeed("ok"),
+    })
+  const big = Object.fromEntries(
+    Array.from({ length: 819 }, (_, index) => [
+      `operation_${String(index).padStart(3, "0")}_with_a_longer_name`,
+      tool(`Run operation ${index} against the service. It returns the result.`, Schema.String),
+    ]),
+  )
+  const runtime = CodeMode.make({
+    tools: {
+      slack: {
+        send_message: tool("Send a message", Schema.Struct({ ts: Schema.String })),
+        list_channels: tool("List"),
+      },
+      big,
+    },
+  })
+  type Result = {
+    tools: Array<{ path: string; description: string; input: string; output?: string }>
+    next?: unknown
+    didYouMean?: Array<string>
+    unknown?: string
+  }
+  const search = async (args: string) => {
+    const result = await Effect.runPromise(runtime.execute(`return search(${args})`))
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value as Result
+  }
+  const follow = async (first: unknown) => {
+    const seen: Array<string> = []
+    let request = first
+    while (request !== undefined) {
+      const page = await search(JSON.stringify(request))
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(12 * 1024)
+      seen.push(...page.tools.map((item) => item.path.slice("tools.big.".length)))
+      request = page.next
+    }
+    return seen
+  }
+
+  test("the advertised signature is the measured one", () => {
+    expect(searchSignature).toBe(
+      "search(...requests: Array<string | { query?: string, namespace?: string, limit?: number, offset?: number }>): Promise<{ tools: Array<{ path: string, description: string, input: string, output?: string }>, next?: object }>",
+    )
+  })
+
+  test("following next reaches every tool once, also from a last page the size cap trims", async () => {
+    expect(await follow({ namespace: "big" })).toEqual(Object.keys(big))
+    expect(await follow({ namespace: "big", offset: 700 })).toEqual(Object.keys(big).slice(700))
+  })
+
+  test("a small namespace shows full types, a large one each tool on one line, output only when declared", async () => {
+    expect((await search('"slack"')).tools).toEqual([
+      {
+        path: "tools.slack.list_channels",
+        description: "List",
+        input: "{\n  id: string,\n  filter?: {\n    owner: string,\n  },\n}",
+      },
+      {
+        path: "tools.slack.send_message",
+        description: "Send a message",
+        input: "{\n  id: string,\n  filter?: {\n    owner: string,\n  },\n}",
+        output: "{\n  ts: string,\n}",
+      },
+    ])
+    expect((await search('"big"')).tools[0]).toEqual({
+      path: "tools.big.operation_000_with_a_longer_name",
+      description: "Run operation 0 against the service.",
+      input: "{ id: string, filter?: { owner: string } }",
+      output: "string",
+    })
+  })
+
+  test("a misspelled path suggests close tools, an unknown namespace close namespaces", async () => {
+    expect(await search('"slack.send_mesage"')).toMatchObject({
+      tools: [{ path: "tools.slack.send_message" }],
+      unknown: "slack.send_mesage",
+    })
+    expect(await search('{ namespace: "slack_enterprise" }')).toEqual({ tools: [], didYouMean: ["slack"] })
+  })
+
+  test("several requests merge into one result, and next continues each unfinished one", async () => {
+    const spread = await search(
+      '"slack.send_message", { namespace: "big", limit: 2 }, { query: "run operation", limit: 1 }',
+    )
+    expect(
+      await search('["slack.send_message", { namespace: "big", limit: 2 }, { query: "run operation", limit: 1 }]'),
+    ).toEqual(spread)
+    expect(spread.tools).toHaveLength(4)
+    expect(spread.next).toEqual([
+      { namespace: "big", limit: 2, offset: 2 },
+      { query: "run operation", limit: 1, offset: 1 },
+    ])
   })
 })
