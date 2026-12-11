@@ -2,7 +2,7 @@
 //!
 //! Port of `packages/ai/src/route/transport/continuation.ts`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,18 +43,33 @@ pub trait Continuation: Send + Sync {
     fn start(&self) -> Arc<dyn ContinuationAttempt>;
 }
 
-#[derive(Default)]
-struct MemoryState {
-    checkpoint: Option<ChannelCheckpoint>,
-    staged: Option<ChannelCheckpoint>,
-    generation: u64,
-    disabled: bool,
+enum ContinuationState {
+    Active {
+        generation: u64,
+        checkpoint: Option<ChannelCheckpoint>,
+        staged: Option<ChannelCheckpoint>,
+    },
+    Disabled,
+}
+
+impl Default for ContinuationState {
+    fn default() -> Self {
+        Self::Active {
+            generation: 0,
+            checkpoint: None,
+            staged: None,
+        }
+    }
+}
+
+fn lock_state(state: &Mutex<ContinuationState>) -> MutexGuard<'_, ContinuationState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Thread-safe in-memory [`Continuation`] implementing the standard single-use commit semantics.
 #[derive(Default)]
 pub struct MemoryContinuation {
-    state: Arc<Mutex<MemoryState>>,
+    state: Arc<Mutex<ContinuationState>>,
 }
 
 impl MemoryContinuation {
@@ -64,69 +79,101 @@ impl MemoryContinuation {
 
     /// Inspect the currently committed checkpoint, if any.
     pub fn checkpoint(&self) -> Option<ChannelCheckpoint> {
-        self.state
-            .lock()
-            .expect("continuation lock")
-            .checkpoint
-            .clone()
+        match &*lock_state(&self.state) {
+            ContinuationState::Active { checkpoint, .. } => checkpoint.clone(),
+            ContinuationState::Disabled => None,
+        }
     }
 
     /// Whether continuation has been disabled for this conversation.
     pub fn is_disabled(&self) -> bool {
-        self.state.lock().expect("continuation lock").disabled
+        matches!(*lock_state(&self.state), ContinuationState::Disabled)
     }
 }
 
+enum AttemptOutcome {
+    Active {
+        generation: u64,
+        checkpoint: Option<ChannelCheckpoint>,
+    },
+    Disabled,
+}
+
 struct MemoryAttempt {
-    state: Arc<Mutex<MemoryState>>,
-    generation: u64,
-    checkpoint: Option<ChannelCheckpoint>,
-    disabled: bool,
+    state: Arc<Mutex<ContinuationState>>,
+    outcome: AttemptOutcome,
 }
 
 impl Continuation for MemoryContinuation {
     fn start(&self) -> Arc<dyn ContinuationAttempt> {
-        let mut guard = self.state.lock().expect("continuation lock");
-        guard.generation += 1;
-        let generation = guard.generation;
-        let checkpoint = guard.checkpoint.take();
-        guard.staged = None;
-        let disabled = guard.disabled;
+        let mut guard = lock_state(&self.state);
+        let outcome = match &mut *guard {
+            ContinuationState::Active {
+                generation,
+                checkpoint,
+                staged,
+            } => {
+                *generation += 1;
+                *staged = None;
+                AttemptOutcome::Active {
+                    generation: *generation,
+                    checkpoint: checkpoint.take(),
+                }
+            }
+            ContinuationState::Disabled => AttemptOutcome::Disabled,
+        };
         Arc::new(MemoryAttempt {
             state: self.state.clone(),
-            generation,
-            checkpoint,
-            disabled,
+            outcome,
         })
     }
 }
 
 impl ContinuationAttempt for MemoryAttempt {
     fn checkpoint(&self) -> Option<ChannelCheckpoint> {
-        self.checkpoint.clone()
+        match &self.outcome {
+            AttemptOutcome::Active { checkpoint, .. } => checkpoint.clone(),
+            AttemptOutcome::Disabled => None,
+        }
     }
 
     fn disabled(&self) -> bool {
-        self.disabled
+        matches!(self.outcome, AttemptOutcome::Disabled)
     }
 
-    fn stage(&self, checkpoint: ChannelCheckpoint) {
-        let mut guard = self.state.lock().expect("continuation lock");
-        if guard.generation == self.generation {
-            guard.staged = Some(checkpoint);
+    fn stage(&self, next: ChannelCheckpoint) {
+        let AttemptOutcome::Active { generation, .. } = self.outcome else {
+            return;
+        };
+        let mut guard = lock_state(&self.state);
+        if let ContinuationState::Active {
+            generation: current,
+            staged,
+            ..
+        } = &mut *guard
+            && *current == generation
+        {
+            *staged = Some(next);
         }
     }
 
     fn disable(&self) {
-        let mut guard = self.state.lock().expect("continuation lock");
-        guard.disabled = true;
+        *lock_state(&self.state) = ContinuationState::Disabled;
     }
 
     fn complete(&self) {
-        let mut guard = self.state.lock().expect("continuation lock");
-        if guard.generation != self.generation {
+        let AttemptOutcome::Active { generation, .. } = self.outcome else {
             return;
+        };
+        let mut guard = lock_state(&self.state);
+        if let ContinuationState::Active {
+            generation: current,
+            checkpoint,
+            staged,
+        } = &mut *guard
+            && *current == generation
+        {
+            *checkpoint = staged.take();
         }
-        guard.checkpoint = guard.staged.take();
     }
 }

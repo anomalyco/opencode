@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use serde_json::Value;
 
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::error::{AiError, AiErrorReason, Result};
@@ -592,7 +591,7 @@ fn compile_language_request(
         .unwrap_or_else(|| protocol.request_path(&resolved, &body));
     let url = join_url(base_url, &path, &query)?;
 
-    let bytes = serde_json::to_vec(&Value::Object(body.clone())).map_err(|err| {
+    let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
 

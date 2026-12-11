@@ -12,21 +12,19 @@ use crate::schema::messages::{
 };
 use crate::schema::options::NativeMetadata;
 
-struct ContentSlot {
-    content_index: usize,
-    text: String,
-    native: Option<NativeMetadata>,
-}
-
 /// Stateful accumulator folding one model call's [`StreamEvent`]s into a [`TextResponse`].
+///
+/// `content` is the single source of truth for accumulated text and reasoning parts;
+/// `text_slots` and `reasoning_slots` store only indices into `content` so every delta
+/// appends in amortized O(1) without cloning accumulated text.
 #[derive(Default)]
 pub struct ResponseFold {
     saw_non_step_start: bool,
     content: Vec<AssistantContentPart>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
-    text_slots: HashMap<String, ContentSlot>,
-    reasoning_slots: HashMap<String, ContentSlot>,
+    text_slots: HashMap<String, usize>,
+    reasoning_slots: HashMap<String, usize>,
 }
 
 impl ResponseFold {
@@ -131,42 +129,49 @@ impl ResponseFold {
         if !self.saw_non_step_start {
             return None;
         }
-        let msg = AssistantMessage::new(self.content.clone());
-        Some(PartialResponse { text: msg.text() })
+        let text = self
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                AssistantContentPart::Text(t) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        Some(PartialResponse { text })
     }
 
-    fn ensure_text(&mut self, id: &str, native: Option<NativeMetadata>) {
-        if self.text_slots.contains_key(id) {
-            return;
+    fn ensure_text(&mut self, id: &str, native: Option<NativeMetadata>) -> usize {
+        if let Some(&idx) = self.text_slots.get(id) {
+            return idx;
         }
         let idx = self.content.len();
         self.content.push(AssistantContentPart::Text(TextPart {
             text: String::new(),
             cache: None,
-            native: native.clone(),
+            native,
         }));
-        self.text_slots.insert(
-            id.to_owned(),
-            ContentSlot {
-                content_index: idx,
-                text: String::new(),
-                native,
-            },
-        );
+        self.text_slots.insert(id.to_owned(), idx);
+        idx
     }
 
     fn push_text_delta(&mut self, id: &str, delta: &str, native: Option<NativeMetadata>) {
-        self.ensure_text(id, native.clone());
-        if let Some(slot) = self.text_slots.get_mut(id) {
-            slot.text.push_str(delta);
-            if native.is_some() {
-                slot.native = native;
-            }
-            self.content[slot.content_index] = AssistantContentPart::Text(TextPart {
-                text: slot.text.clone(),
+        let idx = if let Some(&idx) = self.text_slots.get(id) {
+            idx
+        } else {
+            let idx = self.content.len();
+            self.content.push(AssistantContentPart::Text(TextPart {
+                text: String::with_capacity(delta.len()),
                 cache: None,
-                native: slot.native.clone(),
-            });
+                native: None,
+            }));
+            self.text_slots.insert(id.to_owned(), idx);
+            idx
+        };
+        if let Some(AssistantContentPart::Text(part)) = self.content.get_mut(idx) {
+            part.text.push_str(delta);
+            if native.is_some() {
+                part.native = native;
+            }
         }
     }
 
@@ -176,27 +181,24 @@ impl ResponseFold {
         final_text: Option<String>,
         native: Option<NativeMetadata>,
     ) {
-        if final_text.is_some() {
-            self.ensure_text(id, native.clone());
-        }
-        if let Some(slot) = self.text_slots.get_mut(id) {
+        let idx = match self.text_slots.get(id).copied() {
+            Some(idx) => idx,
+            None if final_text.is_some() => self.ensure_text(id, None),
+            None => return,
+        };
+        if let Some(AssistantContentPart::Text(part)) = self.content.get_mut(idx) {
             if let Some(text) = final_text {
-                slot.text = text;
+                part.text = text;
             }
             if native.is_some() {
-                slot.native = native;
+                part.native = native;
             }
-            self.content[slot.content_index] = AssistantContentPart::Text(TextPart {
-                text: slot.text.clone(),
-                cache: None,
-                native: slot.native.clone(),
-            });
         }
     }
 
-    fn ensure_reasoning(&mut self, id: &str, native: Option<NativeMetadata>) {
-        if self.reasoning_slots.contains_key(id) {
-            return;
+    fn ensure_reasoning(&mut self, id: &str, native: Option<NativeMetadata>) -> usize {
+        if let Some(&idx) = self.reasoning_slots.get(id) {
+            return idx;
         }
         let idx = self.content.len();
         self.content
@@ -204,31 +206,32 @@ impl ResponseFold {
                 text: String::new(),
                 encrypted: None,
                 cache: None,
-                native: native.clone(),
-            }));
-        self.reasoning_slots.insert(
-            id.to_owned(),
-            ContentSlot {
-                content_index: idx,
-                text: String::new(),
                 native,
-            },
-        );
+            }));
+        self.reasoning_slots.insert(id.to_owned(), idx);
+        idx
     }
 
     fn push_reasoning_delta(&mut self, id: &str, delta: &str, native: Option<NativeMetadata>) {
-        self.ensure_reasoning(id, native.clone());
-        if let Some(slot) = self.reasoning_slots.get_mut(id) {
-            slot.text.push_str(delta);
+        let idx = if let Some(&idx) = self.reasoning_slots.get(id) {
+            idx
+        } else {
+            let idx = self.content.len();
+            self.content
+                .push(AssistantContentPart::Reasoning(ReasoningPart {
+                    text: String::with_capacity(delta.len()),
+                    encrypted: None,
+                    cache: None,
+                    native: None,
+                }));
+            self.reasoning_slots.insert(id.to_owned(), idx);
+            idx
+        };
+        if let Some(AssistantContentPart::Reasoning(part)) = self.content.get_mut(idx) {
+            part.text.push_str(delta);
             if native.is_some() {
-                slot.native = native;
+                part.native = native;
             }
-            self.content[slot.content_index] = AssistantContentPart::Reasoning(ReasoningPart {
-                text: slot.text.clone(),
-                encrypted: None,
-                cache: None,
-                native: slot.native.clone(),
-            });
         }
     }
 
@@ -238,22 +241,18 @@ impl ResponseFold {
         final_text: Option<String>,
         native: Option<NativeMetadata>,
     ) {
-        if final_text.is_some() {
-            self.ensure_reasoning(id, native.clone());
-        }
-        if let Some(slot) = self.reasoning_slots.get_mut(id) {
+        let idx = match self.reasoning_slots.get(id).copied() {
+            Some(idx) => idx,
+            None if final_text.is_some() => self.ensure_reasoning(id, None),
+            None => return,
+        };
+        if let Some(AssistantContentPart::Reasoning(part)) = self.content.get_mut(idx) {
             if let Some(text) = final_text {
-                slot.text = text;
+                part.text = text;
             }
             if native.is_some() {
-                slot.native = native;
+                part.native = native;
             }
-            self.content[slot.content_index] = AssistantContentPart::Reasoning(ReasoningPart {
-                text: slot.text.clone(),
-                encrypted: None,
-                cache: None,
-                native: slot.native.clone(),
-            });
         }
     }
 }

@@ -753,64 +753,69 @@ pub fn parse_partial_json(raw: &str) -> Value {
         return v;
     }
     // Try closing open strings/brackets/braces for partial streaming previews.
-    let mut repaired = String::with_capacity(trimmed.len() + 8);
     let mut stack: Vec<char> = Vec::new();
     let mut in_string = false;
     let mut escaped = false;
-    for ch in trimmed.chars() {
-        repaired.push(ch);
+    for b in trimmed.bytes() {
         if in_string {
             if escaped {
                 escaped = false;
-            } else if ch == '\\' {
+            } else if b == b'\\' {
                 escaped = true;
-            } else if ch == '"' {
+            } else if b == b'"' {
                 in_string = false;
             }
             continue;
         }
-        match ch {
-            '"' => in_string = true,
-            '{' => stack.push('}'),
-            '[' => stack.push(']'),
-            '}' | ']' => {
+        match b {
+            b'"' => in_string = true,
+            b'{' => stack.push('}'),
+            b'[' => stack.push(']'),
+            b'}' | b']' => {
                 stack.pop();
             }
             _ => {}
         }
     }
+
+    let mut buf = String::with_capacity(trimmed.len() + stack.len() + 2);
+    buf.push_str(trimmed);
     if in_string {
         if escaped {
-            repaired.pop();
+            buf.pop();
         }
-        repaired.push('"');
+        buf.push('"');
     }
-    // Strip a dangling trailing colon or comma before closing containers.
+    // Strip dangling trailing commas in-place before closing containers.
     loop {
-        let last_non_ws = repaired.trim_end();
-        if let Some(stripped) = last_non_ws.strip_suffix(',') {
-            repaired = stripped.to_owned();
+        let trimmed_len = buf.trim_end().len();
+        buf.truncate(trimmed_len);
+        if buf.ends_with(',') {
+            buf.pop();
         } else {
             break;
         }
     }
-    let mut attempt = repaired.clone();
-    for closer in stack.iter().rev() {
-        attempt.push(*closer);
+    let base_len = buf.len();
+    for &closer in stack.iter().rev() {
+        buf.push(closer);
     }
-    if let Ok(v) = serde_json::from_str::<Value>(&attempt) {
+    if let Ok(v) = serde_json::from_str::<Value>(&buf) {
         return v;
     }
     // If truncated mid-key or right after `:`, strip back to last comma or opening brace.
-    if let Some(cut) = repaired.rfind([',', '{', '[']) {
-        let mut fallback = repaired[..=cut].to_owned();
-        if fallback.ends_with(',') {
-            fallback.pop();
+    buf.truncate(base_len);
+    if let Some(cut) = buf.rfind([',', '{', '[']) {
+        let keep_len = if buf.as_bytes()[cut] == b',' {
+            cut
+        } else {
+            cut + 1
+        };
+        buf.truncate(keep_len);
+        for &closer in stack.iter().rev() {
+            buf.push(closer);
         }
-        for closer in stack.iter().rev() {
-            fallback.push(*closer);
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(&fallback) {
+        if let Ok(v) = serde_json::from_str::<Value>(&buf) {
             return v;
         }
     }

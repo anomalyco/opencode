@@ -4,20 +4,25 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde_json::Value;
 
 use crate::error::{AiErrorReason, HttpContext, HttpRateLimitDetails, ProviderProblem};
 
-fn compile_all(patterns: &[&str]) -> Vec<Regex> {
-    patterns
-        .iter()
-        .map(|p| Regex::new(p).expect("valid static regex"))
-        .collect()
+fn compile_set(patterns: &[&str]) -> Option<RegexSet> {
+    RegexSet::new(patterns).ok()
 }
 
-static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    compile_all(&[
+fn compile_regex(pattern: &str) -> Option<Regex> {
+    Regex::new(pattern).ok()
+}
+
+fn compile_all(patterns: &[&str]) -> Vec<Regex> {
+    patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()
+}
+
+static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+    compile_set(&[
         r"(?i)prompt is too long",
         r"(?i)input is too long for (?:the )?(?:requested|selected) model",
         r"(?i)too large for the model'?s configured input limit",
@@ -54,11 +59,11 @@ static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ])
 });
 
-static OVERFLOW_NO_BODY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^4(?:00|13)\s*(status code)?\s*\(no body\)").unwrap());
+static OVERFLOW_NO_BODY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)^4(?:00|13)\s*(status code)?\s*\(no body\)"));
 
-static OVERFLOW_EXCLUSIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    compile_all(&[
+static OVERFLOW_EXCLUSIONS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+    compile_set(&[
         r"(?i)^(?:throttling error|service unavailable):",
         r"(?i)rate limit",
         r"(?i)too many requests",
@@ -69,8 +74,8 @@ static OVERFLOW_EXCLUSIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ])
 });
 
-static PAYLOAD_TOO_LARGE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    compile_all(&[
+static PAYLOAD_TOO_LARGE_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+    compile_set(&[
         r"(?i)request entity too large",
         r"(?i)payload too large",
         r"(?i)request too large",
@@ -100,32 +105,37 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ])
 });
 
-static MEDIA_NON_COUNT_FOLLOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:pages?|tokens?|pixels?|px|mb|mib|kb|kib|gb|gib|bytes?)\b").unwrap()
+static MEDIA_NON_COUNT_FOLLOW: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(r"(?i)^\s*(?:pages?|tokens?|pixels?|px|mb|mib|kb|kib|gb|gib|bytes?)\b")
 });
 
-static GATEWAY_CODE_LABEL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[^:\n]+: \[([A-Za-z0-9_.-]+)\]").unwrap());
-static AUTH_TEXT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)incorrect api key provided").unwrap());
-static RATE_LIMIT_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)rate increased too quickly|rate[-_\s]?limit|too[_\s]?many[_\s]?requests")
-        .unwrap()
+static GATEWAY_CODE_LABEL: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"^[^:\n]+: \[([A-Za-z0-9_.-]+)\]"));
+static AUTH_TEXT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)incorrect api key provided"));
+static RATE_LIMIT_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(r"(?i)rate increased too quickly|rate[-_\s]?limit|too[_\s]?many[_\s]?requests")
 });
-static QUOTA_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)insufficient[-_\s]?(?:quota|balance)|quota[-_\s]?exceeded|budget exceeded|usage limit|limit exhausted|package has expired|plan does not yet include").unwrap()
+static QUOTA_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r"(?i)insufficient[-_\s]?(?:quota|balance)|quota[-_\s]?exceeded|budget exceeded|usage limit|limit exhausted|package has expired|plan does not yet include",
+    )
 });
-static TOKEN_QUOTA_EXCEEDED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)token_quota[-_\s]?exceeded").unwrap());
-static RATE_LIMIT_EXHAUSTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)rate[-_\s]?limit exhausted").unwrap());
-static CONTENT_POLICY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use|contains sensitive content").unwrap()
+static TOKEN_QUOTA_EXCEEDED: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)token_quota[-_\s]?exceeded"));
+static RATE_LIMIT_EXHAUSTED: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)rate[-_\s]?limit exhausted"));
+static CONTENT_POLICY_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r"(?i)violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use|contains sensitive content",
+    )
 });
-static THINKING_SIGNATURE_TEXT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)invalid \W?signature\W? in \W?thinking\W? block").unwrap());
-static SERVER_ERROR_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:try again|(?:please |you can )?retry (?:the |this |your )?request|try (?:the |this |your )?request again|(?:currently |temporarily )?at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|server (?:is )?busy|provider returned (?:an )?error|resource[-_\s]?exhausted|upstream (?:connect|connection|request)|request buffer limit while retrying upstream)\b").unwrap()
+static THINKING_SIGNATURE_TEXT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)invalid \W?signature\W? in \W?thinking\W? block"));
+static SERVER_ERROR_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(
+        r"(?i)\b(?:try again|(?:please |you can )?retry (?:the |this |your )?request|try (?:the |this |your )?request again|(?:currently |temporarily )?at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|server (?:is )?busy|provider returned (?:an )?error|resource[-_\s]?exhausted|upstream (?:connect|connection|request)|request buffer limit while retrying upstream)\b",
+    )
 });
 
 const MEDIA_LIMIT_CODES: &[&str] = &[
@@ -302,35 +312,48 @@ pub fn provider_error_message(body: &str) -> Option<String> {
 }
 
 pub fn is_context_overflow_message(message: &str) -> bool {
-    if OVERFLOW_EXCLUSIONS.iter().any(|p| p.is_match(message)) {
+    if OVERFLOW_EXCLUSIONS
+        .as_ref()
+        .is_some_and(|set| set.is_match(message))
+    {
         return false;
     }
     CONTEXT_OVERFLOW_PATTERNS
-        .iter()
-        .any(|p| p.is_match(message))
-        || OVERFLOW_NO_BODY.is_match(message)
+        .as_ref()
+        .is_some_and(|set| set.is_match(message))
+        || OVERFLOW_NO_BODY
+            .as_ref()
+            .is_some_and(|re| re.is_match(message))
 }
 
 fn is_payload_too_large(message: &str) -> bool {
     PAYLOAD_TOO_LARGE_PATTERNS
-        .iter()
-        .any(|p| p.is_match(message))
+        .as_ref()
+        .is_some_and(|set| set.is_match(message))
 }
 
 fn is_media_limit(message: &str) -> bool {
     MEDIA_LIMIT_PATTERNS.iter().any(|p| {
         p.find_iter(message).any(|m| {
             let tail = &message[m.end()..];
-            !MEDIA_NON_COUNT_FOLLOW.is_match(tail)
+            !MEDIA_NON_COUNT_FOLLOW
+                .as_ref()
+                .is_some_and(|re| re.is_match(tail))
         })
     })
 }
 
 fn is_quota_text(text: &str) -> bool {
-    if !QUOTA_TEXT.is_match(text) {
+    if !QUOTA_TEXT.as_ref().is_some_and(|re| re.is_match(text)) {
         return false;
     }
-    if TOKEN_QUOTA_EXCEEDED.is_match(text) || RATE_LIMIT_EXHAUSTED.is_match(text) {
+    if TOKEN_QUOTA_EXCEEDED
+        .as_ref()
+        .is_some_and(|re| re.is_match(text))
+        || RATE_LIMIT_EXHAUSTED
+            .as_ref()
+            .is_some_and(|re| re.is_match(text))
+    {
         return false;
     }
     true
@@ -415,24 +438,31 @@ pub struct ProviderFailureInput {
 
 /// Classify a provider HTTP or mid-stream failure into a structured [`AiErrorReason`].
 pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
-    let code = reported_code(input.raw_body.as_deref(), input.http.as_ref());
     let body = input.raw_body.as_deref().unwrap_or("");
+    let body_codes = provider_codes_from_str(body);
+    let aws_header_shape = input
+        .http
+        .as_ref()
+        .and_then(|h| aws_error_type(h.headers.get("x-amzn-errortype").map(String::as_str)));
+    let code = body_codes
+        .first()
+        .cloned()
+        .or_else(|| aws_header_shape.clone());
+
     let mut codes: Vec<String> = Vec::new();
     if let Some(data) = input.data.as_ref() {
         codes.extend(provider_codes_from_value(data));
     }
-    codes.extend(provider_codes_from_str(body));
+    codes.extend(body_codes);
     codes.extend(provider_codes_from_str(&input.message));
-    if let Some(caps) = GATEWAY_CODE_LABEL.captures(&input.message)
+    if let Some(caps) = GATEWAY_CODE_LABEL
+        .as_ref()
+        .and_then(|re| re.captures(&input.message))
         && let Some(label) = caps.get(1)
     {
         codes.push(label.as_str().to_owned());
     }
-    if let Some(shape) = input
-        .http
-        .as_ref()
-        .and_then(|h| aws_error_type(h.headers.get("x-amzn-errortype").map(String::as_str)))
-    {
+    if let Some(shape) = aws_header_shape {
         codes.push(shape);
     }
     let codes: Vec<String> = codes.into_iter().map(|c| c.to_ascii_lowercase()).collect();
@@ -500,7 +530,9 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
 
     if client_scoped
         && input.status != Some(429)
-        && THINKING_SIGNATURE_TEXT.is_match(&input.message)
+        && THINKING_SIGNATURE_TEXT
+            .as_ref()
+            .is_some_and(|re| re.is_match(&input.message))
     {
         return AiErrorReason::InvalidReasoning {
             message: input.message,
@@ -511,7 +543,10 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
     }
 
     if any_in(CONTENT_POLICY_CODES)
-        || (client_scoped && CONTENT_POLICY_TEXT.is_match(&input.message))
+        || (client_scoped
+            && CONTENT_POLICY_TEXT
+                .as_ref()
+                .is_some_and(|re| re.is_match(&input.message)))
     {
         return AiErrorReason::ContentFilter {
             message: input.message,
@@ -536,7 +571,7 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
 
     if matches!(input.status, Some(401) | Some(403))
         || any_in(AUTH_CODES)
-        || (input.status == Some(400) && AUTH_TEXT.is_match(&text))
+        || (input.status == Some(400) && AUTH_TEXT.as_ref().is_some_and(|re| re.is_match(&text)))
     {
         return AiErrorReason::Authentication {
             message: input.message,
@@ -550,7 +585,9 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
         || codes.iter().any(|c| {
             c.contains("rate_limit") || c == "too_many_requests" || c == "throttlingexception"
         })
-        || RATE_LIMIT_TEXT.is_match(&text)
+        || RATE_LIMIT_TEXT
+            .as_ref()
+            .is_some_and(|re| re.is_match(&text))
     {
         return AiErrorReason::RateLimit {
             message: input.message,
@@ -565,7 +602,10 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> AiErrorReason {
     if matches!(input.status, Some(408) | Some(409))
         || input.status.is_some_and(|s| s >= 500)
         || (input.status.is_none_or(|s| s < 400)
-            && ((!any_in(INVALID_REQUEST_CODES) && SERVER_ERROR_TEXT.is_match(&text))
+            && ((!any_in(INVALID_REQUEST_CODES)
+                && SERVER_ERROR_TEXT
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(&text)))
                 || codes.iter().any(|c| {
                     SERVER_CODES.contains(&c.as_str())
                         || c.contains("exhausted")
@@ -708,5 +748,24 @@ mod tests {
             sig.reason(),
             AiErrorReason::InvalidReasoning { .. }
         ));
+    }
+
+    #[test]
+    fn all_static_patterns_compile() {
+        assert!(CONTEXT_OVERFLOW_PATTERNS.is_some());
+        assert!(OVERFLOW_NO_BODY.is_some());
+        assert!(OVERFLOW_EXCLUSIONS.is_some());
+        assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
+        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
+        assert!(GATEWAY_CODE_LABEL.is_some());
+        assert!(AUTH_TEXT.is_some());
+        assert!(RATE_LIMIT_TEXT.is_some());
+        assert!(QUOTA_TEXT.is_some());
+        assert!(TOKEN_QUOTA_EXCEEDED.is_some());
+        assert!(RATE_LIMIT_EXHAUSTED.is_some());
+        assert!(CONTENT_POLICY_TEXT.is_some());
+        assert!(THINKING_SIGNATURE_TEXT.is_some());
+        assert!(SERVER_ERROR_TEXT.is_some());
     }
 }

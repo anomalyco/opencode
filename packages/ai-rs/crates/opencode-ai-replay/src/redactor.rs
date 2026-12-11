@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use regex::Regex;
+use regex::RegexSet;
 use serde_json::{Map, Value};
 
 use crate::model::{RequestSnapshot, ResponseSnapshot};
@@ -49,8 +49,8 @@ pub const DEFAULT_REDACT_JSON_FIELDS: &[&str] = &[
     "token",
 ];
 
-static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
+static SECRET_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
+    RegexSet::new([
         r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}\b",
         r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{20,}\b",
         r"\bsk-ant-[A-Za-z0-9_-]{20,}\b",
@@ -58,10 +58,8 @@ static SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
         r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b",
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    ]
-    .iter()
-    .map(|p| Regex::new(p).expect("valid secret regex"))
-    .collect()
+    ])
+    .ok()
 });
 
 pub type StringTransform = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -307,5 +305,7 @@ fn redact_json_value(value: Value, fields: &HashSet<String>) -> (Value, bool) {
 
 /// Detect potential secrets in diff strings so mismatch diagnostics never print live credentials.
 pub fn contains_secret(text: &str) -> bool {
-    SECRET_PATTERNS.iter().any(|p| p.is_match(text))
+    SECRET_PATTERNS
+        .as_ref()
+        .is_some_and(|set| set.is_match(text))
 }

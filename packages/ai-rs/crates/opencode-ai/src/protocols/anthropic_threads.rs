@@ -163,7 +163,7 @@ pub async fn execute(
             }
         };
 
-        let bytes = serde_json::to_vec(&Value::Object(body_map)).map_err(|err| {
+        let bytes = serde_json::to_vec(&body_map).map_err(|err| {
             AiError::invalid_request(format!("Failed to serialize thread request body: {err}"))
         })?;
 
@@ -197,6 +197,19 @@ pub async fn execute(
 /// Observes raw SSE JSON events from an Anthropic stream, reconstructs the assistant message
 /// as it will be replayed on the next turn, stages the checkpoint on `message_stop`, and commits
 /// it only when [`Self::complete`] is called after the full stream finishes cleanly.
+enum ObserverStatus {
+    Active { message_id: Option<String> },
+    Invalid,
+}
+
+fn append_block_string(block: &mut Map<String, Value>, key: &str, delta: &str) {
+    if let Some(Value::String(existing)) = block.get_mut(key) {
+        existing.push_str(delta);
+    } else {
+        block.insert(key.to_owned(), Value::String(delta.to_owned()));
+    }
+}
+
 pub struct ThreadObserver {
     attempt: Arc<dyn ContinuationAttempt>,
     fixed: String,
@@ -204,8 +217,7 @@ pub struct ThreadObserver {
     blocks: BTreeMap<usize, Map<String, Value>>,
     inputs: BTreeMap<usize, String>,
     signed: HashSet<usize>,
-    message_id: Option<String>,
-    invalid: bool,
+    status: ObserverStatus,
 }
 
 impl ThreadObserver {
@@ -217,8 +229,7 @@ impl ThreadObserver {
             blocks: BTreeMap::new(),
             inputs: BTreeMap::new(),
             signed: HashSet::new(),
-            message_id: None,
-            invalid: false,
+            status: ObserverStatus::Active { message_id: None },
         }
     }
 
@@ -231,13 +242,14 @@ impl ThreadObserver {
 
         match event_type {
             "message_start" => {
-                if let Some(id) = obj
-                    .get("message")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get("id"))
-                    .and_then(Value::as_str)
+                if let ObserverStatus::Active { message_id } = &mut self.status
+                    && let Some(id) = obj
+                        .get("message")
+                        .and_then(Value::as_object)
+                        .and_then(|m| m.get("id"))
+                        .and_then(Value::as_str)
                 {
-                    self.message_id = Some(id.to_owned());
+                    *message_id = Some(id.to_owned());
                 }
             }
             "content_block_start" => {
@@ -255,37 +267,21 @@ impl ThreadObserver {
                     match delta.get("type").and_then(Value::as_str).unwrap_or("") {
                         "text_delta" => {
                             if let Some(text) = delta.get("text").and_then(Value::as_str) {
-                                let existing =
-                                    block.get("text").and_then(Value::as_str).unwrap_or("");
-                                block.insert(
-                                    "text".into(),
-                                    Value::String(format!("{existing}{text}")),
-                                );
+                                append_block_string(block, "text", text);
                             }
                         }
                         "thinking_delta" => {
                             if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
-                                let existing =
-                                    block.get("thinking").and_then(Value::as_str).unwrap_or("");
-                                block.insert(
-                                    "thinking".into(),
-                                    Value::String(format!("{existing}{thinking}")),
-                                );
+                                append_block_string(block, "thinking", thinking);
                             }
                         }
                         "signature_delta" => {
                             if let Some(sig) = delta.get("signature").and_then(Value::as_str) {
-                                let next = if self.signed.contains(&idx) {
-                                    let existing = block
-                                        .get("signature")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("");
-                                    format!("{existing}{sig}")
+                                if self.signed.insert(idx) {
+                                    block.insert("signature".into(), Value::String(sig.to_owned()));
                                 } else {
-                                    sig.to_owned()
-                                };
-                                block.insert("signature".into(), Value::String(next));
-                                self.signed.insert(idx);
+                                    append_block_string(block, "signature", sig);
+                                }
                             }
                         }
                         "input_json_delta" => {
@@ -309,18 +305,19 @@ impl ThreadObserver {
                             block.insert("input".into(), parsed);
                         }
                         Err(_) => {
-                            self.invalid = true;
+                            self.status = ObserverStatus::Invalid;
                         }
                     }
                 }
             }
             "message_stop" => {
-                if self.invalid {
-                    return;
-                }
-                let Some(id) = self.message_id.clone() else {
+                let ObserverStatus::Active {
+                    message_id: Some(id),
+                } = &self.status
+                else {
                     return;
                 };
+                let id = id.clone();
                 let content: Vec<Value> =
                     self.blocks.values().cloned().map(Value::Object).collect();
                 let reply_message = json!({
