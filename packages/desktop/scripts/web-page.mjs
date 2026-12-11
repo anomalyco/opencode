@@ -1,4 +1,4 @@
-// Writes the page (index.html), its external CSP scripts (slash.js, boot.js, warm.js) and its
+// Writes the page (index.html), its external CSP scripts (boot.js, warm.js) and its
 // service worker (sw.js) into a built web folder:
 // - the page gets the build's id and the English messages it shows before the module is in
 //   (the `rune.web.*` keys and the shared ones it uses), with the catalog's locales, so it picks
@@ -53,7 +53,6 @@ if (!htmlTemplate.includes(PAGE_MARKER)) {
 if (!htmlTemplate.includes(PRELOAD_MARKER)) {
   throw new Error("apps/web/index.html is missing the modulepreload placeholder")
 }
-const slashJs = readFileSync(join(root, "apps", "web", "slash.js"), "utf8")
 const warmJs = readFileSync(join(root, "apps", "web", "warm.js"), "utf8")
 const swTemplate = readFileSync(join(root, "apps", "web", "sw.js"), "utf8")
 const bootTemplate = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
@@ -72,8 +71,6 @@ const hasher = createHash("sha256")
   .update(appJs)
   .update("\0index.html\0")
   .update(htmlTemplate)
-  .update("\0slash.js\0")
-  .update(slashJs)
   .update("\0boot.js\0")
   .update(bootJs)
   .update("\0warm.js\0")
@@ -121,7 +118,6 @@ const preloads = snippets
 const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : htmlTemplate.replace(/\r?\n<!-- modulepreload -->/, ""))
   .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`)
 writeFileSync(join(out, "index.html"), html)
-writeFileSync(join(out, "slash.js"), slashJs)
 writeFileSync(join(out, "boot.js"), bootJs)
 writeFileSync(join(out, "warm.js"), warmJs)
 
@@ -130,7 +126,6 @@ writeFileSync(join(out, "warm.js"), warmJs)
 // by `sw.js` (and `app_bg.wasm` stays on the browser's HTTP cache online to preserve compiled code).
 const shell = [
   "",
-  "slash.js",
   "boot.js",
   "warm.js",
   "app.js",

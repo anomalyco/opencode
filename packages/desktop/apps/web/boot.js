@@ -1,3 +1,9 @@
+// Every URL in the page is relative to the page, so it runs wherever it's mounted (`/rune/` behind
+// a proxy that strips it). Redirect bare mount paths synchronously at top-of-module before kicking
+// off any Wasm, module, locale, or API fetches on the doomed pre-redirect document.
+const needsSlash = !/\/$|\.html$/.test(location.pathname);
+if (needsSlash) location.replace(`${location.pathname}/${location.search}${location.hash}`);
+
 // The page's messages: English is in the page (`scripts/web-page.mjs` writes it from the
 // catalog), the user's language comes from its catalog beside the page, which the module reads
 // a moment later too. Until it's here the page shows nothing that has words.
@@ -33,16 +39,123 @@ const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async 
   for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
   return { status: response.status, headers: [...response.headers], body };
 };
-// Belt-and-suspenders guard alongside `slash.js` so bare mount paths redirect immediately without
-// kicking off Wasm, module, or API fetches on the doomed pre-redirect document.
-const needsSlash = !/\/$|\.html$/.test(location.pathname);
-if (needsSlash) location.replace(`${location.pathname}/${location.search}${location.hash}`);
 const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
 const isPlayground = PAGE.playground === true;
 let messages = PAGE.en ?? {};
 const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name] ?? '');
 const status = document.querySelector('#status');
+const skeleton = document.querySelector('#shell-skeleton');
 const params = new URLSearchParams(location.search);
+
+function readStoredObject(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Stamp saved scheme, sidebar state, and mobile titlebar placement synchronously before first
+// paint so saved dark mode never flashes `#fafafa` and `#shell-skeleton` matches Frame 0 geometry.
+function applyInitialAppearance() {
+  const root = document.documentElement;
+  const queryTheme = params.get('theme');
+  let explicitScheme = queryTheme === 'light' || queryTheme === 'dark' ? queryTheme : null;
+  let sidebarOpen = false;
+  let sidebarWidth = null;
+  let mobileTitlebar = 'top';
+
+  const sidebarClosedArg = params.get('sidebar-closed');
+  const sidebarForcedClosed = sidebarClosedArg !== null && sidebarClosedArg !== '0' && sidebarClosedArg !== 'false';
+  const queryTabLayout = params.get('tab-layout');
+
+  if (isPlayground) {
+    // Default layout is Horizontal Top Tabs; only show the sidebar skeleton when explicitly asked.
+    sidebarOpen = !sidebarForcedClosed && (queryTabLayout === 'vertical' || queryTabLayout === 'inbox');
+  } else {
+    const runeSettings = readStoredObject('opencode.global.dat:rune.settings');
+    const settingsV3 = readStoredObject('opencode.global.dat:settings.v3');
+    const layout = readStoredObject('opencode.global.dat:layout');
+
+    if (!explicitScheme) {
+      // `features/settings/src/lib.rs` saves `scheme` under `rune.settings.appearance`
+      // (`"light" | "dark" | "system"`); fall back to `scheme` / `settings.v3` if present.
+      const savedScheme = runeSettings?.appearance
+        ?? runeSettings?.scheme
+        ?? settingsV3?.appearance?.colorScheme
+        ?? settingsV3?.appearance?.scheme;
+      if (savedScheme === 'light' || savedScheme === 'dark') {
+        explicitScheme = savedScheme;
+      }
+    }
+
+    // Match `Settings::effective_tab_layout` (`features/settings/src/lib.rs:496`), excluding
+    // `Organize::Consolidated` which is disabled on `wasm32` (`features/settings/src/prefs.rs:227`).
+    // Default `TabLayout` is `Horizontal` (top tabs, no sidebar), so only open the sidebar
+    // skeleton when a sidebar layout is explicitly active and not closed by flag or saved state.
+    const navObj = settingsV3?.navigation ?? runeSettings?.newNavigation;
+    const newNavOn = navObj?.enabled === true;
+    const tabLayout = queryTabLayout ?? settingsV3?.appearance?.tabLayout ?? runeSettings?.tabLayout;
+    const hasSidebarLayout = newNavOn
+      ? !(navObj?.mode === 'tabs' && navObj?.tabPosition === 'top')
+      : (tabLayout === 'vertical' || tabLayout === 'inbox');
+    const storedOpen = typeof layout?.sidebar?.opened === 'boolean'
+      ? layout.sidebar.opened
+      : typeof settingsV3?.appearance?.sidebarOpen === 'boolean'
+        ? settingsV3.appearance.sidebarOpen
+        : typeof runeSettings?.sidebar_open === 'boolean'
+          ? runeSettings.sidebar_open
+          : true;
+    sidebarOpen = hasSidebarLayout && !sidebarForcedClosed && storedOpen;
+
+    const savedWidth = layout?.tabsSidebarWidth;
+    if (typeof savedWidth === 'number' && Number.isFinite(savedWidth) && savedWidth >= 136 && savedWidth <= 640) {
+      sidebarWidth = Math.round(savedWidth);
+    }
+
+    // `features/settings/src/stored.rs` stores `mobileTitlebarPosition` under
+    // `settings.v3.general.mobileTitlebarPosition` (pre-split: `rune.settings.mobileTitlebarPosition`).
+    const savedMobilePos = settingsV3?.general?.mobileTitlebarPosition ?? runeSettings?.mobileTitlebarPosition;
+    if (savedMobilePos === 'bottom') {
+      mobileTitlebar = 'bottom';
+    }
+  }
+
+  const darkMedia = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
+  const applyScheme = (scheme, overrideMeta) => {
+    root.dataset.scheme = scheme;
+    if (overrideMeta) {
+      const color = scheme === 'dark' ? '#080808' : '#fafafa';
+      for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+        meta.setAttribute('content', color);
+      }
+    }
+  };
+
+  if (explicitScheme) {
+    applyScheme(explicitScheme, true);
+  } else {
+    applyScheme(darkMedia?.matches ? 'dark' : 'light', false);
+    if (darkMedia?.addEventListener) {
+      const onChange = e => applyScheme(e.matches ? 'dark' : 'light', false);
+      darkMedia.addEventListener('change', onChange);
+      stopSchemeWatch = () => {
+        darkMedia.removeEventListener('change', onChange);
+        stopSchemeWatch = null;
+      };
+    }
+  }
+
+  root.dataset.sidebar = sidebarOpen ? 'open' : 'closed';
+  if (sidebarOpen && sidebarWidth !== null) root.style.setProperty('--sk-side-w', `${sidebarWidth}px`);
+  root.dataset.mobileTitlebar = mobileTitlebar;
+}
+let stopSchemeWatch = null;
+if (!needsSlash) applyInitialAppearance();
+
 // Check JSPI before fetching `app_bg.wasm` so unsupported browsers never waste bandwidth on a
 // module they cannot run.
 const hasJspi = typeof WebAssembly === 'object' && typeof WebAssembly.Suspending === 'function';
@@ -74,13 +187,20 @@ const initialLocale = needsSlash ? 'en' : localeId();
 // Gate localized `#status` text until the chosen locale is ready so English users see "Loading…"
 // immediately from `#page` while non-English users never get an English flash before `i18n` lands.
 let localeReady = initialLocale === 'en';
-// Explicit `#status` display state:
+// Explicit `#status` + `#shell-skeleton` display state:
 // `{ kind: 'idle' } | { kind: 'loading' } | { kind: 'error', key?: string, text: string } | { kind: 'done' }`.
 let statusView = { kind: 'idle' };
 function setStatus(next) {
   statusView = next;
+  if (next.kind === 'done') {
+    stopSchemeWatch?.();
+    skeleton?.remove();
+    status?.remove();
+    return;
+  }
+  if (skeleton) skeleton.hidden = next.kind !== 'loading';
   if (!status) return;
-  if (next.kind === 'done') { status.remove(); return; }
+  status.dataset.kind = next.kind;
   if (next.kind === 'idle') { status.textContent = ''; return; }
   if (next.kind === 'loading') { status.textContent = localeReady ? say('rune.web.loading') : ''; return; }
   if (next.key) { status.textContent = localeReady ? say(next.key) : ''; return; }
@@ -169,14 +289,40 @@ appModule?.catch(() => {});
 // memories of their own (8 MB each, gone when they finish) and imports that throw. A lane that
 // stops answering is ended and goes on after the function it stopped in. Safari and Firefox
 // compile ahead of a function's first run, and a module without the lanes (`rune.warm`) has none.
-const warming = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4);
-const warmer = warming && new URL('warm.js', import.meta.url);
+// Gate warming on `hardwareConcurrency >= 4` and scale workers down on low-core devices to avoid
+// mobile CPU contention, and terminate every active worker when `app.start()` begins.
+const cores = navigator.hardwareConcurrency ?? 2;
+const warming = !needsSlash && hasJspi && !!navigator.userAgentData && !(navigator.deviceMemory < 4) && cores >= 4;
+const warmWorkerCount = warming ? Math.min(3, Math.max(1, (cores >> 1) - 1)) : 0;
+const warmer = warming ? new URL('warm.js', import.meta.url) : null;
 const spawnWarmer = () => {
+  if (!warmer) return null;
   try { return new Worker(warmer, { name: 'warm' }); } catch { return null; }
 };
-// Started now, so they're up by the time the module is.
-const lanes = warming ? [0, 1, 2].map(spawnWarmer).filter(Boolean) : [];
-const canWarm = lanes.length > 0;
+// Explicit warming lifecycle state:
+// `{ kind: 'idle' } | { kind: 'active', workers: Set<Worker>, timers: Set<number> } | { kind: 'stopped' }`.
+const initialLanes = warmWorkerCount > 0
+  ? Array.from({ length: warmWorkerCount }, spawnWarmer).filter(Boolean)
+  : [];
+let warmState = initialLanes.length > 0
+  ? { kind: 'active', workers: new Set(initialLanes), timers: new Set() }
+  : { kind: 'idle' };
+function stopWarming() {
+  if (warmState.kind !== 'active') {
+    warmState = { kind: 'stopped' };
+    return;
+  }
+  const { workers, timers } = warmState;
+  warmState = { kind: 'stopped' };
+  for (const timer of timers) clearInterval(timer);
+  timers.clear();
+  for (const worker of workers) {
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.terminate();
+  }
+  workers.clear();
+}
 // Enable `WebAssembly.compileStreaming` on all browsers (not only Chromium's warming path);
 // if streaming compilation fails (e.g. an old server's MIME type), fall back to a fresh
 // `Response` for `wasm-bindgen`'s own loader.
@@ -186,30 +332,81 @@ const module = !fetched
     ? WebAssembly.compileStreaming(fetched).catch(() => download(wasmUrl))
     : fetched;
 module?.catch(() => {});
-if (canWarm && module) module.then((compiled) => {
-  if (!(compiled instanceof WebAssembly.Module) || !WebAssembly.Module.customSections(compiled, 'rune.warm').length) {
-    for (const worker of lanes) worker.terminate();
-    return;
-  }
-  lanes.forEach(function run(worker, lane, _, after = -1) {
-    let at = after, heard = performance.now();
-    const watch = setInterval(() => {
-      if (performance.now() - heard < 1000) return;
-      clearInterval(watch);
-      worker.terminate();
-      const next = spawnWarmer();
-      if (next) run(next, lane, null, at + 32);
-    }, 250);
-    worker.onmessage = ({ data }) => {
-      heard = performance.now();
-      if (data >= 0) { at = data; return; }
-      clearInterval(watch);
-      worker.terminate();
+// Overlap `WebAssembly.instantiate` (`app.default`) with `/api/info` (`knockAny`) and `i18n`
+// loading as soon as `app.js` and `module` resolve. `app.start(...)` still runs only inside
+// `boot()` after `knockAny()` succeeds with valid auth.
+const wasmReady = appModule && module
+  ? Promise.all([appModule, module]).then(async ([app, compiled]) => {
+      const wasm = await app.default({ module_or_path: compiled });
+      globalThis.__runeWasm = wasm;
+      return { app, wasm };
+    })
+  : null;
+// Attach a rejection handler now so early failures (e.g. while `#connect` is open) never raise
+// `unhandledrejection`; `boot()` still awaits `wasmReady` and reports any error cleanly.
+wasmReady?.catch(() => {});
+if (warmState.kind === 'active' && module) {
+  const laneCount = initialLanes.length;
+  module.then((compiled) => {
+    if (warmState.kind !== 'active') return;
+    if (!(compiled instanceof WebAssembly.Module) || !WebAssembly.Module.customSections(compiled, 'rune.warm').length) {
+      stopWarming();
+      return;
+    }
+    const run = (worker, lane, after = -1) => {
+      if (warmState.kind !== 'active') {
+        worker.terminate();
+        return;
+      }
+      const state = warmState;
+      let at = after;
+      let heard = performance.now();
+      const finish = () => {
+        clearInterval(watch);
+        state.timers.delete(watch);
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.terminate();
+        state.workers.delete(worker);
+        if (warmState === state && state.workers.size === 0) {
+          warmState = { kind: 'stopped' };
+        }
+      };
+      const watch = setInterval(() => {
+        if (warmState !== state) {
+          clearInterval(watch);
+          return;
+        }
+        if (performance.now() - heard < 1000) return;
+        clearInterval(watch);
+        state.timers.delete(watch);
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.terminate();
+        state.workers.delete(worker);
+        const next = spawnWarmer();
+        if (next && warmState === state) {
+          state.workers.add(next);
+          run(next, lane, at + 32);
+        } else if (next) {
+          next.terminate();
+        } else if (warmState === state && state.workers.size === 0) {
+          warmState = { kind: 'stopped' };
+        }
+      }, 250);
+      state.timers.add(watch);
+      worker.onmessage = ({ data }) => {
+        if (warmState !== state) { finish(); return; }
+        heard = performance.now();
+        if (data >= 0) { at = data; return; }
+        finish();
+      };
+      worker.onerror = () => finish();
+      worker.postMessage({ module: compiled, lane, count: laneCount, after });
     };
-    worker.onerror = () => { clearInterval(watch); worker.terminate(); };
-    worker.postMessage({ module: compiled, lane, after });
-  });
-}, () => { for (const worker of lanes) worker.terminate(); });
+    initialLanes.forEach((worker, lane) => run(worker, lane));
+  }, () => stopWarming());
+}
 const originOf = url => URL.parse(url)?.origin ?? '';
 const isSameOrigin = url => !!location.origin && location.origin !== 'null' && originOf(url) === location.origin;
 const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
@@ -311,7 +508,7 @@ async function boot() {
   let drawn = false;
   document.addEventListener('runepresent', () => { drawn = true; }, { once: true });
   if (!isPlayground) {
-    setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status.textContent); }, 45000);
+    setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status?.textContent ?? ''); }, 45000);
     // Only a head start: reuses an in-flight speculative batch for the same `(server, auth)` or
     // starts one now before messages finish loading.
     try { startFirstReads(); } catch {}
@@ -322,19 +519,27 @@ async function boot() {
       await messagesReady;
       throw new Error(say('rune.web.needsJspi'));
     }
-    // Load `app.js` and instantiate Wasm in parallel with `messagesReady` so `i18n/<id>.json`
-    // never blocks JS import or Wasm startup; await `messagesReady` right before `app.start()`
+    // Await the already-running `app.js` + `WebAssembly.instantiate` promise (started at top of
+    // module in parallel with `/api/info`), then await `messagesReady` right before `app.start()`
     // reads `window.opencodeInitialLocale` and localized prompts render.
-    const app = await (appModule ?? import('./app.js'));
-    // The module's exports, for a measuring harness (its linear memory's size).
-    globalThis.__runeWasm = await app.default({ module_or_path: module });
+    const { app } = await (wasmReady ?? (async () => {
+      const loaded = await (appModule ?? import('./app.js'));
+      const wasm = await loaded.default({ module_or_path: module });
+      globalThis.__runeWasm = wasm;
+      return { app: loaded, wasm };
+    })());
     stage('compiled');
     await messagesReady;
-    // "Loading" stays until the first frame is on screen. Then the page offers to stay signed
-    // in, once, if this open came with a password; then the preview notice, until its OK is
-    // pressed once (suppressed when hosted directly by an OpenCode server).
+    // Terminate any remaining warming workers before Frame 0 begins so background V8 workers
+    // never compete with `app.start()` for CPU or linear memory.
+    stopWarming();
+    // `#shell-skeleton` + "Loading…" stay until the first frame is on screen, then vanish
+    // atomically. Then the page offers to stay signed in, once, if this open came with a password;
+    // then the preview notice, until its OK is pressed once (suppressed when hosted directly by
+    // an OpenCode server).
     const offer = !isPlayground && signIn === 'offer' && !readJson(DECLINED_KEY, []).includes(server) ? { server, password } : null;
     document.addEventListener('runepresent', () => {
+      stopWarming();
       setStatus({ kind: 'done' });
       if (isPlayground) {
         document.querySelector('#connect')?.remove();
@@ -374,6 +579,7 @@ async function boot() {
     releaseFirstReads();
     password = null;
   } catch (error) {
+    stopWarming();
     clearFirstReads();
     const text = error instanceof Error ? error.message : String(error);
     setStatus({ kind: 'error', text });
@@ -399,11 +605,43 @@ const NOTICE_KEY = 'opencode-rune.notice-seen';
 // user saved it, and a silent `get()` answers nothing without the browser's auto sign-in.
 const SIGNIN_KEY = 'opencode-rune.signin';
 const DECLINED_KEY = 'opencode-rune.signin-declined';
+const AUTH_HINT_KEY = 'opencode-rune.auth-origins';
+const MAX_AUTH_HINTS = 32;
 const COOKIE = 'opencode-rune-signin';
 const folder = location.pathname.replace(/[^/]*$/, '');
 const credentials = 'PasswordCredential' in window && !!navigator.credentials;
 const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback; } catch { return fallback; } };
 const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+const authOriginKey = at => originOf(at) || (at ?? '').trim().replace(/\/+$/, '');
+function readHintList(getStore) {
+  try {
+    const list = JSON.parse(getStore().getItem(AUTH_HINT_KEY) ?? 'null');
+    return Array.isArray(list) ? list.filter(v => typeof v === 'string' && v.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+function writeHintList(getStore, list) {
+  try {
+    const store = getStore();
+    if (list.length) store.setItem(AUTH_HINT_KEY, JSON.stringify(list.slice(-MAX_AUTH_HINTS)));
+    else store.removeItem(AUTH_HINT_KEY);
+  } catch {}
+}
+function authHinted(at) {
+  const key = authOriginKey(at);
+  if (!key) return false;
+  return readHintList(() => sessionStorage).includes(key) || readHintList(() => localStorage).includes(key);
+}
+function setAuthHint(at, required) {
+  const key = authOriginKey(at);
+  if (!key) return;
+  for (const getStore of [() => sessionStorage, () => localStorage]) {
+    const list = readHintList(getStore).filter(v => v !== key);
+    if (required) list.push(key);
+    writeHintList(getStore, list);
+  }
+}
 function readCookie(name) {
   const found = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
   return found ? decodeURIComponent(found[1]) : null;
@@ -417,7 +655,7 @@ function cookieKept() {
   try { return JSON.parse(readCookie(COOKIE) ?? '{}') ?? {}; } catch { return {}; }
 }
 const setCookie = kept => writeCookie(COOKIE, Object.keys(kept).length ? JSON.stringify(kept) : null);
-async function keptPassword(server) {
+async function keptPassword(server, { allowSilent = false } = {}) {
   const page = readJson(SIGNIN_KEY, {});
   // A Home Screen app's first open: nothing in its own storage, the cookie copied from Safari.
   const kept = (page[server] ?? cookieKept()[server] ?? null)?.trim() || null;
@@ -426,13 +664,17 @@ async function keptPassword(server) {
     setCookie({ ...cookieKept(), [server]: kept });
     return kept;
   }
-  if (!credentials) return null;
+  // Skip `navigator.credentials.get()` IPC (`15-80 ms` on Chromium/Android) on the initial
+  // unauthenticated probe unless storage indicates this origin previously required auth, or the
+  // caller is immediately handling a `401`/`403` challenge (`allowSilent`).
+  if (!credentials || (!allowSilent && !authHinted(server))) return null;
   const found = await navigator.credentials.get({ password: true, mediation: 'silent' }).catch(() => null);
   return found?.id === 'opencode' && found.name === server ? (found.password?.trim() || null) : null;
 }
 async function keep(server, pw) {
   writeJson(SIGNIN_KEY, { ...readJson(SIGNIN_KEY, {}), [server]: pw });
   setCookie({ ...cookieKept(), [server]: pw });
+  setAuthHint(server, true);
   if (credentials) await navigator.credentials.store(new PasswordCredential({ id: 'opencode', password: pw, name: server })).catch(() => {});
 }
 async function forget(server) {
@@ -442,6 +684,7 @@ async function forget(server) {
   const cookie = cookieKept();
   delete cookie[server];
   setCookie(cookie);
+  setAuthHint(server, false);
   if (credentials) await navigator.credentials.preventSilentAccess().catch(() => {});
 }
 const remembered = () => { try { return localStorage.getItem(SERVER_KEY) ?? readCookie(SERVER_COOKIE); } catch { return readCookie(SERVER_COOKIE); } };
@@ -497,6 +740,44 @@ async function knockAny(server, pw) {
   lastKnock = seen;
   return { answer: first, pw };
 }
+async function knockWithStoredAuth(at, { recoverOnUnreachable = false } = {}) {
+  const fromUrl = password?.trim() || null;
+  const triedSilent = !fromUrl && credentials && authHinted(at);
+  let kept = fromUrl ? null : await keptPassword(at);
+  let given = fromUrl ?? kept;
+  try { startFirstReads(at, given); } catch {}
+  let result = await knockAny(at, given);
+  // If we fast-pathed past `credentials.get()` IPC and the server challenged (`401`/`403`),
+  // record the auth hint and try silent browser credentials once before showing `#connect`.
+  if (result.answer === 'password' && !given) {
+    setAuthHint(at, true);
+    if (credentials && !triedSilent) {
+      clearFirstReads();
+      const silent = await keptPassword(at, { allowSilent: true });
+      if (silent) {
+        kept = silent;
+        given = silent;
+        try { startFirstReads(at, given); } catch {}
+        result = await knockAny(at, given);
+      }
+    }
+  } else if (result.answer === 'password') {
+    setAuthHint(at, true);
+  } else if (result.answer === 'ok' && !result.pw?.trim()) {
+    setAuthHint(at, false);
+  } else if (recoverOnUnreachable && result.answer === 'unreachable' && !given && credentials && !triedSilent) {
+    // Transient `503`/`502`/`504` (server restarting) or brief disconnect before Wasm starts:
+    // check the browser password store once so Wasm's reconnect loop keeps any saved credential.
+    const silent = await keptPassword(at, { allowSilent: true });
+    if (silent) {
+      kept = silent;
+      result = { answer: result.answer, pw: silent };
+    }
+  }
+  const nextPassword = result.pw?.trim() || null;
+  if (result.answer !== 'ok' || authOf(nextPassword) !== authOf(given)) clearFirstReads();
+  return { result, given, kept, nextPassword };
+}
 // Which server turned the password down, and how long the password it was sent was, so a wrong
 // server or a partial paste shows.
 const refused = (server, pw) => say('rune.web.connect.refused', { host: hostOf(server), count: String([...pw.trim()].length) });
@@ -539,12 +820,7 @@ async function probeSameOrigin() {
     ask(null, null, 'no server');
     return;
   }
-  const kept = password?.trim() ? null : await keptPassword(origin);
-  const given = password?.trim() ? password : kept;
-  try { startFirstReads(origin, given); } catch {}
-  const result = await knockAny(origin, given);
-  const nextPassword = result.pw?.trim() || null;
-  if (result.answer !== 'ok' || authOf(nextPassword) !== authOf(given)) clearFirstReads();
+  const { result, given, kept, nextPassword } = await knockWithStoredAuth(origin);
   if (result.answer === 'ok') {
     hostedByServer = true;
     password = nextPassword;
@@ -568,6 +844,7 @@ async function probeSameOrigin() {
 async function ask(at, error, why) {
   await messagesReady;
   setStatus({ kind: 'idle' });
+  document.documentElement.dataset.connect = '1';
   const form = document.querySelector('#connect');
   const url = document.querySelector('#server');
   const field = document.querySelector('#password');
@@ -608,6 +885,7 @@ async function ask(at, error, why) {
     if (result.answer !== 'ok' || authOf(nextPassword) !== authOf(typed)) clearFirstReads();
     if (isSameOrigin(next) && (result.answer === 'ok' || result.answer === 'password')) hostedByServer = true;
     if (result.answer !== 'ok') {
+      if (result.answer === 'password') setAuthHint(next, true);
       if (result.answer === 'password' && typed) report('form', next, typed, 'form');
       stage('form', `refused: ${result.answer}${typed ? `, ${typed.length} characters` : ''}`);
       message.textContent = result.answer !== 'password' ? problem(result.answer) : typed ? refused(next, typed) : say('rune.web.connect.needsPassword');
@@ -616,10 +894,13 @@ async function ask(at, error, why) {
       (result.answer === 'password' ? field : url).focus();
       return;
     }
+    setAuthHint(next, !!nextPassword);
     connected = true;
     password = nextPassword;
     signIn = password ? 'offer' : 'none';
     form.remove();
+    delete document.documentElement.dataset.connect;
+    window.scrollTo(0, 0);
     connect(next, true);
   };
 }
@@ -628,12 +909,7 @@ async function ask(at, error, why) {
 // kept one it turned down is forgotten). A server that doesn't answer starts too: the app says
 // it can't reach it, and keeps trying.
 async function open(at) {
-  const kept = password?.trim() ? null : await keptPassword(at);
-  const given = password?.trim() ? password : kept;
-  try { startFirstReads(at, given); } catch {}
-  const result = await knockAny(at, given);
-  const nextPassword = result.pw?.trim() || null;
-  if (result.answer !== 'ok' || authOf(nextPassword) !== authOf(given)) clearFirstReads();
+  const { result, given, kept, nextPassword } = await knockWithStoredAuth(at, { recoverOnUnreachable: true });
   if (isSameOrigin(at) && (result.answer === 'ok' || result.answer === 'password')) hostedByServer = true;
   if (result.answer === 'password') {
     if (given) report('open', at, given, kept ? 'kept' : 'address');
