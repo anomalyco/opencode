@@ -1,6 +1,6 @@
 //! What a draft holds besides its words, kept per draft key while another draft shows: its
 //! pills and caret, images and files, files named by path, context lines and quotes. Its words
-//! stay in `Restore::drafts` (synchronously compressed when settled `>= 2 KiB`), and the shown
+//! stay in `Restore::drafts` (synchronously compressed when settled `>= 512 B`), and the shown
 //! draft's pieces live in the composer, attachments, and quotes on the host.
 //!
 //! All of it outlives a relaunch, in the draft's document (`draft_doc`): images and files by

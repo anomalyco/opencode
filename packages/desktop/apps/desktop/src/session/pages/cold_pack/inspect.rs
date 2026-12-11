@@ -145,8 +145,14 @@ impl<'a> ColdPackInspector<'a> {
     }
 
     /// True when `sid` belongs to the active session's parent/child family tree. Busy child
-    /// subagents must stay hot because `agent_rows` (`calls.rs:53-85`) reads child `&t.messages`
-    /// directly without unpacking cold chunks to compute `Done`/`Steered`, answer, and duration.
+    /// subagents must stay hot (never cold-packing even older completed turns) because:
+    /// - `agent_rows::calls` (`earlier_run` / `finished`) and `agent_rows::steps_of`
+    ///   (`features/timeline-extras/src/agent_rows/`) scan child `&t.messages` newest-first
+    ///   without unpacking cold chunks to compute `Done`/`Steered`, earlier-call steps, answer,
+    ///   and duration for multi-call steered children;
+    /// - `ChildSummary::new` / `ChildSummary::sync_from` (`session/events/child_summary.rs`) walk
+    ///   hot messages from index `0` (`mix_slot(abs_idx, ...)`), so draining older turns shifts
+    ///   slot indices and invalidates the parent's `shown_transcript_stamp`.
     fn in_active_family(&self, sid: &str) -> bool {
         let Some(active_root) = self.active_root else {
             return false;

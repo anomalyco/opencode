@@ -1,6 +1,6 @@
 //! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], [`crate::model::ProseText`], and [`crate::model::SessionMetadata`] fields.
 //!
-//! Settled strings (`>= 2048 B` by default, or caller threshold via `from_str_min_len`) that shrink below `7/8` of their raw length are compressed once
+//! Settled strings (`>= 512 B` by default, or caller threshold via `from_str_min_len`) that shrink below `7/8` of their raw length are compressed once
 //! (`zstd -1` on native via thread-local contexts, `flate2` fast deflate on `wasm32`, matching
 //! [`crate::model::cold_chunks`]) while keeping O(1) `raw_len` reads without decompression.
 //! Unsettled/streaming calls stay `Plain`, so `session.tool.progress` never recompresses per
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::codemode::{is_shared_raw_json, shared_raw_json};
 
 /// Minimum uncompressed byte length before attempting compression.
-const COLD_STR_MIN_BYTES: usize = 2048;
+pub(crate) const COLD_STR_MIN_BYTES: usize = 512;
 
 /// Compact string slot: `Empty`, zero-copy `Plain`/`Incompressible`, or zstd/deflate `Compressed`.
 #[derive(Clone, Debug)]
@@ -229,7 +229,7 @@ impl ColdStr {
         matches!(self, Self::Plain(s) if s.len() >= COLD_STR_MIN_BYTES && !is_shared_raw_json(s))
     }
 
-    /// Attempts to compress a `Plain` field `>= 2048 B`, marking misses `Incompressible` so future
+    /// Attempts to compress a `Plain` field `>= 512 B`, marking misses `Incompressible` so future
     /// `shrink_settled` passes never retry. Returns `true` only when compressed bytes shrunk.
     pub(crate) fn compress_in_place(&mut self) -> bool {
         let Self::Plain(s) = self else {

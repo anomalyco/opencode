@@ -114,7 +114,7 @@ pub struct CollapsedCallSummary {
     pub input_summary: InputScanResult,
     /// Raw JSON object of the call's own `metadata`, merged under synthetic keys when completed.
     /// Stored behind `Option<Box<ColdStr>>` so `CollapsedCallSummary` stays `<= 112 B` inline
-    /// (`0 B` heap when absent) and settled `>= 2048 B` inner metadata blobs zstd/deflate-compress.
+    /// (`0 B` heap when absent) and settled `>= 512 B` inner metadata blobs zstd/deflate-compress.
     pub(crate) metadata: Option<Box<ColdStr>>,
 }
 

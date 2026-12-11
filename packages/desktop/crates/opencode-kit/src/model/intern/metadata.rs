@@ -6,11 +6,11 @@ use serde_json::Value;
 
 use super::hash_str;
 use super::table::WeakInterner;
-use crate::model::tool::ColdStr;
+use crate::model::tool::{COLD_STR_MIN_BYTES, ColdStr};
 
 const META_INTERN_CAP: usize = 256;
 /// Minimum canonical JSON byte length before compressing [`InternedMeta`] via [`ColdStr`].
-const META_COMPRESS_MIN_BYTES: usize = 512;
+const META_COMPRESS_MIN_BYTES: usize = COLD_STR_MIN_BYTES;
 // Matches serde_json's default recursion limit.
 const CANONICAL_MAX_DEPTH: usize = 128;
 

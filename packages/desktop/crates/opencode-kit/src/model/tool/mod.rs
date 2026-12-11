@@ -25,7 +25,7 @@ pub use codemode::{
     ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
     normalize_codemode_tool_name, split_tool_namespace,
 };
-pub(crate) use cold_str::ColdStr;
+pub(crate) use cold_str::{COLD_STR_MIN_BYTES, ColdStr};
 pub use cold_str::release_tls_zstd_contexts;
 pub use summary::{
     CustomInputSummary, FileChangeStatus, InputScanResult, JobIdField, ToolDiagnosticSummary,
@@ -327,7 +327,7 @@ impl ToolPayload {
         self.0.metadata.as_cow()
     }
 
-    /// Compresses settled `Plain` fields (`>= 2048 B`, ratio `< 7/8`) in place when uniquely owned,
+    /// Compresses settled `Plain` fields (`>= 512 B`, ratio `< 7/8`) in place when uniquely owned,
     /// or replaces the inner `Arc` only when at least one field shrinks.
     pub(super) fn compress_settled(&mut self) {
         if !self.0.input.can_compress()

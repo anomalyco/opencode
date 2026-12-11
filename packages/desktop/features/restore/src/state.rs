@@ -353,7 +353,7 @@ pub enum Hydration {
 #[derive(Default)]
 pub struct Restore {
     /// Unsent composer text per draft key (synchronous zstd/deflate compressed when settled
-    /// `>= 2 KiB`); the open one lives in the host's composer.
+    /// `>= 512 B`); the open one lives in the host's composer.
     pub drafts: HashMap<String, DraftText>,
     /// The rest of each draft that isn't shown: attachments, quotes, pills (`parked`).
     pub parked: HashMap<String, Parked>,

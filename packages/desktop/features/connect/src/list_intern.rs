@@ -6,7 +6,7 @@
 //! new insert so evicted or disconnected servers leak zero memory.
 //!
 //! Storing compact UTF-8 bytes (compressed via `opencode-kit`'s shared `ColdStr` zstd/deflate
-//! contexts when `>= 2048 B`) instead of live `serde_json::Value` (`preserve_order` `IndexMap`)
+//! contexts when `>= 512 B`) instead of live `serde_json::Value` (`preserve_order` `IndexMap`)
 //! trees avoids keeping tens of thousands of pointer-heavy DOM allocations resident after parsing.
 //! `Providers`, `Models`, and `Agents` are additionally slimmed in fixed key order to the exact
 //! field subset read by `crates/session-view/src/pickers/mod.rs` (`parse_providers_parts`,
@@ -45,7 +45,7 @@ fn next_content_id() -> u64 {
 #[derive(Debug)]
 struct InternedBytes {
     kind: u8,
-    /// Compact UTF-8 slim JSON payload; payloads `>= 2048 B` are `zstd -1` compressed on native
+    /// Compact UTF-8 slim JSON payload; payloads `>= 512 B` are `zstd -1` compressed on native
     /// (`flate2` fast deflate on `wasm32`) using `opencode-kit`'s shared `ColdStr` TLS contexts
     /// (released on worker idle by `release_tls_zstd_contexts`).
     payload: ReasoningText,
@@ -489,7 +489,7 @@ fn write_slim_agents(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
 impl crate::PickerReads {
     /// Approximate resident heap bytes held across all live process-wide interned picker JSON
     /// payloads (`0` if uninitialized or contended); reflects compressed size for payloads
-    /// `>= 2048 B`.
+    /// `>= 512 B`.
     pub fn global_interned_bytes() -> usize {
         let Some(lock) = GLOBAL_INTERN.get() else {
             return 0;

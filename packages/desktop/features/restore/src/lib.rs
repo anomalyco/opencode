@@ -298,7 +298,7 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)]) {
         {
             let r = host.restore_mut();
             if !draft.text.is_empty() {
-                if draft.text.len() >= 2048 {
+                if draft.text.len() >= DraftText::COMPRESS_MIN_BYTES {
                     ran_codec = true;
                 }
                 r.drafts.insert(k.clone(), DraftText::settled(&draft.text));

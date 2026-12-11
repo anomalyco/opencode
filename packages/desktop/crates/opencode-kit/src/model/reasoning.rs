@@ -4,7 +4,7 @@
 //! appends and incremental Markdown streaming borrow `&str` directly. On settle
 //! (`session.reasoning.ended`, `Parts::shrink_settled`, or parsing a completed part), text
 //! transitions to `Settled`: precomputing `(is_blank, heading, flags, content_hash)` and
-//! compressing bodies `>= 2048 B` via [`super::tool::ColdStr`] (`zstd -1` on native, fast
+//! compressing bodies `>= 512 B` via [`super::tool::ColdStr`] (`zstd -1` on native, fast
 //! deflate on `wasm32`, `Incompressible` on misses). Collapsed rows read precomputed metadata
 //! with zero bytes decompressed and decompress only when expanded.
 
@@ -125,7 +125,7 @@ impl ReasoningText {
     }
 
     /// Creates a settled reasoning text slot directly from `&str`, precomputing summary
-    /// metadata and compressing bodies `>= 2048 B` into [`ColdStr`].
+    /// metadata and compressing bodies `>= 512 B` into [`ColdStr`].
     pub fn settled(text: &str) -> Self {
         if text.is_empty() {
             return Self(ReasoningStorage::Empty);
@@ -178,7 +178,7 @@ impl ReasoningText {
         matches!(self.0, ReasoningStorage::Empty | ReasoningStorage::Settled(_))
     }
 
-    /// Replaces this slot with settled text (precomputing metadata and compressing `>= 2048 B`).
+    /// Replaces this slot with settled text (precomputing metadata and compressing `>= 512 B`).
     pub fn set_settled(&mut self, text: &str) {
         *self = Self::settled(text);
     }

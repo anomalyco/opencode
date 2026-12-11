@@ -1,10 +1,10 @@
 //! Compact two-state storage for [`super::Part::Text`] and [`super::Message::User`] bodies.
 //!
-//! While streaming or unsettled (and for short `< 2048 B` bodies), text stays an inline
+//! While streaming or unsettled (and for short `< 512 B` bodies), text stays an inline
 //! [`String`] (`Live`) so delta appends, `TextAppendProof` lineage, and incremental Markdown
 //! streaming borrow `&str` directly with zero extra heap indirection. On settle
 //! (`Parts::shrink_settled`, wire-loaded completed turns, or settled user turns), bodies
-//! `>= 2048 B` transition to `Settled`: precomputing `(flags, content_hash)` and compressing via
+//! `>= 512 B` transition to `Settled`: precomputing `(flags, content_hash)` and compressing via
 //! [`super::tool::ColdStr`] (`zstd -1` on native, fast deflate on `wasm32`, `Incompressible` on
 //! misses). Unmounted scans, `transcript_refs_stamp`, structural hashes, and memory breakdowns
 //! read precomputed length/flags/hash in O(1) with zero bytes decompressed.
@@ -17,10 +17,10 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 
 use super::shrink_string_slack;
-use super::tool::ColdStr;
+use super::tool::{COLD_STR_MIN_BYTES, ColdStr};
 
 /// Minimum UTF-8 byte length before boxing/compressing a settled prose body.
-const PROSE_COMPRESS_MIN_BYTES: usize = 2048;
+const PROSE_COMPRESS_MIN_BYTES: usize = COLD_STR_MIN_BYTES;
 
 const FLAG_BLANK: u8 = 1 << 0;
 const FLAG_HAS_FENCE: u8 = 1 << 1;
@@ -155,7 +155,7 @@ enum ProseStorage {
 
 /// Prose text with explicit `Empty` / `Live` / `Settled` storage (`32 B` inline on 64-bit,
 /// matching `Part::Reasoning` so `Part` stays `<= 40 B` with zero extra `Box<String>` indirection
-/// for live or short `< 2048 B` bodies).
+/// for live or short `< 512 B` bodies).
 #[derive(Clone, Debug, Default)]
 pub struct ProseText(ProseStorage);
 
@@ -166,6 +166,9 @@ const _: () = {
 };
 
 impl ProseText {
+    /// Minimum UTF-8 byte length before boxing/compressing a settled prose body.
+    pub const COMPRESS_MIN_BYTES: usize = PROSE_COMPRESS_MIN_BYTES;
+
     /// Creates an unsettled/live prose slot (`Empty` when empty, inline `String` otherwise).
     #[inline]
     pub fn live(text: String) -> Self {
@@ -176,8 +179,8 @@ impl ProseText {
         }
     }
 
-    /// Creates a settled prose slot directly from `&str`: short bodies (`< 2048 B`) stay an
-    /// exact-fit `Live(String)` with zero box/Arc overhead, while `>= 2048 B` bodies precompute
+    /// Creates a settled prose slot directly from `&str`: short bodies (`< 512 B`) stay an
+    /// exact-fit `Live(String)` with zero box/Arc overhead, while `>= 512 B` bodies precompute
     /// flags/hash and compress into [`ColdStr`].
     pub fn settled(text: &str) -> Self {
         if text.is_empty() {
@@ -193,8 +196,8 @@ impl ProseText {
         Self(ProseStorage::Settled(Box::new(SettledProse { body, hash, flags, top_kind })))
     }
 
-    /// Transitions a `Live` slot to settled storage in place: empty becomes `Empty`, `< 2048 B`
-    /// trims excess doubling slack, and `>= 2048 B` compresses into `Settled(ColdStr)`.
+    /// Transitions a `Live` slot to settled storage in place: empty becomes `Empty`, `< 512 B`
+    /// trims excess doubling slack, and `>= 512 B` compresses into `Settled(ColdStr)`.
     /// Idempotent on `Empty` and `Settled`.
     pub fn settle(&mut self) {
         match &mut self.0 {
@@ -249,7 +252,7 @@ impl ProseText {
         matches!(self.0, ProseStorage::Empty | ProseStorage::Settled(_))
     }
 
-    /// Replaces this slot with settled text (compressing `>= 2048 B`).
+    /// Replaces this slot with settled text (compressing `>= 512 B`).
     pub fn set_settled(&mut self, text: &str) {
         *self = Self::settled(text);
     }
