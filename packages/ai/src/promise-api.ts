@@ -32,7 +32,7 @@ export interface Context extends Api.Context {
  * Turns a normalized request into events; the last one must be a `finish` event. It may throw anything: what its
  * `fetch` threw (also as an error's `cause`) keeps its failure, an `AIError` fails the call as is, a failed `Response`
  * is classified like a built-in API's, a runtime network error (one with a code such as `ECONNRESET`) becomes a
- * transport error, and anything else fails by its message.
+ * `Network` failure, and anything else fails by its message.
  */
 export type StreamFunction = (request: LLMRequest, context: Context) => AsyncIterable<StreamEvent>
 

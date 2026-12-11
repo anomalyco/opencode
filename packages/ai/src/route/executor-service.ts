@@ -145,7 +145,7 @@ const NETWORK_CODES = new Set([
 ])
 const NETWORK_MESSAGES = new Set(["fetch failed", "failed to fetch", "terminated", "other side closed"])
 
-/** A thrown runtime network failure, such as `ECONNRESET`, as the executor reports one: a transport error. */
+/** A thrown runtime network failure, such as `ECONNRESET`, as the executor reports one: a `Network` failure. */
 export const networkError = (error: unknown, operation: HttpOperation) => {
   // The deepest one in the chain names the failure most precisely.
   const native = failureChain(error).findLast(

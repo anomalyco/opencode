@@ -25,9 +25,9 @@ import { openai } from "@opencode/ai/providers"
 
 // 1. Create a provider from flat settings. Connection settings (`apiKey`,
 // `baseURL`, `headers`, ...) sit next to provider options such as `store`. The
-// API key defaults to `OPENAI_API_KEY`. `.model(id, { api })` picks the API:
-// the default language API (responses), `"chat-completions"`, or
-// `"openai-images"` for image generation.
+// API key defaults to `OPENAI_API_KEY`. `.model(id)` uses the default language
+// API (responses), `.model(id, { api: "chat-completions" })` picks another,
+// and `.image(id)` builds an image model.
 const provider = openai({ store: false })
 const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { maxTokens: 160 } })
 
@@ -43,7 +43,8 @@ const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { m
 //     OpenAI store behavior, Anthropic thinking, Gemini thinking config, or
 //     OpenRouter routing/reasoning.
 //   - `http`: last-resort serializable overlays for final request body, headers,
-//     and query params. Prefer typed `native` when a field is stable.
+//     and query params. Prefer typed `native` when a field is stable; `native`
+//     keys the API doesn't know are dropped, so send those with `http.body`.
 //
 // Model options are defaults. Request options override them for this call.
 const request = ai.request({
@@ -78,9 +79,10 @@ const streamText = ai.stream(request).pipe(
   Stream.runDrain,
 )
 
-// 5. Tools are typed with Effect Schema. Provider turns remain explicit:
-// advertise definitions on the request, stream one turn, dispatch local calls,
-// then persist/build follow-up history in the enclosing product flow.
+// 5. Tools are typed with Effect Schema. Here each model call stays explicit:
+// advertise definitions on the request, stream one call, dispatch local calls,
+// then persist/build follow-up history in the enclosing product flow. `ai.loop`
+// runs the tools and calls the model again for you.
 const tools = [
   tool({
     name: "get_weather",
@@ -108,7 +110,7 @@ const streamWithTools = Effect.gen(function* () {
     console.log("tool result", event.name, dispatched.result)
 
     // A durable agent would persist these messages before starting another
-    // raw model turn. This tutorial keeps the boundary visible instead.
+    // model call. This tutorial keeps the boundary visible instead.
     const followUp = {
       ...request,
       messages: [

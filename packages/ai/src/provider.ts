@@ -173,8 +173,9 @@ export type Settings<Options = {}> = Declared<Options> & {
   readonly native?: NativeOptions
 }
 
-// Option types keep index signatures so a request's `native` can carry keys the SDK doesn't know yet;
-// settings take only the declared ones, so a misspelled setting is a type error rather than a provider option.
+// Option types keep index signatures so a request's `native` type-checks with keys the SDK doesn't know yet (a
+// language API drops the ones it doesn't declare; `http.body` sends them); settings take only the declared ones, so a
+// misspelled setting is a type error rather than a provider option.
 type Declared<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] }
 
 /** Settings for a provider whose key an `authToken` can replace: one or the other, never both. */
