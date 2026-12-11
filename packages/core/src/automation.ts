@@ -433,20 +433,20 @@ const layer = Layer.effect(
     const settle = Effect.fnUntraced(function* (
       row: Row,
       values: Partial<Row>,
-      options?: { readonly evenIfPaused: boolean },
+      options?: { readonly evenIfPaused: boolean; readonly done?: boolean },
     ) {
       // An update since `row` was read wins: the run still counts, but the new definition keeps its state, and a new
       // trigger its schedule. An unchanged trigger still advances past the slot or event that just ran.
       const current = yield* find(row.id).pipe(Effect.catchTag("Automation.NotFoundError", () => Effect.undefined))
       const { next_due_at, state, event_position, ...rest } = values
       // A timer that the old expiry finished, or whose next slot the new expiry passes, is judged by the new expiry.
-      // A run that asked to finish was not finished by its expiry, and stays done.
+      // A run that asked to finish (`done`) was not finished by its expiry, and stays done whatever the new expiry.
       const next = next_due_at === null ? following(row, yield* Clock.currentTimeMillis) : (next_due_at ?? undefined)
       const schedule =
         current === undefined ||
         current.expires_at === row.expires_at ||
         next === undefined ||
-        (next_due_at === null && !finished(row, next))
+        (next_due_at === null && (options?.done === true || !finished(row, next)))
           ? { status: rest.status, next_due_at }
           : finished(current, next)
             ? { status: "done" as const, next_due_at: null }
@@ -681,7 +681,7 @@ const layer = Layer.effect(
               ...advance(row, ended, done, event, manual),
               time_updated: action.type === "code" ? ended : now,
             },
-            { evenIfPaused: true },
+            { evenIfPaused: true, done },
           )
         })
 

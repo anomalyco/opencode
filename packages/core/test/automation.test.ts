@@ -1476,6 +1476,28 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("keeps a run's done when its expiry is updated mid-run", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: code("await tools.slack.read_thread({}); return { done: true }"),
+        expires: "in 15 minutes",
+      })
+      yield* TestClock.adjust("10 minutes")
+      readGate = Effect.suspend(() => {
+        readGate = Effect.void
+        return automations.update({ id: automation.id, expires: false })
+      }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      const updated = yield* automations.get(automation.id)
+      expect(updated).toMatchObject({ status: "done", runCount: 1 })
+      expect(updated.nextDueAt).toBeUndefined()
+    }),
+  )
+
   it.effect("restarts a repeating automation that expired when its expiry is removed", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
