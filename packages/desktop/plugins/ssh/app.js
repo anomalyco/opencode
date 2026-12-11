@@ -247,22 +247,45 @@ module.exports = plugin.defineApp((ctx) => {
         };
     }
 
+    // Aligns with `HttpBase::apply_auth` and `probe::probe_with` (`probe.rs:72-77,201-202`):
+    // omit Basic auth when no password is set, and accept any HTTP 200 JSON `/api/info` body
+    // without blocking on server version mismatch.
+    function infoProbeRequest(http) {
+        const req = {
+            url: `${http.url}/api/info`,
+            timeout: 2,
+        };
+        if (typeof http.password === "string" && http.password.length > 0) {
+            req.basicAuth = { user: "opencode", password: http.password };
+        }
+        return req;
+    }
+
+    function isHealthyInfo(answer) {
+        return (
+            answer !== null &&
+            answer !== undefined &&
+            answer.ok === true &&
+            answer.status === 200 &&
+            answer.json !== null &&
+            answer.json !== undefined &&
+            typeof answer.json === "object" &&
+            !Array.isArray(answer.json)
+        );
+    }
+
     async function health(attempt, http) {
         while (true) {
             let conn = conns[attempt];
             if (!conn) {
                 return;
             }
-            const answer = await Http.FetchAsync({
-                url: `${http.url}/api/info`,
-                basicAuth: { user: "opencode", password: http.password },
-                timeout: 2,
-            });
+            const answer = await Http.FetchAsync(infoProbeRequest(http));
             conn = conns[attempt];
             if (!conn) {
                 return;
             }
-            if (answer.ok) {
+            if (isHealthyInfo(answer)) {
                 // Prompts only come while signing in: the listener closes once the tunnel is up.
                 if (conn.listener) {
                     conn.listener.Close();
@@ -331,11 +354,56 @@ module.exports = plugin.defineApp((ctx) => {
             fail(attempt, command.failure("connection", detail));
         });
         conn.deadline = System.Now();
-        await health(attempt, { url: `http://127.0.0.1:${localPort}`, password });
+        const http =
+            typeof password === "string" && password.length > 0
+                ? { url: `http://127.0.0.1:${localPort}`, password }
+                : { url: `http://127.0.0.1:${localPort}` };
+        await health(attempt, http);
     }
 
-    // `bootstrap.ts`: the host's registered service, whatever its version, or the CLI installed
-    // and its service started. The local server / bundled CLI version picks which CLI to install.
+    async function resolveLatestArchive(platform) {
+        const metaUrl = command.latestMetadataUrl(platform);
+        if (!metaUrl) {
+            return null;
+        }
+        const res = await Http.FetchAsync({ url: metaUrl, timeout: 15 });
+        const body = res && res.ok ? (res.json && typeof res.json === "object" ? res.json : decode(res.text)) : null;
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return null;
+        }
+        const latestVersion = typeof body.version === "string" ? body.version.trim() : "";
+        if (!latestVersion || latestVersion === "local" || !command.validVersion(latestVersion)) {
+            return null;
+        }
+        const tarball =
+            body.dist && typeof body.dist.tarball === "string" ? body.dist.tarball.trim() : "";
+        const url =
+            /^https:\/\/registry\.npmjs\.org\/@opencode\/cli-[A-Za-z0-9-]+\/-\/cli-[A-Za-z0-9.+-]+\.tgz$/.test(
+                tarball
+            )
+                ? tarball
+                : command.archiveUrl(platform, latestVersion);
+        return url ? { version: latestVersion, url } : null;
+    }
+
+    async function ensureInstalled(attempt, args, version, url) {
+        const check = await ssh(attempt, args, command.versionScript(`"${command.binaryPath(version)}"`), 600);
+        if (!check) {
+            return { stopped: true };
+        }
+        if (check.ok && command.parseVersion(check.stdout) !== null) {
+            return { ok: true };
+        }
+        const installed = await ssh(attempt, args, command.installScript(version, url), 600);
+        if (!installed) {
+            return { stopped: true };
+        }
+        return installed;
+    }
+
+    // `bootstrap.ts`: connect to any running remote service regardless of version; else start an
+    // already-installed remote CLI without forcing a version match; only install from npm when no
+    // usable CLI is on the host, falling back to npm `latest` for unpublished/dev builds.
     async function bootstrap(attempt, target) {
         const args = command.sshArgs(target);
         args.push(target.host, "sh -l -s");
@@ -352,46 +420,81 @@ module.exports = plugin.defineApp((ctx) => {
             await tunnel(attempt, target, r.url, r.password);
             return;
         }
-        const version = Server.Version() || "";
-        if (!command.validVersion(version)) {
-            fail(attempt, command.failure("unpublished", version));
-            return;
-        }
-        const check = await ssh(attempt, args, command.versionScript(`"${command.binaryPath(version)}"`), 600);
-        if (!check) {
-            return;
-        }
-        if (!(check.ok && command.parseVersion(check.stdout) !== null)) {
-            const probe = await ssh(attempt, args, command.PROBE_SCRIPT, 600);
-            if (!probe) {
+        const discoveredCli = command.parseCli(found.stdout);
+        if (discoveredCli) {
+            const startedExisting = await ssh(attempt, args, command.startCliScript(discoveredCli), 600);
+            if (!startedExisting) {
                 return;
             }
-            let platform = null;
-            if (probe.ok) {
-                for (const line of probe.stdout.split(/[\r\n]+/)) {
-                    const m = line.match(/^OPENCODE_REMOTE_TARGET=(.*)$/);
-                    if (m) {
-                        platform = m[1];
-                    }
+            if (startedExisting.ok) {
+                const registration = command.parseRegistration(startedExisting.stdout);
+                if (registration) {
+                    await tunnel(attempt, target, registration.url, registration.password);
+                    return;
                 }
             }
-            const url = platform !== null ? command.archiveUrl(platform, version) : null;
-            if (!url) {
-                fail(attempt, command.failure("platform", platform));
-                return;
+        }
+        const probe = await ssh(attempt, args, command.PROBE_SCRIPT, 600);
+        if (!probe) {
+            return;
+        }
+        let platform = null;
+        if (probe.ok) {
+            for (const line of probe.stdout.split(/[\r\n]+/)) {
+                const m = line.match(/^OPENCODE_REMOTE_TARGET=(.*)$/);
+                if (m) {
+                    platform = m[1];
+                }
             }
-            const installed = await ssh(attempt, args, command.installScript(version, url), 600);
-            if (!installed) {
+        }
+        if (!platform || !command.latestMetadataUrl(platform)) {
+            fail(attempt, command.failure("platform", platform));
+            return;
+        }
+        const rawVersion = Server.Version() || "";
+        let installVersion =
+            rawVersion !== "local" && command.validVersion(rawVersion) ? rawVersion : null;
+        let installUrl = installVersion ? command.archiveUrl(platform, installVersion) : null;
+        if (installVersion && installUrl) {
+            const installed = await ensureInstalled(attempt, args, installVersion, installUrl);
+            if (installed.stopped) {
                 return;
             }
             if (!installed.ok) {
-                // The host couldn't fetch it: a version never published reads as such.
-                const head = await Http.FetchAsync({ url, method: "HEAD", timeout: 30 });
-                fail(attempt, command.failure(head.status === 404 ? "unpublished" : "install", installed.failure.detail));
+                const head = await Http.FetchAsync({ url: installUrl, method: "HEAD", timeout: 30 });
+                if (!conns[attempt]) {
+                    return;
+                }
+                if (head.status === 404) {
+                    installVersion = null;
+                    installUrl = null;
+                } else {
+                    fail(attempt, command.failure("install", installed.failure.detail));
+                    return;
+                }
+            }
+        }
+        if (!installVersion || !installUrl) {
+            const latest = await resolveLatestArchive(platform);
+            if (!conns[attempt]) {
+                return;
+            }
+            if (!latest) {
+                fail(attempt, command.failure("unpublished", rawVersion));
+                return;
+            }
+            installVersion = latest.version;
+            installUrl = latest.url;
+            const installed = await ensureInstalled(attempt, args, installVersion, installUrl);
+            if (installed.stopped) {
+                return;
+            }
+            if (!installed.ok) {
+                fail(attempt, command.failure("install", installed.failure.detail));
                 return;
             }
         }
-        const started = await ssh(attempt, args, command.startScript(version), 600);
+        const started = await ssh(attempt, args, command.startScript(installVersion), 600);
         if (!started) {
             return;
         }
@@ -453,8 +556,11 @@ module.exports = plugin.defineApp((ctx) => {
             return;
         }
         // Share one Unix SSH master across discovery/install/tunnel so password/2FA prompts once
-        // (`packages/gui-plugins/src/ssh/controller.ts:107-114`).
-        const control = controlPath();
+        // (`packages/gui-plugins/src/ssh/controller.ts:107-114`), unless the target overrides it.
+        const control =
+            !command.hasOption(target.args, "controlmaster") && !command.hasOption(target.args, "controlpath")
+                ? controlPath()
+                : null;
         if (control) {
             conn.control = control;
             conn.host = target.host;
@@ -568,12 +674,8 @@ module.exports = plugin.defineApp((ctx) => {
             }
             resolving[id] = attempt;
             try {
-                const answer = await Http.FetchAsync({
-                    url: `${p.http.url}/api/info`,
-                    basicAuth: { user: "opencode", password: p.http.password },
-                    timeout: 2,
-                });
-                if (answer.ok) {
+                const answer = await Http.FetchAsync(infoProbeRequest(p.http));
+                if (isHealthyInfo(answer)) {
                     return;
                 }
                 const now = findServer(id);

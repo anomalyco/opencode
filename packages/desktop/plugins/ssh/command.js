@@ -14,6 +14,10 @@ command.quote = function quote(value) {
     return "'" + value.replace(/'/g, "'\\''") + "'";
 };
 
+// User-authored connection options allowlisted for `-o` (matches upstream
+// `packages/gui-plugins/src/ssh/command.ts`). `ProxyCommand` (and `-F` below) stay allowlisted
+// for legitimate Cloudflare Access, AWS SSM, and bastion targets; execution-hijack options
+// (`LocalCommand`, `PermitLocalCommand`, `RemoteCommand`) and trailing remote commands stay blocked.
 const OPTIONS = Object.freeze({
     hostname: true,
     user: true,
@@ -24,7 +28,28 @@ const OPTIONS = Object.freeze({
     proxyjump: true,
     proxycommand: true,
     connecttimeout: true,
+    connectionattempts: true,
     addressfamily: true,
+    serveraliveinterval: true,
+    serveralivecountmax: true,
+    tcpkeepalive: true,
+    stricthostkeychecking: true,
+    userknownhostsfile: true,
+    forwardagent: true,
+    compression: true,
+    ipqos: true,
+    batchmode: true,
+    controlmaster: true,
+    controlpath: true,
+    controlpersist: true,
+    pubkeyauthentication: true,
+    preferredauthentications: true,
+    passwordauthentication: true,
+    kbdinteractiveauthentication: true,
+    hostkeyalgorithms: true,
+    pubkeyacceptedalgorithms: true,
+    pubkeyacceptedkeytypes: true,
+    bindaddress: true,
 });
 
 function hasOwn(obj, key) {
@@ -217,16 +242,25 @@ command.parseTarget = function parseTarget(input) {
     return { host: dest.host, args };
 };
 
-// `sshArgs`: every connection's options, then the target's.
+command.hasOption = function hasOption(args, name) {
+    const wanted = name.toLowerCase();
+    for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === "-o" && i + 1 < args.length) {
+            const match = String(args[i + 1]).match(/^[^=\s]*/);
+            if ((match ? match[0] : "").toLowerCase() === wanted) {
+                return true;
+            }
+            i += 1;
+        }
+    }
+    return false;
+};
+
+// `sshArgs`: security invariants first (first-wins in OpenSSH), then the target's options,
+// then default timeout/keepalive fallbacks so explicit user options still take effect.
 command.sshArgs = function sshArgs(target) {
     return [
         "-T",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=15",
-        "-o",
-        "ServerAliveCountMax=3",
         "-o",
         "RemoteCommand=none",
         "-o",
@@ -234,6 +268,12 @@ command.sshArgs = function sshArgs(target) {
         "-o",
         "PermitLocalCommand=no",
         ...target.args,
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
     ];
 };
 
@@ -275,23 +315,58 @@ command.failureDetail = function failureDetail(code, stdout, stderr) {
     return parts.join("\n");
 };
 
-const REGISTRATION =
-    'status=$("$cli" service status) || exit 0\n' +
-    'if [ "$status" = stopped ]; then exit 0; fi\n' +
-    "printf 'OPENCODE_SSH_STATUS=%s\\n' \"$status\"\n" +
+const DUMP_REGISTRATIONS =
     'for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/opencode/service*.json; do\n' +
     '  if [ ! -f "$file" ]; then continue; fi\n' +
-    "  printf 'OPENCODE_SSH_REGISTRATION_BEGIN\\n'\n" +
+    "  alive=unknown\n" +
+    '  pid=$(sed -n \'s/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' "$file" 2>/dev/null | head -n 1 || true)\n' +
+    '  if [ -n "$pid" ]; then\n' +
+    '    if kill -0 "$pid" 2>/dev/null; then alive=1; else alive=0; fi\n' +
+    "  fi\n" +
+    "  printf 'OPENCODE_SSH_REGISTRATION_BEGIN alive=%s\\n' \"$alive\"\n" +
     '  cat "$file"\n' +
     "  printf '\\nOPENCODE_SSH_REGISTRATION_END\\n'\n" +
     "done\n";
 
-// The CLI on PATH, the managed one, or one this app installed, then its service's registration.
+const REGISTRATION =
+    'status=""\n' +
+    'if [ -n "${cli:-}" ]; then\n' +
+    '  status=$("$cli" service status 2>/dev/null || true)\n' +
+    "fi\n" +
+    'if [ -n "$status" ]; then\n' +
+    "  printf 'OPENCODE_SSH_STATUS=%s\\n' \"$status\"\n" +
+    "fi\n" +
+    DUMP_REGISTRATIONS;
+
+// The CLI on PATH, the managed one, or one this app installed, plus any live service registration
+// (even if no CLI was found on PATH or `service status` didn't report a URL).
 command.discoverScript = function discoverScript() {
     return (
-        'set -eu\ncli=$(command -v opencode || true)\nif [ -z "$cli" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi\nif [ -z "$cli" ]; then\n  for binary in "$HOME"/\'.opencode/desktop-ssh\'/*/opencode; do\n    if [ -x "$binary" ]; then cli="$binary"; fi\n  done\nfi\nif [ -n "$cli" ]; then printf \'%s\\n\' "$cli"; fi\nif [ -z "$cli" ]; then exit 0; fi\n' +
+        'set -eu\n' +
+        'cli=$(command -v opencode || true)\n' +
+        'if [ -z "$cli" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi\n' +
+        'if [ -z "$cli" ]; then\n' +
+        '  for binary in "$HOME"/\'.opencode/desktop-ssh\'/*/opencode; do\n' +
+        '    if [ -x "$binary" ]; then cli="$binary"; fi\n' +
+        "  done\n" +
+        "fi\n" +
+        'if [ -n "$cli" ]; then printf \'OPENCODE_SSH_CLI=%s\\n\' "$cli"; fi\n' +
         REGISTRATION
     );
+};
+
+command.parseCli = function parseCli(output) {
+    let cli = null;
+    for (const line of output.split(/[\r\n]+/)) {
+        const m = line.match(/^OPENCODE_SSH_CLI=(.+)$/);
+        if (m) {
+            const p = trim(m[1]);
+            if (p.length > 0 && !/[\r\n\0]/.test(p)) {
+                cli = p;
+            }
+        }
+    }
+    return cli;
 };
 
 command.validVersion = function validVersion(version) {
@@ -300,6 +375,10 @@ command.validVersion = function validVersion(version) {
 
 command.binaryPath = function binaryPath(version) {
     return `$HOME/.opencode/desktop-ssh/${version}/opencode`;
+};
+
+command.startCliScript = function startCliScript(cliPath) {
+    return `set -eu\ncli=${command.quote(cliPath)}\n"$cli" service start\n` + REGISTRATION;
 };
 
 command.startScript = function startScript(version) {
@@ -329,6 +408,13 @@ command.archiveUrl = function archiveUrl(target, version) {
     return `https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-${version}.tgz`;
 };
 
+command.latestMetadataUrl = function latestMetadataUrl(target) {
+    if (!hasOwn(ARCHIVES, target)) {
+        return null;
+    }
+    return `https://registry.npmjs.org/@opencode/cli-${target}/latest`;
+};
+
 // Installs the CLI from `url` into this app's own folder on the host, checking that it runs.
 command.installScript = function installScript(version, url) {
     const destination = command.quote(`.opencode/desktop-ssh/${version}/opencode`);
@@ -352,47 +438,95 @@ command.parseVersion = function parseVersion(output) {
     return null;
 };
 
-// The service's registration the scripts print, when its URL is the one its status names.
+function sameRemoteUrl(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") {
+        return false;
+    }
+    const normA = trim(a).replace(/\/+$/, "").toLowerCase();
+    const normB = trim(b).replace(/\/+$/, "").toLowerCase();
+    if (normA === normB) {
+        return true;
+    }
+    const [ha, pa] = command.remoteAddress(a);
+    const [hb, pb] = command.remoteAddress(b);
+    return ha !== null && pa !== null && ha === hb && pa === pb;
+}
+
+// The service's registration from `service*.json`: prefers a normalized URL match with
+// `OPENCODE_SSH_STATUS`, connects to a valid loopback `OPENCODE_SSH_STATUS` URL directly rather
+// than hijacking an unrelated `service*.json`, falls back to a live registration only when no
+// loopback status URL was reported, and skips confirmed-dead PIDs.
 command.parseRegistration = function parseRegistration(output) {
     let status = null;
     for (const line of output.split(/[\r\n]+/)) {
         const m = line.match(/^OPENCODE_SSH_STATUS=(.*)$/);
         if (m) {
-            status = trim(m[1]);
+            const s = trim(m[1]);
+            if (s.length > 0) {
+                status = s;
+            }
         }
     }
-    if (status === null) {
-        return null;
-    }
-    const re = /OPENCODE_SSH_REGISTRATION_BEGIN([\s\S]*?)OPENCODE_SSH_REGISTRATION_END/g;
+    const statusStopped = status !== null && status.toLowerCase() === "stopped";
+    const statusUrl = status !== null && !statusStopped ? status : null;
+    const candidates = [];
+    const re = /OPENCODE_SSH_REGISTRATION_BEGIN(?: alive=(1|0|unknown))?[\r\n]+([\s\S]*?)OPENCODE_SSH_REGISTRATION_END/g;
     let match = re.exec(output);
     while (match !== null) {
-        const v = decode(trim(match[1]));
+        const alive = match[1] || "unknown";
+        const v = decode(trim(match[2]));
         if (
+            alive !== "0" &&
             v !== null &&
             typeof v === "object" &&
             !Array.isArray(v) &&
             typeof v.url === "string" &&
-            typeof v.password === "string" &&
-            v.url === status &&
+            trim(v.url).length > 0 &&
+            (v.password === undefined || v.password === null || typeof v.password === "string") &&
             typeof v.pid === "number" &&
-            v.pid > 0
+            Number.isFinite(v.pid) &&
+            v.pid > 0 &&
+            command.remoteAddress(v.url)[0] !== null
         ) {
-            return { url: v.url, password: v.password };
+            candidates.push({
+                url: trim(v.url),
+                password: typeof v.password === "string" ? v.password : "",
+                alive,
+            });
         }
         match = re.exec(output);
     }
-    return null;
+    const pick = (list) => list.find((c) => c.alive === "1") || list[0] || null;
+    if (statusUrl !== null) {
+        const matched = pick(candidates.filter((c) => sameRemoteUrl(c.url, statusUrl)));
+        if (matched) {
+            return { url: matched.url, password: matched.password };
+        }
+        if (command.remoteAddress(statusUrl)[0] !== null) {
+            return { url: statusUrl, password: "" };
+        }
+        const fallback = pick(candidates);
+        return fallback ? { url: fallback.url, password: fallback.password } : null;
+    }
+    if (statusStopped) {
+        const live = candidates.find((c) => c.alive === "1");
+        return live ? { url: live.url, password: live.password } : null;
+    }
+    const fallback = pick(candidates);
+    return fallback ? { url: fallback.url, password: fallback.password } : null;
 };
 
 // The service's loopback address on the host, to forward to.
 command.remoteAddress = function remoteAddress(url) {
-    const restMatch = url.match(/^http:\/\/(.*)$/);
+    if (typeof url !== "string") {
+        return [null, null];
+    }
+    const restMatch = trim(url).match(/^http:\/\/(.*)$/i);
     if (!restMatch) {
         return [null, null];
     }
     const rest = restMatch[1];
-    const hpMatch = rest.match(/^[^/]*/);
+    const hpMatch = rest.match(/^[^/?#]*/);
     const hostport = hpMatch ? hpMatch[0] : "";
     const splitMatch = hostport.match(/^(.*):(\d+)$/);
     let host = splitMatch ? splitMatch[1] : null;
@@ -401,10 +535,14 @@ command.remoteAddress = function remoteAddress(url) {
         host = hostport;
         port = "80";
     }
-    if (!(host === "127.0.0.1" || host === "localhost" || host === "0.0.0.0" || host === "[::]" || host === "[::1]")) {
+    if (!validPort(port)) {
         return [null, null];
     }
-    return [host === "[::1]" ? "[::1]" : "127.0.0.1", Number(port)];
+    const lower = host.toLowerCase();
+    if (!(lower === "127.0.0.1" || lower === "localhost" || lower === "0.0.0.0" || lower === "[::]" || lower === "[::1]")) {
+        return [null, null];
+    }
+    return [lower === "[::1]" ? "[::1]" : "127.0.0.1", Number(port)];
 };
 
 // `sshHostname`: the host a target ends with, for display.
