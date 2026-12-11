@@ -173,10 +173,6 @@ pub struct CachePolicyObject {
 pub enum CachePolicy {
     Auto,
     None,
-    Explicit {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        ttl: Option<String>,
-    },
     Custom(CachePolicyObject),
 }
 

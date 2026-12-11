@@ -1,7 +1,7 @@
 //! Anthropic provider (`anthropic::provider()`).
 //!
 //! Authenticates with `x-api-key` (`ANTHROPIC_API_KEY` by default) or an explicit
-//! `Authorization: Bearer` token via `.auth_token(...)` / `.auth_token_env(...)`.
+//! `Authorization: Bearer` token via `.auth_token(...)`.
 
 use crate::protocols::anthropic_messages;
 use crate::provider::{AuthSource, Provider};
