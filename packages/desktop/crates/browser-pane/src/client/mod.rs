@@ -200,7 +200,7 @@ pub struct BrowserHost {
     pub(crate) retained_hidden: VecDeque<u64>,
     pub(crate) surfaces: Arc<Mutex<HashMap<u64, TabSurface>>>,
     #[cfg(all(feature = "engine", target_os = "linux"))]
-    pub(crate) dmabuf_pools: Arc<Mutex<Option<Arc<Mutex<crate::dmabuf::Pools>>>>>,
+    pub(crate) dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
     /// Shared sidecar connection state (`generation`, `status`, `outbox`, child PID, and early opens).
     pub(crate) shared: Arc<Mutex<SharedEngine>>,
     /// Lock-free atomic mirror of `SharedEngine`'s hot poll flags and `status_seq`.

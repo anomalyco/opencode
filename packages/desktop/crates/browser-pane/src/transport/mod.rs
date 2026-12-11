@@ -68,7 +68,7 @@ pub(crate) struct Link {
     pub profile_permissions: Vec<crate::prompts::SiteDecision>,
     pub preview_chunk_budget: Arc<crate::preview::PreviewChunkBudget>,
     #[cfg(target_os = "linux")]
-    pub dmabuf_pools: Arc<Mutex<Option<Arc<Mutex<crate::dmabuf::Pools>>>>>,
+    pub dmabuf_pools: Arc<Mutex<Option<Arc<crate::dmabuf::SharedPools>>>>,
 }
 
 impl Link {
@@ -318,16 +318,14 @@ pub(crate) fn wire_stream(
             let mut reader = BufReader::new(reader_stream);
             #[cfg(target_os = "linux")]
             let (pools, mut frames) = (
-                Arc::new(Mutex::new(crate::dmabuf::Pools::new(frames_tx))),
+                Arc::new(crate::dmabuf::SharedPools::new(crate::dmabuf::Pools::new(frames_tx))),
                 crate::dmabuf::Frames::None,
             );
             #[cfg(target_os = "linux")]
             {
-                let prev = link
-                    .dmabuf_pools
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .replace(pools.clone());
+                let mut slot = link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
+                let prev = slot.replace(pools.clone());
+                drop(slot);
                 drop(prev);
             }
             #[cfg(not(target_os = "linux"))]
@@ -372,7 +370,7 @@ pub(crate) fn wire_stream(
                     #[cfg(target_os = "linux")]
                     {
                         frames.step(crate::dmabuf::Frames::Bgra);
-                        pools.lock().unwrap_or_else(PoisonError::into_inner).forget(paint.tab_id);
+                        pools.settle(|p| p.forget(paint.tab_id));
                     }
                     paint.push(&link.surfaces);
                     continue;
@@ -383,17 +381,21 @@ pub(crate) fn wire_stream(
                 match msg {
                     EngineMsg::DmabufPool { tab_id, pool, buffers, width, height, stride, offset, modifier } => {
                         let info = crate::dmabuf::PoolInfo { tab_id, pool, buffers, size: [width, height], stride, offset, modifier };
-                        pools.lock().unwrap_or_else(PoisonError::into_inner).add(info, reader.take_fds(line_at));
+                        let fds = reader.take_fds(line_at);
+                        pools.settle(|p| p.add(info, fds));
                         continue;
                     }
                     EngineMsg::DmabufFrame { tab_id, frame_id, pool, slot } => {
                         frames.step(crate::dmabuf::Frames::Dmabuf);
                         paint_event(PaintEvent::Frame);
                         let surface = link.surfaces.lock().unwrap_or_else(PoisonError::into_inner).get(&tab_id).cloned();
-                        pools.lock().unwrap_or_else(PoisonError::into_inner).show(surface.as_ref(), tab_id, frame_id, pool, slot);
+                        pools.settle(|p| {
+                            p.show(surface.as_ref(), tab_id, frame_id, pool, slot);
+                            None
+                        });
                         continue;
                     }
-                    EngineMsg::TabClosed { tab_id } => pools.lock().unwrap_or_else(PoisonError::into_inner).close(tab_id),
+                    EngineMsg::TabClosed { tab_id } => pools.settle(|p| p.close(tab_id)),
                     _ => {}
                 }
                 match msg {
@@ -406,7 +408,7 @@ pub(crate) fn wire_stream(
                         #[cfg(target_os = "linux")]
                         {
                             frames.step(crate::dmabuf::Frames::Bgra);
-                            pools.lock().unwrap_or_else(PoisonError::into_inner).forget(tab_id);
+                            pools.settle(|p| p.forget(tab_id));
                         }
                         WirePaintBytes { tab_id, frame_id, width, height, bgra_b64: bgra_b64.as_bytes() }.push(&link.surfaces);
                         continue;
@@ -436,14 +438,13 @@ pub(crate) fn wire_stream(
             }
             #[cfg(target_os = "linux")]
             {
-                let retired = {
-                    let mut slot = link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
-                    if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pools)) {
-                        slot.take()
-                    } else {
-                        None
-                    }
+                let mut slot = link.dmabuf_pools.lock().unwrap_or_else(PoisonError::into_inner);
+                let retired = if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pools)) {
+                    slot.take()
+                } else {
+                    None
                 };
+                drop(slot);
                 drop(retired);
             }
             link.preview_chunk_budget.reset();

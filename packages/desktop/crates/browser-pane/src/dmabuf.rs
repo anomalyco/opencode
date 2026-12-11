@@ -7,10 +7,10 @@
 //!
 //! Everything goes to the connection the frame came on, never to a later engine's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::OwnedFd;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
 
 use rune::native_surface::linux::{DRM_FORMAT_ARGB8888, Dmabuf, DmabufBuffer, DmabufPlane, import_target};
 
@@ -112,24 +112,32 @@ impl Pools {
         Self { tabs: HashMap::new(), forgotten: HashMap::new(), tx }
     }
 
-    pub(crate) fn add(&mut self, info: PoolInfo, fds: Vec<OwnedFd>) {
-        self.tabs.remove(&info.tab_id);
+    /// Installs the tab's buffer set. The buffers it replaces come back so the caller can drop
+    /// them once the lock is released; every call replaces the tab's entry, should it have one.
+    pub(crate) fn add(&mut self, info: PoolInfo, fds: Vec<OwnedFd>) -> Option<Vec<Arc<DmabufBuffer>>> {
+        let replaced = self.tabs.remove(&info.tab_id).map(|(_, buffers)| buffers);
         self.forgotten.remove(&info.tab_id);
         if dmabuf_disabled_by_env() {
-            return fail(&self.tx, "disabled by OPENCODE_BROWSER_DISABLE_DMABUF=1".into());
+            fail(&self.tx, "disabled by OPENCODE_BROWSER_DISABLE_DMABUF=1".into());
+            return replaced;
         }
         if fds.len() != info.buffers as usize {
-            return fail(&self.tx, format!("pool {} came with {} of {} descriptors", info.pool, fds.len(), info.buffers));
+            fail(&self.tx, format!("pool {} came with {} of {} descriptors", info.pool, fds.len(), info.buffers));
+            return replaced;
         }
         let buffers = fds.into_iter().map(|fd| {
             let plane = DmabufPlane { fd, offset: info.offset, stride: info.stride, modifier: info.modifier };
             DmabufBuffer::new(plane, info.size, DRM_FORMAT_ARGB8888).map(Arc::new)
         });
         match buffers.collect::<Result<Vec<_>, _>>() {
-            Ok(buffers) => {
-                self.tabs.insert(info.tab_id, (info.pool, buffers));
+            Ok(buffers) => match self.tabs.insert(info.tab_id, (info.pool, buffers)) {
+                Some((_, old)) => Some(old),
+                None => replaced,
+            },
+            Err(reason) => {
+                fail(&self.tx, reason);
+                replaced
             }
-            Err(reason) => fail(&self.tx, reason),
         }
     }
 
@@ -160,16 +168,147 @@ impl Pools {
     }
 
     /// The tab's buffers go while it hides (or switches to BGRA), keeping `forgotten` so an
-    /// already-in-flight `DmabufFrame` for that pool replies `FrameRead` cleanly.
-    pub(crate) fn forget(&mut self, tab_id: u64) {
-        if let Some((pool_id, _)) = self.tabs.remove(&tab_id) {
-            self.forgotten.insert(tab_id, pool_id);
+    /// already-in-flight `DmabufFrame` for that pool replies `FrameRead` cleanly. The removed
+    /// buffers come back so the caller can drop them once the lock is released.
+    pub(crate) fn forget(&mut self, tab_id: u64) -> Option<Vec<Arc<DmabufBuffer>>> {
+        let (pool_id, buffers) = self.tabs.remove(&tab_id)?;
+        self.forgotten.insert(tab_id, pool_id);
+        Some(buffers)
+    }
+
+    /// The tab closed permanently: drop both live buffers and any `forgotten` tombstone. The
+    /// removed buffers come back so the caller can drop them once the lock is released.
+    pub(crate) fn close(&mut self, tab_id: u64) -> Option<Vec<Arc<DmabufBuffer>>> {
+        self.forgotten.remove(&tab_id);
+        self.tabs.remove(&tab_id).map(|(_, buffers)| buffers)
+    }
+}
+
+/// What the UI thread asks a tab's pool to do when it can't take the pools lock itself.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PoolOp {
+    Forget,
+    Close,
+}
+
+impl PoolOp {
+    fn run(self, pools: &mut Pools, tab_id: u64) -> Option<Vec<Arc<DmabufBuffer>>> {
+        match self {
+            Self::Forget => pools.forget(tab_id),
+            Self::Close => pools.close(tab_id),
+        }
+    }
+}
+
+/// At most this many UI-thread ops queue behind the rx thread's pools lock; a flood waits once.
+const MAX_PENDING_OPS: usize = 32;
+
+/// One connection's buffer sets, shared between the rx thread (which installs and shows them) and
+/// the UI thread (which forgets them on hide/close). The UI thread never waits on the rx thread's
+/// [`Pools`]: the op queues in `pending` instead, and the rx thread applies everything queued there
+/// before it handles its next pool, frame or close message, so a forget still lands ahead of any
+/// later [`Pools::show`] for that tab.
+///
+/// Lock order is fixed: `pools` then `pending`, never the other way round, so nothing can deadlock.
+/// Each removed buffer leaves the lock inside its `Vec` and is dropped by the caller after.
+pub(crate) struct SharedPools {
+    pools: Mutex<Pools>,
+    pending: Mutex<VecDeque<(u64, PoolOp)>>,
+}
+
+impl SharedPools {
+    pub(crate) fn new(pools: Pools) -> Self {
+        Self { pools: Mutex::new(pools), pending: Mutex::new(VecDeque::new()) }
+    }
+
+    /// The UI thread: drops `tab_id`'s buffers (keeping the `forget` tombstone), or queues the op
+    /// when the rx thread holds the lock, and returns without waiting for the rx thread.
+    pub(crate) fn request(&self, tab_id: u64, op: PoolOp) {
+        let locked = self.pools.try_lock();
+        let mut pools = match locked {
+            Ok(pools) => pools,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return self.queue(tab_id, op),
+        };
+        let removed = self.apply(&mut pools, tab_id, op);
+        drop(pools);
+        drop(removed);
+    }
+
+    /// The rx thread: runs `f` on the pools with the UI's queued ops drained first (oldest first),
+    /// then drops every removed buffer, `f`'s own included, only once the lock is released.
+    pub(crate) fn settle(&self, f: impl FnOnce(&mut Pools) -> Option<Vec<Arc<DmabufBuffer>>>) {
+        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut removed = self.drain(&mut pools);
+        if let Some(buffers) = f(&mut pools) {
+            removed.push(buffers);
+        }
+        drop(pools);
+        drop(removed);
+        // Double-check once `pools` is free: an op the UI thread pushed just after our `drain` and
+        // just before its own `try_lock` failed would otherwise wait for the next message. `pending`
+        // is only peeked here and dropped before `pools` is taken, so the lock order still holds.
+        while {
+            let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            !pending.is_empty()
+        } {
+            let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            let extra = self.drain(&mut pools);
+            drop(pools);
+            drop(extra);
         }
     }
 
-    /// The tab closed permanently: drop both live buffers and any `forgotten` tombstone.
-    pub(crate) fn close(&mut self, tab_id: u64) {
-        self.tabs.remove(&tab_id);
-        self.forgotten.remove(&tab_id);
+    /// The last op per tab wins: an earlier queued op for `tab_id` goes and the newest lands where
+    /// it would have. A full queue drops `pending` before it ever waits for `pools`.
+    fn queue(&self, tab_id: u64, op: PoolOp) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.retain(|(id, _)| *id != tab_id);
+        if pending.len() < MAX_PENDING_OPS {
+            pending.push_back((tab_id, op));
+            drop(pending);
+            // Double-check once the op is queued: if the rx thread left `settle` between our
+            // `try_lock` failing and this push, nothing later would wake the op. Taking the lock
+            // now means the rx thread's tail check sees the op or this drain runs it.
+            let locked = self.pools.try_lock();
+            let mut pools = match locked {
+                Ok(pools) => pools,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            let removed = self.drain(&mut pools);
+            drop(pools);
+            drop(removed);
+            return;
+        }
+        drop(pending);
+        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let removed = self.apply(&mut pools, tab_id, op);
+        drop(pools);
+        drop(removed);
+    }
+
+    fn apply(&self, pools: &mut Pools, tab_id: u64, op: PoolOp) -> Vec<Vec<Arc<DmabufBuffer>>> {
+        let mut removed = self.drain(pools);
+        if let Some(buffers) = op.run(pools, tab_id) {
+            removed.push(buffers);
+        }
+        removed
+    }
+
+    /// Swaps the queued ops out under `pending` (brief, and only ever while `pools` is held) and
+    /// applies them to `pools` in the order the UI thread queued them.
+    fn drain(&self, pools: &mut Pools) -> Vec<Vec<Arc<DmabufBuffer>>> {
+        let queued = {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            core::mem::take(&mut *pending)
+        };
+        let mut removed = Vec::new();
+        for (tab_id, op) in queued {
+            if let Some(buffers) = op.run(pools, tab_id) {
+                removed.push(buffers);
+            }
+        }
+        removed
     }
 }
