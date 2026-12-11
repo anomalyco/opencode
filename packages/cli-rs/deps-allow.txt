@@ -125,14 +125,15 @@ phf_shared
 pin-project-lite
 potential_utf
 proc-macro2 build
-psychoscript build git
+psychoscript git
+psychoscript-std git
 quote build
 rand
 rand_core
 regex
 regex-automata
 regex-syntax
-regress git
+regress
 reqwest
 ring build cc
 rustc-hash
