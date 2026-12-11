@@ -16,6 +16,7 @@ import {
 import { constants, homedir, hostname, setPriority, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { resolveIdentity } from "../src/main/identity"
 import { prepareDevElectron } from "./dev-electron"
 import { downloadCliToResources, windowsify } from "./utils"
 
@@ -109,15 +110,18 @@ function buildWebUi() {
 }
 
 function defaultDevUserData() {
+  // Match the profile directory the main process picks for an unpackaged dev run.
+  const appID = resolveIdentity("dev", false).appID
+
   if (process.platform === "win32") {
-    return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "ai.opencode.desktop.dev")
+    return join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), appID)
   }
 
   if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Application Support", "ai.opencode.desktop.dev")
+    return join(homedir(), "Library", "Application Support", appID)
   }
 
-  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "ai.opencode.desktop.dev")
+  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), appID)
 }
 
 function isPidAlive(pid: number) {
@@ -191,7 +195,9 @@ function cloneLockedDevProfile() {
 
   if (!isProfileLocked(sourceDir)) return
   const slug = createHash("sha1").update(import.meta.dirname).digest("hex").slice(0, 8)
-  const cloneDir = join(tmpdir(), `opencode-desktop-dev-${slug}`)
+  const sharedCloneDir = join(tmpdir(), `opencode-desktop-dev-${slug}`)
+  // A second launch from the same worktree must not replace the database of a clone that is still open.
+  const cloneDir = isProfileLocked(sharedCloneDir) ? `${sharedCloneDir}-${process.pid}` : sharedCloneDir
   mkdirSync(cloneDir, { recursive: true })
 
   const sourceDb = join(sourceDir, "drafts.sqlite")
