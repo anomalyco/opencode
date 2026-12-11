@@ -25,7 +25,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const { videos } = await ai.video.result(model, job.id)
   const bytes = await ai.bytes(videos[0])
   // #endregion
-  await ai.dispose()
   return bytes.byteLength
 }
 

@@ -20,7 +20,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
     events.push(event.type)
   }
   // #endregion
-  await ai.dispose()
   return events
 }
 

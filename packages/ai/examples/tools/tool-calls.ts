@@ -29,7 +29,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const second = await ai.generate({ model, messages: [...messages, first.message, ...results], tools: [lookup] })
   const answer = Message.text(second.message)
   // #endregion
-  await ai.dispose()
   return answer
 }
 

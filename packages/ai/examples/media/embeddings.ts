@@ -15,7 +15,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   })
   const [charge, password] = response.embeddings // one vector per value, in order
   // #endregion
-  await ai.dispose()
   return { dimensions: [charge.length, password.length], tokens: response.usage?.inputTokens }
 }
 

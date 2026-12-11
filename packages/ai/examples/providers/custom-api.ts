@@ -35,7 +35,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const custom = Provider.make({ id: "custom", apis: { language: completions } })
   const answer = await ai.text({ model: custom().model("gpt-4.1-mini"), prompt: "Reply with the single word: custom." })
   // #endregion
-  await ai.dispose()
   return answer
 }
 

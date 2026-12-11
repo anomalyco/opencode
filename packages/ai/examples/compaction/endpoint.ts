@@ -20,7 +20,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const next = { ...request, messages: [...compacted.replacement, Message.user("What is my name?")] }
   const answer = await ai.text(next)
   // #endregion
-  await ai.dispose()
   return { kept: compacted.replacement.length, answer }
 }
 

@@ -32,7 +32,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   )
   result.messages // each step's assistant message and tool results, ready to append to the next request
   // #endregion
-  await ai.dispose()
   return Message.text(result.message)
 }
 

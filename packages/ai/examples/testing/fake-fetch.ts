@@ -18,7 +18,6 @@ export async function main() {
   const ai = AI.make({ fetch: fake })
   const answer = await ai.text({ model: openai({ apiKey: "test" }).model("gpt-4.1-mini"), prompt: "Hi" })
   // #endregion
-  await ai.dispose()
   return { answer, requests: sent.length }
 }
 

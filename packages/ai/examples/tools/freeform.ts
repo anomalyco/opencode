@@ -21,7 +21,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   })
   const calls = Message.toolCalls(response.message) // input is always the { expression } object
   // #endregion
-  await ai.dispose()
   return calls.map((call) => call.input)
 }
 

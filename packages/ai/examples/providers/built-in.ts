@@ -26,7 +26,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const prompt = "Reply with the single word: ready."
   const answers = []
   for (const model of [short, chat, claude, gemini, keyed, fromPath]) answers.push(await ai.text({ model, prompt }))
-  await ai.dispose()
   return { answers, bundled: provider.models.length }
 }
 

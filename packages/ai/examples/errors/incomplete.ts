@@ -14,7 +14,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
       throw error
     })
   // #endregion
-  await ai.dispose()
   return partial
 }
 

@@ -17,7 +17,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
       error instanceof AIError && error.reason._tag === "Unsupported" ? error.reason.operation : Promise.reject(error),
   )
   // #endregion
-  await ai.dispose()
   return outcome
 }
 

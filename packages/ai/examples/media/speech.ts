@@ -20,7 +20,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }))
     if (event.type === "audio-delta") received += event.chunk.byteLength
   // #endregion
-  await ai.dispose()
   return { mediaType: response.audio.mediaType, received }
 }
 

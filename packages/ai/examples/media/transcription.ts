@@ -15,7 +15,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   for await (const event of ai.transcription.stream({ model, audio, language: "en" }))
     if (event.type === "text-delta") streamed += event.text
   // #endregion
-  await ai.dispose()
   return { text, streamed }
 }
 

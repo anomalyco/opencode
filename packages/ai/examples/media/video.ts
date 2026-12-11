@@ -20,7 +20,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   // Finished videos are usually URLs that expire: download them with ai.write, ai.chunks or ai.materialize.
   const video = await ai.materialize(videos[0])
   // #endregion
-  await ai.dispose()
   return { mediaType: video.mediaType, source: video.source.type }
 }
 

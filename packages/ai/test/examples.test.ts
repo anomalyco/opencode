@@ -18,11 +18,16 @@ import { exampleFiles, examplesDir, renderReadme, unusedExports } from "../scrip
 const recordings = path.resolve(import.meta.dir, "fixtures", "recordings")
 
 // Providers read their keys from the environment when a request is sent, as the examples rely on. Replay needs none,
-// so stand-ins fill the ones that aren't set; the recorder redacts credentials either way.
+// so stand-ins fill the ones that are unset or empty (CI sets some to ""); the recorder redacts credentials either way.
 const KEYS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "ASSEMBLYAI_API_KEY"]
-const missing = KEYS.filter((key) => process.env[key] === undefined)
-beforeAll(() => missing.forEach((key) => (process.env[key] = "fixture")))
-afterAll(() => missing.forEach((key) => delete process.env[key]))
+const original = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]))
+beforeAll(() => KEYS.filter((key) => !process.env[key]).forEach((key) => (process.env[key] = "fixture")))
+afterAll(() =>
+  KEYS.forEach((key) => {
+    if (original[key] === undefined) delete process.env[key]
+    else process.env[key] = original[key]
+  }),
+)
 
 describe("examples", () => {
   for (const file of exampleFiles()) {

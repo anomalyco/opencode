@@ -37,7 +37,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
     }),
   )
   // #endregion
-  await ai.dispose()
   return answer.finish
 }
 

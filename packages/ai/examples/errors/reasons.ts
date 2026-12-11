@@ -25,7 +25,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
     (error) => [describe(error), isRetryable(error), isContextOverflow(error)], // false for anything but an AIError too
   )
   // #endregion
-  await ai.dispose()
   return { unknownModel, badKey }
 }
 

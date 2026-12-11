@@ -16,7 +16,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const tokens = response.usage?.totalTokens
   const reason = response.finish.reason // "stop", "length", "tool-calls", "content-filter", "error" or "unknown"
   // #endregion
-  await ai.dispose()
   return { text, tokens, reason }
 }
 

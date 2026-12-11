@@ -17,7 +17,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
     http: { timeout: { total: 60_000, headers: 15_000, chunk: 5_000 } },
   })
   // #endregion
-  await ai.dispose()
   return [quick, phased]
 }
 

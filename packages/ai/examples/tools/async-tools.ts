@@ -36,7 +36,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   )
   const answer = await ai.text(request(messages))
   // #endregion
-  await ai.dispose()
   return answer
 }
 

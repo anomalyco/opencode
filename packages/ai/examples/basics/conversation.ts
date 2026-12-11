@@ -17,7 +17,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const second = { ...first, messages: [...first.messages, reply.message, Message.user("What is my favorite color?")] }
   const answer = await ai.text(second)
   // #endregion
-  await ai.dispose()
   return answer
 }
 

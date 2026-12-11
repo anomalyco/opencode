@@ -8,7 +8,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
   const answer = await ai.text({ model, prompt: "Name the largest planet in one word." })
   // #endregion
-  await ai.dispose()
   return answer
 }
 

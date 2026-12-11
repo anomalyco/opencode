@@ -22,7 +22,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   // Requests are plain data: keep them, edit them with a spread, and pass them to their namespace's `generate`.
   const wider = { ...image, aspect: "21:9" as const }
   // #endregion
-  await ai.dispose()
   return [wider, speech, transcription, video, embedding, decision].map((request) => request.model.kind)
 }
 

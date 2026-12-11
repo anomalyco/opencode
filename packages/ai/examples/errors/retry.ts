@@ -17,7 +17,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
   const answer = await withRetries(() => ai.text({ model: openai().model("gpt-4.1-mini"), prompt: "Say ok." }))
   // #endregion
-  await ai.dispose()
   return answer
 }
 

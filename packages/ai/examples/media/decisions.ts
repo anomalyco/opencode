@@ -33,7 +33,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   // Answers come back in question order, typed by each question.
   const [refund, department, urgency] = response.answers
   // #endregion
-  await ai.dispose()
   return { refund, department, urgency }
 }
 

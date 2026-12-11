@@ -16,7 +16,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const response = await ai.generate({ model, prompt: "Pick an Asian capital.", schema: City })
   response.object.city
   // #endregion
-  await ai.dispose()
   return { city, other: response.object }
 }
 

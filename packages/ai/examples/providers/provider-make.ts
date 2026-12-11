@@ -26,7 +26,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
     await ai.text({ model: proxied().model("gpt-4.1-mini"), prompt: "Reply with the single word: two." }),
   ]
   // #endregion
-  await ai.dispose()
   return { answers, nativeKeys: model.api.nativeKeys }
 }
 

@@ -12,7 +12,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   })
   if (response.finish.reason === "length") console.log("cut off after", response.usage?.outputTokens, "tokens")
   // #endregion
-  await ai.dispose()
   return response.finish
 }
 

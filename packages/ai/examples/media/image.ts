@@ -14,7 +14,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const image = response.images[0] // a Media.Asset with owned bytes or a provider URL
   const bytes = await ai.bytes(image) // also ai.write(image, path), ai.base64, ai.dataUrl, ai.chunks
   // #endregion
-  await ai.dispose()
   return { mediaType: image.mediaType, size: bytes.byteLength }
 }
 

@@ -13,7 +13,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   }))
     kinds.push(event.type) // "image-partial", then "image", then "finish"
   // #endregion
-  await ai.dispose()
   return kinds
 }
 

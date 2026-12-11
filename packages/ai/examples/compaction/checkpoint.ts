@@ -19,7 +19,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   }
   const answer = await ai.text(next)
   // #endregion
-  await ai.dispose()
   return { responseID: result.responseID, answer }
 }
 

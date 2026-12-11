@@ -21,7 +21,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const transcript = await ai.transcription.result(model, job.id)
   transcript.segments // [{ text, startSeconds, endSeconds, speaker: "A" }]
   // #endregion
-  await ai.dispose()
   return transcript.text
 }
 

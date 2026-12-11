@@ -20,7 +20,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   result.message // the final assistant message
   result.steps // one { message, usage?, finish } per model call
   // #endregion
-  await ai.dispose()
   return { text, collected: result.finish.reason }
 }
 

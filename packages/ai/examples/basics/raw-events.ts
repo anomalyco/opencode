@@ -9,7 +9,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
   for await (const event of ai.stream({ model: openai().model("gpt-4.1-mini"), prompt: "Say hi.", includeRaw: true }))
     if (event.type === "raw") frames.push(event.data)
   // #endregion
-  await ai.dispose()
   return frames.length
 }
 

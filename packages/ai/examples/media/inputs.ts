@@ -35,7 +35,6 @@ export async function main(fetch?: typeof globalThis.fetch) {
     ],
   })
   // #endregion
-  await ai.dispose()
   return {
     kinds: same.map((asset) => asset.source.type),
     remote: remote.source.type,
