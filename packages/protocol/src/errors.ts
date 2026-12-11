@@ -379,6 +379,16 @@ export class ArtifactNotFoundError extends Schema.TaggedError<ArtifactNotFoundEr
   { httpApiStatus: 404 },
 ) {}
 
+export class AssetNotFoundError extends Schema.TaggedError<AssetNotFoundError>()(
+  "AssetNotFoundError",
+  {
+    sessionID: Schema.String,
+    assetID: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {}
+
 export class MachineNotFoundError extends Schema.TaggedError<MachineNotFoundError>()(
   "MachineNotFoundError",
   {

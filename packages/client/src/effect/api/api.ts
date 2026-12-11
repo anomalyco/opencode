@@ -637,6 +637,28 @@ export type ExperimentalSessionAssetOperation<E = never> = (
   input: ExperimentalSessionAssetInput,
 ) => Effect.Effect<ExperimentalSessionAssetOutput, E>
 
+export type ExperimentalSessionAssetTicketInput = {
+  readonly sessionID: Session.ID
+  readonly assetIDs: ReadonlyArray<string>
+}
+export type ExperimentalSessionAssetTicketOutput = {
+  readonly tickets: { readonly [x: string]: string }
+  readonly expires?: number | undefined
+}
+export type ExperimentalSessionAssetTicketOperation<E = never> = (
+  input: ExperimentalSessionAssetTicketInput,
+) => Effect.Effect<ExperimentalSessionAssetTicketOutput, E>
+
+export type ExperimentalSessionAssetContentInput = {
+  readonly sessionID: Session.ID
+  readonly assetID: string
+  readonly ticket?: string | undefined
+}
+export type ExperimentalSessionAssetContentOutput = globalThis.Uint8Array
+export type ExperimentalSessionAssetContentOperation<E = never> = (
+  input: ExperimentalSessionAssetContentInput,
+) => Effect.Effect<ExperimentalSessionAssetContentOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1517,6 +1539,8 @@ export interface ExperimentalSessionApi<E = never> {
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>
   readonly asset: ExperimentalSessionAssetOperation<E>
+  readonly assetTicket: ExperimentalSessionAssetTicketOperation<E>
+  readonly assetContent: ExperimentalSessionAssetContentOperation<E>
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
