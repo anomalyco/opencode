@@ -245,6 +245,11 @@ const notify = Effect.fnUntraced(function* (
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
     return yield* input.release
   }
+  // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+  if (!(yield* jobs.deliver(input.id))) {
+    if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
+    return yield* input.release
+  }
   const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
   const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
   // A session deleted while its command ran has no one left to tell.

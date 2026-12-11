@@ -218,7 +218,12 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        tools: modelTools({
+          model: policyModel,
+          websearch: hasWebSearch,
+          fullCodeMode: mode.full,
+          subagent: session.parentID !== undefined,
+        }),
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(

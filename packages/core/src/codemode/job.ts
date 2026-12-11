@@ -157,6 +157,11 @@ const deliver = (input: {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }
+    // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+    if (!(yield* input.jobs.deliver(input.id))) {
+      yield* input.jobs.completeBackground(input.notificationID)
+      return
+    }
     // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
     const exit = yield* Deferred.await(input.result).pipe(Effect.exit)
     const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
@@ -328,8 +333,8 @@ export const make = Effect.fnUntraced(function* (
           repl,
         })
         const text = options?.background
-          ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
-          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
+          ? `Script ${id} started in the background. Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll or run it again.`
+          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Do other work meanwhile, or call \`wait\` to block until it finishes and get its result; don't poll, sleep, or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

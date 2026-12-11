@@ -202,6 +202,11 @@ export const track = Effect.fnUntraced(function* (input: {
   yield* Effect.gen(function* () {
     const info = (yield* input.jobs.wait({ id: input.videoID })).info
     if (!info || info.status === "running") return
+    // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+    if (!(yield* input.jobs.deliver(input.videoID))) {
+      yield* input.jobs.completeBackground(input.notificationID)
+      return
+    }
     yield* input.sessions.synthetic({
       id: input.notificationID,
       sessionID: input.sessionID,

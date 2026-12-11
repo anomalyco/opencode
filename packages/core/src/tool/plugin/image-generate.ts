@@ -225,6 +225,11 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
+        // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+        if (!(yield* jobs.deliver(input.id))) {
+          yield* jobs.completeBackground(input.notificationID)
+          return
+        }
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,

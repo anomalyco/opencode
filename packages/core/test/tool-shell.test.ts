@@ -1658,7 +1658,7 @@ describe("ShellTool", () => {
           expect(result.status).toBe("completed")
           const jobID = String(result.metadata?.jobID)
           expect(result.output.output).toBe(
-            `Script ${jobID} is still running after 0.3 seconds and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+            `Script ${jobID} is still running after 0.3 seconds and moved to the background. Do other work meanwhile, or call \`wait\` to block until it finishes and get its result; don't poll, sleep, or run it again.`,
           )
           const running = yield* runningShell(progressOverflowCommand(6, "release"))
           // A script's shell names the execute call, the one clients have in the transcript.
