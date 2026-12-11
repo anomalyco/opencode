@@ -37,7 +37,7 @@ use crate::transport::{
     BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketHandshake, WebSocketOptions,
 };
 
-/// Allowed top-level wire keys on `POST /responses/compact` before unknown `native` pass-through.
+/// Allowed top-level wire keys on `POST /responses/compact`; unknown `native` and `http.body` keys go through the same filter.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -164,13 +164,20 @@ async fn execute_endpoint_compaction(
         candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
     }
 
+    // Unknown `native` keys and `http.body` layer as on `/responses`, then both go through the `/compact` filter.
+    let mut candidate = with_native(
+        candidate,
+        &request.native,
+        OPENAI_RESPONSES_NATIVE_KEYS,
+        None,
+    );
     let merged_http = request.model.http().merge(&request.http);
     if let Some(overlay) = merged_http.body.clone() {
         deep_merge_json(&mut candidate, overlay);
     }
 
     // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`),
-    // validate key types, then apply unknown `native` pass-through.
+    // then validate key types.
     let mut compact_body = Map::new();
     for &key in COMPACT_ALLOWED_KEYS {
         if let Some(val) = candidate.remove(key) {
@@ -178,12 +185,6 @@ async fn execute_endpoint_compaction(
         }
     }
     validate_compact_request_body(&compact_body)?;
-    let final_body = with_native(
-        compact_body,
-        &request.native,
-        OPENAI_RESPONSES_NATIVE_KEYS,
-        None,
-    );
 
     let base_path = request
         .model
@@ -202,7 +203,7 @@ async fn execute_endpoint_compaction(
     );
     let url = join_url(base_url, &compact_path, &query)?;
 
-    let bytes = serde_json::to_vec(&final_body).map_err(|err| {
+    let bytes = serde_json::to_vec(&compact_body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize compaction body: {err}"))
     })?;
 

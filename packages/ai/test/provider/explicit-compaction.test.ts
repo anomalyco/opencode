@@ -285,6 +285,7 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
             { type: "function", name: "lookup", description: "Lookup", parameters: { type: "object" }, strict: false },
           ],
           prompt_cache_key: overlay?.prompt_cache_key ?? "affinity",
+          previous_response_id: "resp_native",
           prompt_cache_retention: "24h",
           prompt_cache_options: { mode: "explicit", ttl: "30m" },
         })
@@ -303,6 +304,12 @@ for (const overlay of [undefined, { service_tier: "priority", prompt_cache_key: 
           textVerbosity: "low",
           include: ["reasoning.encrypted_content"],
           parallelToolCalls: false,
+          // Unknown native keys go through the same /compact filter as http.body: accepted ones are sent, under
+          // http.body, and the rest are dropped.
+          previous_response_id: "resp_native",
+          prompt_cache_retention: "1h",
+          store: true,
+          unknown_option: "dropped",
         },
         maxTokens: 100,
         tools: [{ name: "lookup", description: "Lookup", inputSchema: {} }],

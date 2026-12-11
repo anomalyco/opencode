@@ -380,8 +380,10 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
             // Generation-only keys from http.body must not leak into /compact.
             assert!(body.get("store").is_none());
             assert!(body.get("stream").is_none());
-            // Unknown native key passes through.
-            assert_eq!(body["custom_native_flag"], true);
+            // Unknown native keys go through the same /compact filter as http.body: accepted ones are sent,
+            // under http.body, and the rest are dropped.
+            assert!(body.get("custom_native_flag").is_none());
+            assert_eq!(body["prompt_cache_retention"], "24h");
             json_response(
                 200,
                 json!({
@@ -420,6 +422,8 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
     let req = Request::prompt(model, "hello")
         .system("system instructions")
         .native_entry("custom_native_flag", true)
+        .native_entry("prompt_cache_retention", "24h")
+        .native_entry("previous_response_id", "resp_native")
         .http(
             HttpOptions::default()
                 .header("x-override", "request")
