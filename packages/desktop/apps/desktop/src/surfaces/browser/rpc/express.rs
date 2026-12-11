@@ -6,11 +6,9 @@
 //! the server's replays. A cancel comes this way too, so it never overtakes its command, nor a
 //! command the cleanup of one cancelled before it.
 
-use std::sync::mpsc::Receiver;
-
 use opencode_kernel::Slot;
 use opencode_kit::browser_rpc::CONTROL_EVENT;
-use opencode_kit::client::Incoming;
+use opencode_kit::client::{EventReceiver, Incoming};
 
 use crate::App;
 use crate::windows::peer;
@@ -20,7 +18,7 @@ static EXPRESS: Slot<Express> = Slot::new();
 /// The subscription, on the stream of the server it was made on.
 #[derive(Default)]
 struct Express {
-    sub: Option<(String, Receiver<Incoming>)>,
+    sub: Option<(String, EventReceiver)>,
 }
 
 /// The browser's quiet poll: starts (or cancels) the commands the window's server announced since

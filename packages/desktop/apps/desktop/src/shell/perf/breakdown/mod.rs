@@ -98,6 +98,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.net_trust", net_trust::estimated_bytes());
     push("app.servers.search", srv.search);
     push("app.servers.inboxes", srv.inboxes);
+    push("app.servers.stream_backlog", srv.stream_backlog);
     let picker_catalogs = srv.pickers;
 
     let media = session_view::images::total_bytes(&mut seen_bytes);
@@ -192,11 +193,13 @@ struct ServerBreakdown {
     pickers: usize,
     search: usize,
     inboxes: usize,
+    stream_backlog: usize,
     diagnostics: ExportDiagnostics,
 }
 
 fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> ServerBreakdown {
-    let mut seen_peers: HashSet<usize> = Tracked::untracked(&app.store).peer_id().into_iter().collect();
+    let active_link = Tracked::untracked(&app.store);
+    let mut seen_peers: HashSet<usize> = active_link.peer_id().into_iter().collect();
     let mut seen_pickers: HashSet<usize> = HashSet::new();
 
     let cold_flags_bytes = string_map_bytes(&Tracked::untracked(&app.launch).cold_transcripts);
@@ -224,12 +227,16 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
         Tracked::untracked(&app.composer_ext.pickers.catalog).estimated_bytes(&mut seen_pickers);
     let mut search = app.session_search.estimated_bytes();
     let mut inboxes = inboxes_bytes(Tracked::untracked(&app.inboxes), seen_bytes);
+    let mut stream_backlog = active_link
+        .stream_backlog_bytes(seen_bytes)
+        .saturating_add(crate::incoming::backlog_bytes(app, seen_bytes));
 
     app.checkout.for_each_parked(|link, parked_pages, parked_pickers, branches| {
         pickers = pickers.saturating_add(parked_pickers.estimated_bytes(&mut seen_pickers));
         parked_branches = parked_branches.saturating_add(branches.estimated_bytes(seen_bytes));
         let peer_unique = link.peer_id().is_none_or(|id| seen_peers.insert(id));
         if peer_unique {
+            stream_backlog = stream_backlog.saturating_add(link.stream_backlog_bytes(seen_bytes));
             let _ = link.with_home_data(
                 |parked_projects, parked_sessions, parked_transcripts, parked_inboxes, parked_search| {
                     projects = projects.saturating_add(projects_bytes(parked_projects, parked_projects.len(), seen_bytes));
@@ -245,7 +252,18 @@ fn collect_servers(app: &App, now: Instant, seen_bytes: &mut HashSet<usize>) -> 
     });
 
     let (transcripts, diagnostics) = transcript_acc.finish(timing);
-    ServerBreakdown { transcripts, pages, sessions, projects, parked_branches, pickers, search, inboxes, diagnostics }
+    ServerBreakdown {
+        transcripts,
+        pages,
+        sessions,
+        projects,
+        parked_branches,
+        pickers,
+        search,
+        inboxes,
+        stream_backlog,
+        diagnostics,
+    }
 }
 
 fn pages_bytes(

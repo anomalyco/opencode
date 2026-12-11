@@ -106,11 +106,16 @@ impl<'de> Atom<'de> {
     }
 
     #[inline]
-    pub(in crate::model) fn into_string(self) -> Option<String> {
+    pub(in crate::model) fn into_cow(self) -> Option<Cow<'de, str>> {
         match self {
-            Self::Str(s) => Some(s.into_owned()),
+            Self::Str(s) => Some(s),
             _ => None,
         }
+    }
+
+    #[inline]
+    pub(in crate::model) fn into_string(self) -> Option<String> {
+        self.into_cow().map(Cow::into_owned)
     }
 
     #[inline]

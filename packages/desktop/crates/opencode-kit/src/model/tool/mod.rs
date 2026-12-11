@@ -459,6 +459,12 @@ impl ToolPayload {
     /// preserving any streamed `"output"` even if `content_output` was already set.
     /// Never compresses while running so streaming deltas pay zero compression overhead.
     pub(super) fn replace_metadata(&mut self, name: &str, new_meta: &Value) {
+        self.replace_metadata_raw(name, &json_or_null(new_meta));
+    }
+
+    /// Zero-DOM SSE `session.tool.progress` hot path: scans raw JSON object `meta_raw` directly
+    /// without parsing a `serde_json::Value` tree or re-serializing via `json_or_null`.
+    pub(super) fn replace_metadata_raw(&mut self, name: &str, meta_raw: &str) {
         let content_out = self
             .0
             .tail
@@ -466,7 +472,7 @@ impl ToolPayload {
             .map(|c| c.as_cow().into_owned().into_boxed_str());
         let err = self.0.summary.error().map(Box::from);
         let ran = self.0.summary.ran();
-        self.rebuild_metadata(name, &json_or_null(new_meta), content_out, None, err, ran, true, false);
+        self.rebuild_metadata(name, meta_raw, content_out, None, err, ran, true, false);
     }
 
     pub(super) fn finish_call(

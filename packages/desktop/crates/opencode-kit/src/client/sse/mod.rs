@@ -6,10 +6,11 @@
 //! `server.connected` arrives (`packages/client/src/solid/connection.ts:32,81-109`).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use super::Incoming;
+use super::{EventLocation, Incoming};
 use crate::wire_error::{WireError, WireKind};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,7 +19,10 @@ mod framing;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use dial::{ConnectedSse, dial_sse};
-use framing::{BorrowedDelta, BorrowedEvent, BorrowedStepStreamed, DeltaKind, try_parse_borrowed};
+use framing::{
+    BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedStepStreamed, BorrowedToolProgress,
+    DeltaKind, try_parse_borrowed,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use framing::{ChunkState, ChunkStep, SseLineBuffer, down};
 
@@ -30,10 +34,20 @@ const LINE_SHRINK_TRIGGER: usize = 64 * 1024;
 /// Retained floor after shrinking an oversized line/frame buffer (`8 KiB` hysteresis).
 const LINE_SHRINK_FLOOR: usize = 8 * 1024;
 
-fn insert_event_location(map: &mut Map<String, Value>, directory: Option<String>) {
-    if let Some(dir) = directory {
-        let mut loc = Map::with_capacity(1);
-        loc.insert("directory".to_owned(), Value::String(dir));
+fn owned_location(loc: BorrowedLocation<'_>) -> EventLocation {
+    EventLocation {
+        directory: loc.directory.into_owned(),
+        workspace_id: loc.workspace_id.map(Cow::into_owned),
+    }
+}
+
+fn insert_event_location(map: &mut Map<String, Value>, location: Option<EventLocation>) {
+    if let Some(loc_in) = location {
+        let mut loc = Map::with_capacity(1 + usize::from(loc_in.workspace_id.is_some()));
+        loc.insert("directory".to_owned(), Value::String(loc_in.directory));
+        if let Some(ws) = loc_in.workspace_id {
+            loc.insert("workspaceID".to_owned(), Value::String(ws));
+        }
         map.insert("eventLocation".to_owned(), Value::Object(loc));
     }
 }
@@ -42,7 +56,7 @@ fn insert_event_location(map: &mut Map<String, Value>, directory: Option<String>
 /// socket read chunk before materializing a single `Incoming::Event`.
 pub(super) struct OwnedDelta {
     kind: DeltaKind,
-    directory: Option<String>,
+    location: Option<EventLocation>,
     session_id: String,
     assistant_message_id: String,
     ordinal: Option<u64>,
@@ -54,7 +68,7 @@ impl OwnedDelta {
     pub(super) fn from_borrowed(frame: BorrowedDelta<'_>) -> Self {
         Self {
             kind: frame.kind,
-            directory: frame.directory.map(Cow::into_owned),
+            location: frame.location.map(owned_location),
             session_id: frame.session_id.into_owned(),
             assistant_message_id: frame.assistant_message_id.into_owned(),
             ordinal: frame.ordinal,
@@ -70,7 +84,8 @@ impl OwnedDelta {
             && self.session_id == next.session_id.as_ref()
             && self.assistant_message_id == next.assistant_message_id.as_ref()
             && self.part_id.as_deref() == next.part_id.as_deref()
-            && self.directory.as_deref() == next.directory.as_deref()
+            && self.location.as_ref().map(|l| (l.directory.as_str(), l.workspace_id.as_deref()))
+                == next.location.as_ref().map(|l| (l.directory.as_ref(), l.workspace_id.as_deref()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -82,7 +97,7 @@ impl OwnedDelta {
         let cap = 3
             + usize::from(self.ordinal.is_some())
             + usize::from(self.part_id.is_some())
-            + usize::from(self.directory.is_some());
+            + usize::from(self.location.is_some());
         let mut map = Map::with_capacity(cap);
         map.insert("sessionID".to_owned(), Value::String(self.session_id));
         map.insert("assistantMessageID".to_owned(), Value::String(self.assistant_message_id));
@@ -93,7 +108,7 @@ impl OwnedDelta {
             map.insert("partID".to_owned(), Value::String(pid));
         }
         map.insert("delta".to_owned(), Value::String(self.delta));
-        insert_event_location(&mut map, self.directory);
+        insert_event_location(&mut map, self.location);
         Incoming::Event { ty: self.kind.as_str().to_owned(), data: Value::Object(map) }
     }
 }
@@ -102,6 +117,7 @@ impl OwnedDelta {
 pub(super) enum ParsedFrame<'a> {
     Delta(BorrowedDelta<'a>),
     StepStreamed(BorrowedStepStreamed<'a>),
+    ToolProgress(BorrowedToolProgress<'a>),
     Other(Incoming),
 }
 
@@ -110,12 +126,23 @@ impl ParsedFrame<'_> {
         match self {
             Self::Delta(delta) => OwnedDelta::from_borrowed(delta).into_incoming(),
             Self::StepStreamed(step) => {
-                let cap = 2 + usize::from(step.directory.is_some());
+                let location = step.location.map(owned_location);
+                let cap = 2 + usize::from(location.is_some());
                 let mut map = Map::with_capacity(cap);
                 map.insert("sessionID".to_owned(), Value::String(step.session_id.into_owned()));
                 map.insert("assistantMessageID".to_owned(), Value::String(step.assistant_message_id.into_owned()));
-                insert_event_location(&mut map, step.directory.map(Cow::into_owned));
+                insert_event_location(&mut map, location);
                 Incoming::Event { ty: "session.step.streamed".to_owned(), data: Value::Object(map) }
+            }
+            Self::ToolProgress(tp) => {
+                let clean = crate::json::sanitize_str(tp.raw_metadata);
+                Incoming::ToolProgress {
+                    session_id: tp.session_id.into_owned(),
+                    assistant_message_id: tp.assistant_message_id.into_owned(),
+                    id: tp.id.into_owned(),
+                    location: tp.location.map(owned_location),
+                    raw_metadata: Arc::from(clean.as_ref()),
+                }
             }
             Self::Other(incoming) => incoming,
         }
@@ -245,14 +272,16 @@ fn invalid_json_err(err: serde_json::Error) -> WireError {
 
 /// Parses one complete SSE JSON payload (`packages/client/src/promise/generated/client.ts:503-518`),
 /// using the zero-DOM borrowed fast path for standard `session.text.delta`,
-/// `session.reasoning.delta`, `session.step.streamed`, and `server.heartbeat` frames and falling
-/// back losslessly to `serde_json::Value` for every other event or non-standard shape.
+/// `session.reasoning.delta`, `session.step.streamed`, `session.tool.progress`, and
+/// `server.heartbeat` frames and falling back losslessly to `serde_json::Value` for every other
+/// event or non-standard shape.
 fn parse_payload_borrowed(payload: &str) -> Result<Option<ParsedFrame<'_>>, WireError> {
     if let Some(borrowed) = try_parse_borrowed(payload) {
         return Ok(match borrowed {
             BorrowedEvent::Ignore => None,
             BorrowedEvent::Delta(delta) => Some(ParsedFrame::Delta(delta)),
             BorrowedEvent::StepStreamed(step) => Some(ParsedFrame::StepStreamed(step)),
+            BorrowedEvent::ToolProgress(tp) => Some(ParsedFrame::ToolProgress(tp)),
         });
     }
     parse_payload_value(payload).map(|ev| ev.map(ParsedFrame::Other))

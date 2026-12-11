@@ -570,7 +570,11 @@ pub fn buffer_event(app: &App, server_id: &str, ty: &str, data: &serde_json::Val
 
 /// Whether a dormant plugin listened for server event `ty`.
 pub fn listens(app: &App, ty: &str) -> bool {
-    app.plugins.dormant.asleep.values().any(|a| a.record.events.iter().any(|p| ty.starts_with(p.as_str())))
+    rune::Tracked::untracked(&app.plugins)
+        .dormant
+        .asleep
+        .values()
+        .any(|a| a.record.events.iter().any(|p| ty.starts_with(p.as_str())))
 }
 
 pub(super) fn peek_precompiled(app: &App, id: &str, origin: &crate::plugin_host::Origin) -> Option<rune_psychoscript::Compiled> {

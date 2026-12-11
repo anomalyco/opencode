@@ -317,6 +317,27 @@ impl Transcript {
     /// Applies one `/api/event` payload for this session; returns whether anything changed.
     pub fn apply(&mut self, ty: &str, d: &Value, now: i64) -> bool { self.apply_from(ty, d, now).is_some() }
 
+    /// Zero-DOM fast path for `session.tool.progress` carrying a raw JSON object `meta_raw`
+    /// (matches [`Self::apply_from`]'s `"session.tool.progress"` arm, including cold-chunk unpack
+    /// and the running-only guard).
+    pub fn apply_tool_progress_raw(&mut self, sid: &str, mid: &str, id: &str, meta_raw: &str) -> Option<usize> {
+        if sid != self.session.as_str() || !meta_raw.trim_start().starts_with('{') {
+            return None;
+        }
+        let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
+        let hit = self.assistant_at(mid).and_then(|(msg_at, a)| {
+            let updated = a.parts.update_each(|_, p| {
+                if let Part::Tool(tool) = p && &*tool.id == id && tool.status == ToolStatus::Running {
+                    tool.payload.replace_metadata_raw(&tool.name, meta_raw);
+                    return true;
+                }
+                false
+            });
+            updated.then_some(msg_at)
+        });
+        if unpacked { Some(0) } else { hit }
+    }
+
     /// Applies one `/api/event` payload for this session; returns the earliest modified message
     /// index when anything changed (including any prior open/retrying assistant settled by
     /// `session.step.started`).

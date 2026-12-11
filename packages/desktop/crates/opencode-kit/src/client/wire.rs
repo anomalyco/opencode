@@ -1,11 +1,29 @@
 //! What goes over the connection's channels: reads asked of the fetch thread (`Request`),
 //! writes for the write thread (`Write`), and what comes back to the app (`Incoming`).
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use super::Prompt;
 use crate::model::{self, Delivery, EnvSecretScope, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
+
+/// Wire `eventLocation` payload (`packages/schema/src/location.ts:9-12`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventLocation {
+    pub directory: String,
+    pub workspace_id: Option<String>,
+}
+
+impl EventLocation {
+    pub fn heap_bytes(&self) -> usize {
+        self.directory
+            .capacity()
+            .saturating_add(self.workspace_id.as_ref().map_or(0, String::capacity))
+    }
+}
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +55,15 @@ pub enum Incoming {
     Children { parent: String, sessions: Vec<SessionInfo> },
     Messages { session: String, messages: Vec<Message> },
     Event { ty: String, data: Value },
+    /// Zero-DOM `session.tool.progress` SSE fast path carrying raw JSON `metadata` in one
+    /// contiguous `Arc<str>` (`O(1)` coalesce and drop; no `serde_json::Value` DOM tree).
+    ToolProgress {
+        session_id: String,
+        assistant_message_id: String,
+        id: String,
+        location: Option<EventLocation>,
+        raw_metadata: Arc<str>,
+    },
     /// A line for the debug bar or a toast that isn't a failure (`Saved session to …`).
     Status(String),
     /// The event stream dropped, or failed to open, with what it failed with. Its reader tries
@@ -98,6 +125,43 @@ pub enum Incoming {
     /// immediately wakes the worker (which also times out fail-open after `PROMPT_GATE_TIMEOUT_MS`).
     #[cfg(not(target_arch = "wasm32"))]
     PromptGate { session: String, directory: String, release: std::sync::mpsc::Sender<()> },
+}
+
+impl Incoming {
+    /// Approximate heap bytes owned by this queued stream message, deduplicating shared `Arc`
+    /// payloads against `seen` so multi-subscriber/multi-window queues never double-count.
+    pub fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
+        match self {
+            Self::ToolProgress { session_id, assistant_message_id, id, location, raw_metadata } => {
+                let meta = if seen.insert(Arc::as_ptr(raw_metadata).cast::<()>() as usize) {
+                    raw_metadata.len()
+                } else {
+                    0
+                };
+                session_id
+                    .capacity()
+                    .saturating_add(assistant_message_id.capacity())
+                    .saturating_add(id.capacity())
+                    .saturating_add(location.as_ref().map_or(0, EventLocation::heap_bytes))
+                    .saturating_add(meta)
+            }
+            Self::Event { ty, data } => {
+                ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
+            }
+            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(s) => {
+                s.capacity()
+            }
+            Self::SessionWrite { data, .. } => crate::json::value_heap_bytes_capped(data, 65_536),
+            Self::Inbox { session, items } => {
+                let items_bytes = items.capacity().saturating_mul(std::mem::size_of::<Value>());
+                let vals = items
+                    .iter()
+                    .fold(0usize, |a, v| a.saturating_add(crate::json::value_heap_bytes_capped(v, 4096)));
+                session.capacity().saturating_add(items_bytes).saturating_add(vals)
+            }
+            _ => 0,
+        }
+    }
 }
 
 /// Which machine asked for a tracked write, for which session, at which attempt: the write's

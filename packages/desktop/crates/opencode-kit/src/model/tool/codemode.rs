@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
+use rustc_hash::FxHashSet;
 use serde_json::{Map, Value};
 
 use super::calls_scan::scan_input_json;
@@ -211,19 +212,19 @@ const _: () = {
 };
 
 #[derive(Default)]
-pub(super) struct InnerQuickInput {
-    pub(super) method: Option<Box<str>>,
-    pub(super) command: Option<Box<str>>,
-    pub(super) file_path: Option<Box<str>>,
-    pub(super) raw_path: Option<Box<str>>,
+pub(super) struct InnerQuickInput<'a> {
+    pub(super) method: Option<Cow<'a, str>>,
+    pub(super) command: Option<Cow<'a, str>>,
+    pub(super) file_path: Option<Cow<'a, str>>,
+    pub(super) raw_path: Option<Cow<'a, str>>,
 }
 
-impl InnerQuickInput {
-    fn from_value(v: Option<&Value>) -> Self {
+impl<'a> InnerQuickInput<'a> {
+    fn from_value(v: Option<&'a Value>) -> Self {
         let Some(obj) = v.and_then(Value::as_object) else {
             return Self::default();
         };
-        let get = |k: &str| obj.get(k).and_then(Value::as_str).map(Box::from);
+        let get = |k: &str| obj.get(k).and_then(Value::as_str).map(Cow::Borrowed);
         Self {
             method: get("method"),
             command: get("command"),
@@ -240,6 +241,44 @@ impl InnerQuickInput {
     }
 }
 
+/// Insertion-ordered deduplicated string list: linear scan for small scripts (`< 8` unique entries,
+/// zero hash-table allocation), lazily promoted to an exact-match `FxHashSet<Box<str>>` once
+/// `len >= 8` so heavy fan-out scripts dedup in O(1) with zero allocation on duplicate hits.
+#[derive(Default)]
+struct OrderedStrSet {
+    items: Vec<Box<str>>,
+    seen: Option<FxHashSet<Box<str>>>,
+}
+
+impl OrderedStrSet {
+    const PROMOTE: usize = 8;
+
+    fn insert(&mut self, value: &str) {
+        if let Some(seen) = &mut self.seen {
+            if seen.contains(value) {
+                return;
+            }
+            let owned: Box<str> = value.into();
+            seen.insert(owned.clone());
+            self.items.push(owned);
+            return;
+        }
+        if self.items.iter().any(|s| s.as_ref() == value) {
+            return;
+        }
+        self.items.push(value.into());
+        if self.items.len() >= Self::PROMOTE {
+            let mut seen = FxHashSet::with_capacity_and_hasher(Self::PROMOTE * 2, Default::default());
+            seen.extend(self.items.iter().cloned());
+            self.seen = Some(seen);
+        }
+    }
+
+    fn into_boxed_slice(self) -> Box<[Box<str>]> {
+        self.items.into_boxed_slice()
+    }
+}
+
 fn first_trimmed_line(text: &str) -> Option<String> {
     let line = text.trim().lines().next().unwrap_or("").trim();
     (!line.is_empty()).then(|| truncate_line(line))
@@ -249,9 +288,9 @@ fn first_trimmed_line(text: &str) -> Option<String> {
 pub(crate) struct ExecuteSummaryBuilder {
     pub(crate) sum: ExecuteSummary,
     running_shell_commands: Vec<Box<str>>,
-    namespaces: Vec<Box<str>>,
-    reads: Vec<Box<str>>,
-    tools: Vec<Box<str>>,
+    namespaces: OrderedStrSet,
+    reads: OrderedStrSet,
+    tools: OrderedStrSet,
     pub(super) collapsed: Option<Vec<CollapsedCallSummary>>,
 }
 
@@ -277,10 +316,8 @@ impl ExecuteSummaryBuilder {
             "shell" | "execute" => g.runs += 1,
             "read" => {
                 g.has_explore = true;
-                if let Some(p) = path.filter(|s| !s.is_empty())
-                    && !self.reads.iter().any(|s| s.as_ref() == p)
-                {
-                    self.reads.push(p.into());
+                if let Some(p) = path.filter(|s| !s.is_empty()) {
+                    self.reads.insert(p);
                 }
             }
             "list" | "glob" | "grep" | CODEMODE_SEARCH_TOOL => {
@@ -301,9 +338,7 @@ impl ExecuteSummaryBuilder {
             }
             CODEMODE_LLM_TOOL => g.model_calls += 1,
             other => {
-                if !self.tools.iter().any(|s| s.as_ref() == other) {
-                    self.tools.push(other.into());
-                }
+                self.tools.insert(other);
             }
         }
     }
@@ -312,7 +347,7 @@ impl ExecuteSummaryBuilder {
         &mut self,
         raw_tool: Option<&str>,
         raw_status: Option<&str>,
-        quick: Option<InnerQuickInput>,
+        quick: Option<InnerQuickInput<'_>>,
         raw_input_json: Option<&str>,
         raw_metadata_json: Option<&str>,
         compress: bool,
@@ -329,7 +364,10 @@ impl ExecuteSummaryBuilder {
         } else {
             None
         };
-        let quick = quick.unwrap_or_else(|| InnerQuickInput::from_value(parsed.as_ref()));
+        let quick = match quick {
+            Some(q) => q,
+            None => InnerQuickInput::from_value(parsed.as_ref()),
+        };
         if tool_str == "shell"
             && status == CollapsedCallStatus::Running
             && let Some(cmd) = quick.command.as_deref()
@@ -350,10 +388,8 @@ impl ExecuteSummaryBuilder {
             "subagent" => sc.subagents += 1,
             "edit" | "write" | "patch" => sc.edits += 1,
             other => {
-                if let Some((ns, _)) = split_tool_namespace(other)
-                    && !self.namespaces.iter().any(|s| s.as_ref() == ns)
-                {
-                    self.namespaces.push(ns.into());
+                if let Some((ns, _)) = split_tool_namespace(other) {
+                    self.namespaces.insert(ns);
                 }
             }
         }

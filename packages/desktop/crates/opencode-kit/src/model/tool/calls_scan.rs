@@ -278,14 +278,14 @@ pub(crate) fn scan_input_json(tool_name: &str, raw: &str) -> InputScanResult {
     scan.finish()
 }
 
-map_visitor!('de, InnerQuickInput, InnerQuickInput::default(), |map| {
+map_visitor!('de, InnerQuickInput<'de>, InnerQuickInput::default(), |map| {
     let mut out = InnerQuickInput::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
-            "method" => out.method = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-            "command" => out.command = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-            "filePath" => out.file_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
-            "path" => out.raw_path = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+            "method" => out.method = map.next_value::<Atom<'de>>()?.into_cow(),
+            "command" => out.command = map.next_value::<Atom<'de>>()?.into_cow(),
+            "filePath" => out.file_path = map.next_value::<Atom<'de>>()?.into_cow(),
+            "path" => out.raw_path = map.next_value::<Atom<'de>>()?.into_cow(),
             _ => { map.next_value::<IgnoredAny>()?; }
         }
     }
@@ -381,7 +381,7 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                 let mut input_raw: Option<&'de str> = None;
                 let mut metadata_raw: Option<&'de str> = None;
                 let mut meta_range: Option<(usize, usize)> = None;
-                let mut quick: Option<InnerQuickInput> = None;
+                let mut quick: Option<InnerQuickInput<'de>> = None;
 
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
@@ -401,7 +401,7 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                             input_raw = Some(map.next_value::<&'de RawValue>()?.get());
                         }
                         "input" => {
-                            quick = Some(map.next_value::<InnerQuickInput>()?);
+                            quick = Some(map.next_value::<InnerQuickInput<'de>>()?);
                         }
                         "output" if self.splice_dead => {
                             let rv = map.next_value::<&'de RawValue>()?;

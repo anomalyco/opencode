@@ -12,6 +12,8 @@
 //! Each unpaired escape inside a quoted RFC 8259 string is replaced in place with `\ufffd`
 //! (U+FFFD, same 6-byte length so byte offsets and line/column numbers stay intact).
 
+use std::borrow::Cow;
+
 use serde::de::DeserializeOwned;
 
 const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\ufffd";
@@ -178,19 +180,32 @@ fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
     out
 }
 
+/// Replaces unpaired UTF-16 surrogate escapes inside JSON strings in `text` with `\ufffd`.
+/// Returns `Cow::Borrowed(text)` with zero allocation on clean JSON (the common case).
+pub(crate) fn sanitize_str(text: &str) -> Cow<'_, str> {
+    match sanitize_lone_surrogates(text.as_bytes()) {
+        Some(sanitized) => Cow::Owned(String::from_utf8(sanitized).unwrap_or_else(|_| text.to_owned())),
+        None => Cow::Borrowed(text),
+    }
+}
+
 /// Approximate heap bytes owned by a `serde_json::Value` tree (iterative walk capped at 4,096 nodes).
 pub fn value_heap_bytes(root: &serde_json::Value) -> usize {
+    value_heap_bytes_capped(root, 4096)
+}
+
+/// Approximate heap bytes owned by a `serde_json::Value` tree (iterative walk capped at `max_nodes`).
+pub fn value_heap_bytes_capped(root: &serde_json::Value, max_nodes: usize) -> usize {
     use serde_json::Value;
-    const MAX_NODES: usize = 4096;
     let mut total = 0usize;
     let mut visited = 0usize;
     let mut stack = vec![root];
     while let Some(v) = stack.pop() {
         visited += 1;
-        if visited > MAX_NODES {
+        if visited > max_nodes {
             break;
         }
-        let room = MAX_NODES.saturating_sub(visited.saturating_add(stack.len()));
+        let room = max_nodes.saturating_sub(visited.saturating_add(stack.len()));
         match v {
             Value::String(s) => total = total.saturating_add(s.capacity()),
             Value::Array(items) => {

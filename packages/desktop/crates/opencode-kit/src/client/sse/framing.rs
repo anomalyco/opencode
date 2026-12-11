@@ -1,6 +1,7 @@
 //! Explicit HTTP/1.1 transfer-encoding decoder (`ChunkState`), incremental SSE line scanner
 //! (`SseLineBuffer`), and zero-DOM borrowed deserialization for hot SSE streaming frames
-//! (`session.text.delta`, `session.reasoning.delta`, `session.step.streamed`, `server.heartbeat`).
+//! (`session.text.delta`, `session.reasoning.delta`, `session.step.streamed`,
+//! `session.tool.progress`, `server.heartbeat`).
 
 mod deserialize;
 
@@ -316,12 +317,18 @@ impl DeltaKind {
     }
 }
 
+/// Zero-DOM borrowed representation of top-level `"location"` (`packages/schema/src/location.ts`).
+pub(in crate::client) struct BorrowedLocation<'a> {
+    pub directory: Cow<'a, str>,
+    pub workspace_id: Option<Cow<'a, str>>,
+}
+
 /// Zero-DOM borrowed representation of a standard `session.text.delta` or
 /// `session.reasoning.delta` SSE frame. Any frame carrying unknown, duplicated, or non-standard
 /// fields is rejected by [`try_parse_borrowed`] so the caller falls back losslessly to `Value`.
 pub(in crate::client) struct BorrowedDelta<'a> {
     pub kind: DeltaKind,
-    pub directory: Option<Cow<'a, str>>,
+    pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,
     pub ordinal: Option<u64>,
@@ -331,9 +338,19 @@ pub(in crate::client) struct BorrowedDelta<'a> {
 
 /// Zero-DOM borrowed representation of a standard `session.step.streamed` SSE frame.
 pub(in crate::client) struct BorrowedStepStreamed<'a> {
-    pub directory: Option<Cow<'a, str>>,
+    pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,
+}
+
+/// Zero-DOM borrowed representation of a standard `session.tool.progress` SSE frame whose
+/// `data.metadata` is a JSON object kept as a raw JSON slice without building a `Value` DOM.
+pub(in crate::client) struct BorrowedToolProgress<'a> {
+    pub location: Option<BorrowedLocation<'a>>,
+    pub session_id: Cow<'a, str>,
+    pub assistant_message_id: Cow<'a, str>,
+    pub id: Cow<'a, str>,
+    pub raw_metadata: &'a str,
 }
 
 /// Outcome of the zero-DOM fast parser for hot SSE payloads.
@@ -342,13 +359,15 @@ pub(super) enum BorrowedEvent<'a> {
     Ignore,
     Delta(BorrowedDelta<'a>),
     StepStreamed(BorrowedStepStreamed<'a>),
+    ToolProgress(BorrowedToolProgress<'a>),
 }
 
 /// Attempts to deserialize a hot SSE payload (`session.text.delta`, `session.reasoning.delta`,
-/// `session.step.streamed`, or `server.heartbeat`) directly into borrowed slices with zero
-/// `serde_json::Value` DOM allocation. Returns `None` for any non-matching event type, unknown or
-/// nested field, lone UTF-16 surrogate escape, out-of-range number, or malformed JSON so the
-/// caller runs the lossless `Value` parser with identical error semantics.
+/// `session.step.streamed`, `session.tool.progress`, or `server.heartbeat`) directly into
+/// borrowed slices with zero `serde_json::Value` DOM allocation. Returns `None` for any
+/// non-matching event type, unknown or nested field, lone UTF-16 surrogate escape in string
+/// fields, out-of-range number, or malformed JSON so the caller runs the lossless `Value` parser
+/// with identical error semantics.
 pub(super) fn try_parse_borrowed(payload: &str) -> Option<BorrowedEvent<'_>> {
     if !may_be_fast_event(payload) {
         return None;
@@ -360,12 +379,13 @@ fn has_fast_event_marker(s: &str) -> bool {
     s.contains("\"session.text.delta\"")
         || s.contains("\"session.reasoning.delta\"")
         || s.contains("\"session.step.streamed\"")
+        || s.contains("\"session.tool.progress\"")
         || s.contains("\"server.heartbeat\"")
 }
 
 fn may_be_fast_event(payload: &str) -> bool {
     const FULL_SCAN_LIMIT: usize = 2048;
-    const HEAD_SCAN_BYTES: usize = 512;
+    const HEAD_SCAN_BYTES: usize = 1024;
     const TAIL_SCAN_BYTES: usize = 256;
     if payload.len() <= FULL_SCAN_LIMIT {
         has_fast_event_marker(payload)

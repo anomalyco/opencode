@@ -3,7 +3,7 @@
 //! lane or mixing items across server/peer switches.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use opencode_kit::servers::ServerKey;
@@ -94,6 +94,33 @@ pub(crate) fn has_backlog(s: &App, key: &ServerKey) -> bool {
         .slots
         .try_untracked(&STREAM_BACKLOG)
         .is_some_and(|slot| slot.0.borrow().contains_key(key))
+}
+
+/// Approximate heap bytes retained by queued `DrainPhase::DrainingHeard` backlogs across active
+/// and parked servers, deduplicating `Rc<Heard>` against `seen`.
+pub(crate) fn backlog_bytes(s: &App, seen: &mut HashSet<usize>) -> usize {
+    let Some(slot) = s.kernel.slots.try_untracked(&STREAM_BACKLOG) else {
+        return 0;
+    };
+    let Ok(map) = slot.0.try_borrow() else {
+        return 0;
+    };
+    let mut total = map
+        .capacity()
+        .saturating_mul(std::mem::size_of::<ServerKey>() + std::mem::size_of::<DrainPhase>() + 1);
+    for phase in map.values() {
+        if let DrainPhase::DrainingHeard { queued, .. } = phase {
+            total = total.saturating_add(
+                queued
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Rc<crate::events::Heard>>()),
+            );
+            for h in queued {
+                total = total.saturating_add(crate::events::rc_heard_bytes(h, seen));
+            }
+        }
+    }
+    total
 }
 
 struct DrainBudget {

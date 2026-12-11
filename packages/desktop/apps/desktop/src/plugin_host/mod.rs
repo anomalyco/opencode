@@ -603,12 +603,19 @@ fn notify_picker_inner(app: &mut App, kind: crate::pickers::Kind, only_new: bool
     }
 }
 
+fn has_running_listener(app: &App, ty: &str) -> bool {
+    rune::Tracked::untracked(&app.plugins)
+        .running()
+        .any(|(_, p)| p.half.events.borrow().iter().any(|(_, prefix, _, _)| ty.starts_with(prefix.as_str())))
+}
+
+/// Whether any dormant or currently running plugin listens for server event `ty`.
+pub fn listens_to(app: &App, ty: &str) -> bool { dormant::listens(app, ty) || has_running_listener(app, ty) }
+
 /// Queues a server event for the plugins listening for its type, delivered on the next poll.
 pub fn server_event(app: &mut App, ty: &str, data: &serde_json::Value) {
     let dormant_hit = dormant::listens(app, ty);
-    let has_prefix_listener = app.plugins.running().any(|(_, p)| {
-        p.half.events.borrow().iter().any(|(_, prefix, _, _)| ty.starts_with(prefix.as_str()))
-    });
+    let has_prefix_listener = has_running_listener(app, ty);
     if !dormant_hit && !has_prefix_listener {
         return;
     }

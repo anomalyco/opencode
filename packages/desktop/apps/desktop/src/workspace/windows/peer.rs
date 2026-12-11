@@ -24,10 +24,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::client::{EventHub, Incoming, try_coalesce_delta};
+use opencode_kit::client::{EventHub, EventReceiver, Incoming};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::model::Pending;
 use opencode_kit::model::{Inbox, Project, SessionInfo, Transcript};
@@ -57,11 +56,19 @@ struct Member {
     /// Stream events applied to the copy that it hasn't reacted to yet, in order.
     heard: VecDeque<Rc<Heard>>,
     view: View,
+    /// Whether this window's plugins (or fixture recorder) currently listen for
+    /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
+    wants_tool_progress_meta: bool,
 }
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
 /// the first window to join and ends with the last to leave, when the peer drops).
-struct Stream { hub: EventHub, events: Receiver<Incoming>, peeked: RefCell<Option<Incoming>> }
+struct Stream {
+    hub: EventHub,
+    events: EventReceiver,
+    /// Events drained and coalesced from `events` awaiting `apply_shared` within frame budgets.
+    pending: RefCell<VecDeque<Incoming>>,
+}
 
 /// One server's shared data and stream, held by its windows.
 pub struct ServerPeer {
@@ -102,12 +109,41 @@ impl ServerPeer {
         if vault.at != At::Home { Vec::new() } else { vault.data.user_message_ids() }
     }
 
-    /// Non-swapping O(1) readiness probe over `token`'s `heard` queue and SSE stream (1-item peek).
+    /// Non-swapping O(1) readiness probe over `token`'s `heard` queue, `pending`, and SSE stream.
     pub(crate) fn has_pending_events(&self, token: u64) -> bool {
-        if self.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty()) || self.stream.peeked.borrow().is_some() {
-            return true;
+        self.stream.events.has_pending()
+            || !self.stream.pending.borrow().is_empty()
+            || self.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty())
+    }
+
+    /// Approximate heap bytes retained by queued SSE events (`stream.events`, `stream.pending`)
+    /// and member `heard` queues on this peer, deduplicating shared `Rc<Heard>` / `Arc<str>`
+    /// pointers against `seen`.
+    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        let mut total = self.stream.events.estimated_bytes_dedup(seen);
+        if let Ok(pending) = self.stream.pending.try_borrow() {
+            total = total
+                .saturating_add(pending.capacity().saturating_mul(std::mem::size_of::<Incoming>()))
+                .saturating_add(
+                    pending
+                        .iter()
+                        .fold(0usize, |acc, m| acc.saturating_add(m.heap_bytes_dedup(seen))),
+                );
         }
-        self.stream.events.try_recv().ok().is_some_and(|m| { *self.stream.peeked.borrow_mut() = Some(m); true })
+        if let Ok(members) = self.members.try_borrow() {
+            for member in members.iter() {
+                total = total.saturating_add(
+                    member
+                        .heard
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<Rc<Heard>>()),
+                );
+                for h in &member.heard {
+                    total = total.saturating_add(crate::events::rc_heard_bytes(h, seen));
+                }
+            }
+        }
+        total
     }
 }
 
@@ -191,6 +227,11 @@ impl Link {
 
     /// Shared [`ServerPeer`] pointer identity for deduplicating memory accounting across servers.
     pub(crate) fn peer_id(&self) -> Option<usize> { self.peer.as_ref().map(|p| Rc::as_ptr(p) as usize) }
+
+    /// Approximate heap bytes retained by this link's shared peer stream queues (`0` before join).
+    pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        self.peer.as_ref().map_or(0, |p| p.stream_backlog_bytes(seen))
+    }
 
     /// Non-swapping O(1) readiness probe on this half's own `self.peer` (matching `peer::heard`).
     #[inline]
@@ -335,9 +376,15 @@ fn sync_rpc_home(vault: &mut Vault, peer: &ServerPeer) {
     let _ = (vault, peer);
 }
 
-fn push_member(peer: &ServerPeer, token: u64, wake: Option<rune::Waker>) {
+fn push_member(peer: &ServerPeer, token: u64, wake: Option<rune::Waker>, wants_tool_progress_meta: bool) {
     if let Some(w) = &wake { peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone())); }
-    peer.members.borrow_mut().push(Member { token, wake, heard: VecDeque::new(), view: View::Current });
+    peer.members.borrow_mut().push(Member {
+        token,
+        wake,
+        heard: VecDeque::new(),
+        view: View::Current,
+        wants_tool_progress_meta,
+    });
 }
 
 fn make_wake_all(wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>) -> rune::Waker {
@@ -377,7 +424,7 @@ pub fn unstash(s: &mut App) { swap_local(s); }
 /// its from the start (a torn-out tab's window, a server the window gets a half of).
 pub fn member(peer: Rc<ServerPeer>, wake: Option<rune::Waker>) -> Link {
     let token = next_token();
-    push_member(&peer, token, wake);
+    push_member(&peer, token, wake, true);
     Link { peer: Some(peer), token, edit: Edit::Clean, ..Default::default() }
 }
 
@@ -403,6 +450,10 @@ pub fn enter(s: &mut App) {
 pub fn leave(s: &mut App) {
     let Some(peer) = s.store.peer.clone() else { return };
     let token = s.store.token;
+    let wants_meta = s.wants_tool_progress_meta();
+    if let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) {
+        m.wants_tool_progress_meta = wants_meta;
+    }
     let mut vault = peer.vault.borrow_mut();
     match vault.at {
         At::Out { token: t } if t == token => {
@@ -470,7 +521,10 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
                 #[cfg(not(target_arch = "wasm32"))] rpc_ver: next_browser_rpc_ver(),
             };
             let peer = Rc::new(ServerPeer {
-                vault: RefCell::new(vault), stream: Stream { hub, events, peeked: RefCell::new(None) }, members: RefCell::default(), wakers,
+                vault: RefCell::new(vault),
+                stream: Stream { hub, events, pending: RefCell::default() },
+                members: RefCell::default(),
+                wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
             });
             // The runtime holds it while the server is listed, whatever windows come and go.
@@ -478,7 +532,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             peer
         }
     };
-    push_member(&peer, token, wake);
+    push_member(&peer, token, wake, s.wants_tool_progress_meta());
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 
@@ -554,7 +608,7 @@ pub(crate) fn has_pending_events(link: &Link) -> bool { link.has_pending_events(
 /// The window's server's stream events of type `ty` only, woken by `wake` (`EventHub::subscribe_to`),
 /// with that server's base: None before the window joins one.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn subscribe_to(s: &App, ty: &'static str, wake: rune::Waker) -> Option<(String, Receiver<Incoming>)> {
+pub fn subscribe_to(s: &App, ty: &'static str, wake: rune::Waker) -> Option<(String, EventReceiver)> {
     let hub = &s.store.peer.as_ref()?.stream.hub;
     Some((hub.base().to_owned(), hub.subscribe_to(ty, wake)))
 }
@@ -572,69 +626,105 @@ pub fn in_turn(s: &mut App, f: impl FnOnce(&mut App)) {
     crate::servers::runtime::enter(s); f(s); crate::servers::runtime::leave(s);
 }
 
-/// Coalesces a `session.text.delta` or `session.reasoning.delta` into the latest event for the
-/// same `sessionID` in `fresh`, scanning past interleaved foreign-session events while stopping at
-/// any same-session event, `session.deleted`, or non-`Event` barrier (`Opened`, `Reconnected`,
-/// `StreamDown`, `Unanswered`, `Status`, `Failed`, `ActiveFailed`).
-fn coalesce_session_delta(fresh: &mut [Incoming], next: &Incoming) -> bool {
-    let Incoming::Event { ty, data } = next else { return false };
-    if !matches!(ty.as_str(), "session.text.delta" | "session.reasoning.delta") {
-        return false;
-    }
-    let Some(sid) = data.get("sessionID").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    for prev in fresh.iter_mut().rev() {
-        match prev {
-            Incoming::Event { ty: pty, data: pdata } => {
-                if pty == "session.deleted" {
-                    return false;
-                }
-                if pdata.get("sessionID").and_then(serde_json::Value::as_str) == Some(sid) {
-                    return try_coalesce_delta(prev, next);
-                }
-            }
-            // Non-`Event` stream lifecycle and status messages act as hard barriers.
-            _ => return false,
-        }
-    }
-    false
-}
-
-/// `poll`: the stream's new events, applied to the copy once by whichever window polls first,
-/// then what this window hasn't reacted to yet, in strict FIFO order. Returns `(items, has_more)`
-/// so live callers schedule an immediate wake whenever unread items remain after a slice budget.
+/// `poll`: drains available stream events into `peer.stream.pending` with coalescing (so
+/// superseded `session.tool.progress` snapshots collapse immediately instead of backing up),
+/// applies popped items to the shared copy inside the frame `deadline` slice, and returns what
+/// this window hasn't reacted to yet in strict FIFO order alongside `has_more`.
 pub fn heard(s: &mut App, deadline: rune::time::Instant, max_react: usize) -> (Vec<Rc<Heard>>, bool) {
-    const MAX_RAW: usize = 512;
-    const MAX_COALESCED: usize = 64;
+    const DRAIN_CHUNK: usize = 128;
+    const MAX_RAW_DRAIN: usize = 512;
+    const MAX_APPLY: usize = 64;
+    const PENDING_SHRINK_TRIGGER: usize = 128;
+    const PENDING_SHRINK_FLOOR: usize = 16;
+    const LARGE_DROP_BYTES: usize = 64 * 1024;
     let Some(peer) = s.store.peer.clone() else { return (Vec::new(), false) };
     let bounded = !crate::headless() || crate::harness_writes();
     let max_react = max_react.max(1);
     let token = s.store.token;
-    let already_queued = peer.members.borrow().iter().find(|m| m.token == token).map_or(0, |m| m.heard.len());
+    let wants_meta = s.wants_tool_progress_meta();
+    let (already_queued, keep_meta) = {
+        let mut members = peer.members.borrow_mut();
+        let mut queued = 0usize;
+        let mut any_meta = wants_meta;
+        for m in members.iter_mut() {
+            if m.token == token {
+                m.wants_tool_progress_meta = wants_meta;
+                queued = m.heard.len();
+            } else {
+                any_meta |= m.wants_tool_progress_meta;
+            }
+        }
+        (queued, any_meta)
+    };
     let mut more = false;
-    let mut fresh: Vec<Incoming> = Vec::new();
-    if !bounded || already_queued < max_react {
-        let max_coalesced = max_react.saturating_sub(already_queued).min(MAX_COALESCED).max(1);
-        let mut raw = 0usize;
+
+    // Drain events in bounded chunks with coalescing so lock holds stay short while 10 Hz
+    // tool-progress snapshots collapse immediately instead of backing up.
+    let mut dropped = Vec::new();
+    {
+        let mut pending = peer.stream.pending.borrow_mut();
+        let mut drained_total = 0usize;
         loop {
-            if bounded && (raw >= MAX_RAW || fresh.len() >= max_coalesced || (!fresh.is_empty() && rune::time::Instant::now() >= deadline)) {
+            let chunk = if bounded {
+                DRAIN_CHUNK.min(MAX_RAW_DRAIN.saturating_sub(drained_total))
+            } else {
+                DRAIN_CHUNK
+            };
+            if chunk == 0 {
+                more |= peer.stream.events.has_pending();
+                break;
+            }
+            let (n, has_more) = peer.stream.events.drain_coalesced_into(&mut pending, chunk, &mut dropped);
+            drained_total += n;
+            if !has_more || n == 0 {
+                break;
+            }
+            if bounded && (drained_total >= MAX_RAW_DRAIN || rune::time::Instant::now() >= deadline) {
                 more = true;
                 break;
             }
-            let m = match peer.stream.peeked.borrow_mut().take() {
-                Some(m) => m,
-                None => match peer.stream.events.try_recv() { Ok(m) => m, Err(_) => break },
-            };
-            raw += 1;
-            if coalesce_session_delta(&mut fresh, &m) { continue; }
-            fresh.push(m);
         }
-    } else {
+    }
+    if dropped.iter().any(|m| {
+        matches!(m, Incoming::ToolProgress { raw_metadata, .. } if raw_metadata.len() >= LARGE_DROP_BYTES)
+            || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
+    }) {
+        opencode_ui::drop_off_ui(dropped);
+    }
+
+    let mut applied: Vec<Rc<Heard>> = Vec::new();
+    if !bounded || already_queued < max_react {
+        let max_apply = if bounded {
+            max_react.saturating_sub(already_queued).clamp(1, MAX_APPLY)
+        } else {
+            usize::MAX
+        };
+        loop {
+            if bounded
+                && (applied.len() >= max_apply
+                    || (!applied.is_empty() && rune::time::Instant::now() >= deadline))
+            {
+                if !peer.stream.pending.borrow().is_empty() {
+                    more = true;
+                }
+                break;
+            }
+            let next = {
+                let mut pending = peer.stream.pending.borrow_mut();
+                let item = pending.pop_front();
+                if pending.is_empty() && pending.capacity() > PENDING_SHRINK_TRIGGER {
+                    pending.shrink_to(PENDING_SHRINK_FLOOR);
+                }
+                item
+            };
+            let Some(m) = next else { break };
+            applied.push(Rc::new(s.apply_shared_for_peer(m, keep_meta)));
+        }
+    } else if !peer.stream.pending.borrow().is_empty() {
         more = true;
     }
-    if !fresh.is_empty() {
-        let applied: Vec<Rc<Heard>> = fresh.into_iter().map(|m| Rc::new(s.apply_shared(m))).collect();
+
+    if !applied.is_empty() {
         let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter_map(|m| {
             m.heard.extend(applied.iter().cloned());
             m.wake.clone().filter(|_| m.token != token)
@@ -645,5 +735,8 @@ pub fn heard(s: &mut App, deadline: rune::time::Instant, max_react: usize) -> (V
         if bounded && m.heard.len() > max_react { more = true; m.heard.drain(..max_react).collect() }
         else { m.heard.drain(..).collect() }
     }).unwrap_or_default();
+    if !peer.stream.pending.borrow().is_empty() || peer.stream.events.has_pending() {
+        more = true;
+    }
     (out, more)
 }

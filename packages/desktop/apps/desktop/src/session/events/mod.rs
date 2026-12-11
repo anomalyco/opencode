@@ -19,8 +19,10 @@ mod edits;
 pub mod incoming;
 mod invalidate;
 pub mod stream;
+mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
+pub(crate) use tool_progress::{RawToolProgress, rc_heard_bytes};
 
 /// A stream message after `apply_shared`, for each window's `react`.
 pub enum Heard {
@@ -58,6 +60,8 @@ pub(crate) static STREAM_GAPS: opencode_kernel::Slot<StreamGaps> = opencode_kern
 pub struct StreamEvent {
     pub ty: String,
     pub data: Value,
+    /// Deferred raw `session.tool.progress` payload materialized lazily only on windows that listen.
+    pub raw_progress: Option<Box<RawToolProgress>>,
     pub done: Done,
     /// The notification and the sound the event calls for, which one window posts or plays.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -160,12 +164,27 @@ fn reply_request_id<'a>(ty: &str, data: &'a Value) -> &'a str {
 }
 
 impl App {
-    /// A stream message into the server's copy, once (`windows::peer::heard`).
+    /// A stream message into the server's copy for this window alone (fixtures, direct replies).
     pub(crate) fn apply_shared(&mut self, m: Incoming) -> Heard {
+        let keep_meta = self.wants_tool_progress_meta();
+        self.apply_shared_for_peer(m, keep_meta)
+    }
+
+    /// A stream message into the server's copy, once (`windows::peer::heard`), keeping raw
+    /// `session.tool.progress` metadata when `keep_tool_progress_meta` is true for any peer window.
+    pub(crate) fn apply_shared_for_peer(&mut self, m: Incoming, keep_tool_progress_meta: bool) -> Heard {
         match m {
-            Incoming::Event { ty, data } => {
+            Incoming::ToolProgress { session_id, assistant_message_id, id, location, raw_metadata } => {
+                self.apply_tool_progress_shared(
+                    session_id, assistant_message_id, id, location, raw_metadata, keep_tool_progress_meta,
+                )
+            }
+            Incoming::Event { ty, mut data } => {
                 let done = self.apply_event_shared(&ty, &data);
-                Heard::Event(StreamEvent { ty, data, done, notice: Cell::default(), sound: Cell::default() })
+                if ty == "session.tool.progress" {
+                    tool_progress::strip_tool_progress_metadata(&mut data, keep_tool_progress_meta);
+                }
+                Heard::Event(StreamEvent { ty, data, raw_progress: None, done, notice: Cell::default(), sound: Cell::default() })
             }
             Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
             Incoming::Reconnected => { self.resync_shared(); Heard::Message(Box::new(Incoming::Reconnected)) }
@@ -303,7 +322,7 @@ impl App {
     fn apply_event_shared(&mut self, ty: &str, data: &Value) -> Done {
         let sid = data["sessionID"].as_str().unwrap_or("");
         let now = *self.now_ms;
-        if matches!(ty, "session.text.delta" | "session.reasoning.delta") {
+        if matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress") {
             let (transcript, child_summary) = self.apply_transcript_event(ty, data, sid, now);
             return Done { transcript, child_summary, ..Done::default() };
         }
@@ -525,9 +544,19 @@ impl App {
     fn react_with(&mut self, e: &StreamEvent, tx: Option<&mut Tx>) -> bool {
         let (ty, data, done) = (e.ty.as_str(), &e.data, &e.done);
         let sid = data["sessionID"].as_str().unwrap_or("");
-        if matches!(*self.source, Source::Fixture) { self.fixture_run.served.record(ty, data); }
-        crate::plugin_host::server_event(self, ty, data);
-        if matches!(ty, "session.text.delta" | "session.reasoning.delta") {
+        if let Some(raw) = e.raw_progress.as_deref() {
+            if self.wants_tool_progress_meta() && let Some(full) = raw.materialize_data(sid) {
+                if matches!(rune::Tracked::untracked(&self.source), Source::Fixture) {
+                    self.fixture_run.served.record(ty, &full);
+                }
+                crate::plugin_host::server_event(self, ty, &full);
+                opencode_ui::drop_off_ui(full);
+            }
+        } else {
+            if matches!(*self.source, Source::Fixture) { self.fixture_run.served.record(ty, data); }
+            crate::plugin_host::server_event(self, ty, data);
+        }
+        if matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress") {
             crate::speech::event(self, ty, data, sid);
             let shows_family = (ty == "session.text.delta").then(|| {
                 let shows = self.shows_transcript(sid);
