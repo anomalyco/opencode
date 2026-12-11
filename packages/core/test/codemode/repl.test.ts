@@ -559,6 +559,240 @@ describe("CodeModeRepl", () => {
       }).pipe(Effect.scoped),
   )
 
+  it.live("gives each cell in a busy session only the tools of its own runtime", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_busy_tools")
+      yield* insertSession(sid)
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<string>()
+      const named = (name: string) =>
+        Tool.make({
+          description: name,
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: () => Effect.succeed(name),
+        })
+      const editRuntime = CodeMode.make({
+        tools: {
+          edit: named("edit"),
+          wait: Tool.make({
+            description: "wait",
+            input: Schema.Struct({}),
+            output: Schema.String,
+            execute: () => Effect.promise(() => (entered.resolve(), gate.promise)),
+          }),
+        },
+      })
+      const patchRuntime = CodeMode.make({ tools: { patch: named("patch") } })
+      const cell = (runID: string, code: string, runtime: CodeMode.Runtime<never>) =>
+        repl
+          .program({
+            db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      try {
+        const busy = yield* cell(
+          "r_busy",
+          "const held = await tools.wait({}); [held, await tools.edit({}), await tools.patch({}).catch((error) => error.message)]",
+          editRuntime,
+        ).pipe(Effect.forkChild)
+        yield* Effect.promise(() => entered.promise)
+
+        // The running cell keeps the interpreter, and this cell still calls and finds its own runtime's tools.
+        expect(
+          yield* cell(
+            "r_patch",
+            "[await tools.patch({}), (await search('patch')).items.map((item) => item.path)]",
+            patchRuntime,
+          ),
+        ).toMatchObject({ ok: true, value: ["patch", ["tools.patch"]] })
+        expect(yield* cell("r_edit", "await tools.edit({})", patchRuntime)).toMatchObject({
+          ok: false,
+          error: { kind: "UnknownTool" },
+        })
+
+        // The running cell keeps its own tools too.
+        gate.resolve("done")
+        expect(yield* Fiber.join(busy)).toMatchObject({
+          ok: true,
+          value: ["done", "edit", expect.stringContaining("Unknown tool 'patch'")],
+        })
+        expect(yield* cell("r_after", "[held, await tools.patch({})]", patchRuntime)).toMatchObject({
+          ok: true,
+          value: ["done", "patch"],
+        })
+      } finally {
+        repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("keeps cells that start together on their own runtimes' tools", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_together_tools")
+      yield* insertSession(sid)
+      const runtimeWith = (name: string) =>
+        CodeMode.make({
+          tools: {
+            [name]: Tool.make({
+              description: name,
+              input: Schema.Struct({}),
+              output: Schema.String,
+              execute: () => Effect.succeed(name),
+            }),
+          },
+        })
+      const cell = (runID: string, code: string, runtime: CodeMode.Runtime<never>) =>
+        repl
+          .program({
+            db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      try {
+        yield* cell("seed", "const base = 1", runtimeWith("seed"))
+        const [alpha, beta] = yield* Effect.all(
+          [
+            cell(
+              "r_alpha",
+              "[await tools.alpha({}), await tools.beta({}).catch((error) => error.message)]",
+              runtimeWith("alpha"),
+            ),
+            cell(
+              "r_beta",
+              "[await tools.beta({}), await tools.alpha({}).catch((error) => error.message)]",
+              runtimeWith("beta"),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        )
+        expect(alpha).toMatchObject({ ok: true, value: ["alpha", expect.stringContaining("Unknown tool 'beta'")] })
+        expect(beta).toMatchObject({ ok: true, value: ["beta", expect.stringContaining("Unknown tool 'alpha'")] })
+      } finally {
+        repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("finishes resumed siblings' durable calls when later runtimes drop or replace the tool", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_sibling_durable")
+      yield* insertSession(sid)
+      const started = new Set<number>()
+      const allStarted = Promise.withResolvers<void>()
+      const job = (wait: (n: number) => Effect.Effect<number>) =>
+        Tool.make({
+          description: "job",
+          input: Schema.Struct({ n: Schema.Number }),
+          output: Schema.Number,
+          execute: Tool.durable({
+            start: ({ n }) =>
+              Effect.sync(() => {
+                started.add(n)
+                if (started.size === 3) allStarted.resolve()
+                return { n }
+              }),
+            wait: (data) => wait(data.n),
+            cancel: () => Effect.void,
+          }),
+        })
+      const suspendRuntime = CodeMode.make({ tools: { job: job(() => Effect.never) } })
+      const program = (runID: string, code: string, runtime: CodeMode.Runtime<never>) =>
+        repl.program({
+          db,
+          sessionID: sid,
+          messageID: undefined,
+          runID,
+          runtime,
+          extensions: [],
+          modeKey: "full:plain",
+          code,
+          bindings: undefined,
+        })
+      const resume = (runID: string, state: Uint8Array, runtime: CodeMode.Runtime<never>) =>
+        repl
+          .resume({
+            db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime,
+            extensions: [],
+            modeKey: "full:plain",
+            state,
+          })
+          .run()
+      try {
+        yield* program("seed", "const base = 0", suspendRuntime).run()
+        const cells = ["run_a", "run_b", "run_c"].map((runID, index) =>
+          program(runID, `await tools.job({ n: ${index + 1} })`, suspendRuntime),
+        )
+        const fibers = yield* Effect.forEach(cells, (cell) => cell.run().pipe(Effect.forkChild))
+        yield* Effect.promise(() => allStarted.promise)
+        const suspended = yield* cells[0]!.suspend()
+        expect(suspended.ok).toBe("suspended")
+        if (suspended.ok !== "suspended") return
+        yield* Effect.forEach(fibers, Fiber.join)
+        const state = CodeMode.toBytes(suspended.state)
+        repl.forget(sid)
+
+        // The first resume opens the snapshot and checks its durable calls against its runtime.
+        const opener = CodeMode.make({ tools: { job: job((n) => Effect.succeed(n * 10)) } })
+        expect(yield* resume("run_a", state, opener)).toMatchObject({ ok: true, value: 10 })
+
+        // A new cell on other tools runs meanwhile, so the siblings resolve their calls among several runtimes.
+        const entered = Promise.withResolvers<void>()
+        const gate = Promise.withResolvers<string>()
+        const holdRuntime = CodeMode.make({
+          tools: {
+            hold: Tool.make({
+              description: "hold",
+              input: Schema.Struct({}),
+              output: Schema.String,
+              execute: () => Effect.promise(() => (entered.resolve(), gate.promise)),
+            }),
+          },
+        })
+        const busy = yield* program("run_d", "await tools.hold({})", holdRuntime).run().pipe(Effect.forkChild)
+        yield* Effect.promise(() => entered.promise)
+
+        // Siblings keep the tools the snapshot was checked against, whatever runtime their resume brings.
+        expect(yield* resume("run_b", state, CodeMode.make({}))).toMatchObject({ ok: true, value: 20 })
+        const plainJob = Tool.make({
+          description: "job",
+          input: Schema.Struct({ n: Schema.Number }),
+          output: Schema.Number,
+          execute: () => Effect.succeed(-1),
+        })
+        expect(yield* resume("run_c", state, CodeMode.make({ tools: { job: plainJob } }))).toMatchObject({
+          ok: true,
+          value: 30,
+        })
+        gate.resolve("held")
+        expect(yield* Fiber.join(busy)).toMatchObject({ ok: true, value: "held" })
+      } finally {
+        repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
   it.live("skips persisting an empty row on a zero-binding first cell", () =>
     Effect.gen(function* () {
       const { db, insertSession, repl } = yield* setupDb

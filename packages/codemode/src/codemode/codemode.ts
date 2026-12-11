@@ -120,16 +120,27 @@ export type ResumedSession<R = never> = {
   readonly programs: ReadonlyArray<{ readonly runId: string; readonly program: Program<R, SnapshotError> }>
 }
 
+/** Options for one cell of a session: `Session.eval` and `Session.program`. */
+export type CellOptions<R = never> = {
+  readonly runId?: string
+  /**
+   * A runtime made by `CodeMode.make` whose tools this cell's `tools` and `search` reach, while it runs; the
+   * session's own by default. Other cells, running at the same time or not, keep theirs. The session keeps its own
+   * extensions, hooks and limits.
+   */
+  readonly tools?: Runtime<R>
+}
+
 export type Session<R = never> = {
   readonly eval: (
     code: string,
     bindings?: Readonly<Record<string, DataValue>>,
-    options?: { readonly runId?: string },
+    options?: CellOptions<R>,
   ) => Effect.Effect<Result, SnapshotError, R>
   readonly program: (
     code: string,
     bindings?: Readonly<Record<string, DataValue>>,
-    options?: { readonly runId?: string },
+    options?: CellOptions<R>,
   ) => Program<R, SnapshotError>
   readonly suspend: (options?: SuspendOptions) => Effect.Effect<Suspended, SuspendError>
   readonly unload: (names?: ReadonlyArray<string>) => Effect.Effect<UnloadResult, SuspendError>
@@ -306,10 +317,12 @@ export function make<
   Unlisted extends UnlistedResolver = UnlistedResolver,
 >(options: Options<Provided, Extensions, Unlisted> = {}): Runtime<Environment<Provided, Extensions, Unlisted>> {
   type R = Environment<Provided, Extensions, Unlisted>
-  const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>)
+  const table: ToolRuntime.Table<R> = {
+    prepared: ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>),
+    unlisted: options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined,
+  }
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
-  const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
   const bound = new Set([...globalNames, "tools", "search"])
   for (const extension of extensions) {
@@ -337,8 +350,14 @@ export function make<
     const made = Language.make({
       globals: (run) => {
         createdRun = run
+        const cells = new Map<string, ToolRuntime.Table<R>>()
+        cellTables.set(run, cells)
+        const tables: ToolRuntime.Tables<R> = {
+          of: (runId) => (runId === undefined ? undefined : cells.get(runId)) ?? table,
+          live: () => [...new Set([table, ...cells.values()])],
+        }
         return {
-          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls, unlisted),
+          ...ToolRuntime.globals(tables, hooks, run, limits.maxToolCalls),
           ...Object.fromEntries(
             picked.flatMap((extension) =>
               Object.entries(extension.globals).map(([name, value]) => [
@@ -361,9 +380,9 @@ export function make<
   }
   const program: Runtime<R>["program"] = (code, bindings, programOptions) =>
     reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
-  return {
+  const runtime: Runtime<R> = {
     get catalog() {
-      return prepared.catalog
+      return table.prepared.catalog
     },
     execute: (code, bindings, runOptions) =>
       Effect.suspend(() =>
@@ -431,6 +450,25 @@ export function make<
         }),
     },
   }
+  tables.set(runtime, table)
+  return runtime
+}
+
+// Each runtime's tool table, and for a session's run, the tables its running cells brought, by run ID.
+const tables = new WeakMap<object, ToolRuntime.Table<unknown>>()
+const cellTables = new WeakMap<Run, Map<string, ToolRuntime.Table<unknown>>>()
+
+/** Gives cell `runId` the tools of `runtime` until the returned release runs. */
+const bindTools = (sessionRun: Run | undefined, runId: string, runtime: object | undefined) => {
+  if (runtime === undefined) return Effect.void
+  const table = tables.get(runtime)
+  const cells = sessionRun === undefined ? undefined : cellTables.get(sessionRun)
+  if (table === undefined || cells === undefined)
+    throw new TypeError("A cell's tools must come from a runtime CodeMode.make made, in a session one made.")
+  cells.set(runId, table)
+  return Effect.sync(() => {
+    if (cells.get(runId) === table) cells.delete(runId)
+  })
 }
 
 /**
@@ -580,7 +618,12 @@ const cloneSuspended = (ended: Language.Suspended): Suspended => {
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
-const reported = <R, E>(program: Language.Program<R, E>, runId?: string, sessionRun?: Run): Program<R, E> => {
+const reported = <R, E>(
+  program: Language.Program<R, E>,
+  runId?: string,
+  sessionRun?: Run,
+  release: Effect.Effect<void> = Effect.void,
+): Program<R, E> => {
   // Memoize non-suspended results so concurrent run() / suspend() callers don't double-drain takeToolCalls.
   let cachedResult: Result | undefined
   const convert = (ended: Language.Outcome): Outcome => {
@@ -590,7 +633,7 @@ const reported = <R, E>(program: Language.Program<R, E>, runId?: string, session
   }
   return {
     run: () => {
-      const base = Effect.map(program.run(), convert).pipe(Effect.scoped)
+      const base = Effect.map(program.run(), convert).pipe(Effect.scoped, Effect.ensuring(release))
       if (runId === undefined || sessionRun === undefined) return base
       return base.pipe(
         Effect.onExit((exit) =>
@@ -608,9 +651,13 @@ const reported = <R, E>(program: Language.Program<R, E>, runId?: string, session
 const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Session<R> => ({
   eval: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    const base = Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(
-      Effect.scoped,
-    )
+    const base = Effect.suspend(() => {
+      const release = bindTools(sessionRun, runId, evalOptions?.tools)
+      return Effect.map(session.eval(code, { bindings, runId }), (ended) => resultOf(ended, runId)).pipe(
+        Effect.scoped,
+        Effect.ensuring(release),
+      )
+    })
     return sessionRun === undefined
       ? base
       : base.pipe(
@@ -623,7 +670,8 @@ const reportedSession = <R>(session: Language.Session<R>, sessionRun?: Run): Ses
   },
   program: (code, bindings, evalOptions) => {
     const runId = evalOptions?.runId ?? crypto.randomUUID()
-    return reported(session.program(code, { bindings, runId }), runId, sessionRun)
+    const release = bindTools(sessionRun, runId, evalOptions?.tools)
+    return reported(session.program(code, { bindings, runId }), runId, sessionRun, release)
   },
   suspend: (options) => Effect.map(session.suspend(options), cloneSuspended),
   unload: (names) => session.unload(names),

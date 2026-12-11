@@ -199,7 +199,7 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
 }
 
 /** Tools indexed once per runtime, with discovery materialized on demand. */
-type Prepared<R = never> = {
+export type Prepared<R = never> = {
   readonly root: ToolNode<R>
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly searchIndex: ReadonlyArray<SearchEntry>
@@ -566,8 +566,9 @@ const namespaceKeys = <R>(root: ToolNode<R>, path: ReadonlyArray<string>): Reado
 }
 
 // Diagnostic for a missing or non-callable path; reads `prepared.searchIndex` lazily only on a miss.
-const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepared: Prepared<R>): HostFailure => {
-  const index = prepared.searchIndex
+const missError = <R>(table: Table<R>, segments: ReadonlyArray<string>): HostFailure => {
+  const root = table.prepared.root
+  const index = table.prepared.searchIndex
   const node = lookup(root, segments)
   if (node === undefined) {
     const name = segments.join(".")
@@ -754,23 +755,68 @@ export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): v
   }
 }
 
+/** A runtime's tools: the ones it lists, prepared once, and its resolver for unlisted ones. */
+export type Table<R = never> = {
+  readonly prepared: Prepared<R>
+  readonly unlisted?: ((path: string) => Unlisted<R> | undefined) | undefined
+}
+
+/** The tool tables a run's cells use. A plain run has one; a session's cells may each bring their own. */
+export type Tables<R = never> = {
+  /** The table of the cell with run ID `runId`, or the run's own table. */
+  readonly of: (runId: string | undefined) => Table<R>
+  /** Every table some cell of the run may be using now, the run's own table first. */
+  readonly live: () => ReadonlyArray<Table<R>>
+}
+
+/** A tool found in a table, with what gates and explains a call to it. */
+type Found<R> = {
+  readonly tool: Tool<R>
+  readonly offered?: Effect.Effect<boolean, never, R> | undefined
+  readonly unknown?: (() => HostFailure) | undefined
+}
+
+const findTool = <R>(table: Table<R>, segments: ReadonlyArray<string>, canonical: string): Found<R> | undefined => {
+  const tool = lookup(table.prepared.root, segments)?.tool
+  if (tool !== undefined) return { tool }
+  const extra = table.unlisted?.(canonical)
+  if (extra === undefined) return undefined
+  return { tool: extra.tool, offered: extra.offered, unknown: () => missError(table, segments) }
+}
+
+// `tools.search` is the `search` built-in unless a table has something at that path.
+const isSearchAlias = <R>(tables: ReadonlyArray<Table<R>>, segments: ReadonlyArray<string>) =>
+  segments.length === 1 &&
+  segments[0] === "search" &&
+  tables.every(
+    (table) => lookup(table.prepared.root, segments) === undefined && table.unlisted?.("search") === undefined,
+  )
+
+const kindOf = <R>(tool: Tool<R>) => {
+  const execute = tool.execute
+  if ("_tag" in execute && execute._tag === "CodeModeDurable") return "durable"
+  if ("_tag" in execute && execute._tag === "CodeModeIdempotent") return "idempotent"
+  return "plain"
+}
+
 /**
- * The `tools` and `search` globals of one run, over tools prepared once for the runtime. The run's budget and its
- * admitted calls live in `run.metadata`, so a resumed run goes on counting where it was saved. Arguments arrive as
- * host values and are converted to JSON here; results leave as JSON.
+ * The `tools` and `search` globals of one run. Every call runs a tool from the table of the cell that made it, found
+ * by the call's key, so concurrent session cells each reach only their own tools; `Object.keys(tools)` lists the
+ * tools of the cell the interpreter is running. The run's budget and its admitted calls live in `run.metadata`, so a
+ * resumed run goes on counting where it was saved. Arguments arrive as host values and are converted to JSON here;
+ * results leave as JSON.
  */
 export const globals = <R>(
-  prepared: Prepared<R>,
+  tables: Tables<R>,
   hooks: Hooks<R>,
   run: Run,
   maxToolCalls: number | undefined,
-  unlisted?: (path: string) => Unlisted<R> | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
-  const root = prepared.root
+  const tableOf = (call: Host.Call) => tables.of(runOfKey(call.key))
 
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
@@ -839,18 +885,24 @@ export const globals = <R>(
     <A>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<A, unknown, R> =>
       offered === undefined ? effect : Effect.flatMap(offered, (ok) => (ok ? effect : Effect.fail(unknown!())))
 
+  // Runs a tool that isn't durable; `idempotent` is what the host function told psychoscript.
   const executeTool = (
     name: string,
-    tool: Tool<R>,
-    run: ExecuteFn<unknown, unknown, R>,
+    found: Found<R>,
     args: ReadonlyArray<unknown>,
     call: Host.Call,
     idempotent: boolean,
-    offered?: Effect.Effect<boolean, never, R>,
-    unknown?: () => HostFailure,
   ) =>
     diagnosed(
       Effect.suspend(() => {
+        const tool = found.tool
+        const execute = tool.execute
+        // Each call resolves with a kind that fits every table in use, the calling cell's included.
+        if ("_tag" in execute && execute._tag === "CodeModeDurable")
+          return Effect.fail(
+            toolRuntimeError("UnknownTool", `Tool '${name}' became durable while it was being called.`),
+          )
+        const run = ("_tag" in execute ? execute.execute : execute) as ExecuteFn<unknown, unknown, R>
         const key = call.key
         // An idempotent call the run admitted before a suspend is the same call running again.
         const again = idempotent && indexCalls(state.calls).keys.has(key)
@@ -871,18 +923,14 @@ export const globals = <R>(
           ),
           call.suspending,
         )
-      }).pipe(gated(offered, unknown)),
+      }).pipe(gated(found.offered, found.unknown)),
     )
 
-  const durableFn = (
-    name: string,
-    tool: Tool<R>,
-    durable: Durable<unknown, unknown, R>,
-    offered?: Effect.Effect<boolean, never, R>,
-    unknown?: () => HostFailure,
-  ) =>
-    Host.durableFn<Json, R>({
-      start: (args, call) => {
+  // A durable tool's start, wait and cancel, as `Host.durableFn` takes them.
+  const durableParts = (name: string, found: Found<R>, durable: Durable<unknown, unknown, R>) => {
+    const tool = found.tool
+    return {
+      start: (args: ReadonlyArray<unknown>, call: Host.Call): Effect.Effect<Json, unknown, R> => {
         // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
         // running with nothing that will wait on or cancel it, since psychoscript only cancels calls that started.
         let data: Json | undefined
@@ -917,7 +965,7 @@ export const globals = <R>(
                     return after(invocation, causeResult(cause))
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
-          }).pipe(gated(offered, unknown)),
+          }).pipe(gated(found.offered, found.unknown)),
         ).pipe(
           Effect.onExit((exit) => {
             // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
@@ -929,7 +977,7 @@ export const globals = <R>(
           }),
         )
       },
-      wait: (data, call) => {
+      wait: (data: Json, call: Host.DurableCall): Effect.Effect<unknown, unknown, R> => {
         const key = call.key
         const wait = durable.wait as (data: Json, context: ToolContext) => Effect.Effect<unknown, unknown, R>
         const after = hooks["tool.after"]
@@ -957,49 +1005,40 @@ export const globals = <R>(
           ),
         )
       },
-      cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
-    })
+      cancel: (data: Json): Effect.Effect<void, unknown, R> =>
+        diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
+    }
+  }
 
-  // Each canonical path's host function, made once per run when it is first called.
-  const functions = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
-  const toolFunction = (
-    name: string,
-    tool: Tool<R>,
-    offered?: Effect.Effect<boolean, never, R>,
-    unknown?: () => HostFailure,
-  ): Host.Fn<R> | Host.DurableFn<R> => {
-    const known = functions.get(name)
+  // Each table's host function for each canonical path, made once per run when first called.
+  const functions = new WeakMap<Table<R>, Map<string, Host.Fn<R> | Host.DurableFn<R>>>()
+  const toolFunction = (table: Table<R>, name: string, found: Found<R>): Host.Fn<R> | Host.DurableFn<R> => {
+    const known = functions.get(table)?.get(name)
     if (known !== undefined) return known
-    const execute = tool.execute
+    const execute = found.tool.execute
+    const kind = kindOf(found.tool)
     const made =
       "_tag" in execute && execute._tag === "CodeModeDurable"
-        ? durableFn(name, tool, execute, offered, unknown)
-        : Host.fn(
-            (args, call) =>
-              executeTool(
-                name,
-                tool,
-                "_tag" in execute ? execute.execute : execute,
-                args,
-                call,
-                "_tag" in execute && execute._tag === "CodeModeIdempotent",
-                offered,
-                unknown,
-              ),
-            { type: "async", idempotent: "_tag" in execute && execute._tag === "CodeModeIdempotent" },
-          )
-    functions.set(name, made as Host.Fn<R> | Host.DurableFn<R>)
+        ? Host.durableFn<Json, R>(durableParts(name, found, execute))
+        : Host.fn((args, call) => executeTool(name, found, args, call, kind === "idempotent"), {
+            type: "async",
+            idempotent: kind === "idempotent",
+          })
+    const map = functions.get(table) ?? new Map()
+    functions.set(table, map)
+    map.set(name, made as Host.Fn<R> | Host.DurableFn<R>)
     return made as Host.Fn<R> | Host.DurableFn<R>
   }
 
   // `search("notes")` is shorthand for `search({ query: "notes" })`.
-  let searchTool: Tool | undefined
+  const searchTools = new WeakMap<Table<R>, Tool>()
   const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) => {
-    const tool = (searchTool ??= makeSearchTool(prepared.searchIndex))
+    const table = tableOf(call)
+    const tool = searchTools.get(table) ?? makeSearchTool(table.prepared.searchIndex)
+    searchTools.set(table, tool)
     return executeTool(
       "search",
-      tool,
-      tool.execute as ExecuteFn<unknown, unknown, R>,
+      { tool: tool as Tool<R> },
       typeof args[0] === "string" ? [{ query: args[0] }, ...args.slice(1)] : args,
       call,
       false,
@@ -1009,21 +1048,110 @@ export const globals = <R>(
   // Models often write `tools.search(...)` for the bare `search(...)`; it is honored unless a tool owns that path.
   const searchAlias = Host.fn(searchCall, { type: "async" })
 
+  // With cells on different tables, a path's function is chosen before psychoscript says which cell calls it, so it
+  // runs the calling cell's tool, found by the call's key. Its kind fits every table: durable when any table's tool
+  // there is durable, so a pending durable call always gets a `wait`, and idempotent only when every one is.
+  const dispatchers = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+  const dispatcher = (segments: ReadonlyArray<string>, canonical: string, kind: "durable" | "idempotent" | "plain") => {
+    const id = `${kind}:${canonical}`
+    const known = dispatchers.get(id)
+    if (known !== undefined) return known
+    const target = (call: Host.Call) => {
+      const table = tableOf(call)
+      return { table, found: findTool(table, segments, canonical) }
+    }
+    const made =
+      kind === "durable"
+        ? Host.durableFn<Json, R>({
+            start: (args, call) => {
+              const using = target(call)
+              if (using.found === undefined) return diagnosed(Effect.fail(missError(using.table, segments)))
+              const execute = using.found.tool.execute
+              if ("_tag" in execute && execute._tag === "CodeModeDurable")
+                return durableParts(canonical, using.found, execute).start(args, call)
+              // This cell's tool isn't durable: it runs to its end here, and its result is the data `wait` returns.
+              return Effect.map(executeTool(canonical, using.found, args, call, false), (value) => ({
+                ran: value ?? null,
+              }))
+            },
+            wait: (data, call) => {
+              const using = target(call)
+              const execute = using.found?.tool.execute
+              if (
+                using.found !== undefined &&
+                execute !== undefined &&
+                "_tag" in execute &&
+                execute._tag === "CodeModeDurable"
+              )
+                return durableParts(canonical, using.found, execute).wait(data, call)
+              if (using.found !== undefined && typeof data === "object" && data !== null && "ran" in data)
+                return Effect.succeed(data.ran)
+              return diagnosed(
+                Effect.fail(
+                  toolRuntimeError(
+                    "UnknownTool",
+                    `The pending call to '${canonical}' can't finish: this cell no longer has it as a durable tool.`,
+                  ),
+                ),
+              )
+            },
+            cancel: (data, call) => {
+              const using = target(call)
+              const execute = using.found?.tool.execute
+              if (
+                using.found === undefined ||
+                execute === undefined ||
+                !("_tag" in execute) ||
+                execute._tag !== "CodeModeDurable"
+              )
+                return Effect.void
+              return durableParts(canonical, using.found, execute).cancel(data)
+            },
+          })
+        : Host.fn(
+            (args, call) => {
+              const using = target(call)
+              if (using.found !== undefined)
+                return executeTool(canonical, using.found, args, call, kind === "idempotent")
+              if (isSearchAlias([using.table], segments)) return searchCall(args, call)
+              return diagnosed(Effect.fail(missError(using.table, segments)))
+            },
+            { type: "async", idempotent: kind === "idempotent" },
+          )
+    dispatchers.set(id, made as Host.Fn<R> | Host.DurableFn<R>)
+    return made as Host.Fn<R> | Host.DurableFn<R>
+  }
+
   return {
     tools: Host.namespace<R>({
-      keys: (path) => namespaceKeys(root, path),
+      // psychoscript points `run.id` at the cell it is running.
+      keys: (path) => namespaceKeys(tables.of(runState.id).prepared.root, path),
       resolve: (path) => {
         const segments = canonicalSegments(path)
         const canonical = segments.join(".")
-        const node = lookup(root, segments)
-        if (node?.tool !== undefined) return toolFunction(canonical, node.tool)
-        if (segments.length === 1 && segments[0] === "search" && node === undefined) return searchAlias as Host.Fn<R>
-        const extra = unlisted?.(canonical)
-        if (extra !== undefined) {
-          return toolFunction(canonical, extra.tool, extra.offered, () => missError(root, segments, prepared))
+        const live = tables.live()
+        if (live.length > 1) {
+          const kinds = live.flatMap((table) => {
+            const found = findTool(table, segments, canonical)
+            return found === undefined ? [] : [kindOf(found.tool)]
+          })
+          if (kinds.length === 0 && isSearchAlias(live, segments)) return searchAlias as Host.Fn<R>
+          return dispatcher(
+            segments,
+            canonical,
+            kinds.includes("durable")
+              ? "durable"
+              : kinds.length > 0 && kinds.every((kind) => kind === "idempotent")
+                ? "idempotent"
+                : "plain",
+          )
         }
+        const table = live[0]!
+        const found = findTool(table, segments, canonical)
+        if (found !== undefined) return toolFunction(table, canonical, found)
+        if (isSearchAlias(live, segments)) return searchAlias as Host.Fn<R>
         // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
-        return Host.fn(() => Effect.fail(missError(root, segments, prepared)), { type: "async" })
+        return Host.fn(() => Effect.fail(missError(table, segments)), { type: "async" })
       },
     }),
     search: search as Host.Fn<R>,
