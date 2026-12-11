@@ -3078,11 +3078,9 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           session_tools?: boolean
           sqlite_fts?: boolean
-          litellm?: boolean
           portkey?: boolean
           kong?: boolean
           browser_stream_tunnel?: boolean
-          identities?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean

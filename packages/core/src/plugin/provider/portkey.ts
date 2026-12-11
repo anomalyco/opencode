@@ -84,7 +84,6 @@ export const PortkeyPlugin = define({
     const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
-    const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
     const readConfigured = Effect.fnUntraced(function* () {
@@ -96,8 +95,7 @@ export const PortkeyPlugin = define({
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
       return {
-        identity:
-          provider?.experimental?.identity ?? ((yield* flags.enabled("identities")) ? configured.identity : undefined),
+        identity: provider?.experimental?.identity ?? configured.identity,
         headers: provider?.headers ?? configured.headers ?? {},
         apiKey:
           configured.env.map((name) => process.env[name]).find(Boolean) ??

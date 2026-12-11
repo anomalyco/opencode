@@ -9,7 +9,6 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -162,12 +161,10 @@ const baseURLField = Form.StringField.make({
 export const LiteLLMPlugin = define({
   id: "opencode.provider.litellm",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("litellm"))) return
     const config = yield* Effect.serviceOption(Config.Service)
     const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
-    const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
     const http = HttpClient.filterStatusOk(client)
@@ -192,8 +189,7 @@ export const LiteLLMPlugin = define({
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
       return {
-        identity:
-          provider?.experimental?.identity ?? ((yield* flags.enabled("identities")) ? configured.identity : undefined),
+        identity: provider?.experimental?.identity ?? configured.identity,
         headers: provider?.headers ?? configured.headers ?? {},
         apiKey:
           configured.env.map((name) => process.env[name]).find(Boolean) ??
