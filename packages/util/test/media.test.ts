@@ -123,6 +123,13 @@ describe("assetType", () => {
       expect(assetType(mime)).toBe("document")
       expect(assetType("application/octet-stream", name)).toBe("document")
     }
+    for (const mime of [
+      "application/x-iwork-pages-sffpages",
+      "application/x-iwork-numbers-sffnumbers",
+      "application/x-iwork-keynote-sffkey",
+      "application/x-iwork-keynote-sffkeynote",
+    ])
+      expect(assetType(mime)).toBe("document")
     expect(assetType("text/rtf")).toBe("document")
     expect(assetType("application/x-zip-compressed")).toBe("document")
     for (const name of ["a.md", "a.txt", "a.ts", "a.json", "a.html"]) {

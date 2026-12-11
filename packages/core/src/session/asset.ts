@@ -20,6 +20,7 @@ import { BlobV2Table } from "../blob-store/sql.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
+import { EnvironmentPath } from "../environment/path.js"
 import { Environments } from "../environments.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { SessionEvent } from "./event.js"
@@ -668,7 +669,9 @@ const assetRows = Effect.fnUntraced(function* (
       },
     ]
   })
-  return { rows, checked: resolved.every(Option.isSome) }
+  // Without a home, even a completed tool or reply naming ~/… can produce no candidates.
+  const pendingHome = !environment && message.type === "assistant"
+  return { rows, checked: !pendingHome && resolved.every(Option.isSome) }
 })
 
 type Blob = Pick<
@@ -791,6 +794,14 @@ export function extract(message: SessionMessage.Info | SessionStored.User, direc
   })
 }
 
+const nestedFile = Schema.is(
+  Schema.Struct({
+    tool: Schema.Literals(["read", "write"]),
+    status: Schema.Literal("completed"),
+    input: Schema.Struct({ path: Schema.String }),
+  }),
+)
+
 function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: string, home?: string): Draft[] {
   if (message.type === "user")
     return [
@@ -819,6 +830,12 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
   if (message.type === "synthetic") return generated(message.text, message.metadata)
   if (message.type !== "assistant") return []
   const flavor = pathFlavor(directory)
+  // A machine-qualified path is never a relative path on this machine.
+  const resolve = (name: string) => {
+    if (EnvironmentPath.isHomePath(name, flavor)) return home ? flavor.join(home, name.slice(1)) : undefined
+    if (EnvironmentPath.parse(name) || name.includes("://")) return undefined
+    return flavor.resolve(directory, name)
+  }
   const tools = message.content.flatMap((part, at): Draft[] => {
     // A failed call's output isn't something the session made.
     if (part.type !== "tool" || part.state.status !== "completed") return []
@@ -828,6 +845,14 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
     )
     const source: SessionAsset.Source = GENERATORS.includes(part.name) ? "generated" : "tool"
     const content = part.state.content ?? []
+    // Code Mode flattens file results onto execute. Read preserves its input path in the file name, so join
+    // by that name, never by the order parallel calls completed.
+    const calls = part.name === "execute" ? part.state.metadata?.toolCalls : undefined
+    const nested = Array.isArray(calls)
+      ? calls.flatMap((call, index) => (nestedFile(call) ? [{ call, index }] : []))
+      : []
+    const reads = new Set(nested.flatMap(({ call }) => (call.tool === "read" ? [call.input.path] : [])))
+    const direct = part.name === "read" && named ? resolve(named) : undefined
     const files = content.flatMap((item, index): Draft[] => {
       if (item.type !== "file") return []
       const type = assetType(item.mime, item.name)
@@ -842,7 +867,8 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
         callID: part.id,
       }
       // What `read` shows is a file: its appearances share the file's key, and it stays current.
-      const read = part.name === "read" && named !== undefined ? { candidates: [flavor.resolve(directory, named)] } : {}
+      const target = item.name && reads.has(item.name) ? resolve(item.name) : direct
+      const read = target ? { candidates: [target] } : {}
       // Any tool may return a URI, so a malformed `media:` one falls through to name nothing.
       if (Schema.is(SessionStored.Ref)(item.uri)) return [{ ...common, ...read, hash: SessionStored.refHash(item.uri) }]
       const data = /^data:[^,]*;base64,(.+)$/s.exec(item.uri)?.[1]
@@ -853,36 +879,40 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
       const file = localFile(item.uri, directory)
       return file ? [{ ...common, candidates: [file] }] : []
     })
-    const written = part.name === "write" ? named : undefined
-    const mime = written !== undefined ? assetMime(written, flavor) : undefined
-    if (mime && written !== undefined)
+    // A document read as text has no file item; the completed call is its only record.
+    const pathDraft = (tool: "read" | "write", path: string, index?: number): Draft[] => {
+      const mime = assetMime(path, flavor)
+      if (!mime) return []
+      const type = assetType(mime)
+      if (!type || (tool === "read" && type !== "document")) return []
+      const target = resolve(path)
+      if (!target) return []
+      const slot = `${tool === "read" ? "read" : "written"}:${part.id}`
       return [
-        ...files,
         {
-          slot: `written:${part.id}`,
-          position: ordinal(at, content.length),
-          source: "written",
-          type: assetType(mime)!,
+          slot: index === undefined ? slot : `${slot}:${index}`,
+          position: ordinal(at, content.length + (index ?? 0)),
+          source: tool === "read" ? "tool" : "written",
+          type,
           mime,
           callID: part.id,
-          candidates: [flavor.resolve(directory, written)],
+          candidates: [target],
         },
       ]
-    // `read` returns a document it can't attach, as an .rtf, as text: the path it read names it.
-    const read = part.name === "read" && files.length === 0 ? named : undefined
-    const document = read !== undefined ? assetMime(read, flavor) : undefined
-    if (read === undefined || !document || assetType(document) !== "document") return files
-    return [
-      {
-        slot: `read:${part.id}`,
-        position: ordinal(at, content.length),
-        source: "tool",
-        type: "document",
-        mime: document,
-        callID: part.id,
-        candidates: [flavor.resolve(directory, read)],
-      },
-    ]
+    }
+    if (part.name === "execute") {
+      const returned = new Set(files.map((file) => file.name))
+      return [
+        ...files,
+        ...nested.flatMap(({ call, index }) => {
+          if (call.tool === "read" && returned.has(call.input.path)) return []
+          return pathDraft(call.tool, call.input.path, index)
+        }),
+      ]
+    }
+    if (named && part.name === "write") return [...files, ...pathDraft("write", named)]
+    if (named && part.name === "read" && !files.length) return pathDraft("read", named)
+    return files
   })
   // A reply is read once it is finished, not while it streams.
   if (message.time.completed === undefined) return tools
@@ -918,15 +948,19 @@ function attachments(metadata: unknown, directory: string): Draft[] {
   const listed = Option.getOrUndefined(decodeAttachments(metadata))?.attachments ?? []
   return listed.flatMap((entry, index): Draft[] => {
     const attachment = Option.getOrUndefined(decodeAttachment(entry))
-    const type = attachment && assetType(attachment.mime, attachment.name)
-    if (!attachment || !type) return []
+    if (!attachment) return []
+    // Desktop normalizes text-like path attachments to text/plain, including RTF and SVG.
+    const named = attachment.mime === "text/plain" ? assetMime(attachment.name) : undefined
+    const mime = named === "application/rtf" || named === "image/svg+xml" ? named : attachment.mime
+    const type = assetType(mime, attachment.name)
+    if (!type) return []
     return [
       {
         slot: `attachment:${index}`,
         position: ordinal(1, index),
         source: "user",
         type,
-        mime: attachment.mime,
+        mime,
         name: attachment.name,
         candidates: [pathFlavor(directory).resolve(directory, attachment.path)],
       },
@@ -971,8 +1005,9 @@ function localFile(uri: string, directory: string) {
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
 const fileContent = (data: SQLiteColumn) => sql`instr(${data}, '"type":"file"')`
-const writeCall = (data: SQLiteColumn) => sql`instr(${data}, '"name":"write"')`
-const readCall = (data: SQLiteColumn) => sql`instr(${data}, '"name":"read"')`
+// Direct calls use name; Code Mode keeps nested calls in metadata.toolCalls with a tool field.
+const writeCall = (data: SQLiteColumn) => sql`(instr(${data}, '"name":"write"') or instr(${data}, '"tool":"write"'))`
+const readCall = (data: SQLiteColumn) => sql`(instr(${data}, '"name":"read"') or instr(${data}, '"tool":"read"'))`
 // LIKE folds ASCII case, as `.PNG` counts too. The extensions are constants written into the statement, so it binds
 // none of them.
 const namesMedia = (data: SQLiteColumn): SQL =>

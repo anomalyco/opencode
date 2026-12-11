@@ -61,6 +61,10 @@ export const ASSET_EXTENSIONS: Record<string, string> = {
 // The document types, and the other names some senders give them.
 const DOCUMENT_MIMES: ReadonlySet<string> = new Set([
   ...Object.values(ASSET_EXTENSIONS).filter((mime) => mime.startsWith("application/")),
+  "application/x-iwork-pages-sffpages",
+  "application/x-iwork-numbers-sffnumbers",
+  "application/x-iwork-keynote-sffkey",
+  "application/x-iwork-keynote-sffkeynote",
   "application/x-zip-compressed",
   "text/rtf",
 ])

@@ -651,7 +651,7 @@ it.live("indexes documents users attach, read reads, write writes and replies na
         await fs.mkdir(at("src"))
         await Promise.all(
           ["spec.odt", "plan.docx", "paper.pdf", "out/summary.docx", "slides.pptx", "letter.rtf"]
-            .concat(["notes.md", "todo.txt", "src/app.ts"])
+            .concat(["draft.rtf", "logo.svg", "notes.md", "todo.txt", "src/app.ts", "fake.png"])
             .map((file) => fs.writeFile(at(file), "bytes")),
         )
         const template = await client.session.create({ title: "Documents", location: { directory } })
@@ -669,11 +669,18 @@ it.live("indexes documents users attach, read reads, write writes and replies na
                 source: { type: "uri", uri: pathToFileURL(at("spec.odt")).href },
               },
               { data: png, mime: "image/png", source: inline, name: "shot.png" },
+              { data: png, mime: "text/plain", source: inline, name: "inline.svg" },
             ],
             metadata: {
               attachments: [
                 { name: "plan.docx", mime: docx, path: at("plan.docx") },
+                // Desktop sends text-like files by path as text/plain.
+                { name: "draft.rtf", mime: "text/plain", path: at("draft.rtf") },
+                { name: "logo.svg", mime: "text/plain", path: at("logo.svg") },
+                { name: "notes.md", mime: "text/plain", path: at("notes.md") },
                 { name: "todo.txt", mime: "text/plain", path: at("todo.txt") },
+                { name: "app.ts", mime: "text/plain", path: at("src/app.ts") },
+                { name: "fake.png", mime: "text/plain", path: at("fake.png") },
               ],
             },
             time: created,
@@ -725,6 +732,8 @@ it.live("indexes documents users attach, read reads, write writes and replies na
         ["msg_a:file:2", "user", "document", "application/vnd.oasis.opendocument.text", `file:local:${at("spec.odt")}`],
         ["msg_a:file:3", "user", "image", "image/png", sha(png)],
         ["msg_a:attachment:0", "user", "document", docx, `file:local:${at("plan.docx")}`],
+        ["msg_a:attachment:1", "user", "document", "application/rtf", `file:local:${at("draft.rtf")}`],
+        ["msg_a:attachment:2", "user", "image", "image/svg+xml", `file:local:${at("logo.svg")}`],
         ["msg_b:tool:call_pdf:1", "tool", "document", "application/pdf", `file:local:${at("paper.pdf")}`],
         ["msg_b:written:call_doc", "written", "document", docx, `file:local:${at("out", "summary.docx")}`],
         [
@@ -745,7 +754,7 @@ it.live("indexes documents users attach, read reads, write writes and replies na
         result.all.data.filter((asset) => asset.type === "document").map((asset) => asset.id),
       )
       // Counts leave the type filter out, for every tab's badge.
-      expect(result.documents.counts).toEqual({ image: 1, video: 0, audio: 0, document: 7 })
+      expect(result.documents.counts).toEqual({ image: 2, video: 0, audio: 0, document: 8 })
     })
   }),
 )
@@ -915,6 +924,19 @@ const call = (id: string, content?: ReadonlyArray<unknown>) => ({
   state: content ? { status: "completed", input: {}, content } : { status: "running", input: {}, metadata: {} },
   time: { created: 110 },
 })
+test("uses the environment home for tool paths and never roots a machine path in the project", () => {
+  const written = (path: string) => ({
+    ...call(path),
+    name: "write",
+    state: { status: "completed", input: { path }, content: [{ type: "text", text: "done" }] },
+  })
+  const message = reply([written("~/report.rtf"), written("gpu:/out/report.rtf")])
+  expect(SessionAsset.extract(message, "/project", "/home/user").map((item) => item.candidates)).toEqual([
+    ["/home/user/report.rtf"],
+  ])
+  expect(SessionAsset.extract(message, "/project")).toEqual([])
+})
+
 const image = (uri: string) => ({ type: "file", uri, mime: "image/png" })
 const notice = (text: string) =>
   decodeMessage({

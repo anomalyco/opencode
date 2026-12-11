@@ -47,6 +47,7 @@ const sandbox = (id: string) => {
   const files = environment.files
   const wrapped: Environment.Interface = {
     ...environment,
+    home: Effect.succeed("/home/me"),
     files: {
       ...files,
       stat: (file) =>
@@ -278,6 +279,17 @@ describe("SessionAsset", () => {
     }),
   )
 
+  it.live("retries a home-relative file when the sandbox wakes", () =>
+    Effect.gen(function* () {
+      cold.add("wrk_home")
+      const sleeping = yield* seed("wrk_home", reply("See ~/report.pdf"))
+      yield* write(sleeping.environment, "/home/me/report.pdf")
+      expect(yield* listed(sleeping.session)).toEqual([])
+      cold.delete("wrk_home")
+      expect(yield* listed(sleeping.session)).toEqual(["file:wrk_home:/home/me/report.pdf"])
+    }),
+  )
+
   it.live("tells clients of no row a staged revert hides when it first indexes a session", () =>
     Effect.gen(function* () {
       const events = yield* record
@@ -455,41 +467,94 @@ describe("SessionAsset", () => {
       expect(yield* blobs(kept.session)).toEqual([referenced])
     }),
   )
-  it.live("indexes a document read as text whose call is stored as its own part", () =>
+  it.live("includes completed Code Mode document calls without duplicating a returned PDF", () =>
+    Effect.gen(function* () {
+      const nested = (id: string, calls: object[], files: object[] = []) =>
+        JSON.stringify({
+          ...JSON.parse(reply("")),
+          content: [
+            {
+              type: "tool",
+              id,
+              name: "execute",
+              state: {
+                status: "completed",
+                input: {},
+                content: [{ type: "text", text: "ok" }, ...files],
+                metadata: { toolCalls: calls },
+              },
+              time: { created: 110, ran: 111, completed: 112 },
+            },
+          ],
+        })
+      const first = yield* seed(
+        "wrk_script",
+        nested("text", [
+          { tool: "read", status: "completed", input: { path: "source.rtf" } },
+          { tool: "write", status: "error", input: { path: "unchanged.rtf" } },
+          { tool: "write", status: "completed", input: { path: "draft.rtf" } },
+        ]),
+      )
+      yield* insert(
+        first.session.id,
+        "msg_pdf",
+        101,
+        nested(
+          "pdf",
+          [{ tool: "read", status: "completed", input: { path: "report.pdf" } }],
+          [{ type: "file", name: "report.pdf", mime: "application/pdf", uri: "data:application/pdf;base64,JVBERg==" }],
+        ),
+      )
+      yield* insert(first.session.id, "msg_doc_again", 102, reply("Here: report.pdf"))
+      for (const name of ["source.rtf", "unchanged.rtf", "draft.rtf", "report.pdf"])
+        yield* write(first.environment, "/p/" + name)
+      const assets = yield* SessionAsset.Service
+      const result = yield* assets.list(first.session, { distinct: true })
+      expect(result.data.map((row) => [row.path, row.source, row.callID])).toEqual([
+        ["/p/source.rtf", "tool", "text"],
+        ["/p/draft.rtf", "written", "text"],
+        ["/p/report.pdf", "tool", "pdf"],
+      ])
+      expect(result.data.at(-1)?.bytes).toBe(4)
+    }),
+  )
+  it.live("indexes direct reads and nested writes stored as separate tool parts", () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
-      const split = yield* seed(
-        "wrk_split",
-        JSON.stringify({
-          time: { created: 110, completed: 120 },
-          agent: "build",
-          model: { providerID: "test", id: "test" },
-          content: [],
-          finish: "stop",
-        }),
-      )
-      yield* write(split.environment, "/p/letter.rtf")
-      yield* db
-        .insert(SessionPartTable)
-        .values({
-          message_id: SessionMessage.ID.make("msg_wrk_split"),
-          session_id: split.session.id,
-          ordinal: 0,
-          type: "tool",
-          call_id: "call_rtf",
-          time_created: 110,
-          time_updated: 110,
-          data: {
+      for (const name of ["read", "execute"]) {
+        const id = "wrk_split_" + name
+        const split = yield* seed(id, JSON.stringify({ ...JSON.parse(reply("")), content: [] }))
+        const input = { path: "/p/letter.rtf" }
+        yield* write(split.environment, input.path)
+        yield* db
+          .insert(SessionPartTable)
+          .values({
+            message_id: SessionMessage.ID.make("msg_" + id),
+            session_id: split.session.id,
+            ordinal: 0,
             type: "tool",
-            id: "call_rtf",
-            name: "read",
-            executed: true,
-            state: { status: "completed", input: { path: "/p/letter.rtf" }, content: [{ type: "text", text: "Hi" }] },
-            time: { created: 110, ran: 111, completed: 112 },
-          },
-        })
-        .run()
-      expect(yield* listed(split.session)).toEqual(["file:wrk_split:/p/letter.rtf"])
+            call_id: "call_rtf",
+            time_created: 110,
+            time_updated: 110,
+            data: {
+              type: "tool",
+              id: "call_rtf",
+              name,
+              executed: true,
+              state: {
+                status: "completed",
+                input: name === "read" ? input : {},
+                content: [{ type: "text", text: "Hi" }],
+                ...(name === "execute"
+                  ? { metadata: { toolCalls: [{ tool: "write", status: "completed", input }] } }
+                  : {}),
+              },
+              time: { created: 110, ran: 111, completed: 112 },
+            },
+          })
+          .run()
+        expect(yield* listed(split.session)).toEqual([`file:${id}:/p/letter.rtf`])
+      }
     }),
   )
 })
