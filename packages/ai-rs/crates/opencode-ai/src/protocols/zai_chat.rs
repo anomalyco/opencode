@@ -229,3 +229,21 @@ impl LanguageProtocol for ZaiChatProtocol {
         openai_chat::decode_stream(request, response)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocols::openai_chat;
+
+    #[test]
+    fn native_keys_match_openai_chat_without_stale_keys() {
+        for key in openai_chat::NATIVE_KEYS {
+            assert!(
+                NATIVE_KEYS.contains(key),
+                "zai_chat::NATIVE_KEYS missing openai_chat key `{key}`"
+            );
+        }
+        assert!(!NATIVE_KEYS.contains(&"previousResponseId"));
+        assert!(!NATIVE_KEYS.contains(&"promptCacheRetention"));
+    }
+}

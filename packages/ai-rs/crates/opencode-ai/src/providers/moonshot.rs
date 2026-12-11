@@ -206,3 +206,21 @@ impl Moonshot {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocols::openai_chat;
+
+    #[test]
+    fn chat_native_keys_match_openai_chat_without_stale_keys() {
+        for key in openai_chat::NATIVE_KEYS {
+            assert!(
+                CHAT_NATIVE_KEYS.contains(key),
+                "moonshot::CHAT_NATIVE_KEYS missing openai_chat key `{key}`"
+            );
+        }
+        assert!(!CHAT_NATIVE_KEYS.contains(&"previousResponseId"));
+        assert!(!CHAT_NATIVE_KEYS.contains(&"promptCacheRetention"));
+    }
+}
