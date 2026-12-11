@@ -450,7 +450,7 @@ pub fn set_active(id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         let prev = ACTIVE.with(|a| a.replace(next));
-        if next != prev && next != 0 && all().get(next).is_some_and(Info::is_pending) {
+        if next != prev && next != 0 && all().get(next).is_some_and(|info| info.is_pending()) {
             web::retry_load();
         }
     }

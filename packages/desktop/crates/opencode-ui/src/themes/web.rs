@@ -267,7 +267,6 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
     let after_open = s.trim_start().strip_prefix('[')?;
     let mut pos = s.len() - after_open.len();
     let mut list: Vec<(Head, Range<usize>)> = Vec::new();
-    let mut saw_close = false;
     loop {
         pos = skip_ws(s, pos)?;
         let rest = s.get(pos..)?;
@@ -275,7 +274,6 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
             if !after_close.trim().is_empty() {
                 return None;
             }
-            saw_close = true;
             break;
         }
         if rest.is_empty() {
@@ -299,7 +297,7 @@ fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
         list.push((head, pos..end));
         pos = end;
     }
-    if !saw_close || list.is_empty() {
+    if list.is_empty() {
         return None;
     }
     let asset = |range| Tokens::Asset {
