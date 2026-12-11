@@ -68,19 +68,27 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   "then" in value &&
   typeof value.then === "function"
 
+// `execute` may be a Promise tool's, which reads `context.signal`; it is aborted when the call is interrupted.
 const invoke = (
-  execute: ToolExecute<any, any>,
+  execute: (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown,
   input: unknown,
   context: ToolExecuteContext,
 ): Effect.Effect<unknown, ToolFailure> =>
-  Effect.try({ try: () => execute(input, context), catch: toToolFailure }).pipe(
-    Effect.flatMap((output) => {
-      if (Effect.isEffect(output)) return output as Effect.Effect<unknown, ToolFailure>
-      if (isPromiseLike(output))
-        return Effect.tryPromise({ try: () => Promise.resolve(output), catch: toToolFailure })
-      return Effect.succeed(output)
-    }),
-  )
+  Effect.suspend(() => {
+    const controller = new AbortController()
+    return Effect.try({
+      try: () => execute(input, { ...context, signal: controller.signal }),
+      catch: toToolFailure,
+    }).pipe(
+      Effect.flatMap((output) => {
+        if (Effect.isEffect(output)) return output as Effect.Effect<unknown, ToolFailure>
+        if (isPromiseLike(output))
+          return Effect.tryPromise({ try: () => Promise.resolve(output), catch: toToolFailure })
+        return Effect.succeed(output)
+      }),
+      Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+    )
+  })
 
 const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: ToolCallPart) => {
   const codecs = compiled(tool)
