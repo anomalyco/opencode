@@ -716,7 +716,7 @@ async fn replays_pdf_bedrock_user_input_and_tool_result() {
                 model.clone(),
                 vec![
                     UserContentPart::Media(
-                        MediaPart::new(MediaAsset::base64(SAMPLE_PDF_B64, "application/pdf"))
+                        MediaPart::new(MediaAsset::from_base64(SAMPLE_PDF_B64, "application/pdf"))
                             .filename("verification"),
                     ),
                     UserContentPart::from("Return only the verification code from the PDF."),
@@ -1318,14 +1318,17 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         test_model("us.anthropic.claude-sonnet-4-6"),
         vec![
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::bytes(b"hello".to_vec(), "text/plain"))
+                MediaPart::new(MediaAsset::from_bytes(b"hello".to_vec(), "text/plain"))
                     .filename("report_2026!.txt"),
             ),
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::bytes(b"world".to_vec(), "text/plain"))
+                MediaPart::new(MediaAsset::from_bytes(b"world".to_vec(), "text/plain"))
                     .filename("report_2026?.txt"),
             ),
-            UserContentPart::Media(MediaPart::new(MediaAsset::base64(PNG_1X1_B64, "image/png"))),
+            UserContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                PNG_1X1_B64,
+                "image/png",
+            ))),
         ],
     )
     .cache(CachePolicy::None);
@@ -1403,10 +1406,10 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
 
     // Rejects remote URL, invalid base64, unsupported image MIME, unsupported document MIME
     for asset in [
-        MediaAsset::url("https://example.com/a.png", "image/png"),
-        MediaAsset::base64("!!!not-base64!!!", "image/png"),
-        MediaAsset::base64(PNG_1X1_B64, "image/svg+xml"),
-        MediaAsset::base64(PNG_1X1_B64, "application/octet-stream"),
+        MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
+        MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
+        MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
+        MediaAsset::from_base64(PNG_1X1_B64, "application/octet-stream"),
     ] {
         let err = client
             .compile_request(

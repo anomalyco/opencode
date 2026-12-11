@@ -520,7 +520,6 @@ fn data_url_and_media_make_never_panic_on_arbitrary_strings() {
     property(r#gen::string().max_len(128), |_cx, input| {
         let _ = MediaAsset::parse_data_url(&input);
         let _ = MediaAsset::from_data_url(&input);
-        let _ = MediaAsset::make(input.as_str(), None);
     })
     .example("ééé".to_owned())
     .example("éééé".to_owned())

@@ -62,7 +62,7 @@ async fn collect_speech_checked(
         SpeechEvent::Finish(done) => (done.audio.clone(), done.usage.clone()),
         other => panic!("expected Finish as last event, got {other:?}"),
     };
-    let bytes = client.bytes(&audio).await.unwrap();
+    let bytes = client.media().bytes(&audio).await.unwrap();
     assert!(!bytes.is_empty());
     let delta_sum: usize = deltas.iter().sum();
     assert_eq!(bytes.len(), delta_sum);
@@ -147,7 +147,14 @@ async fn replays_openai_speech_generates_speech() {
         .unwrap();
 
     assert_eq!(response.audio.media_type, "audio/mpeg");
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
@@ -211,7 +218,14 @@ async fn replays_elevenlabs_speech_generates_speech() {
     let info = response.audio.info.as_ref().expect("mp3 info");
     assert_eq!(info.format.as_deref(), Some("mp3"));
     assert_eq!(info.sample_rate, Some(44100));
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let credits = response
         .usage
         .and_then(|u| u.experimental)
@@ -307,7 +321,14 @@ async fn replays_cartesia_speech_generates_speech() {
     let info = response.audio.info.as_ref().expect("mp3 info");
     assert_eq!(info.format.as_deref(), Some("mp3"));
     assert_eq!(info.sample_rate, Some(44100));
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
@@ -397,7 +418,14 @@ async fn replays_deepgram_speech_generates_speech() {
             .and_then(|i| i.format.as_deref()),
         Some("mp3")
     );
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let chars = response
         .usage
         .and_then(|u| u.experimental)
@@ -472,7 +500,14 @@ async fn replays_google_speech_generates_speech() {
     assert_eq!(info.encoding.as_deref(), Some("pcm_s16le"));
     assert_eq!(info.sample_rate, Some(24000));
     assert_eq!(info.channels, Some(1));
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let out_tokens = response
         .usage
         .and_then(|u| u.audio)
@@ -567,7 +602,12 @@ async fn preserves_google_wav_output_instead_of_describing_as_raw_pcm() {
     assert_eq!(info.format.as_deref(), Some("wav"));
     assert_eq!(info.encoding, None);
     assert_eq!(
-        client.bytes(&response.audio).await.unwrap().as_ref(),
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
         wav_bytes.as_slice()
     );
 }
@@ -883,7 +923,10 @@ async fn treats_timestamps_false_as_not_asking_for_timestamps() {
             .generate(SpeechRequest::new(model.clone(), "Hi").timestamps(false))
             .await
             .unwrap();
-        assert_eq!(client.bytes(&res.audio).await.unwrap().as_ref(), &[1, 2, 3]);
+        assert_eq!(
+            client.media().bytes(&res.audio).await.unwrap().as_ref(),
+            &[1, 2, 3]
+        );
     }
 
     let panic = panic_client();
@@ -1143,7 +1186,12 @@ async fn parses_elevenlabs_timestamped_records_split_across_network_chunks() {
     assert_eq!(ts[0].text, "H");
     assert_eq!(ts[1].text, "i");
     assert_eq!(
-        client.bytes(&response.audio).await.unwrap().as_ref(),
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
         &[1, 2, 3]
     );
 }

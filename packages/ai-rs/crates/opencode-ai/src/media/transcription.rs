@@ -565,6 +565,7 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -682,6 +683,7 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.stream else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -782,6 +784,7 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.start else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -810,6 +813,7 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.status else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -851,6 +855,7 @@ impl<'a> TranscriptionClient<'a> {
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.result else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -887,6 +892,7 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.transcription.cancel else {
                 return Err(crate::testing::TestBackend::not_implemented(

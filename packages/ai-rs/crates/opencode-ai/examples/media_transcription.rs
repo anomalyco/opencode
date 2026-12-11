@@ -18,7 +18,7 @@ mod example {
         };
         // #region transcription
         let model = provider.transcription("gpt-4o-mini-transcribe");
-        let audio = client.file(audio_path).await?;
+        let audio = client.media().file(audio_path).await?;
 
         let response = client
             .transcription()

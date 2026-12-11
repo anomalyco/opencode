@@ -22,7 +22,7 @@ mod example {
                     .instructions("Warm and unhurried."),
             )
             .await?;
-        let _audio = &response.audio; // a MediaAsset; save it with client.write(&response.audio, "hello.mp3").await?
+        let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
 
         // Chunks as they arrive, then one finish with the assembled clip.
         let mut received = 0usize;

@@ -1011,7 +1011,7 @@ fn message_phase_is_strict() {
     assert!(serde_json::from_str::<MessagePhase>("\"unknown\"").is_err());
 
     let _ = (
-        MediaPart::new(MediaAsset::url("https://example.com/a.png", "image/png")),
+        MediaPart::new(MediaAsset::from_url("https://example.com/a.png").media_type("image/png")),
         UserContentPart::Text(TextPart::new("x")),
         ToolResultPart::new("id", "name", ToolResultValue::text("ok")),
     );

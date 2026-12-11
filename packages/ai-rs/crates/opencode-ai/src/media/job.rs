@@ -93,6 +93,7 @@ pub struct ProgressEvent {
 
 /// One status read of a submitted generation.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum JobStatus {
     /// Running variant.
     Running {

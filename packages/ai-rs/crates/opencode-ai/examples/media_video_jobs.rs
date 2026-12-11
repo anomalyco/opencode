@@ -40,7 +40,7 @@ mod example {
             return Ok(0);
         }
         let response = client.video().result(&model, &job.id).await?;
-        let bytes = client.bytes(&response.videos[0]).await?;
+        let bytes = client.media().bytes(&response.videos[0]).await?;
         // #endregion
         Ok(bytes.len())
     }

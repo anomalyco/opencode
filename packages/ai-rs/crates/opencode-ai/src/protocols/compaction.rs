@@ -151,7 +151,7 @@ async fn execute_endpoint_compaction(
         request
             .tool_choice
             .as_ref()
-            .and_then(|tc| tc.disable_parallel_tool_use())
+            .and_then(|tc| tc.parallel_tool_use_disabled())
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {
@@ -337,7 +337,7 @@ async fn execute_endpoint_compaction(
                     let mut native = BTreeMap::new();
                     native.insert(key.to_owned(), fields);
                     parts.push(AssistantContentPart::Reasoning(
-                        ReasoningPart::new(text_val).with_native(native),
+                        ReasoningPart::new(text_val).native(native),
                     ));
                 }
                 replacement.push(Message::assistant_parts(parts));
@@ -478,9 +478,7 @@ async fn execute_endpoint_compaction(
                                 _ => return Err(invalid("Invalid compaction response")),
                             }
                         }
-                        replacement.push(Message::User(
-                            UserMessage::new(parts).with_native(msg_native),
-                        ));
+                        replacement.push(Message::User(UserMessage::new(parts).native(msg_native)));
                     }
                     "assistant" => {
                         let mut parts = Vec::with_capacity(content_arr.len());
@@ -499,7 +497,7 @@ async fn execute_endpoint_compaction(
                             }
                         }
                         replacement.push(Message::Assistant(
-                            AssistantMessage::new(parts).with_native(msg_native),
+                            AssistantMessage::new(parts).native(msg_native),
                         ));
                     }
                     _ => return Err(invalid("Invalid compaction response")),
@@ -536,9 +534,9 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
         return asset;
     }
     if value.starts_with("http://") || value.starts_with("https://") {
-        MediaAsset::url(value, fallback_type)
+        MediaAsset::from_url(value).media_type(fallback_type)
     } else {
-        MediaAsset::base64(value, fallback_type)
+        MediaAsset::from_base64(value, fallback_type)
     }
 }
 

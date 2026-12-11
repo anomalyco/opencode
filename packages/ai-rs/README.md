@@ -536,25 +536,25 @@ while let Some(event) = stream.next().await {
 ```rust
 // One asset type for messages, tool results and media requests.
 // Sniffed from magic bytes, else from the extension.
-let photo = client.file(photo_path).await?;
-let bytes = client.bytes(&photo).await?;
+let photo = MediaAsset::from_file(photo_path).await?;
+let bytes = photo.bytes(client).await?;
 
 let _same = [
-    MediaAsset::bytes(bytes, "image/jpeg"),
-    MediaAsset::base64(client.base64(&photo).await?, "image/jpeg"),
-    MediaAsset::from_data_url(&client.data_url(&photo).await?)?,
+    MediaAsset::from_bytes(bytes, "image/jpeg"),
+    MediaAsset::from_base64(photo.base64(client).await?, "image/jpeg"),
+    MediaAsset::from_data_url(&photo.data_url(client).await?)?,
 ];
 // Downloads lazily on read; provider refs forward only to the matching provider.
-let _remote = MediaAsset::url("https://example.com/receipt.png", "image/png");
-let _stored = MediaAsset::provider_ref("openai", "file_123", "application/pdf");
+let _remote = MediaAsset::from_url("https://example.com/receipt.png").media_type("image/png");
+let _stored = MediaAsset::from_provider_ref("openai", "file_123").media_type("application/pdf");
 
 let mut streamed = 0usize;
-let mut chunks = client.chunks(&photo).await?;
+let mut chunks = photo.chunks(client).await?;
 while let Some(chunk) = chunks.next().await {
     streamed += chunk?.len();
 }
-let owned = client.materialize(&photo).await?;
-client.write(&owned, copy_path).await?;
+let owned = photo.materialize(client).await?;
+owned.write(client, copy_path).await?;
 ```
 
 <!-- example: media_inputs#media-prompt -->
@@ -595,7 +595,7 @@ let response = client
     )
     .await?;
 let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
-let bytes = client.bytes(image).await?; // also client.write, base64, data_url, chunks
+let bytes = client.media().bytes(image).await?; // also client.write, base64, data_url, chunks
 ```
 
 ### Partial image previews
@@ -705,7 +705,7 @@ let edited = client
     )
     .poll(poll)
     .await?;
-let bytes = client.bytes(&edited.images[0]).await?;
+let bytes = client.media().bytes(&edited.images[0]).await?;
 ```
 
 ## Video generation
@@ -735,7 +735,7 @@ let response = client
     )
     .await?;
 // Finished videos are usually URLs that expire: download them with write, chunks or materialize.
-let video = client.materialize(&response.videos[0]).await?;
+let video = client.media().materialize(&response.videos[0]).await?;
 ```
 
 <!-- example: media_video_jobs#video-jobs -->
@@ -766,7 +766,7 @@ if !status.is_completed() {
     return Ok(0);
 }
 let response = client.video().result(&model, &job.id).await?;
-let bytes = client.bytes(&response.videos[0]).await?;
+let bytes = client.media().bytes(&response.videos[0]).await?;
 ```
 
 ## Speech generation
@@ -785,7 +785,7 @@ let response = client
             .instructions("Warm and unhurried."),
     )
     .await?;
-let _audio = &response.audio; // a MediaAsset; save it with client.write(&response.audio, "hello.mp3").await?
+let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
 
 // Chunks as they arrive, then one finish with the assembled clip.
 let mut received = 0usize;
@@ -811,7 +811,7 @@ while let Some(event) = stream.next().await {
 <!-- example: media_transcription#transcription -->
 ```rust
 let model = provider.transcription("gpt-4o-mini-transcribe");
-let audio = client.file(audio_path).await?;
+let audio = client.media().file(audio_path).await?;
 
 let response = client
     .transcription()
@@ -835,7 +835,7 @@ while let Some(event) = stream.next().await {
 ```rust
 // AssemblyAI is queued: `generate` and `stream` poll it for you, or manage the job yourself.
 let model = provider.transcription("universal-3-5-pro");
-let audio = client.file(audio_path).await?;
+let audio = client.media().file(audio_path).await?;
 
 let job = client
     .transcription()
@@ -855,6 +855,7 @@ if !status.is_completed() {
         JobStatus::Failed { .. } => "failed".into(),
         JobStatus::Cancelled => "cancelled".into(),
         JobStatus::Expired => "expired".into(),
+        _ => "unknown".into(),
     });
 }
 let transcript = client.transcription().result(&model, &job.id).await?;
@@ -869,7 +870,7 @@ Decision models answer typed `predicate`, `choice`, and `score` questions over t
 ```rust
 use opencode_ai::providers::openai;
 
-let photo = MediaAsset::from_file(photo_path)?;
+let photo = MediaAsset::from_file(photo_path).await?;
 let response = client
     .decide(DecisionRequest::new(
         provider.decision("gpt-6-luna"),

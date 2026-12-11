@@ -35,13 +35,14 @@ mod example {
             )
             .await?;
         // Finished videos are usually URLs that expire: download them with write, chunks or materialize.
-        let video = client.materialize(&response.videos[0]).await?;
+        let video = client.media().materialize(&response.videos[0]).await?;
         // #endregion
         let source = match video.source {
             MediaSource::Bytes { .. } => "bytes",
             MediaSource::Base64 { .. } => "base64",
             MediaSource::Url { .. } => "url",
             MediaSource::Ref { .. } => "ref",
+            _ => "other",
         };
         Ok((video.media_type, source))
     }

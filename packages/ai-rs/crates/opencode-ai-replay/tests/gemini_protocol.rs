@@ -511,10 +511,9 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     let model_3 = gemini_model("gemini-3-flash-preview");
     let uri = "https://example.test/clip.mp4";
     let video_msgs = [
-        Message::user_parts([UserContentPart::Media(MediaPart::new(MediaAsset::url(
-            uri,
-            "video/mp4",
-        )))]),
+        Message::user_parts([UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_url(uri).media_type("video/mp4"),
+        ))]),
         Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
             ToolCallPart::new("call_video", "read", json!({})),
         )])),
@@ -564,10 +563,9 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     let img_err = client
         .compile_request(&Request::prompt_parts(
             model_3,
-            [UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                "https://example.test/image.png",
-                "image/png",
-            )))],
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_url("https://example.test/image.png").media_type("image/png"),
+            ))],
         ))
         .unwrap_err();
     assert!(matches!(
@@ -579,7 +577,8 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     sig_inner.insert("thoughtSignature".into(), Value::String("sig_1".into()));
     let mut sig_meta = BTreeMap::new();
     sig_meta.insert("google".into(), sig_inner);
-    let media_part = MediaPart::new(MediaAsset::base64("AAECAw==", "image/png")).native(sig_meta);
+    let media_part =
+        MediaPart::new(MediaAsset::from_base64("AAECAw==", "image/png")).native(sig_meta);
     let replay = client
         .compile_request(&Request::messages(
             gemini_model("gemini-2.5-flash"),

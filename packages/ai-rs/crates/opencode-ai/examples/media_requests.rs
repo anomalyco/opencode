@@ -15,7 +15,7 @@ fn build_requests() -> Vec<ApiKind> {
     let speech = SpeechRequest::new(provider.speech("gpt-4o-mini-tts"), "Hello").voice("coral");
     let transcription = TranscriptionRequest::new(
         assemblyai::AssemblyAi::from_env().transcription("universal-3-5-pro"),
-        MediaAsset::bytes(Bytes::from_static(&[0xff, 0xfb, 0x90, 0x00]), "audio/mpeg"),
+        MediaAsset::from_bytes(Bytes::from_static(&[0xff, 0xfb, 0x90, 0x00]), "audio/mpeg"),
     );
     let video = VideoRequest::new(
         xai::Xai::from_env().video("grok-imagine-video-1.5"),

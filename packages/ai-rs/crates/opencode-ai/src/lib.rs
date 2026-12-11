@@ -11,7 +11,7 @@
 //! - **Typed provider options:** per-provider options validate against the target wire protocol,
 //!   with raw JSON wire overrides routed through [`HttpOptions::body`].
 
-#![deny(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod api;
 pub(crate) mod async_tools;
@@ -22,6 +22,7 @@ pub mod client;
 /// Unified error type (`AiError`), tagged failure reasons (`AiErrorReason`), and HTTP/transport diagnostics.
 pub mod error;
 #[cfg(feature = "experimental")]
+#[cfg_attr(docsrs, doc(cfg(feature = "experimental")))]
 pub mod experimental;
 pub(crate) mod generation;
 pub mod loop_runner;
@@ -35,6 +36,8 @@ pub(crate) mod response;
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
 pub mod secret;
+#[cfg(feature = "testing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
 pub mod testing;
 pub mod tool;
 pub mod transport;
@@ -149,8 +152,6 @@ pub mod ai {
     use std::path::Path;
     use std::sync::LazyLock;
 
-    use bytes::Bytes;
-
     #[cfg(feature = "decision")]
     use crate::client::DecideCall;
     #[cfg(feature = "embedding")]
@@ -164,7 +165,6 @@ pub mod ai {
     use crate::schema::events::CompactionMechanism;
     use crate::schema::media::MediaAsset;
     use crate::schema::request::Request;
-    use crate::transport::TimedBodyStream;
 
     static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
 
@@ -193,9 +193,14 @@ pub mod ai {
         DEFAULT_CLIENT.agent_loop(request)
     }
 
-    /// Read a local media file into a [`MediaAsset`].
-    pub fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
-        MediaAsset::from_file(path)
+    /// Asynchronously read a local media file into an owned `Bytes` [`MediaAsset`].
+    pub async fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
+        MediaAsset::from_file(path).await
+    }
+
+    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `write`) on the default client.
+    pub fn media() -> crate::client::MediaClient<'static> {
+        DEFAULT_CLIENT.media()
     }
 
     /// Access image generation and editing verbs on the default client.
@@ -240,36 +245,6 @@ pub mod ai {
         DEFAULT_CLIENT.extract(request)
     }
 
-    /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
-    pub async fn bytes(asset: &MediaAsset) -> Result<Bytes> {
-        DEFAULT_CLIENT.bytes(asset).await
-    }
-
-    /// Read an asset's base64 payload.
-    pub async fn base64(asset: &MediaAsset) -> Result<String> {
-        DEFAULT_CLIENT.base64(asset).await
-    }
-
-    /// Read an asset as a `data:<mediaType>;base64,...` URL.
-    pub async fn data_url(asset: &MediaAsset) -> Result<String> {
-        DEFAULT_CLIENT.data_url(asset).await
-    }
-
-    /// Stream an asset's bytes without buffering uncached `Url` downloads.
-    pub async fn chunks(asset: &MediaAsset) -> Result<TimedBodyStream> {
-        DEFAULT_CLIENT.chunks(asset).await
-    }
-
-    /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
-    pub async fn materialize(asset: &MediaAsset) -> Result<MediaAsset> {
-        DEFAULT_CLIENT.materialize(asset).await
-    }
-
-    /// Stream an asset's bytes into a file atomically via a temporary sibling file.
-    pub async fn write(asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
-        DEFAULT_CLIENT.write(asset, path).await
-    }
-
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
@@ -294,8 +269,8 @@ pub use client::EmbedCall;
 #[cfg(feature = "experimental")]
 pub use client::ExtractCall;
 pub use client::{
-    Client, ClientBuilder, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, RunOptions,
-    StreamCall, TextCall,
+    Client, ClientBuilder, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, MediaClient,
+    RunOptions, StreamCall, TextCall,
 };
 pub use error::{
     AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
@@ -349,8 +324,7 @@ pub use schema::events::{
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::ids::{ModelId, ProviderId};
 pub use schema::media::{
-    InlineMedia, MediaAsset, MediaAssetInput, MediaInfo, MediaKind, MediaSource, detect_media_type,
-    kind_of,
+    InlineMedia, MediaAsset, MediaInfo, MediaKind, MediaSource, detect_media_type, kind_of,
 };
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionContent, CompactionPart, EffortPart,

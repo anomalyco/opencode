@@ -210,6 +210,7 @@ impl BedrockGuardrail {
 /// Typed Bedrock Converse native request options. Unknown keys in `extra` pass through
 /// into `additionalModelRequestFields`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockConverseOptions {
     /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1122,10 +1123,11 @@ fn lower_tool_result(
                         filename,
                     } => {
                         let asset = if let Some(u) = uri {
-                            MediaAsset::parse_data_url(u)
-                                .unwrap_or_else(|| MediaAsset::url(u.clone(), mime.clone()))
+                            MediaAsset::parse_data_url(u).unwrap_or_else(|| {
+                                MediaAsset::from_url(u.clone()).media_type(mime.clone())
+                            })
                         } else if let Some(d) = data {
-                            MediaAsset::base64(d.clone(), mime.clone())
+                            MediaAsset::from_base64(d.clone(), mime.clone())
                         } else {
                             return Err(AiError::invalid_request(
                                 "Bedrock Converse tool-result file must provide data or uri",

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 // =============================================================================
-// Scripted Mock Language API Helper (mirrors TS TestLLM)
+// Scripted Mock Language API Helper (mirrors TS TestLlm)
 // =============================================================================
 
 type StepScript = Vec<std::result::Result<StreamEvent, AiError>>;
@@ -824,7 +824,7 @@ async fn loop_forces_caller_tool_choice_on_first_step_only() {
         .agent_loop(
             Request::prompt(script.model(), "Read.")
                 .tools([read_file_tool()])
-                .tool_choice(ToolChoice::required().with_disable_parallel_tool_use(true)),
+                .tool_choice(ToolChoice::required().disable_parallel_tool_use(true)),
         )
         .options(LoopOptions::new())
         .await
@@ -1084,7 +1084,7 @@ fn inline_tool_updates_fold_into_top_level_tools_on_openai_chat() {
                     Message::System(SystemMessage {
                         content: vec![SystemPart::new("Note.")],
                         effort: None,
-                        tools: Some(ToolChanges::new().with_add([write_def])),
+                        tools: Some(ToolChanges::new().add([write_def])),
                     }),
                 ],
             )
@@ -1176,10 +1176,9 @@ fn empty_tool_choice_and_file_uri_validation() {
     let bad_file = client
         .compile_request(&Request::prompt_parts(
             chat,
-            [UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                "file:///etc/passwd",
-                "image/png",
-            )))],
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_url("file:///etc/passwd").media_type("image/png"),
+            ))],
         ))
         .unwrap_err();
     assert!(matches!(

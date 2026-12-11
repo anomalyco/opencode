@@ -193,7 +193,7 @@ pub(crate) fn json_schema_for<T: JsonSchema>() -> Map<String, Value> {
 }
 
 fn validate_freeform(schema: &Value, freeform: &Freeform) -> Result<()> {
-    let probe = ToolDefinition::new("", "", schema.clone()).with_freeform(freeform.clone());
+    let probe = ToolDefinition::new("", "", schema.clone()).freeform(freeform.clone());
     if probe.freeform_field().is_some() {
         return Ok(());
     }

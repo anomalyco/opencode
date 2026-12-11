@@ -24,7 +24,7 @@ use crate::media::protocol::{
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaAssetInput};
+use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
 use crate::schema::provider_options::VideoProviderOptions;
 use crate::secret::Secret;
@@ -85,22 +85,10 @@ impl VideoRequest {
         self
     }
 
-    /// Normalize a plain image input for the start frame (rejects known non-images).
-    pub fn try_start(mut self, input: impl Into<MediaAssetInput>) -> Result<Self> {
-        self.start = Some(MediaAsset::image(input, None)?);
-        Ok(self)
-    }
-
     /// Set end.
     pub fn end(mut self, asset: MediaAsset) -> Self {
         self.end = Some(asset);
         self
-    }
-
-    /// Normalize a plain image input for the end frame (rejects known non-images).
-    pub fn try_end(mut self, input: impl Into<MediaAssetInput>) -> Result<Self> {
-        self.end = Some(MediaAsset::image(input, None)?);
-        Ok(self)
     }
 
     /// Set reference.
@@ -113,17 +101,6 @@ impl VideoRequest {
     pub fn references(mut self, assets: impl IntoIterator<Item = MediaAsset>) -> Self {
         self.references.extend(assets);
         self
-    }
-
-    /// Set try references.
-    pub fn try_references<I>(mut self, inputs: impl IntoIterator<Item = I>) -> Result<Self>
-    where
-        I: Into<MediaAssetInput>,
-    {
-        for input in inputs {
-            self.references.push(MediaAsset::make(input, None)?);
-        }
-        Ok(self)
     }
 
     /// Set the desired video length.
@@ -196,6 +173,7 @@ pub struct VideoFinishEvent {
 /// Provider-neutral video stream event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum VideoEvent {
     /// Generation progress variant.
     GenerationProgress(ProgressEvent),
@@ -369,6 +347,7 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -400,6 +379,7 @@ impl<'a> VideoClient<'a> {
     ) -> Result<VideoEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("video.stream"));
@@ -435,6 +415,7 @@ impl<'a> VideoClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.start else {
                 return Err(crate::testing::TestBackend::not_implemented("video.start"));
@@ -467,6 +448,7 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.status else {
                 return Err(crate::testing::TestBackend::not_implemented("video.status"));
@@ -495,6 +477,7 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
     ) -> Result<VideoResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.result else {
                 return Err(crate::testing::TestBackend::not_implemented("video.result"));
@@ -518,6 +501,7 @@ impl<'a> VideoClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.video.cancel else {
                 return Err(crate::testing::TestBackend::not_implemented("video.cancel"));

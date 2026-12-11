@@ -1001,7 +1001,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
                     UserContentPart::from(
                         "Read the three words in this image. Reply with only the words in order.",
                     ),
-                    UserContentPart::Media(MediaPart::new(MediaAsset::bytes(
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(
                         png.clone(),
                         "image/png",
                     ))),

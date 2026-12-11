@@ -307,9 +307,9 @@ fn lowers_docx_and_rejects_undocumented_office_mime() {
     let compiled = client
         .compile_request(&Request::prompt_parts(
             model.clone(),
-            [UserContentPart::Media(MediaPart::new(MediaAsset::base64(
-                "UEsDBA==", docx,
-            )))],
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_base64("UEsDBA==", docx),
+            ))],
         ))
         .unwrap();
     assert_eq!(
@@ -320,9 +320,9 @@ fn lowers_docx_and_rejects_undocumented_office_mime() {
     let err = client
         .compile_request(&Request::prompt_parts(
             model,
-            [UserContentPart::Media(MediaPart::new(MediaAsset::base64(
-                "UEsDBA==", docm,
-            )))],
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_base64("UEsDBA==", docm),
+            ))],
         ))
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));

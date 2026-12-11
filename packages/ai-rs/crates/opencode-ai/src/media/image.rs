@@ -25,7 +25,7 @@ use crate::media::protocol::{
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaAssetInput};
+use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
 use crate::schema::provider_options::ImageProviderOptions;
 use crate::secret::Secret;
@@ -81,17 +81,6 @@ impl ImageRequest {
     pub fn images(mut self, assets: impl IntoIterator<Item = MediaAsset>) -> Self {
         self.images.extend(assets);
         self
-    }
-
-    /// Normalize plain file inputs (bytes, data URLs, http(s) URLs, base64, or assets) into edit inputs.
-    pub fn try_images<I>(mut self, inputs: impl IntoIterator<Item = I>) -> Result<Self>
-    where
-        I: Into<MediaAssetInput>,
-    {
-        for input in inputs {
-            self.images.push(MediaAsset::make(input, None)?);
-        }
-        Ok(self)
     }
 
     /// Set the number of images to generate (positive integer guaranteed by `NonZeroU32`).
@@ -172,6 +161,7 @@ pub struct ImageFinishEvent {
 /// Provider-neutral image stream event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ImageEvent {
     /// Generation progress variant.
     GenerationProgress(ProgressEvent),
@@ -357,6 +347,7 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageResponse> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -423,6 +414,7 @@ impl<'a> ImageClient<'a> {
     ) -> Result<ImageEventStream> {
         let run_options = await_options.run.clone();
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("image.stream"));
@@ -482,6 +474,7 @@ impl<'a> ImageClient<'a> {
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.start else {
                 return Err(crate::testing::TestBackend::not_implemented("image.start"));
@@ -514,6 +507,7 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.status else {
                 return Err(crate::testing::TestBackend::not_implemented("image.status"));
@@ -542,6 +536,7 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
     ) -> Result<ImageResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.result else {
                 return Err(crate::testing::TestBackend::not_implemented("image.result"));
@@ -565,6 +560,7 @@ impl<'a> ImageClient<'a> {
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.image.cancel else {
                 return Err(crate::testing::TestBackend::not_implemented("image.cancel"));

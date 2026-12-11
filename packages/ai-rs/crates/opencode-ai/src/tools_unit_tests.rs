@@ -497,6 +497,28 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
     assert!(!rl.is_timeout());
     assert_eq!(rl.retry_after(), Some(std::time::Duration::from_secs(2)));
     assert_eq!(rl.code(), Some("rate_limit"));
+
+    // ClientTls Debug never leaks private key or passphrase.
+    let tls = crate::ClientTls::new("CERT-PEM", "SUPER-SECRET-KEY").passphrase("SECRET-PASS");
+    let dbg = format!("{tls:?}");
+    assert!(!dbg.contains("SUPER-SECRET-KEY"));
+    assert!(!dbg.contains("SECRET-PASS"));
+
+    #[cfg(feature = "testing")]
+    {
+        let llm = crate::testing::TestLlm::builder()
+            .fallback(crate::testing::TestLlm::text("hello from builder"))
+            .build();
+        let out = llm
+            .client()
+            .text(crate::Request::prompt(
+                crate::providers::openai::OpenAi::from_env().model("gpt-4.1-mini"),
+                "hi",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(out, "hello from builder");
+    }
 }
 
 // =============================================================================
@@ -724,13 +746,13 @@ fn plan_tool_updates_all_combinations() {
 
     let history = vec![
         Message::user("One."),
-        Message::tools(ToolChanges::new().with_add([jira.clone()])),
+        Message::tools(ToolChanges::new().add([jira.clone()])),
         Message::user("Two."),
-        Message::tools(ToolChanges::new().with_remove(["edit"])),
+        Message::tools(ToolChanges::new().remove(["edit"])),
         Message::user("Three."),
-        Message::tools(ToolChanges::new().with_add([write.clone()])),
+        Message::tools(ToolChanges::new().add([write.clone()])),
         Message::user("Four."),
-        Message::tools(ToolChanges::new().with_add([read_v2])),
+        Message::tools(ToolChanges::new().add([read_v2])),
     ];
 
     struct AllUpdatesProto;
@@ -833,7 +855,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         model_with_updates(Some(&[ToolUpdateKind::Add, ToolUpdateKind::Replace])),
         vec![
             Message::user("One."),
-            Message::tools(ToolChanges::new().with_add([ns_less.clone()])),
+            Message::tools(ToolChanges::new().add([ns_less.clone()])),
         ],
     )
     .tools([ns_full.clone()]);
@@ -847,7 +869,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         model_with_updates(Some(ALL_UPDATES)),
         vec![
             Message::user("One."),
-            Message::tools(ToolChanges::new().with_add([ns_less])),
+            Message::tools(ToolChanges::new().add([ns_less])),
         ],
     )
     .tools([ns_full]);
@@ -861,7 +883,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
 
 #[test]
 fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
-    let weather_tool = def_tool("get_weather", "Slow weather lookup.").with_async(true);
+    let weather_tool = def_tool("get_weather", "Slow weather lookup.").is_async(true);
     let weather_call = ToolCallPart::new("call_ed2f", "get_weather", json!({ "city": "Paris" }));
     let messages = vec![
         Message::user("Check weather for Paris."),
@@ -1007,7 +1029,7 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
         "required": ["code"]
     }))
     .unwrap();
-    let def = ToolDefinition::new("execute", "Run JS", schema).with_freeform(Freeform::text());
+    let def = ToolDefinition::new("execute", "Run JS", schema).freeform(Freeform::text());
     let multi = openai_freeform::resolve(&def, ALL_FORMATS).unwrap();
     let grammar = multi.options.as_ref().unwrap().grammar.as_deref().unwrap();
     assert!(grammar.starts_with("start: ff_line ff_body | ff_plain\n"));

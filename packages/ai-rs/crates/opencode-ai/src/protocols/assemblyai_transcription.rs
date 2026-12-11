@@ -210,7 +210,8 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                 )
                 .with_http_context(http)
             })?;
-            request.audio = MediaAsset::url(uploaded.upload_url, request.audio.media_type.clone());
+            request.audio = MediaAsset::from_url(uploaded.upload_url)
+                .media_type(request.audio.media_type.clone());
             Ok(request)
         })
     }

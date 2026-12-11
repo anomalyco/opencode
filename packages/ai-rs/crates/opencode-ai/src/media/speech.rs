@@ -425,6 +425,7 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.speech.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -454,6 +455,7 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechEventStream> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.speech.stream else {
                 return Err(crate::testing::TestBackend::not_implemented(

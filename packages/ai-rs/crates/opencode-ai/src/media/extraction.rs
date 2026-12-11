@@ -131,6 +131,7 @@ pub struct ExtractionForecastAnswer {
 /// Answers for unknown/future field types pass through unchanged as [`ExtractionAnswer::Custom`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ExtractionAnswer {
     /// Text variant.
     Text(ExtractionValueAnswer<String>),

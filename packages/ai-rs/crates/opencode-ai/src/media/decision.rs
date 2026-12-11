@@ -321,6 +321,7 @@ pub enum DecisionErrorReason {
 /// Answer to one [`DecisionQuestion`], returned in question order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionAnswer {
     /// Predicate variant.
     Predicate {
@@ -633,7 +634,7 @@ async fn materialize_part(
             content_type.unwrap_or_else(|| "application/octet-stream".to_owned())
         };
     Ok(DecisionPart::Media {
-        media: MediaAsset::bytes(data, media_type),
+        media: MediaAsset::from_bytes(data, media_type),
         filename,
     })
 }

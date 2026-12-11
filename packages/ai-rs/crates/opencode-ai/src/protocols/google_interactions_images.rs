@@ -586,8 +586,9 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
                                 .with_download_middlewares(creds.middlewares));
                         }
                         return Ok(match mt {
-                            Some(m) => MediaAsset::provider_ref(context.model.provider(), uri, m),
-                            None => MediaAsset::provider_ref_only(context.model.provider(), uri),
+                            Some(m) => MediaAsset::from_provider_ref(context.model.provider(), uri)
+                                .media_type(m),
+                            None => MediaAsset::from_provider_ref(context.model.provider(), uri),
                         });
                     }
                     Err(output.invalid(format!(

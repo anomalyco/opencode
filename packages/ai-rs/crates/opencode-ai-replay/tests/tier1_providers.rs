@@ -101,7 +101,7 @@ fn freeform_run_tool() -> ToolDefinition {
         "additionalProperties": false
     }))
     .unwrap();
-    ToolDefinition::new("run", "Run a Python snippet.", schema).with_freeform(Freeform::Text)
+    ToolDefinition::new("run", "Run a Python snippet.", schema).freeform(Freeform::Text)
 }
 
 fn cloudflare_replay_options(allow_anthropic_version: bool) -> ReplayOptions {
@@ -1470,7 +1470,7 @@ async fn replays_xai_pdf_all_cassettes() {
             model.clone(),
             [Message::user_parts([
                 UserContentPart::Media(
-                    MediaPart::new(MediaAsset::base64(PDF_B64, "application/pdf"))
+                    MediaPart::new(MediaAsset::from_base64(PDF_B64, "application/pdf"))
                         .filename("verification.pdf"),
                 ),
                 UserContentPart::Text(TextPart::new(

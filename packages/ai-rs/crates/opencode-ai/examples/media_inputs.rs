@@ -15,25 +15,25 @@ async fn run(
     // #region assets
     // One asset type for messages, tool results and media requests.
     // Sniffed from magic bytes, else from the extension.
-    let photo = client.file(photo_path).await?;
-    let bytes = client.bytes(&photo).await?;
+    let photo = MediaAsset::from_file(photo_path).await?;
+    let bytes = photo.bytes(client).await?;
 
     let _same = [
-        MediaAsset::bytes(bytes, "image/jpeg"),
-        MediaAsset::base64(client.base64(&photo).await?, "image/jpeg"),
-        MediaAsset::from_data_url(&client.data_url(&photo).await?)?,
+        MediaAsset::from_bytes(bytes, "image/jpeg"),
+        MediaAsset::from_base64(photo.base64(client).await?, "image/jpeg"),
+        MediaAsset::from_data_url(&photo.data_url(client).await?)?,
     ];
     // Downloads lazily on read; provider refs forward only to the matching provider.
-    let _remote = MediaAsset::url("https://example.com/receipt.png", "image/png");
-    let _stored = MediaAsset::provider_ref("openai", "file_123", "application/pdf");
+    let _remote = MediaAsset::from_url("https://example.com/receipt.png").media_type("image/png");
+    let _stored = MediaAsset::from_provider_ref("openai", "file_123").media_type("application/pdf");
 
     let mut streamed = 0usize;
-    let mut chunks = client.chunks(&photo).await?;
+    let mut chunks = photo.chunks(client).await?;
     while let Some(chunk) = chunks.next().await {
         streamed += chunk?.len();
     }
-    let owned = client.materialize(&photo).await?;
-    client.write(&owned, copy_path).await?;
+    let owned = photo.materialize(client).await?;
+    owned.write(client, copy_path).await?;
     // #endregion
 
     // #region media-prompt
