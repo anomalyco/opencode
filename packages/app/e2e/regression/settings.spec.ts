@@ -2301,12 +2301,14 @@ test("providers: Anthropic offers Claude Agent ahead of its API key, and Back re
   await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
   await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
 
-  // Enter follows the focus to the second row, whose step names Anthropic once.
+  // Enter follows the focus to the second row, whose step names Anthropic once and leads back too.
   await page.keyboard.press("Tab")
   await expect(dialog.locator('[data-provider-id="anthropic"]')).toBeFocused()
   await page.keyboard.press("Enter")
   await expect(dialog.getByPlaceholder("API key")).toBeVisible()
   await expect(dialog.getByRole("navigation").getByText("Anthropic", { exact: true })).toHaveCount(1)
+  await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
+  await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
 })
 
 test("providers: Back from a Console connection without models returns to its sign-in methods", async ({

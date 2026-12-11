@@ -345,7 +345,7 @@ export type ProviderDialogFrame = "picker" | "models" | "accounts" | "provider"
 export type ProviderDialogCrumb =
   | { readonly kind: "root"; readonly target?: "picker" }
   | { readonly kind: "group"; readonly target?: "group" }
-  | { readonly kind: "provider"; readonly target?: "accounts" | "methods" }
+  | { readonly kind: "provider"; readonly target?: "accounts" | "methods" | "group" }
 
 export type ProviderDialogBody =
   | { readonly kind: "picker" }
@@ -400,11 +400,13 @@ function crumbs(state: ProviderDialogState, target: ProviderBackTarget | undefin
 
   if (state.status !== "provider" || state.step.kind === "models") return []
 
+  // The provider's own sign-in is picked from its group, so its crumb names the group and leads back to it.
+  const own = state.group === state.provider
+
   return [
     { kind: "root", target: state.standalone ? undefined : "picker" },
-    // The provider's own sign-in is picked from its group, so the provider crumb already names it.
-    ...(state.group && state.group !== state.provider ? [{ kind: "group", target: "group" } as const] : []),
-    { kind: "provider", target: target === "picker" || target === "group" ? undefined : target },
+    ...(state.group && !own ? [{ kind: "group", target: "group" } as const] : []),
+    { kind: "provider", target: target === "picker" || (target === "group" && !own) ? undefined : target },
   ]
 }
 
