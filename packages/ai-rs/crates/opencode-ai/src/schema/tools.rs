@@ -1,7 +1,26 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::schema::options::CacheHint;
+use crate::schema::options::{CacheHint, FreeformFormat};
+
+/// Freeform (non-JSON) wire input format for a tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Freeform {
+    Text,
+    Regex { pattern: String },
+    Lark { grammar: String },
+}
+
+impl Freeform {
+    pub fn format(&self) -> FreeformFormat {
+        match self {
+            Self::Text => FreeformFormat::Text,
+            Self::Regex { .. } => FreeformFormat::Regex,
+            Self::Lark { .. } => FreeformFormat::Lark,
+        }
+    }
+}
 
 /// Rich content block inside a `ToolResultValue::Content`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +83,8 @@ pub struct ToolDefinition {
     pub native: Option<Map<String, Value>>,
     #[serde(rename = "async", skip_serializing_if = "Option::is_none")]
     pub is_async: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freeform: Option<Freeform>,
 }
 
 impl ToolDefinition {
@@ -80,12 +101,43 @@ impl ToolDefinition {
             cache: None,
             native: None,
             is_async: None,
+            freeform: None,
         }
     }
 
     pub fn cache(mut self, hint: CacheHint) -> Self {
         self.cache = Some(hint);
         self
+    }
+
+    pub fn with_freeform(mut self, freeform: Freeform) -> Self {
+        self.freeform = Some(freeform);
+        self
+    }
+
+    /// Return the single required string parameter name that a freeform tool fills, if valid.
+    pub(crate) fn freeform_field(&self) -> Option<String> {
+        self.freeform.as_ref()?;
+        let props = self.input_schema.get("properties")?.as_object()?;
+        let required = self
+            .input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut string_fields = required.iter().filter(|name| {
+            props
+                .get(**name)
+                .and_then(Value::as_object)
+                .and_then(|s| s.get("type"))
+                .and_then(Value::as_str)
+                == Some("string")
+        });
+        let first = string_fields.next()?;
+        if string_fields.next().is_some() {
+            return None;
+        }
+        Some((*first).to_owned())
     }
 }
 

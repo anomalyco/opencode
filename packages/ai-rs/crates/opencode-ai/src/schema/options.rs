@@ -207,6 +207,15 @@ pub enum ToolUpdateKind {
     Replace,
 }
 
+/// Supported freeform tool input formats on a model/host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FreeformFormat {
+    Text,
+    Regex,
+    Lark,
+}
+
 /// Request-body compression encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -423,6 +432,8 @@ pub struct Capabilities {
     pub top_p: Option<bool>,
     #[serde(rename = "topK", skip_serializing_if = "Option::is_none")]
     pub top_k: Option<bool>,
+    #[serde(rename = "freeformTools", skip_serializing_if = "Option::is_none")]
+    pub freeform_tools: Option<Vec<FreeformFormat>>,
 }
 
 /// Where a System One decision host reads media inputs.
@@ -455,6 +466,11 @@ pub struct Compatibility {
         skip_serializing_if = "Option::is_none"
     )]
     pub require_assistant_content: Option<bool>,
+    #[serde(
+        rename = "requireAssistantAfterTool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub require_assistant_after_tool: Option<bool>,
     #[serde(rename = "zaiToolStream", skip_serializing_if = "Option::is_none")]
     pub zai_tool_stream: Option<bool>,
     #[serde(rename = "mediaInput", skip_serializing_if = "Option::is_none")]

@@ -1,6 +1,10 @@
 //! OpenAI-compatible provider (`openai_compatible::provider(base_url)`).
+//!
+//! Serves Chat Completions (`"chat-completions"`) as the default language API and
+//! Open Responses (`"responses"`, stateless with encrypted reasoning included) via
+//! `provider.model_with(id, ModelDefinition::api("responses"))`.
 
-use crate::protocols::openai_chat;
+use crate::protocols::{open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 
 /// Build a configurable OpenAI-compatible provider targeting `base_url`.
@@ -16,7 +20,10 @@ pub fn provider_with_id(id: impl Into<String>, base_url: impl Into<String>) -> P
     let mut builder = Provider::builder(id)
         .base_url(base_url)
         .auth(AuthSource::None)
-        .api(openai_chat::api());
+        .api(openai_chat::api())
+        .api(open_responses::api().with(|o| {
+            o.native_defaults = open_responses::stateless_responses();
+        }));
     #[cfg(feature = "embedding")]
     {
         builder = builder.api(crate::protocols::openai_embeddings::api());

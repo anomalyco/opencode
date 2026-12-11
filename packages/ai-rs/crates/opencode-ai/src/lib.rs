@@ -30,10 +30,13 @@ pub mod apis {
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "amazon-bedrock")]
     pub use crate::protocols::bedrock_converse::api as converse;
+    pub use crate::protocols::cohere_chat::api as cohere_chat;
     #[cfg(feature = "google")]
     pub use crate::protocols::gemini::api as gemini;
     #[cfg(feature = "google")]
     pub use crate::protocols::google_interactions::api as google_interactions;
+    pub use crate::protocols::mistral_chat::api as mistral_chat;
+    pub use crate::protocols::open_responses::api as responses;
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
@@ -165,14 +168,14 @@ pub use schema::messages::{
 pub use schema::options::{
     CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
     Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
-    ExplicitCacheCapability, HttpOptions, MaxTokensField, MediaInput, NativeMetadata,
-    NativeOptions, ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig, ToolSchemaSanitizer,
-    ToolUpdateKind,
+    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput,
+    NativeMetadata, NativeOptions, ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig,
+    ToolSchemaSanitizer, ToolUpdateKind,
 };
 pub use schema::request::Request;
 pub use schema::tools::{
-    ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart,
-    ToolResultValue,
+    Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
+    ToolResultContentPart, ToolResultValue,
 };
 pub use secret::Secret;
 pub use transport::{
