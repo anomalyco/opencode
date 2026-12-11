@@ -104,18 +104,25 @@ const LIMITS: Limits = Limits {
 /// Typed native options for MiniMax Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MiniMaxImageOptions {
+    /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Prompt optimizer.
     #[serde(rename = "promptOptimizer", skip_serializing_if = "Option::is_none")]
     pub prompt_optimizer: Option<bool>,
+    /// Aspect ratio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<String>,
+    /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    /// Height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

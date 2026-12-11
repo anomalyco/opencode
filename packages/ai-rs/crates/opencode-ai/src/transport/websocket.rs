@@ -43,31 +43,48 @@ const OVERSIZED_BODY_PREFIX: usize = 2000;
 /// - `Never`: surfaces the WebSocket failure without falling back to HTTP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WebSocketFallback {
+    /// Sticky variant.
     #[default]
     Sticky,
+    /// Request variant.
     Request,
+    /// Never variant.
     Never,
 }
 
 /// Lifecycle events emitted by [`WebSocketPool`] to `on_event`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WebSocketEventType {
+    /// Connect variant.
     Connect,
+    /// Connect failure variant.
     ConnectFailure,
+    /// Reuse variant.
     Reuse,
+    /// Rotation variant.
     Rotation,
+    /// Reconnect variant.
     Reconnect,
+    /// Send variant.
     Send,
+    /// Terminal variant.
     Terminal,
+    /// Rejection variant.
     Rejection,
+    /// Cancellation variant.
     Cancellation,
+    /// Ambiguous delivery variant.
     AmbiguousDelivery,
+    /// Protocol failure variant.
     ProtocolFailure,
+    /// Fallback variant.
     Fallback,
+    /// Close variant.
     Close,
 }
 
 impl WebSocketEventType {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Connect => "connect",
@@ -90,15 +107,20 @@ impl WebSocketEventType {
 /// Event delivered to [`WebSocketPoolSettings::on_event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebSocketEvent {
+    /// Event type.
     pub event_type: WebSocketEventType,
+    /// Session.
     pub session: String,
+    /// Attributes.
     pub attributes: BTreeMap<String, String>,
 }
 
 /// Context passed to pool hooks (`on_handshake`, `on_send`, `on_receive`).
 #[derive(Debug, Clone)]
 pub struct WebSocketHookContext {
+    /// Session.
     pub session: String,
+    /// Request.
     pub request: Option<Request>,
 }
 
@@ -128,9 +150,13 @@ pub struct WebSocketPoolSettings {
     pub fallback: WebSocketFallback,
     /// Close a session's socket after staying idle between calls for this long (default: off).
     pub close_idle_after: Option<Duration>,
+    /// On event.
     pub on_event: Option<EventHook>,
+    /// On handshake.
     pub on_handshake: Option<HandshakeHook>,
+    /// On send.
     pub on_send: Option<FrameHook>,
+    /// On receive.
     pub on_receive: Option<FrameHook>,
 }
 
@@ -151,40 +177,48 @@ impl Default for WebSocketPoolSettings {
 }
 
 impl WebSocketPoolSettings {
+    /// Create a new `WebSocketPoolSettings`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set connector.
     pub fn connector(mut self, connector: Arc<dyn WebSocketConnector>) -> Self {
         self.connector = Some(connector);
         self
     }
 
+    /// Set connect timeout.
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
     }
 
+    /// Set rotate after.
     pub fn rotate_after(mut self, age: Duration) -> Self {
         self.rotate_after = Some(age);
         self
     }
 
+    /// Set fallback.
     pub fn fallback(mut self, fallback: WebSocketFallback) -> Self {
         self.fallback = fallback;
         self
     }
 
+    /// Set close idle after.
     pub fn close_idle_after(mut self, idle: Duration) -> Self {
         self.close_idle_after = Some(idle);
         self
     }
 
+    /// Set on event.
     pub fn on_event(mut self, f: impl Fn(WebSocketEvent) + Send + Sync + 'static) -> Self {
         self.on_event = Some(Arc::new(f));
         self
     }
 
+    /// Set on handshake.
     pub fn on_handshake<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WebSocketHookContext, WebSocketHandshake) -> Fut + Send + Sync + 'static,
@@ -194,6 +228,7 @@ impl WebSocketPoolSettings {
         self
     }
 
+    /// Set on send.
     pub fn on_send<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WebSocketHookContext, String) -> Fut + Send + Sync + 'static,
@@ -203,6 +238,7 @@ impl WebSocketPoolSettings {
         self
     }
 
+    /// Set on receive.
     pub fn on_receive<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WebSocketHookContext, String) -> Fut + Send + Sync + 'static,
@@ -304,7 +340,9 @@ impl WebSocketChannelExecution {
 /// Either a reusable session [`WebSocketPool`] or a direct [`WebSocketConnector`] (one socket per call).
 #[derive(Clone)]
 pub enum WebSocketSource {
+    /// Pool variant.
     Pool(Arc<WebSocketPool>),
+    /// Connector variant.
     Connector(Arc<dyn WebSocketConnector>),
 }
 

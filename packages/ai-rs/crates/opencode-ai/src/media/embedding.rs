@@ -26,7 +26,9 @@ const BATCH_CONCURRENCY: usize = 4;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EmbeddingValue {
+    /// Text variant.
     Text(String),
+    /// Media variant.
     Media(MediaAsset),
 }
 
@@ -54,20 +56,28 @@ impl From<MediaAsset> for EmbeddingValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EmbeddingInputType {
+    /// Query variant.
     Query,
+    /// Document variant.
     Document,
 }
 
 /// Canonical plain-data embedding request.
 #[derive(Debug, Clone)]
 pub struct EmbeddingRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Ordered input values to embed.
     pub values: Vec<EmbeddingValue>,
     /// Requested vector length for models supporting Matryoshka/shortened outputs.
     pub dimensions: Option<u32>,
+    /// Semantic role of the embedding inputs (query vs document).
     pub input_type: Option<EmbeddingInputType>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     pub native: NativeOptions,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
 }
 
@@ -85,31 +95,37 @@ impl EmbeddingRequest {
         }
     }
 
+    /// Set dimensions.
     pub fn dimensions(mut self, dimensions: u32) -> Self {
         self.dimensions = Some(dimensions);
         self
     }
 
+    /// Set input type.
     pub fn input_type(mut self, input_type: EmbeddingInputType) -> Self {
         self.input_type = Some(input_type);
         self
     }
 
+    /// Set native.
     pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
         self.native = options.into();
         self
     }
 
+    /// Set native entry.
     pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.native.insert(key.into(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = http;
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -119,9 +135,12 @@ impl EmbeddingRequest {
 /// Embedding vectors returned in input value order, with optional token usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingResponse {
+    /// Generated embedding vectors in input order.
     pub embeddings: Vec<Vec<f64>>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }

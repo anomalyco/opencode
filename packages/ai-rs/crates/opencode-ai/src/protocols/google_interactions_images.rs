@@ -68,10 +68,13 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
 /// Per-image annotation on an Interactions `image` input item (e.g. binary mask editing).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageAnnotation {
+    /// Annotation type.
     #[serde(rename = "type")]
     pub annotation_type: String,
+    /// Reference type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_type: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -79,20 +82,28 @@ pub struct GoogleInteractionsImageAnnotation {
 /// `response_format` entry for image output on the Interactions API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageResponseFormat {
+    /// Format type.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub format_type: Option<String>,
+    /// MIME type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
+    /// Background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// Whether the request payload may have been delivered to the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    /// Aspect ratio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<String>,
+    /// Image size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_size: Option<String>,
+    /// Gcs uri.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gcs_uri: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -101,26 +112,37 @@ pub struct GoogleInteractionsImageResponseFormat {
 /// the top level of the Interactions body.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleInteractionsImageOptions {
+    /// Mask.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mask: Option<MediaAsset>,
+    /// Image annotations.
     #[serde(rename = "imageAnnotations", skip_serializing_if = "Option::is_none")]
     pub image_annotations: Option<Vec<Option<Vec<GoogleInteractionsImageAnnotation>>>>,
+    /// Previous interaction ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_interaction_id: Option<String>,
+    /// Store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    /// System instruction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_instruction: Option<String>,
+    /// Response format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<Value>,
+    /// Generation config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<Value>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Webhook config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_config: Option<Value>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

@@ -28,12 +28,16 @@ use crate::transport::{BoxFuture, ExecutedResponse};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TranscriptionTimestamps {
+    /// None variant.
     None,
+    /// Segment variant.
     Segment,
+    /// Word variant.
     Word,
 }
 
 impl TranscriptionTimestamps {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::None => "none",
@@ -46,11 +50,15 @@ impl TranscriptionTimestamps {
 /// Speaker-labelled or time-bounded transcript segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionSegment {
+    /// Text content.
     pub text: String,
+    /// Start offset in seconds.
     #[serde(rename = "startSeconds")]
     pub start_seconds: f64,
+    /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
+    /// Provider-assigned speaker label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
 }
@@ -58,13 +66,18 @@ pub struct TranscriptionSegment {
 /// Word-level transcript timing and optional diarization/confidence metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionWord {
+    /// Text content.
     pub text: String,
+    /// Start offset in seconds.
     #[serde(rename = "startSeconds")]
     pub start_seconds: f64,
+    /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
+    /// Provider-assigned speaker label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
+    /// Model confidence score, when reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
 }
@@ -85,10 +98,12 @@ impl SpeakerCount {
         })
     }
 
+    /// Get.
     pub fn get(self) -> u32 {
         self.0.get()
     }
 
+    /// As non zero.
     pub fn as_non_zero(self) -> NonZeroU32 {
         self.0
     }
@@ -118,19 +133,30 @@ impl<'de> Deserialize<'de> for SpeakerCount {
 /// Normalized transcription request constructed with [`TranscriptionRequest::new`].
 #[derive(Debug, Clone)]
 pub struct TranscriptionRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Audio asset payload.
     pub audio: MediaAsset,
+    /// BCP-47 or provider language identifier.
     pub language: Option<String>,
+    /// Text prompt describing the requested generation.
     pub prompt: Option<String>,
+    /// Timestamp granularity requested from the provider.
     pub timestamps: Option<TranscriptionTimestamps>,
+    /// Whether to enable speaker diarization.
     pub diarize: Option<bool>,
+    /// Expected or maximum speaker count for diarization.
     pub speakers: Option<SpeakerCount>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     pub native: NativeOptions,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
 }
 
 impl TranscriptionRequest {
+    /// Create a new `TranscriptionRequest`.
     pub fn new(model: Model, audio: MediaAsset) -> Self {
         Self {
             model,
@@ -146,46 +172,55 @@ impl TranscriptionRequest {
         }
     }
 
+    /// Set language.
     pub fn language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
         self
     }
 
+    /// Set prompt.
     pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
         self.prompt = Some(prompt.into());
         self
     }
 
+    /// Set timestamps.
     pub fn timestamps(mut self, timestamps: TranscriptionTimestamps) -> Self {
         self.timestamps = Some(timestamps);
         self
     }
 
+    /// Set diarize.
     pub fn diarize(mut self, diarize: bool) -> Self {
         self.diarize = Some(diarize);
         self
     }
 
+    /// Set speakers.
     pub fn speakers(mut self, speakers: impl Into<SpeakerCount>) -> Self {
         self.speakers = Some(speakers.into());
         self
     }
 
+    /// Set native.
     pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
         self.native = native.into();
         self
     }
 
+    /// Set native entry.
     pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.native.insert(key.into(), value.into());
         self
     }
 
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = http;
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -195,17 +230,24 @@ impl TranscriptionRequest {
 /// Completed transcription response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionResponse {
+    /// Text content.
     pub text: String,
+    /// Timestamped or speaker-diarized transcript segments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<TranscriptionSegment>>,
+    /// Word-level timestamps, when returned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<TranscriptionWord>>,
+    /// BCP-47 or provider language identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Duration seconds.
     #[serde(rename = "durationSeconds", skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -213,17 +255,24 @@ pub struct TranscriptionResponse {
 /// Terminal transcription stream event carrying the complete transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionFinishEvent {
+    /// Text content.
     pub text: String,
+    /// Timestamped or speaker-diarized transcript segments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<TranscriptionSegment>>,
+    /// Word-level timestamps, when returned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<TranscriptionWord>>,
+    /// BCP-47 or provider language identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Duration seconds.
     #[serde(rename = "durationSeconds", skip_serializing_if = "Option::is_none")]
     pub duration_seconds: Option<f64>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native options or metadata (unknown keys pass through unchanged).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -233,9 +282,19 @@ pub struct TranscriptionFinishEvent {
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum TranscriptionEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
-    TextDelta { text: String },
-    Segment { segment: TranscriptionSegment },
+    /// Text delta variant.
+    TextDelta {
+        /// Incremental transcript text fragment.
+        text: String,
+    },
+    /// Segment variant.
+    Segment {
+        /// Completed transcript segment.
+        segment: TranscriptionSegment,
+    },
+    /// Finish variant.
     Finish(Box<TranscriptionFinishEvent>),
 }
 
@@ -246,6 +305,7 @@ impl From<ProgressEvent> for TranscriptionEvent {
 }
 
 impl TranscriptionEvent {
+    /// From response.
     pub fn from_response(response: TranscriptionResponse) -> Self {
         Self::Finish(Box::new(TranscriptionFinishEvent {
             text: response.text,
@@ -286,12 +346,14 @@ pub struct TranscriptionEventStream {
 }
 
 impl TranscriptionEventStream {
+    /// Create a new `TranscriptionEventStream`.
     pub fn new(stream: impl Stream<Item = Result<TranscriptionEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),
         }
     }
 
+    /// Set collect response.
     pub async fn collect_response(mut self) -> Result<TranscriptionResponse> {
         let mut events = Vec::new();
         while let Some(item) = self.inner.next().await {
@@ -312,8 +374,11 @@ impl Stream for TranscriptionEventStream {
 /// Execution kind of a transcription protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptionKind {
+    /// Inline variant.
     Inline,
+    /// Stream variant.
     Stream,
+    /// Queued variant.
     Queued,
 }
 

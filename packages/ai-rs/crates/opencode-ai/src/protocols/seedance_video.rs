@@ -53,34 +53,49 @@ const FAILURES: &[(&str, FailureKind)] = &[
 /// Typed native options for Seedance Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SeedanceVideoOptions {
+    /// Draft task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_task: Option<Value>,
+    /// Draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<bool>,
+    /// Frames.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames: Option<u64>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Camera fixed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_fixed: Option<bool>,
+    /// Watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<bool>,
+    /// Return last frame.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_last_frame: Option<bool>,
+    /// Omni reference task type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omni_reference_task_type: Option<String>,
+    /// Output format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// Execution expires after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_expires_after: Option<u64>,
+    /// Priority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<i64>,
+    /// Safety identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

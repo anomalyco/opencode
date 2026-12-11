@@ -28,12 +28,15 @@ pub struct GoogleTranscriptionOptions {
         rename = "audioTranscriptionConfig",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Audio transcription config.
     pub audio_transcription_config: Option<Value>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl GoogleTranscriptionOptions {
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

@@ -81,15 +81,21 @@ pub struct GoogleInteractionsOptions {
         rename = "previousInteractionId",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Previous interaction ID.
     pub previous_interaction_id: Option<String>,
+    /// Store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Thinking level.
     #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// Thinking summaries.
     #[serde(rename = "thinkingSummaries", skip_serializing_if = "Option::is_none")]
     pub thinking_summaries: Option<String>,
+    /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Safety settings.
     #[serde(rename = "safetySettings", skip_serializing_if = "Option::is_none")]
     pub safety_settings: Option<Vec<SafetySetting>>,
     /// Unknown provider-native keys pass through unchanged to the top-level request body.
@@ -98,36 +104,43 @@ pub struct GoogleInteractionsOptions {
 }
 
 impl GoogleInteractionsOptions {
+    /// Set previous interaction ID.
     pub fn previous_interaction_id(mut self, id: impl Into<String>) -> Self {
         self.previous_interaction_id = Some(id.into());
         self
     }
 
+    /// Set store.
     pub fn store(mut self, store: bool) -> Self {
         self.store = Some(store);
         self
     }
 
+    /// Set thinking level.
     pub fn thinking_level(mut self, level: impl Into<String>) -> Self {
         self.thinking_level = Some(level.into());
         self
     }
 
+    /// Set thinking summaries.
     pub fn thinking_summaries(mut self, summaries: impl Into<String>) -> Self {
         self.thinking_summaries = Some(summaries.into());
         self
     }
 
+    /// Set service tier.
     pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set safety settings.
     pub fn safety_settings(mut self, settings: impl IntoIterator<Item = SafetySetting>) -> Self {
         self.safety_settings = Some(settings.into_iter().collect());
         self
     }
 
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

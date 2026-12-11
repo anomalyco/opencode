@@ -26,12 +26,16 @@ pub const MAX_INSTANCES: usize = 250;
 /// `parameters`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVertexPredictEmbeddingOptions {
+    /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
     pub task_type: Option<String>,
+    /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

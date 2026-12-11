@@ -37,28 +37,44 @@ const MISSING_ADC_MESSAGE: &str = "Could not load the default credentials. Set G
 /// Parsed Google Application Default Credentials file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdcCredentials {
+    /// Authorized user variant.
     AuthorizedUser {
+        /// Client ID.
         client_id: String,
+        /// Client secret.
         client_secret: Secret,
+        /// Refresh token.
         refresh_token: Secret,
+        /// Token uri.
         token_uri: String,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
+    /// Service account variant.
     ServiceAccount {
+        /// Client email.
         client_email: String,
+        /// Private key pem.
         private_key_pem: Secret,
+        /// Token uri.
         token_uri: String,
+        /// Project ID.
         project_id: Option<String>,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
+    /// Metadata server variant.
     MetadataServer {
+        /// Target URL of the request or resource.
         url: String,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
 }
 
 #[cfg(test)]
 impl AdcCredentials {
+    /// Return the configured Google Cloud quota project ID, if any.
     pub fn quota_project_id(&self) -> Option<&str> {
         match self {
             Self::AuthorizedUser {

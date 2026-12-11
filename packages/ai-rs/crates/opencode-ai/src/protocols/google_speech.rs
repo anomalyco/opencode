@@ -28,17 +28,22 @@ const DEFAULT_SAMPLE_RATE: u32 = 24000;
 /// Typed provider-native `generationConfig` options for Google Speech; unknown keys pass through.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleSpeechOptions {
+    /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Speech config.
     #[serde(rename = "speechConfig", skip_serializing_if = "Option::is_none")]
     pub speech_config: Option<Value>,
+    /// Extra.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl GoogleSpeechOptions {
+    /// Set extra.
     pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.extra.insert(key.into(), value.into());
         self

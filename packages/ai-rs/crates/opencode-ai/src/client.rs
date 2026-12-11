@@ -775,7 +775,7 @@ macro_rules! define_request_call {
 }
 
 define_request_call! {
-    /// Fluent [`IntoFuture`] call builder returned by [`Client::stream`] and [`crate::ai::stream`].
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::stream`] and `ai::stream`.
     pub struct StreamCall<'a>(Request) -> EventStream {
         run = run_stream;
         websocket = true;
@@ -783,7 +783,7 @@ define_request_call! {
 }
 
 define_request_call! {
-    /// Fluent [`IntoFuture`] call builder returned by [`Client::generate`] and [`crate::ai::generate`].
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::generate`] and `ai::generate`.
     pub struct GenerateCall<'a>(Request) -> TextResponse {
         run = run_generate;
         websocket = true;
@@ -791,7 +791,7 @@ define_request_call! {
 }
 
 define_request_call! {
-    /// Fluent [`IntoFuture`] call builder returned by [`Client::text`] and [`crate::ai::text`].
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::text`] and `ai::text`.
     pub struct TextCall<'a>(Request) -> String {
         run = run_text;
         websocket = true;
@@ -799,7 +799,7 @@ define_request_call! {
 }
 
 define_request_call! {
-    /// Fluent [`IntoFuture`] call builder returned by [`Client::compact`] and [`crate::ai::compact`].
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::compact`] and `ai::compact`.
     pub struct CompactCall<'a>(Request) -> CompactionResponse {
         run = run_compact;
         websocket = false;
@@ -808,7 +808,7 @@ define_request_call! {
 
 define_request_call! {
     /// Fluent [`IntoFuture`] call builder returned by [`Client::compact_checkpoint`] and
-    /// [`crate::ai::compact_checkpoint`].
+    /// `ai::compact_checkpoint`.
     pub struct CompactCheckpointCall<'a>(Request) -> CompactionCheckpointResponse {
         run = run_compact_checkpoint;
         websocket = true;
@@ -842,7 +842,7 @@ define_request_call! {
     }
 }
 
-/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`] and [`crate::ai::agent_loop`].
+/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`] and `ai::agent_loop`.
 ///
 /// Awaiting the builder directly streams [`crate::StreamEvent`]s (`Result<EventStream>`).
 /// Call [`.collect().await`](Self::collect) to fold all steps and tool results into a
@@ -981,16 +981,19 @@ pub struct ClientBuilder {
 }
 
 impl ClientBuilder {
+    /// Set transport.
     pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
         self.transport = Some(transport);
         self
     }
 
+    /// Set middleware.
     pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
         self.middlewares.push(middleware);
         self
     }
 
+    /// Set WebSocket connector.
     pub fn websocket_connector(mut self, connector: Arc<dyn WebSocketConnector>) -> Self {
         self.websocket = Some(WebSocketSource::Connector(connector));
         self.websocket_pool_settings = None;
@@ -1031,6 +1034,7 @@ impl ClientBuilder {
         self
     }
 
+    /// Build.
     pub fn build(self) -> Result<Client> {
         let transport = match self.transport {
             Some(t) => t,

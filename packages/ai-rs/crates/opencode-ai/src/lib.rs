@@ -10,12 +10,15 @@
 //!   [`AiError::is_retryable`], [`AiError::retry_after_ms`], and optional [`AiError::partial`].
 //! - **Open by default:** unknown `native` keys pass through unchanged on every API.
 
+#![deny(missing_docs)]
+
 pub mod api;
 pub(crate) mod async_tools;
 pub mod auth;
 pub(crate) mod catalog;
 pub(crate) mod classify;
 pub mod client;
+/// Unified error type (`AiError`), tagged failure reasons (`AiErrorReason`), and HTTP/transport diagnostics.
 pub mod error;
 #[cfg(feature = "experimental")]
 pub mod experimental;
@@ -27,7 +30,9 @@ pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
 pub(crate) mod response;
+/// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;
+/// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
 pub mod secret;
 pub mod testing;
 pub mod tool;
