@@ -2648,6 +2648,27 @@ impl ResponsesParser {
             _ => return Ok(false),
         };
 
+        if item_type == "image_generation_call" {
+            if let Some(raw_res) = item.get("result")
+                && !raw_res.is_null()
+                && !raw_res.is_string()
+            {
+                return Err(self.event_err(
+                    "OpenAI Responses returned a malformed image_generation_call item",
+                    None,
+                ));
+            }
+            if let Some(raw_fmt) = item.get("output_format")
+                && !raw_fmt.is_null()
+                && !raw_fmt.is_string()
+            {
+                return Err(self.event_err(
+                    "OpenAI Responses returned a malformed image_generation_call item",
+                    None,
+                ));
+            }
+        }
+
         let result_value = if item_type == "image_generation_call"
             && let Some(b64) = item
                 .get("result")
