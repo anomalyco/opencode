@@ -232,7 +232,7 @@ const limited = <A, E, R, A2, E2, R2>(
   orElse: (timeout: string) => Effect.Effect<A2, E2, R2>,
 ) => {
   const timeout = row.timeout
-  if (timeout === null) return effect
+  if (timeout === null || timeout === false) return effect
   return Clock.currentTimeMillis.pipe(
     Effect.flatMap((at) =>
       Effect.timeoutOrElse(effect, {
@@ -704,6 +704,7 @@ const layer = Layer.effect(
                 state: row.state,
                 now,
                 runs: row.run_count,
+                ...(row.timeout !== null && { timeout: row.timeout }),
                 ...(event && { event: AutomationEvent.input(event) }),
               }).pipe(inDirectory(row.directory)),
             )
@@ -753,14 +754,8 @@ const layer = Layer.effect(
             return absurd<void>(action)
         }
       },
-      (effect, row, now, event?: AutomationEvent.Message, manual?: boolean) =>
-        // A code run past its timeout is interrupted and recorded as failed. A shell command is timed in its own fiber.
-        (row.action.type !== "code"
-          ? effect
-          : limited(row, now, effect, (timeout) =>
-              codeFailed(row, now, { ok: false, error: timedOut(timeout) }, event, manual),
-            )
-        ).pipe(Effect.catchTag("Automation.InvalidError", (error) => pauseWith(row, now, error.reason))),
+      (effect, row, now, _event?: AutomationEvent.Message, _manual?: boolean) =>
+        effect.pipe(Effect.catchTag("Automation.InvalidError", (error) => pauseWith(row, now, error.reason))),
     )
 
     /** Runs one due automation after checking leadership, expiry and whether automations are enabled. */
@@ -1338,9 +1333,13 @@ const layer = Layer.effect(
         if (input.timeout !== undefined) {
           if (input.action.type === "prompt")
             return yield* new InvalidError({
-              reason: "timeout is only allowed for code and shell actions; omit it for prompt actions",
+              reason: "timeout is only allowed for code and shell actions",
             })
-          yield* duration(input.timeout)
+          const timeout = input.timeout
+          if (timeout !== false && Option.isNone(Option.filter(durationMillis(timeout), (value) => value > 0)))
+            return yield* new InvalidError({
+              reason: `Invalid timeout: ${timeout}. Use a duration like "10 minutes" or false for no limit.`,
+            })
         }
         const projectID = owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
         const action = yield* resolveAction(input, owner, first.trigger, directory, projectID, invocation).pipe(

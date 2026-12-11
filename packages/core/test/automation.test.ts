@@ -114,6 +114,7 @@ const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, mes
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
 let activationGate: Effect.Effect<void> = Effect.void
+let readGate: Effect.Effect<void> = Effect.void
 let helperGone = false
 let helperModel: Model.Ref | undefined = undefined
 let threadGone = false
@@ -154,6 +155,7 @@ const configureAgent = Layer.effectDiscard(
             })
             .pipe(
               Effect.orDie,
+              Effect.andThen(Effect.suspend(() => readGate)),
               Effect.flatMap(() => {
                 if (slack.failing) return Effect.fail(new Tool.Error({ message: "Slack is down" }))
                 slack.reads++
@@ -352,6 +354,7 @@ const setup = (directory = enabledDirectory) =>
     agentRules = [{ action: "*", resource: "*", effect: "allow" }]
     availableModels = []
     activationGate = Effect.void
+    readGate = Effect.void
     helperGone = false
     helperModel = undefined
     threadGone = false
@@ -2446,7 +2449,7 @@ describe("Automation", () => {
               timeout: "soon",
             }),
           ),
-        ).toMatchObject({ reason: "Invalid duration: soon" })
+        ).toMatchObject({ reason: 'Invalid timeout: soon. Use a duration like "10 minutes" or false for no limit.' })
         expect(
           yield* Effect.flip(
             automations.create({
@@ -2457,7 +2460,7 @@ describe("Automation", () => {
               timeout: "5 minutes",
             }),
           ),
-        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions; omit it for prompt actions" })
+        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service
@@ -2467,7 +2470,7 @@ describe("Automation", () => {
       }),
     )
 
-    it.effect("waits for plugins when authorizing and runs, with a time limit only when one is set", () =>
+    it.effect("waits for plugins when authorizing and runs, limiting only the program's own time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         const gate = yield* Latch.make()
@@ -2486,34 +2489,55 @@ describe("Automation", () => {
         const automation = yield* Fiber.join(creating)
         expect(automation.status).toBe("active")
 
-        const limited = yield* automations.create({
+        const extended = yield* automations.create({
           sessionID,
-          name: "limited",
+          name: "extended",
           trigger: every("1 minute"),
           action: code(`await tools.slack.read_thread({}); return`),
-          timeout: "45 seconds",
+          timeout: "10 minutes",
         })
-        expect(limited.timeout).toBe("45 seconds")
+        expect(extended.timeout).toBe("10 minutes")
+        const unlimited = yield* automations.create({
+          sessionID,
+          name: "unlimited",
+          trigger: every("1 minute"),
+          action: code(`await tools.slack.read_thread({}); return`),
+          timeout: false,
+        })
+        expect(unlimited.timeout).toBe(false)
 
-        // Without a timeout a run waits as long as it takes; with one it fails and the automation keeps its schedule.
+        // Plugin activation doesn't count toward the limit, however long it takes.
         yield* gate.close
+        const reading = yield* Latch.make()
+        readGate = reading.await
         yield* TestClock.adjust("1 minute")
         const running = yield* Effect.forkChild(automations.tick, { startImmediately: true })
-        yield* TestClock.adjust("45 seconds")
-        expect(yield* automations.get(limited.id)).toMatchObject({
+        yield* TestClock.adjust("1 hour")
+        for (const id of [automation.id, extended.id, unlimited.id])
+          expect(yield* automations.get(id)).toMatchObject({ runCount: 0, running: true })
+        yield* gate.open
+
+        // The program itself stops after 30 seconds by default, after the given duration, or never with false.
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 })
+        yield* TestClock.adjust("30 seconds")
+        expect(yield* automations.get(automation.id)).toMatchObject({
           status: "active",
           runCount: 0,
           lastOutcome: "failed",
-          lastOutput: "Timed out after 45 seconds",
+          lastOutput: "Timed out after 30 seconds",
         })
-        expect((yield* automations.get(limited.id)).running).toBeUndefined()
-        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 0, running: true })
+        expect((yield* automations.get(automation.id)).running).toBeUndefined()
+        expect(yield* automations.get(extended.id)).toMatchObject({ running: true })
+        yield* TestClock.adjust("10 minutes")
+        expect(yield* automations.get(extended.id)).toMatchObject({
+          lastOutcome: "failed",
+          lastOutput: "Timed out after 10 minutes",
+        })
+        expect(yield* automations.get(unlimited.id)).toMatchObject({ runCount: 0, running: true })
         yield* TestClock.adjust("1 hour")
-        yield* gate.open
+        yield* reading.open
         yield* Fiber.join(running)
-        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
-        yield* automations.tick
-        expect(yield* automations.get(limited.id)).toMatchObject({ runCount: 1, lastOutcome: "late" })
+        expect(yield* automations.get(unlimited.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
       }),
     )
   })

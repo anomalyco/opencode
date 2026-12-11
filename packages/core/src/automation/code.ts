@@ -2,7 +2,7 @@ export * as AutomationCode from "./code.js"
 
 import { CodeMode } from "@opencode/codemode"
 import { Automation } from "@opencode/schema/automation"
-import { Array, Effect, Result, Schema } from "effect"
+import { Array, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
 import { Flag } from "../flag.js"
@@ -16,6 +16,8 @@ import { McpTool } from "../tool/mcp.js"
 import { type Invocation, matchesAuthor } from "./author.js"
 import type { AutomationEvent } from "./event.js"
 
+/** How long a program may run when its automation sets no `timeout`. */
+const DEFAULT_TIMEOUT = "30 seconds"
 const MAX_OUTPUT_BYTES = 32 * 1024
 const CODE_LIMITS: CodeMode.ExecutionLimits = { maxOutputBytes: MAX_OUTPUT_BYTES }
 const VALUE_TRUNCATED = `exceeds the ${MAX_OUTPUT_BYTES}-byte output limit; return a smaller value]`
@@ -46,6 +48,8 @@ export interface RunInput {
   readonly state: Schema.Json
   readonly now: number
   readonly runs: number
+  /** The automation's `timeout`: a duration, or false for no limit. Defaults to 30 seconds. */
+  readonly timeout?: Automation.Timeout
   readonly event?: ReturnType<typeof AutomationEvent.input>
 }
 
@@ -186,7 +190,10 @@ function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeM
   return actions
 }
 
-/** Runs the program once under the permissions authorized at creation, with no time limit of its own. */
+/**
+ * Runs the program once under the permissions authorized at creation. The time limit covers the program only, not plugin
+ * activation or connecting MCP servers.
+ */
 export const run = Effect.fnUntraced(function* (
   session: SessionSchema.Info,
   action: Automation.CodeAction,
@@ -229,7 +236,9 @@ export const run = Effect.fnUntraced(function* (
     args: action.args ?? null,
     ...(input.event && { event: input.event }),
   }
-  const result = yield* resolved.success.tools
+  const timeout = input.timeout ?? DEFAULT_TIMEOUT
+  const limit = timeout === false ? Option.none() : Automation.durationMillis(timeout)
+  const executed = yield* resolved.success.tools
     .check({
       code: action.code,
       mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
@@ -246,7 +255,11 @@ export const run = Effect.fnUntraced(function* (
         automation: { id: input.automationID },
       },
     })
-    .pipe(Effect.provideService(Permission.Unattended, unattended))
+    .pipe(Effect.provideService(Permission.Unattended, unattended), (program) =>
+      Option.isSome(limit) ? Effect.timeoutOption(program, limit.value) : Effect.asSome(program),
+    )
+  if (Option.isNone(executed)) return { ok: false as const, error: `Timed out after ${timeout}` }
+  const result = executed.value
 
   const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined
   if (!result.ok) return { ok: false as const, error: result.error.message, output }

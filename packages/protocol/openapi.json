@@ -19843,7 +19843,7 @@
           },
           "timeout": {
             "type": "string",
-            "description": "Code and shell actions only: stop a run after this duration, e.g. \"10 minutes\"; no limit by default."
+            "description": "Code and shell actions only: max run duration (e.g. \"10 minutes\") or \"none\" for no limit. Default: 30s for code, no limit for shell."
           }
         },
         "required": ["name", "trigger", "action"],

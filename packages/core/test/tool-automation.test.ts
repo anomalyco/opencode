@@ -194,6 +194,7 @@ describe("AutomationTools", () => {
         "JSON passed to every run as input.args.",
       ])
         expect(create).toContain(description)
+      expect(create).toContain("timeout?: string | false")
     }),
   )
 
