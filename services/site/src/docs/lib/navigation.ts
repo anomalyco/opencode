@@ -29,12 +29,18 @@ export interface DocsNavGroup {
 }
 
 export interface DocsSection {
-  key: "docs" | "cli" | "build" | "api" | "console"
+  key: "docs" | "cli" | "build" | "console"
   title: string
   titleKey?: DocsNavLabel
   landingSlug: string
   groups: DocsNavGroup[]
 }
+
+/**
+ * The server's HTTP API reference (components/OpenApiReference.tsx), rendered from the OpenAPI
+ * document rather than MDX. It lives under Build; its old address, /docs/api, redirects here (route.ts).
+ */
+export const apiReferenceSlug = "build/api"
 
 export const docsSections: DocsSection[] = [
   {
@@ -143,16 +149,9 @@ export const docsSections: DocsSection[] = [
           { title: "SDK", slug: "build/sdk/effect" },
         ],
       },
-    ],
-  },
-  {
-    key: "api",
-    title: "API",
-    landingSlug: "api",
-    groups: [
       {
-        title: "API",
-        items: [{ title: "Overview", slug: "api" }],
+        title: "Server",
+        items: [{ title: "API", slug: apiReferenceSlug }],
       },
     ],
   },
@@ -190,6 +189,7 @@ export const docsSections: DocsSection[] = [
           { title: "Models", slug: "console/api/models" },
           { title: "Inference", slug: "console/api/inference" },
           { title: "Batches", slug: "console/api/batches" },
+          { title: "AI SDK", slug: "console/api/ai-sdk" },
           { title: "Providers", slug: "console/api/providers" },
           { title: "Usage export", slug: "console/api/usage-export" },
         ],
@@ -211,7 +211,7 @@ export const docsSections: DocsSection[] = [
 ]
 
 // Pages whose URL has no trailing slash. The slash form redirects to them (middleware.ts).
-const assetSlugs = new Set(["api"])
+const assetSlugs = new Set([apiReferenceSlug])
 
 export function docsHref(slug: string, set: DocsSet) {
   const path = slug === "index" ? "" : `${slug.replace(/\/index$/, "")}${assetSlugs.has(slug) ? "" : "/"}`

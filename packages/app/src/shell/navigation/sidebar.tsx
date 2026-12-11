@@ -1,5 +1,4 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show, startTransition, type JSX } from "solid-js"
-import { createStore } from "solid-js/store"
 import { Schema } from "effect"
 import { Menu } from "@opencode/ui/menu"
 import { uuid } from "@opencode/util/uuid"
@@ -9,26 +8,21 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSettings } from "@/settings/model"
+import { useSettingsSurface } from "@/settings/surface"
+import { createProjectSessionActions } from "@/shell/tabs/project-sessions"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { InboxEntry } from "@/shell/titlebar/inbox-model"
 import { usePins } from "@/shell/titlebar/pinned-area"
 import { nextManualGroupColor, nextManualGroupNumber } from "@/shell/titlebar/tab-groups"
-import {
-  draftKey,
-  EMPTY_FILTERS,
-  navigationKey,
-  type NavigationFilters,
-  type NavigationKey,
-  type RowKey,
-  type SessionRow,
-} from "./model"
+import { draftKey, navigationKey, type NavigationKey, type RowKey, type SessionRow } from "./model"
 import { createAutoArchive, createNavigationArchive } from "./archive"
 import type { NavigationGroupsStore } from "./groups"
 import { NavigationList } from "./list"
-import { NavigationFilterMenu } from "./filter-menu"
+import { NavigationViewMenu } from "./view-menu"
 import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
+import { layoutLines, shownLayout } from "./row-layout"
 import { createNavigationSource } from "./source"
-import { moreStep, navigationView } from "./view"
+import { localeWeekStart, navigationView } from "./view"
 
 const SessionsViewSchema = Persistence.struct({
   collapsed: Persistence.record(Schema.Boolean),
@@ -90,7 +84,7 @@ export function NavigationAnnouncer(props: { navigation: NavigationWindow }) {
 /**
  * New navigation's Sessions mode: the source and view feed the list, and its actions go to the
  * existing paths (tabs, pins, the shared manual groups, the Inbox's rename and delete). Collapsed sections and Show
- * more are kept per window; filters reset on reload. Runs under the Pins provider.
+ * more are kept per window. Runs under the Pins provider.
  */
 export function NavigationSessions(props: {
   navigation: NavigationWindow
@@ -103,15 +97,24 @@ export function NavigationSessions(props: {
   const language = useLanguage()
   const tabs = useTabs()
   const pins = usePins()
+  const global = useGlobal()
+  const settingsSurface = useSettingsSurface()
+  const projectActions = createProjectSessionActions()
   const source = props.navigation.source
   const entryOf = props.navigation.entryOf
+
+  const projectOf = (server: ServerConnection.Key, projectID: string) =>
+    global
+      .serverCtx(server)
+      ?.projects.list()
+      .find((project) => project.id === projectID)
 
   const [state, setState] = persisted(Persist.window("navigation.sessions"), SessionsViewSchema, {
     collapsed: {},
     expanded: {},
   })
 
-  const [local, setLocal] = createStore<{ filters: NavigationFilters }>({ filters: EMPTY_FILTERS })
+  const weekStart = localeWeekStart(navigator.language)
 
   const view = createMemo(() =>
     navigationView(
@@ -123,14 +126,32 @@ export function NavigationSessions(props: {
         selected: source.selected(),
         open: source.open(),
         now: source.now(),
+        weekStart,
         servers: source.servers(),
         projects: source.projects(),
-        view: { filters: local.filters, collapsed: state.collapsed, expanded: state.expanded },
+        view: { collapsed: state.collapsed, expanded: state.expanded },
         hiddenUntilReply: source.hiddenUntilReply(),
       },
       settings.navigation.get(),
     ),
   )
+
+  // Git info is not stored on the session, so load it for every rendered row while the row layout shows a branch.
+  createEffect(() => {
+    const layout = shownLayout(settings.navigation.get())
+
+    if (!layout || !layoutLines(layout).some((line) => line.includes("branch"))) return
+
+    source.inbox.loadBranches(
+      view().sections.flatMap((section) =>
+        section.rows.flatMap((row) => {
+          const entry = row.kind === "session" ? entryOf(row.session.key) : undefined
+
+          return entry ? [entry] : []
+        }),
+      ),
+    )
+  })
 
   const refOf = (key: NavigationKey) => {
     const item = source.sessions().find((session) => session.key === key)
@@ -194,6 +215,22 @@ export function NavigationSessions(props: {
     )
   }
 
+  const markSectionRead = (keys: NavigationKey[], read: boolean) => {
+    const entries = keys.flatMap((key) => entryOf(key) ?? [])
+
+    entries.forEach((entry) => {
+      if (read) return source.inbox.markViewed(entry)
+
+      entry.ctx.notification.session.markUnread(entry.session.id)
+    })
+    props.navigation.announce(
+      language.plural(
+        read ? "navigation.announce.markedAllRead" : "navigation.announce.markedAllUnread",
+        entries.length,
+      ),
+    )
+  }
+
   const newGroup = (key: NavigationKey) => {
     const existing = props.groups.groups()
 
@@ -220,25 +257,21 @@ export function NavigationSessions(props: {
       groups={props.groups.groups()}
       loading={source.inbox.loading()}
       actions={props.actions}
-      filter={
-        <NavigationFilterMenu
-          filters={local.filters}
-          onFilters={(filters) => setLocal("filters", filters)}
-          projects={source.projects()}
-          servers={source.servers()}
-        />
-      }
+      options={<NavigationViewMenu />}
       onOpen={open}
       onToggleSection={(id) => setState("collapsed", id, !state.collapsed[id])}
       onShowMore={(id) => {
         const section = view().sections.find((item) => item.id === id)
 
         if (!section) return
-        setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
+        setState("expanded", id, (state.expanded[id] ?? 0) + 1)
       }}
       onNewSession={props.onNewSession}
-      onClearFilters={() => setLocal("filters", EMPTY_FILTERS)}
+      onMarkSectionRead={markSectionRead}
       onPin={pin}
+      onArchive={(key, archived) => void (archived ? archive.archiveSession(key) : archive.restoreSession(key))}
+      onHide={archive.hideSession}
+      onMarkRead={markRead}
       rowActions={(row) => (
         <NavigationRowActionButtons
           row={row}
@@ -273,6 +306,16 @@ export function NavigationSessions(props: {
       onRenameGroup={(id, name) => props.groups.rename(id, name)}
       onRecolorGroup={(id, color) => props.groups.recolor(id, color)}
       onUngroup={(id) => props.groups.ungroup(id)}
+      onEditProject={(server, projectID) => {
+        const project = projectOf(server, projectID)
+
+        if (project) settingsSurface.openProject({ server, project: project.worktree })
+      }}
+      onCloseProject={(server, projectID) => {
+        const project = projectOf(server, projectID)
+
+        if (project) projectActions.closeProject(server, project)
+      }}
       onAssignGroup={(key, group) => props.groups.assign(key, group)}
       onNewGroup={newGroup}
       onRename={(key, title) => {

@@ -961,9 +961,10 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.model.selected": {
-        const previous = event.data.previous ?? store.session.info[event.data.sessionID]?.model
+        const current = store.session.info[event.data.sessionID]?.model
+        const previous = event.data.previous ?? (current ? { ...current } : undefined)
         if (store.session.info[event.data.sessionID])
-          setStore("session", "info", event.data.sessionID, "model", event.data.model)
+          setStore("session", "info", event.data.sessionID, "model", reconcile(event.data.model))
         if (!store.session.message[event.data.sessionID]) return
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
@@ -1157,6 +1158,7 @@ export function createData(config: CreateDataInput) {
           if (existing?.type === "assistant") {
             existing.agent = event.data.agent
             existing.model = event.data.model
+            existing.credentialID = event.data.credentialID
             existing.retry = undefined
             existing.error = undefined
             existing.finish = undefined
@@ -1179,6 +1181,7 @@ export function createData(config: CreateDataInput) {
             type: "assistant",
             agent: event.data.agent,
             model: event.data.model,
+            credentialID: event.data.credentialID,
             metadata: event.metadata,
             content: [],
             snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,
@@ -1415,18 +1418,42 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID]) {
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         }
-        // The projector also deletes inbox items enqueued at or after the boundary without a cancel event.
-        setStore(
-          "session",
-          "pending",
-          event.data.sessionID,
-          (store.session.pending[event.data.sessionID] ?? []).filter((item) => item.id < event.data.to),
-        )
+        // The projector also deletes inbox items enqueued at or after the boundary without a cancel event. Prompt IDs
+        // minted by `ascending()` sort in admission order, so this hides those at once; other IDs (automation prompts
+        // are `msg_aut_*`) do not, in either direction, so read the inbox again to settle what is left.
+        const pending = store.session.pending[event.data.sessionID] ?? []
+        if (pending.length) {
+          setStore(
+            "session",
+            "pending",
+            event.data.sessionID,
+            pending.filter((item) => item.id < event.data.to),
+          )
+          sync.invalidate(`session.pending:${event.data.sessionID}`)
+          refresh(() => result.session.pending.sync(event.data.sessionID))
+        }
+        // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to the
+        // end on delivery, and automation prompts are `msg_aut_*`. So cut at the boundary's place.
+        if (messageIndex.get(event.data.sessionID)?.has(event.data.to)) {
+          message.update(event.data.sessionID, (draft, index) => {
+            const position = index.get(event.data.to)
+            if (position === undefined) return
+            for (const item of draft.splice(position)) index.delete(item.id)
+          })
+          return
+        }
+        // The boundary is older than the loaded history, so all of it was reverted: keep only inputs and read again.
+        if (!store.session.message[event.data.sessionID]?.length) return
+        anchored.delete(event.data.sessionID)
         message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findIndex((item) => item.id >= event.data.to)
-          if (position === -1) return
-          for (const item of draft.splice(position)) index.delete(item.id)
+          const inputs = new Set(result.session.input.list(event.data.sessionID))
+          const remaining = draft.filter((item) => outbox.has(item.id) || inputs.has(item.id))
+          draft.splice(0, draft.length, ...remaining)
+          index.clear()
+          remaining.forEach((item, position) => index.set(item.id, position))
         })
+        sync.invalidate(`session.message:${event.data.sessionID}`)
+        refresh(() => result.session.message.sync(event.data.sessionID))
         return
       case "session.compaction.delta":
         if (!store.session.message[event.data.sessionID]) return
@@ -1444,6 +1471,7 @@ export function createData(config: CreateDataInput) {
               status: "completed",
               reason: event.data.reason,
               model: event.data.model,
+              credentialID: event.data.credentialID,
               native: event.data.native,
               summary: event.data.text,
               cost: event.data.cost,
@@ -1457,6 +1485,7 @@ export function createData(config: CreateDataInput) {
             status: "completed",
             reason: event.data.reason,
             model: event.data.model,
+            credentialID: event.data.credentialID,
             native: event.data.native,
             summary: event.data.text,
             cost: event.data.cost,

@@ -25,7 +25,6 @@ export type ServiceTier = (typeof ServiceTiers)[number] | (string & {})
 export const ServiceTier = ProviderShared.knownString<(typeof ServiceTiers)[number]>()
 
 export const Truncations = ["auto", "disabled"] as const
-export type Truncation = (typeof Truncations)[number]
 
 export const TextVerbositySchema = TextVerbosity
 export const ResponseIncludableSchema = ProviderShared.knownString<(typeof ResponseIncludables)[number]>()

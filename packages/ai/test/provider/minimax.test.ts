@@ -1,20 +1,25 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel } from "../../src/effect.js"
+import { ai } from "../../src/effect.js"
 import { MiniMax } from "../../src/providers/minimax.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
 
 describe("MiniMax provider", () => {
   test("composes the baseline Messages and Responses protocols", () => {
     const minimax = MiniMax.minimax()
     expect(minimax.model("MiniMax-M3").api.name).toBe("messages")
-    expect(minimax.model("MiniMax-M3").api.protocol.body).toBe(AnthropicMessages.protocol.body)
-    expect(minimax.model("MiniMax-M3", { api: "responses" }).api.protocol.body).toBe(OpenResponses.protocol.body)
+    expect(internal(minimax.model("MiniMax-M3").api).protocol.body).toBe(AnthropicMessages.protocol.body)
+    expect(internal(minimax.model("MiniMax-M3", { api: "responses" }).api).protocol.body).toBe(
+      OpenResponses.protocol.body,
+    )
   })
 
   it.effect("owns API endpoints, provider identity and environment bearer authentication", () =>
@@ -31,7 +36,7 @@ describe("MiniMax provider", () => {
         expect(item.model.api.metadataKey).toBe("minimax")
         expect(item.model.api.baseURL).toBe(`https://api.minimax.io${item.base}`)
         const url = `${item.model.api.baseURL}${item.path}`
-        const headers = yield* item.model.api.auth.apply({
+        const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
           request,
           method: "POST",
           url,
@@ -47,14 +52,16 @@ describe("MiniMax provider", () => {
   it.effect("honors explicit auth and custom API bases", () =>
     Effect.gen(function* () {
       const base = MiniMax.minimax({ baseURL: "https://gateway.example/anthropic/v1" }).model("custom-model")
-      const model = LanguageModel.update(base, {
+      const model = languageModel({
+        ...base,
+        auth: undefined,
         api: base.api.with({ auth: Auth.header("x-api-key", "gateway-key") }),
       })
       const request = ai.request({ model, prompt: "Hello" })
       yield* compileRequest(request)
       expect(model.api.baseURL).toBe("https://gateway.example/anthropic/v1")
-      expect(model.api.headers?.({ request })).toEqual({ "anthropic-version": "2023-06-01" })
-      const headers = yield* model.api.auth.apply({
+      expect(internal(model.api).headers?.({ request })).toEqual({ "anthropic-version": "2023-06-01" })
+      const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
         request,
         method: "POST",
         url: "https://gateway.example/anthropic/v1/messages",

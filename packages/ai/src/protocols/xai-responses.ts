@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import type { CompactOperation } from "../route/client.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { AIError, LLMRequest } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
@@ -40,11 +40,7 @@ const Options = Schema.Struct({
 })
 export type OptionsInput = typeof Options.Type
 
-const Body = Schema.Struct({
-  ...OpenResponses.OpenResponsesBody.fields,
-  top_k: Schema.optional(Schema.Number),
-  min_p: Schema.optional(Schema.Number),
-})
+type Body = OpenResponses.OpenResponsesBody & { readonly top_k?: number; readonly min_p?: number }
 
 const adapter = {
   id: ADAPTER,
@@ -59,7 +55,9 @@ const adapter = {
   restoreHostedToolItem: (item: unknown) => (Schema.is(XAIResponsesHostedToolItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter
 
-const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<Body, AIError> {
   if (request.native?.contextManagement !== undefined)
     return yield* ProviderShared.unsupportedOperation({
       operation: "in-band-compaction",
@@ -90,9 +88,9 @@ const HOSTED_TOOLS = {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: Body,
     from: fromRequest,
   },
+  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(Options.fields), "contextManagement"],
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
   supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })
@@ -103,10 +101,10 @@ const compactFlat = ResponsesCompaction.make(adapter, (request) =>
 
 // /compact lowers the history itself, so flatten the whole request as `Protocol.make` does before every step's body:
 // past calls to namespaced tools then carry the same names as on those steps, and /compact reads the prefix they cached.
-export const compact: CompactOperation = (request, executor, options) =>
-  compactFlat(ProviderShared.flattenRequest(request), executor, options)
+export const compact: CompactOperation = (request, api, executor, options) =>
+  compactFlat(ProviderShared.flattenRequest(request), api, executor, options)
 
-export const transport = OpenResponsesChannel.transport<typeof Body.Type>({
+export const transport = OpenResponsesChannel.transport<Body>({
   id: ADAPTER,
   name: NAME,
   rotateAfterMs: 24 * 60 * 1000,

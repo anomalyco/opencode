@@ -19,7 +19,7 @@ import {
   type FinishDetails,
   type AIError,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
   type UsageInput,
 } from "./schema/index.js"
 import { Context, Deferred, Effect, Latch, Layer, Queue, Scope, Stream } from "effect"
@@ -62,7 +62,7 @@ export interface LayerOptions {
 export const complete = (
   options: FinishDetails & {
     readonly usage?: UsageInput
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
   },
   ...events: readonly StreamEvent[]
 ) => [...events, StreamEvent.finish(options)]
@@ -136,7 +136,7 @@ const make = (options: LayerOptions) =>
   })
 
 /** Provides one shared implementation under `AI` (text only; media groups are not implemented) and the test-control tag. */
-export const testLayer = (options: LayerOptions = {}) =>
+export const layer = (options: LayerOptions = {}) =>
   Layer.effectContext(
     Effect.map(make(options), (test) => Context.make(AI.Service, TestAI.make(test)).pipe(Context.add(Test, test))),
   )

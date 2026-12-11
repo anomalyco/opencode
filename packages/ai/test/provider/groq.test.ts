@@ -1,16 +1,18 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LanguageModel, Message } from "../../src/effect.js"
+import { ai, Message } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { Groq } from "../../src/providers/groq.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { weatherTool } from "../recorded-scenarios.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
   Effect.gen(function* () {
     const model = Groq.groq({ apiKey: "fixture" }).model("llama-3.3-70b-versatile")
-    expect(model.api.protocol.stream).toBe(OpenAIChat.protocol.stream)
+    expect(internal(model.api).protocol.stream).toBe(OpenAIChat.protocol.stream)
     expect(model.api.baseURL).toBe("https://api.groq.com/openai/v1")
     const compiled = yield* compileRequest(ai.request({ model, prompt: "Hello", tools: [weatherTool], maxTokens: 64 }))
     expect(compiled.body).toMatchObject({
@@ -26,8 +28,8 @@ it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
 
 it.effect("Groq lowers its own options for custom catalog identities and endpoints", () =>
   Effect.gen(function* () {
-    const model = LanguageModel.update(
-      Groq.model("qwen/qwen3.6-27b", {
+    const model = languageModel({
+      ...Groq.model("qwen/qwen3.6-27b", {
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
         headers: { "x-client": "test" },
@@ -37,8 +39,8 @@ it.effect("Groq lowers its own options for custom catalog identities and endpoin
         serviceTier: "flex",
         user: "test-user",
       }),
-      { provider: "custom-groq" },
-    )
+      provider: "custom-groq",
+    })
     const compiled = yield* compileRequest(
       ai.request({
         model,

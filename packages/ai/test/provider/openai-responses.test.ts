@@ -6,7 +6,7 @@ import {
   ai,
   AIError,
   HttpContext,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -14,29 +14,28 @@ import {
   ToolDefinition,
   ToolNamespace,
   ToolResultPart,
-  TransportError,
   Usage,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
-import { RequestExecutor } from "../../src/route/executor.js"
 import { WebSocketTransport, type ChannelCreate, type ChannelObservation } from "../../src/route/transport/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as XAI from "../../src/providers/xai.js"
 import { Meta } from "../../src/providers/meta.js"
-import { OpenAICompatibleResponses } from "../../src/protocols/openai-compatible-responses.js"
 import * as OpenAIResponses from "../../src/protocols/openai-responses.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenResponsesContinuation } from "../../src/protocols/open-responses-continuation.js"
 import * as ProviderShared from "../../src/protocols/shared.js"
 import { continuationRequest, nativeOpenAIResponsesContinuation } from "../continuation-scenarios.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse } from "../lib/http.js"
+import { dynamicResponse, fixedResponse, noHttp } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { session, through, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4.1-mini",
   provider: "openai",
   api: OpenAIResponses.api.with({
@@ -58,7 +57,7 @@ const baseChannelObserve = (_create: ChannelCreate, frame: string): Effect.Effec
     return Effect.succeed({
       type: "provider-failure",
       error: new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "provider rejected request",
           body: frame,
           cause: new Error("provider cause"),
@@ -459,38 +458,31 @@ describe("OpenAI Responses route", () => {
         readonly protocol: string | undefined
       }> = []
       let closed = false
-      const deps = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({
-          execute: () => Effect.die("unexpected HTTP request"),
+      const webSocket = WebSocketTransport.makeDirect((input) =>
+        Effect.succeed({
+          send: (message) =>
+            Effect.sync(() => {
+              opened.push({
+                url: input.url,
+                authorization: input.headers.authorization,
+                protocol: input.headers["openai-beta"],
+              })
+              sent.push(message)
+            }),
+          receive: Stream.fromArray([
+            ProviderShared.encodeJson({ type: "response.created", response: { id: "resp_ws" } }),
+            ProviderShared.encodeJson({
+              type: "response.output_item.added",
+              item: { type: "message", id: "msg_1" },
+            }),
+            ProviderShared.encodeJson({ type: "response.output_text.delta", item_id: "msg_1", delta: "Hi" }),
+            ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_ws" } }),
+          ]),
+          close: Effect.sync(() => {
+            closed = true
+          }),
         }),
       )
-      const webSocket = WebSocketTransport.makeDirect({
-        open: (input) =>
-          Effect.succeed({
-            sendText: (message) =>
-              Effect.sync(() => {
-                opened.push({
-                  url: input.url,
-                  authorization: input.headers.authorization,
-                  protocol: input.headers["openai-beta"],
-                })
-                sent.push(message)
-              }),
-            messages: Stream.fromArray([
-              ProviderShared.encodeJson({ type: "response.created", response: { id: "resp_ws" } }),
-              ProviderShared.encodeJson({
-                type: "response.output_item.added",
-                item: { type: "message", id: "msg_1" },
-              }),
-              ProviderShared.encodeJson({ type: "response.output_text.delta", item_id: "msg_1", delta: "Hi" }),
-              ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_ws" } }),
-            ]),
-            close: Effect.sync(() => {
-              closed = true
-            }),
-          }),
-      })
       const response = yield* generateResponse(
         ai.request({
           model: OpenAI.openai({
@@ -500,8 +492,8 @@ describe("OpenAI Responses route", () => {
           }).model("gpt-4.1-mini"),
           prompt: "Say hello.",
         }),
-        { webSocket },
-      ).pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
+        { webSocket: session },
+      ).pipe(Effect.provideContext(through(webSocket)), Effect.provide(AI.layer.pipe(Layer.provide(noHttp))))
 
       expect(response.text).toBe("Hi")
       expect(opened).toEqual([
@@ -535,27 +527,26 @@ describe("OpenAI Responses route", () => {
           ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_old" } }),
         ]),
       ]
-      const webSocket = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: () => Effect.void,
-            messages: streams.shift() ?? Stream.die("unexpected WebSocket open"),
-            close: Effect.void,
-          }),
-      })
-      const deps = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+      const webSocket = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: () => Effect.void,
+          receive: streams.shift() ?? Stream.die("unexpected WebSocket open"),
+          close: Effect.void,
+        }),
       )
       const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const errors = yield* Effect.forEach(["late", "mismatch"], (prompt) =>
         ai
-          .generate(ai.request({ model, prompt }), { webSocket })
-          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))), Effect.flip),
+          .generate(ai.request({ model, prompt }), { webSocket: session })
+          .pipe(
+            Effect.provideContext(through(webSocket)),
+            Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
+            Effect.flip,
+          ),
       )
 
-      expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidProviderOutput", "InvalidProviderOutput"])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["InvalidOutput", "InvalidOutput"])
       expect(errors[0]?.message).toContain("before response.created")
       expect(errors[1]?.message).toContain("response ID changed")
     }),
@@ -563,31 +554,26 @@ describe("OpenAI Responses route", () => {
 
   it.effect("tolerates keepalive and provider notifications before response.created", () =>
     Effect.gen(function* () {
-      const webSocket = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: () => Effect.void,
-            messages: Stream.fromArray([
-              ProviderShared.encodeJson({ type: "keepalive", sequence_number: 0 }),
-              ProviderShared.encodeJson({ type: "codex.rate_limits" }),
-              ProviderShared.encodeJson({ type: "response.created", response: { id: "resp_alive" } }),
-              ProviderShared.encodeJson({
-                type: "response.completed",
-                response: { id: "resp_alive", usage: { input_tokens: 1, output_tokens: 1 } },
-              }),
-            ]),
-            close: Effect.void,
-          }),
-      })
-      const deps = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+      const webSocket = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: () => Effect.void,
+          receive: Stream.fromArray([
+            ProviderShared.encodeJson({ type: "keepalive", sequence_number: 0 }),
+            ProviderShared.encodeJson({ type: "codex.rate_limits" }),
+            ProviderShared.encodeJson({ type: "response.created", response: { id: "resp_alive" } }),
+            ProviderShared.encodeJson({
+              type: "response.completed",
+              response: { id: "resp_alive", usage: { input_tokens: 1, output_tokens: 1 } },
+            }),
+          ]),
+          close: Effect.void,
+        }),
       )
       const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const response = yield* ai
-        .generate(ai.request({ model, prompt: "hi" }), { webSocket })
-        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
+        .generate(ai.request({ model, prompt: "hi" }), { webSocket: session })
+        .pipe(Effect.provideContext(through(webSocket)), Effect.provide(AI.layer.pipe(Layer.provide(noHttp))))
       expect(response.finish?.reason).toBe("stop")
     }),
   )
@@ -910,6 +896,92 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("continues with a changed max_output_tokens", () =>
+    Effect.gen(function* () {
+      const firstInput = [{ type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }]
+      const request = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        max_output_tokens: 256000,
+        input: firstInput,
+      }
+      const first = continuationDriver(request)
+      const create = yield* first.create(undefined)
+      const saved = checkpoint(
+        yield* first.observe(
+          create,
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+      const nextInput = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+      const continued = yield* continuationDriver({
+        ...request,
+        max_output_tokens: 255999,
+        input: [...firstInput, nextInput],
+      }).create(saved)
+
+      expect(continued.mode).toBe("incremental")
+      expect(ProviderShared.decodeJson(continued.message)).toMatchObject({
+        previous_response_id: "resp_1",
+        max_output_tokens: 255999,
+        input: [nextInput],
+      })
+    }),
+  )
+
+  it.effect("uses a full request when max_output_tokens presence changes", () =>
+    Effect.gen(function* () {
+      const firstInput = [{ type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }]
+      const nextInput = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+      const appended = [...firstInput, nextInput]
+      const withLimit = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        max_output_tokens: 256000,
+        input: firstInput,
+      }
+      const withoutLimit = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        input: firstInput,
+      }
+      const save = (request: Readonly<Record<string, unknown>>) =>
+        Effect.gen(function* () {
+          const driver = continuationDriver(request)
+          return checkpoint(
+            yield* driver.observe(
+              yield* driver.create(undefined),
+              ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+            ),
+          )
+        })
+      const savedWith = yield* save(withLimit)
+      const savedWithout = yield* save(withoutLimit)
+
+      const removed = yield* continuationDriver({ ...withoutLimit, input: appended }).create(savedWith)
+      expect(removed.mode).toBe("full")
+      const removedBody = ProviderShared.decodeJson(removed.message)
+      expect(removedBody).toMatchObject({ input: appended })
+      expect(removedBody).not.toHaveProperty("previous_response_id")
+      expect(removedBody).not.toHaveProperty("max_output_tokens")
+
+      const added = yield* continuationDriver({ ...withLimit, input: appended }).create(savedWithout)
+      expect(added.mode).toBe("full")
+      const addedBody = ProviderShared.decodeJson(added.message)
+      expect(addedBody).toMatchObject({ max_output_tokens: 256000, input: appended })
+      expect(addedBody).not.toHaveProperty("previous_response_id")
+
+      const absent = yield* continuationDriver({ ...withoutLimit, input: appended }).create(savedWithout)
+      expect(absent.mode).toBe("incremental")
+      const absentBody = ProviderShared.decodeJson(absent.message)
+      expect(absentBody).toMatchObject({ previous_response_id: "resp_1", input: [nextInput] })
+      expect(absentBody).not.toHaveProperty("max_output_tokens")
+    }),
+  )
+
   it.effect("stages no checkpoint for incomplete or ID-less completion", () =>
     Effect.gen(function* () {
       const driver = continuationDriver({ type: "response.create", model: "gpt-5.2", input: [] })
@@ -949,13 +1021,13 @@ describe("OpenAI Responses route", () => {
       expect(missing).toMatchObject({
         type: "rejected",
         recovery: "retry-full",
-        error: { reason: { _tag: "Transport", delivery: "rejected", recovery: "retry-full" } },
+        error: { reason: { _tag: "Network", delivery: "rejected", recovery: "retry-full" } },
       })
       expect(limit).toMatchObject({
         type: "rejected",
         recovery: "rotate-and-retry-full",
         error: {
-          reason: { _tag: "Transport", delivery: "rejected", recovery: "rotate-and-retry-full" },
+          reason: { _tag: "Network", delivery: "rejected", recovery: "rotate-and-retry-full" },
         },
       })
       for (const observation of [missing, limit]) {
@@ -1018,7 +1090,7 @@ describe("OpenAI Responses route", () => {
       })
       expect(yield* second.observe(yield* second.create(saved), overflow)).toMatchObject({
         type: "provider-failure",
-        error: { reason: { _tag: "InvalidRequest", classification: "context-overflow" } },
+        error: { reason: { _tag: "ContextOverflow" } },
       })
 
       // A retryable failure stays one: the runner retries it, and the transport has already dropped the
@@ -1029,7 +1101,7 @@ describe("OpenAI Responses route", () => {
       })
       expect(yield* second.observe(yield* second.create(saved), internal)).toMatchObject({
         type: "provider-failure",
-        error: { reason: { _tag: "ProviderInternal" } },
+        error: { reason: { _tag: "Provider" } },
       })
     }),
   )
@@ -1100,7 +1172,12 @@ describe("OpenAI Responses route", () => {
             },
           }),
           {
-            webSocket: {
+            webSocket: session,
+          },
+        )
+        .pipe(
+          Effect.provideContext(
+            through({
               execute: (exchange) =>
                 Effect.gen(function* () {
                   expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
@@ -1111,10 +1188,8 @@ describe("OpenAI Responses route", () => {
                     .pipe(Effect.flatMap((create) => Ref.set(message, create.message)))
                   return { frames: exchange.fallback(), complete: Effect.void }
                 }),
-            },
-          },
-        )
-        .pipe(
+            }),
+          ),
           Effect.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -1158,7 +1233,12 @@ describe("OpenAI Responses route", () => {
             http: { body: { metadata: { source: "overlay\uDC00" } } },
           }),
           {
-            webSocket: {
+            webSocket: session,
+          },
+        )
+        .pipe(
+          Effect.provideContext(
+            through({
               execute: (exchange) =>
                 Effect.gen(function* () {
                   yield* exchange.driver
@@ -1166,10 +1246,8 @@ describe("OpenAI Responses route", () => {
                     .pipe(Effect.flatMap((create) => Ref.set(message, create.message)))
                   return { frames: exchange.fallback(), complete: Effect.void }
                 }),
-            },
-          },
-        )
-        .pipe(
+            }),
+          ),
           Effect.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -1195,33 +1273,34 @@ describe("OpenAI Responses route", () => {
 
   it.effect("builds xAI WebSocket requests without OpenAI handshake headers", () =>
     Effect.gen(function* () {
-      const deps = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
-      )
       const response = yield* generateResponse(ai.request({ model: xaiModel, prompt: "Say hello." }), {
-        webSocket: {
-          execute: (exchange) =>
-            Effect.gen(function* () {
-              expect(exchange.connect.url).toBe("wss://api.x.ai/v1/responses")
-              expect(exchange.connect.rotateAfterMs).toBe(24 * 60 * 1000)
-              expect(exchange.connect.headers.authorization).toBe("Bearer test")
-              expect(exchange.connect.headers["openai-beta"]).toBeUndefined()
-              expect(JSON.parse((yield* exchange.driver.create(undefined)).message)).toMatchObject({
-                type: "response.create",
-                model: "grok-4.5",
-                store: false,
-              })
-              return {
-                frames: Stream.make(
-                  JSON.stringify({ type: "response.created", response: { id: "resp_xai" } }),
-                  JSON.stringify({ type: "response.completed", response: { id: "resp_xai" } }),
-                ),
-                complete: Effect.void,
-              }
-            }),
-        },
-      }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))))
+        webSocket: session,
+      }).pipe(
+        Effect.provideContext(
+          through({
+            execute: (exchange) =>
+              Effect.gen(function* () {
+                expect(exchange.connect.url).toBe("wss://api.x.ai/v1/responses")
+                expect(exchange.connect.rotateAfterMs).toBe(24 * 60 * 1000)
+                expect(exchange.connect.headers.authorization).toBe("Bearer test")
+                expect(exchange.connect.headers["openai-beta"]).toBeUndefined()
+                expect(JSON.parse((yield* exchange.driver.create(undefined)).message)).toMatchObject({
+                  type: "response.create",
+                  model: "grok-4.5",
+                  store: false,
+                })
+                return {
+                  frames: Stream.make(
+                    JSON.stringify({ type: "response.created", response: { id: "resp_xai" } }),
+                    JSON.stringify({ type: "response.completed", response: { id: "resp_xai" } }),
+                  ),
+                  complete: Effect.void,
+                }
+              }),
+          }),
+        ),
+        Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
+      )
 
       expect(response.finish.reason).toBe("stop")
     }),
@@ -1231,10 +1310,6 @@ describe("OpenAI Responses route", () => {
   // `Authorization: Bearer` for Entra tokens. Rewriting a key into a bearer is rejected.
   it.effect("builds Azure WebSocket requests with v1 URLs and the route's auth header", () =>
     Effect.gen(function* () {
-      const deps = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
-      )
       const entra = Azure.azure({ resourceName: "opencode-test" }).model("deployment")
       const cases = [
         {
@@ -1242,7 +1317,11 @@ describe("OpenAI Responses route", () => {
           headers: { "api-key": "azure-key", authorization: undefined },
         },
         {
-          model: LanguageModel.update(entra, { api: entra.api.with({ auth: Auth.bearer("entra-token") }) }),
+          model: languageModel({
+            ...entra,
+            auth: undefined,
+            api: entra.api.with({ auth: Auth.bearer("entra-token") }),
+          }),
           headers: { "api-key": undefined, authorization: "Bearer entra-token" },
         },
       ]
@@ -1250,30 +1329,35 @@ describe("OpenAI Responses route", () => {
       yield* Effect.forEach(cases, (item) =>
         ai
           .generate(ai.request({ model: item.model, prompt: "Say hello." }), {
-            webSocket: {
-              execute: (exchange) =>
-                Effect.gen(function* () {
-                  expect(exchange.connect.url).toBe("wss://opencode-test.openai.azure.com/openai/v1/responses")
-                  expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
-                  expect(exchange.connect.headers.authorization).toBe(item.headers.authorization)
-                  expect(exchange.connect.headers["api-key"]).toBe(item.headers["api-key"])
-                  expect(exchange.connect.headers["openai-beta"]).toBeUndefined()
-                  expect(JSON.parse((yield* exchange.driver.create(undefined)).message)).toMatchObject({
-                    type: "response.create",
-                    model: "deployment",
-                    store: false,
-                  })
-                  return {
-                    frames: Stream.make(
-                      JSON.stringify({ type: "response.created", response: { id: "resp_azure" } }),
-                      JSON.stringify({ type: "response.completed", response: { id: "resp_azure" } }),
-                    ),
-                    complete: Effect.void,
-                  }
-                }),
-            },
+            webSocket: session,
           })
-          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps)))),
+          .pipe(
+            Effect.provideContext(
+              through({
+                execute: (exchange) =>
+                  Effect.gen(function* () {
+                    expect(exchange.connect.url).toBe("wss://opencode-test.openai.azure.com/openai/v1/responses")
+                    expect(exchange.connect.rotateAfterMs).toBe(55 * 60 * 1000)
+                    expect(exchange.connect.headers.authorization).toBe(item.headers.authorization)
+                    expect(exchange.connect.headers["api-key"]).toBe(item.headers["api-key"])
+                    expect(exchange.connect.headers["openai-beta"]).toBeUndefined()
+                    expect(JSON.parse((yield* exchange.driver.create(undefined)).message)).toMatchObject({
+                      type: "response.create",
+                      model: "deployment",
+                      store: false,
+                    })
+                    return {
+                      frames: Stream.make(
+                        JSON.stringify({ type: "response.created", response: { id: "resp_azure" } }),
+                        JSON.stringify({ type: "response.completed", response: { id: "resp_azure" } }),
+                      ),
+                      complete: Effect.void,
+                    }
+                  }),
+              }),
+            ),
+            Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
+          ),
       )
     }),
   )
@@ -1311,9 +1395,10 @@ describe("OpenAI Responses route", () => {
       yield* Effect.forEach(cases, (item) =>
         ai
           .generate(ai.request({ model: item.model, prompt: "Say hello." }), {
-            webSocket: { execute: () => Effect.die("unexpected WebSocket request") },
+            webSocket: session,
           })
           .pipe(
+            Effect.provideContext(unused("unexpected WebSocket request")),
             Effect.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -1356,18 +1441,17 @@ describe("OpenAI Responses route", () => {
   it.effect("closes a direct WebSocket execution after partial consumption", () =>
     Effect.gen(function* () {
       const closed = yield* Ref.make(false)
-      const webSocket = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: () => Effect.void,
-            messages: Stream.fromArray([
-              ProviderShared.encodeJson({ type: "response.created", response: { id: "resp_ws" } }),
-              ProviderShared.encodeJson({ type: "response.output_text.delta", item_id: "msg_1", delta: "Hi" }),
-              ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_ws" } }),
-            ]),
-            close: Ref.set(closed, true),
-          }),
-      })
+      const webSocket = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: () => Effect.void,
+          receive: Stream.fromArray([
+            ProviderShared.encodeJson({ type: "response.created", response: { id: "resp_ws" } }),
+            ProviderShared.encodeJson({ type: "response.output_text.delta", item_id: "msg_1", delta: "Hi" }),
+            ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_ws" } }),
+          ]),
+          close: Ref.set(closed, true),
+        }),
+      )
 
       yield* ai
         .stream(
@@ -1375,21 +1459,13 @@ describe("OpenAI Responses route", () => {
             model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
             prompt: "Say hello.",
           }),
-          { webSocket },
+          { webSocket: session },
         )
         .pipe(
+          Stream.provideContext(through(webSocket)),
           Stream.take(1),
           Stream.runDrain,
-          Effect.provide(
-            AI.layer.pipe(
-              Layer.provide(
-                Layer.succeed(
-                  RequestExecutor.Service,
-                  RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
-                ),
-              ),
-            ),
-          ),
+          Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
         )
 
       expect(yield* Ref.get(closed)).toBe(true)
@@ -1421,44 +1497,34 @@ describe("OpenAI Responses route", () => {
               prompt: "Say hello.",
             }),
             {
-              webSocket: WebSocketTransport.makeDirect({
-                open: () =>
-                  Effect.succeed({
-                    sendText: () => Effect.void,
-                    messages: Stream.make(ProviderShared.encodeJson(event)).pipe(Stream.concat(Stream.never)),
-                    close: Effect.void,
-                  }),
-              }),
+              webSocket: session,
             },
           )
           .pipe(
-            Effect.provide(
-              AI.layer.pipe(
-                Layer.provide(
-                  Layer.succeed(
-                    RequestExecutor.Service,
-                    RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
-                  ),
+            Effect.provideContext(
+              through(
+                WebSocketTransport.makeDirect(() =>
+                  Effect.succeed({
+                    send: () => Effect.void,
+                    receive: Stream.make(ProviderShared.encodeJson(event)).pipe(Stream.concat(Stream.never)),
+                    close: Effect.void,
+                  }),
                 ),
               ),
             ),
+            Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
             Effect.flip,
           ),
       )
 
-      expect(errors.map((error) => error.reason._tag)).toEqual([
-        "ProviderInternal",
-        "RateLimit",
-        "ProviderInternal",
-        "UnknownProvider",
-      ])
+      expect(errors.map((error) => error.reason._tag)).toEqual(["Provider", "RateLimit", "Provider", "Provider"])
     }),
   )
 
   it.effect("marks post-send WebSocket failures with delivery state", () =>
     Effect.gen(function* () {
       const failure = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "socket closed",
           transport: "websocket",
           operation: "read",
@@ -1471,29 +1537,28 @@ describe("OpenAI Responses route", () => {
           Stream.concat(Stream.fail(failure)),
         ),
       ]
-      const deps = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
+      const webSocket = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          send: () => Effect.void,
+          receive: streams.shift() ?? Stream.die("unexpected WebSocket open"),
+          close: Effect.void,
+        }),
       )
-      const webSocket = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            sendText: () => Effect.void,
-            messages: streams.shift() ?? Stream.die("unexpected WebSocket open"),
-            close: Effect.void,
-          }),
-      })
       const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const errors = yield* Effect.forEach(["first", "second"], (prompt) =>
         ai
-          .generate(ai.request({ model, prompt }), { webSocket })
-          .pipe(Effect.provide(AI.layer.pipe(Layer.provide(deps))), Effect.flip),
+          .generate(ai.request({ model, prompt }), { webSocket: session })
+          .pipe(
+            Effect.provideContext(through(webSocket)),
+            Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
+            Effect.flip,
+          ),
       )
 
       expect(errors.map((error) => error.reason)).toEqual([
-        expect.objectContaining({ _tag: "Transport", phase: "close", delivery: "ambiguous" }),
-        expect.objectContaining({ _tag: "Transport", phase: "close", delivery: "accepted" }),
+        expect.objectContaining({ _tag: "Network", phase: "close", delivery: "ambiguous" }),
+        expect.objectContaining({ _tag: "Network", phase: "close", delivery: "accepted" }),
       ])
     }),
   )
@@ -1507,7 +1572,7 @@ describe("OpenAI Responses route", () => {
       ).pipe(Effect.flip)
 
       expect(error.message).toContain("closed before opening")
-      expect(error.reason).toMatchObject({ _tag: "Transport", phase: "connect", delivery: "not-sent" })
+      expect(error.reason).toMatchObject({ _tag: "Network", phase: "connect", delivery: "not-sent" })
     }),
   )
 
@@ -1525,7 +1590,7 @@ describe("OpenAI Responses route", () => {
       ).pipe(Effect.flip)
 
       expect(error.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         code: "ENOTFOUND",
         phase: "connect",
         delivery: "not-sent",
@@ -1538,9 +1603,7 @@ describe("OpenAI Responses route", () => {
       yield* ai
         .generate({
           ...request,
-          model: LanguageModel.update(model, {
-            api: model.api.with({ query: { "api-version": "v1" } }),
-          }),
+          model: languageModel({ ...model, api: model.api.with({ query: { "api-version": "v1" } }) }),
         })
         .pipe(
           Effect.provide(
@@ -1614,7 +1677,7 @@ describe("OpenAI Responses route", () => {
     return ai
       .generate({
         ...request,
-        model: LanguageModel.update(oauth, { api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
+        model: languageModel({ ...oauth, auth: undefined, api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
       })
       .pipe(
         Effect.provide(
@@ -1648,7 +1711,13 @@ describe("OpenAI Responses route", () => {
         model: "gpt-4.1-mini",
         input: [
           { type: "message", role: "user", content: [{ type: "input_text", text: "What is the weather?" }] },
-          { type: "function_call", call_id: "call_1", name: "lookup", arguments: '{"query":"weather"}' },
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "lookup",
+            arguments: '{"query":"weather"}',
+            status: "completed",
+          },
           { type: "function_call_output", call_id: "call_1", output: '{"forecast":"sunny"}' },
         ],
         store: false,
@@ -1935,10 +2004,10 @@ describe("OpenAI Responses route", () => {
         { type: "function_call", call_id: "call_video", name: "record", arguments: "{}" },
         { type: "function_call_output", call_id: "call_video", output: [tool] },
       ]
-      const custom = LanguageModel.make({
+      const custom = languageModel({
         id: "video-model",
         provider: "custom",
-        api: OpenAICompatibleResponses.api.with({ baseURL: "https://provider.example/v1" }),
+        api: OpenResponses.api.with({ baseURL: "https://provider.example/v1" }),
       })
       expect(
         (yield* compileRequest(ai.request({ model: custom, messages }))).body.input,
@@ -2285,7 +2354,7 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
+          model: languageModel({ ...model, capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "request_cache",
         }),
@@ -2329,7 +2398,7 @@ describe("OpenAI Responses route", () => {
         cacheWriteInputTokens: 2,
         reasoningTokens: 0,
         totalTokens: 7,
-        providerMetadata: {
+        native: {
           openai: {
             input_tokens: 5,
             output_tokens: 2,
@@ -2342,7 +2411,7 @@ describe("OpenAI Responses route", () => {
 
       expect(response.text).toBe("Hello!")
       expect(response.events).toEqual([
-        { type: "text-start", id: "msg_1", providerMetadata: { openai: { itemId: "msg_1" } } },
+        { type: "text-start", id: "msg_1", native: { openai: { itemId: "msg_1" } } },
         { type: "text-delta", id: "msg_1", text: "Hello" },
         { type: "text-delta", id: "msg_1", text: "!" },
         { type: "text-end", id: "msg_1" },
@@ -2350,7 +2419,7 @@ describe("OpenAI Responses route", () => {
           type: "finish",
           reason: "stop",
           raw: undefined,
-          providerMetadata: { openai: { responseId: "resp_1", serviceTier: "default" } },
+          native: { openai: { responseId: "resp_1", serviceTier: "default" } },
           usage,
         },
       ])
@@ -2372,11 +2441,11 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0 })
+      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: { usd: 0, source: "provider" } })
     }),
   )
 
-  it.effect("preserves standard refusal content as ordinary assistant text", () =>
+  it.effect("keeps standard refusal content as assistant text and finishes it as content-filter", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(request).pipe(
         Effect.provide(
@@ -2439,12 +2508,12 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finish).toEqual({ reason: "stop", raw: undefined })
+      expect(response.finish).toEqual({ reason: "content-filter", raw: "refusal" })
       expect(response.message.content).toEqual([
         {
           type: "text",
           text: "I can't help with that.",
-          providerMetadata: { openai: { itemId: "msg_refusal", phase: "final_answer" } },
+          native: { openai: { itemId: "msg_refusal", phase: "final_answer" } },
         },
       ])
 
@@ -2471,7 +2540,7 @@ describe("OpenAI Responses route", () => {
       ]
       for (const event of events) {
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
       }
     }),
   )
@@ -2514,17 +2583,17 @@ describe("OpenAI Responses route", () => {
         {
           type: "text",
           text: "Checking.",
-          providerMetadata: { openai: { itemId: "msg_commentary", phase: "commentary" } },
+          native: { openai: { itemId: "msg_commentary", phase: "commentary" } },
         },
         {
           type: "text",
           text: "Finished.",
-          providerMetadata: { openai: { itemId: "msg_final", phase: "final_answer" } },
+          native: { openai: { itemId: "msg_final", phase: "final_answer" } },
         },
         {
           type: "text",
           text: "Unclassified.",
-          providerMetadata: { openai: { itemId: "msg_null", phase: null } },
+          native: { openai: { itemId: "msg_null", phase: null } },
         },
       ])
 
@@ -2575,7 +2644,7 @@ describe("OpenAI Responses route", () => {
 
       expect(response.text).toBe("Indexed")
       expect(response.message.content).toEqual([
-        { type: "text", text: "Indexed", providerMetadata: { openai: { itemId: "msg_1" } } },
+        { type: "text", text: "Indexed", native: { openai: { itemId: "msg_1" } } },
       ])
     }),
   )
@@ -2685,6 +2754,7 @@ describe("OpenAI Responses route", () => {
           namespace: "crm",
           name: "lookup",
           arguments: '{"id":"123"}',
+          status: "completed",
         },
         { type: "function_call_output", call_id: "call_1", output: '{"customer":"Ada"}' },
       ])
@@ -2736,7 +2806,7 @@ describe("OpenAI Responses route", () => {
         {
           type: "reasoning",
           text: "Thinking",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "state" } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "state" } },
         },
       ])
     }),
@@ -2784,7 +2854,7 @@ describe("OpenAI Responses route", () => {
         {
           type: "reasoning",
           text: "Raw",
-          providerMetadata: { openai: { itemId: "", reasoningEncryptedContent: "state" } },
+          native: { openai: { itemId: "", reasoningEncryptedContent: "state" } },
         },
       ])
     }),
@@ -2825,7 +2895,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("response.output_text.delta is missing item_id")
     }),
   )
@@ -2846,7 +2916,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("response.output_text.delta is missing item_id")
     }),
   )
@@ -2923,7 +2993,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.message).toContain(`${event.type} is missing item_id`)
       }
     }),
@@ -2944,7 +3014,7 @@ describe("OpenAI Responses route", () => {
             Effect.provide(fixedResponse(sseEvents(event, { type: "response.completed", response: { id: "resp_1" } }))),
             Effect.flip,
           )
-        expect(error.reason._tag).toBe("InvalidProviderOutput")
+        expect(error.reason._tag).toBe("InvalidOutput")
         expect(error.message).toContain(`${event.type} is missing item_id`)
       }
     }),
@@ -2999,12 +3069,12 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.events.filter((event) => event.type.startsWith("text-"))).toEqual([
-        { type: "text-start", id: "msg_1", providerMetadata: { openai: { itemId: "msg_1" } } },
-        { type: "text-delta", id: "msg_1", text: "First", providerMetadata: undefined },
-        { type: "text-end", id: "msg_1", providerMetadata: { openai: { itemId: "msg_1" } } },
-        { type: "text-start", id: "msg_2", providerMetadata: { openai: { itemId: "msg_2" } } },
-        { type: "text-delta", id: "msg_2", text: "Second", providerMetadata: undefined },
-        { type: "text-end", id: "msg_2", providerMetadata: { openai: { itemId: "msg_2" } } },
+        { type: "text-start", id: "msg_1", native: { openai: { itemId: "msg_1" } } },
+        { type: "text-delta", id: "msg_1", text: "First", native: undefined },
+        { type: "text-end", id: "msg_1", native: { openai: { itemId: "msg_1" } } },
+        { type: "text-start", id: "msg_2", native: { openai: { itemId: "msg_2" } } },
+        { type: "text-delta", id: "msg_2", text: "Second", native: undefined },
+        { type: "text-end", id: "msg_2", native: { openai: { itemId: "msg_2" } } },
       ])
     }),
   )
@@ -3038,9 +3108,9 @@ describe("OpenAI Responses route", () => {
         {
           type: "reasoning",
           text: "thinking",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
-        { type: "text", text: "Hello", providerMetadata: { openai: { itemId: "msg_1" } } },
+        { type: "text", text: "Hello", native: { openai: { itemId: "msg_1" } } },
       ])
     }),
   )
@@ -3072,7 +3142,7 @@ describe("OpenAI Responses route", () => {
         expect.objectContaining({
           type: "reasoning-end",
           id: "rs_1:0",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         }),
       )
     }),
@@ -3122,7 +3192,7 @@ describe("OpenAI Responses route", () => {
       expect(response.message.content).toContainEqual({
         type: "reasoning",
         text: "Checked the diff.",
-        providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+        native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
       })
     }),
   )
@@ -3231,20 +3301,20 @@ describe("OpenAI Responses route", () => {
         {
           type: "reasoning-start",
           id: "rs_1:0",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:0", text: "First" },
-        { type: "reasoning-end", id: "rs_1:0", providerMetadata: { openai: { itemId: "rs_1" } } },
+        { type: "reasoning-end", id: "rs_1:0", native: { openai: { itemId: "rs_1" } } },
         {
           type: "reasoning-start",
           id: "rs_1:1",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
         { type: "reasoning-delta", id: "rs_1:1", text: "Second" },
         {
           type: "reasoning-end",
           id: "rs_1:1",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
         { type: "finish", reason: "stop", raw: undefined },
       ])
@@ -3286,31 +3356,31 @@ describe("OpenAI Responses route", () => {
         {
           type: "reasoning-start",
           id: "rs_1:0",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
-        { type: "reasoning-delta", id: "rs_1:0", text: "First", providerMetadata: undefined },
-        { type: "reasoning-end", id: "rs_1:0", providerMetadata: { openai: { itemId: "rs_1" } } },
+        { type: "reasoning-delta", id: "rs_1:0", text: "First", native: undefined },
+        { type: "reasoning-end", id: "rs_1:0", native: { openai: { itemId: "rs_1" } } },
         {
           type: "reasoning-start",
           id: "rs_1:1",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
-        { type: "reasoning-delta", id: "rs_1:1", text: "Second", providerMetadata: undefined },
+        { type: "reasoning-delta", id: "rs_1:1", text: "Second", native: undefined },
         {
           type: "reasoning-end",
           id: "rs_1:1",
-          providerMetadata: { openai: { itemId: "rs_1" } },
+          native: { openai: { itemId: "rs_1" } },
         },
         {
           type: "reasoning-start",
           id: "rs_1:2",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
-        { type: "reasoning-delta", id: "rs_1:2", text: "Third", providerMetadata: undefined },
+        { type: "reasoning-delta", id: "rs_1:2", text: "Third", native: undefined },
         {
           type: "reasoning-end",
           id: "rs_1:2",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
     }),
@@ -3333,7 +3403,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("started reasoning before the previous item ended")
     }),
   )
@@ -3492,14 +3562,14 @@ describe("OpenAI Responses route", () => {
         {
           type: "reasoning-start",
           id: "rs_1:0",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: null } },
         },
-        { type: "reasoning-delta", id: "rs_1:0", text: "Checked the diff.", providerMetadata: undefined },
+        { type: "reasoning-delta", id: "rs_1:0", text: "Checked the diff.", native: undefined },
         {
           type: "reasoning-end",
           id: "rs_1:0",
           text: "Checked the diff.",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
 
@@ -3545,7 +3615,7 @@ describe("OpenAI Responses route", () => {
 
       expect(response.reasoning).toBe("Streamed")
       expect(response.events.filter((event) => event.type === "reasoning-delta")).toEqual([
-        { type: "reasoning-delta", id: "rs_1:0", text: "Streamed", providerMetadata: undefined },
+        { type: "reasoning-delta", id: "rs_1:0", text: "Streamed", native: undefined },
       ])
     }),
   )
@@ -3577,11 +3647,11 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.events.filter((event) => event.type === "reasoning-end")).toEqual([
-        { type: "reasoning-end", id: "rs_1:0", providerMetadata: { openai: { itemId: "rs_1" } } },
+        { type: "reasoning-end", id: "rs_1:0", native: { openai: { itemId: "rs_1" } } },
         {
           type: "reasoning-end",
           id: "rs_1:1",
-          providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
       ])
     }),
@@ -3598,7 +3668,7 @@ describe("OpenAI Responses route", () => {
               {
                 type: "reasoning",
                 text: "Checked the previous diff.",
-                providerMetadata: {
+                native: {
                   openai: {
                     itemId: "rs_1",
                     reasoningEncryptedContent: "encrypted-state",
@@ -3658,7 +3728,7 @@ describe("OpenAI Responses route", () => {
               {
                 type: "reasoning",
                 text: "Checked order.",
-                providerMetadata: {
+                native: {
                   openai: {
                     itemId: "rs_1",
                     reasoningEncryptedContent: "encrypted-state",
@@ -3700,7 +3770,7 @@ describe("OpenAI Responses route", () => {
               {
                 type: "reasoning",
                 text: "Checked the previous diff.",
-                providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+                native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
               },
             ]),
           ],
@@ -3732,7 +3802,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 input: { query: "effect 4" },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               }),
               {
                 type: "tool-result",
@@ -3740,7 +3810,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 result: { type: "json", value: item },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               },
             ]),
             Message.user("Continue."),
@@ -3770,7 +3840,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 input: { query: "effect 4" },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               }),
               {
                 type: "tool-result",
@@ -3778,7 +3848,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 result: { type: "json", value: item },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               },
             ]),
             Message.user("Continue."),
@@ -3812,7 +3882,7 @@ describe("OpenAI Responses route", () => {
               name: item.type,
               result: { type: "json", value: item },
               providerExecuted: true,
-              providerMetadata: { openai: { itemId: item.id } },
+              native: { openai: { itemId: item.id } },
             }),
           ),
         }),
@@ -3839,7 +3909,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 input: { query: "effect 4" },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               }),
               {
                 type: "tool-result",
@@ -3847,7 +3917,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 result: { type: "json", value: item },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               },
             ]),
             Message.user("Continue."),
@@ -3880,7 +3950,7 @@ describe("OpenAI Responses route", () => {
                 name: "web_search",
                 result: { type: "json", value: { type: "web_search_call", id: "ws_other", status: "completed" } },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ws_1" } },
+                native: { openai: { itemId: "ws_1" } },
               },
             ]),
           ],
@@ -3907,39 +3977,39 @@ describe("OpenAI Responses route", () => {
               {
                 type: "text",
                 text: "Hello",
-                providerMetadata: { openai: { itemId: "history_1" } },
+                native: { openai: { itemId: "history_1" } },
               },
               {
                 type: "text",
                 text: "World",
-                providerMetadata: { openai: { itemId: `message_${"a".repeat(64)}` } },
+                native: { openai: { itemId: `message_${"a".repeat(64)}` } },
               },
               {
                 type: "reasoning",
                 text: "Checked the diff.",
-                providerMetadata: { openai: { itemId: "thinking_1", reasoningEncryptedContent: "encrypted-state" } },
+                native: { openai: { itemId: "thinking_1", reasoningEncryptedContent: "encrypted-state" } },
               },
               {
                 type: "reasoning",
                 text: "Missing suffix.",
-                providerMetadata: { openai: { itemId: "rs_", reasoningEncryptedContent: "another-state" } },
+                native: { openai: { itemId: "rs_", reasoningEncryptedContent: "another-state" } },
               },
               {
                 type: "reasoning",
                 text: "No prefix separator.",
-                providerMetadata: { openai: { itemId: "550e8400-e29b-41d4-a716-446655440000" } },
+                native: { openai: { itemId: "550e8400-e29b-41d4-a716-446655440000" } },
               },
               ToolCallPart.make({
                 id: "call_1",
                 name: "lookup",
                 input: { query: "weather" },
-                providerMetadata: { openai: { itemId: "toolu_01A" } },
+                native: { openai: { itemId: "toolu_01A" } },
               }),
               ToolCallPart.make({
                 id: "call_2",
                 name: "lookup",
                 input: { query: "news" },
-                providerMetadata: { openai: { itemId: "fc_" } },
+                native: { openai: { itemId: "fc_" } },
               }),
             ]),
           ],
@@ -3982,12 +4052,14 @@ describe("OpenAI Responses route", () => {
           call_id: "call_1",
           name: "lookup",
           arguments: '{"query":"weather"}',
+          status: "completed",
         },
         {
           type: "function_call",
           call_id: "call_2",
           name: "lookup",
           arguments: '{"query":"news"}',
+          status: "completed",
         },
         { type: "function_call_output", call_id: "call_1", output: "Tool result missing" },
         { type: "function_call_output", call_id: "call_2", output: "Tool result missing" },
@@ -4005,7 +4077,7 @@ describe("OpenAI Responses route", () => {
             name: "web_search",
             input: { query: "effect 4" },
             providerExecuted: true,
-            providerMetadata: { openai: { itemId } },
+            native: { openai: { itemId } },
           }),
           {
             type: "tool-result" as const,
@@ -4013,7 +4085,7 @@ describe("OpenAI Responses route", () => {
             name: "web_search",
             result: { type: "json" as const, value: item },
             providerExecuted: true as const,
-            providerMetadata: { openai: { itemId } },
+            native: { openai: { itemId } },
           },
         ]
       }
@@ -4050,7 +4122,7 @@ describe("OpenAI Responses route", () => {
                 name: "image_generation",
                 input: {},
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ig_1" } },
+                native: { openai: { itemId: "ig_1" } },
               }),
               ToolResultPart.make({
                 id: "ig_1",
@@ -4060,7 +4132,7 @@ describe("OpenAI Responses route", () => {
                   value: [{ type: "file", uri: "data:image/png;base64,AQID", mime: "image/png" }],
                 },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ig_1" } },
+                native: { openai: { itemId: "ig_1" } },
               }),
             ]),
             Message.user("Make it blue."),
@@ -4090,7 +4162,7 @@ describe("OpenAI Responses route", () => {
                 name: "image_generation",
                 input: {},
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ig_1" } },
+                native: { openai: { itemId: "ig_1" } },
               }),
               ToolResultPart.make({
                 id: "ig_1",
@@ -4100,7 +4172,7 @@ describe("OpenAI Responses route", () => {
                   value: [{ type: "file", uri: "data:image/png;base64,AQID", mime: "image/png" }],
                 },
                 providerExecuted: true,
-                providerMetadata: { openai: { itemId: "ig_1" } },
+                native: { openai: { itemId: "ig_1" } },
               }),
             ]),
           ],
@@ -4124,12 +4196,12 @@ describe("OpenAI Responses route", () => {
               {
                 type: "reasoning",
                 text: "First",
-                providerMetadata: { openai: { itemId: "rs_1" } },
+                native: { openai: { itemId: "rs_1" } },
               },
               {
                 type: "reasoning",
                 text: "Second",
-                providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+                native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
               },
             ]),
           ],
@@ -4162,7 +4234,7 @@ describe("OpenAI Responses route", () => {
               {
                 type: "reasoning",
                 text: "Checked the previous diff.",
-                providerMetadata: {
+                native: {
                   openai: {
                     itemId: "rs_1",
                     reasoningEncryptedContent: null,
@@ -4205,7 +4277,7 @@ describe("OpenAI Responses route", () => {
               {
                 type: "reasoning",
                 text: "",
-                providerMetadata: {
+                native: {
                   openai: {
                     itemId: "rs_6aa28a10c05cf9f566f44022:rs_01a08aeb51217b92a5b853a0cb5b20ca",
                     reasoningEncryptedContent: null,
@@ -4265,7 +4337,7 @@ describe("OpenAI Responses route", () => {
         cacheReadInputTokens: undefined,
         reasoningTokens: undefined,
         totalTokens: 6,
-        providerMetadata: { openai: { input_tokens: 5, output_tokens: 1 } },
+        native: { openai: { input_tokens: 5, output_tokens: 1 } },
       })
 
       expect(response.events).toEqual([
@@ -4273,7 +4345,7 @@ describe("OpenAI Responses route", () => {
           type: "tool-input-start",
           id: "call_1",
           name: "lookup",
-          providerMetadata: { openai: { itemId: "fc_item_1" } },
+          native: { openai: { itemId: "fc_item_1" } },
         },
         {
           type: "tool-input-delta",
@@ -4293,7 +4365,7 @@ describe("OpenAI Responses route", () => {
           type: "tool-input-end",
           id: "call_1",
           name: "lookup",
-          providerMetadata: { openai: { itemId: "fc_item_1" } },
+          native: { openai: { itemId: "fc_item_1" } },
         },
         {
           type: "tool-call",
@@ -4301,13 +4373,13 @@ describe("OpenAI Responses route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: { openai: { itemId: "fc_item_1" } },
+          native: { openai: { itemId: "fc_item_1" } },
         },
         {
           type: "finish",
           reason: "tool-calls",
           raw: undefined,
-          providerMetadata: undefined,
+          native: undefined,
           usage,
         },
       ])
@@ -4319,6 +4391,7 @@ describe("OpenAI Responses route", () => {
         call_id: "call_1",
         name: "lookup",
         arguments: '{"query":"weather"}',
+        status: "completed",
       })
     }),
   )
@@ -4362,7 +4435,7 @@ describe("OpenAI Responses route", () => {
           name: "lookup",
           input: { query: "weather" },
           providerExecuted: undefined,
-          providerMetadata: { openai: { itemId: "fc_item_1" } },
+          native: { openai: { itemId: "fc_item_1" } },
         },
       ])
     }),
@@ -4541,7 +4614,7 @@ describe("OpenAI Responses route", () => {
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         id: "call_1",
         input: { query: "weather" },
-        providerMetadata: { openai: { itemId: "fc_item_1" } },
+        native: { openai: { itemId: "fc_item_1" } },
       })
       expect(response.events.filter((event) => event.type === "tool-input-end")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
@@ -4666,7 +4739,7 @@ describe("OpenAI Responses route", () => {
           type: "tool-input-end",
           id: "call_1",
           name: "lookup",
-          providerMetadata: { openai: { itemId: "fc_item_1" } },
+          native: { openai: { itemId: "fc_item_1" } },
         },
         {
           type: "tool-call",
@@ -4674,7 +4747,7 @@ describe("OpenAI Responses route", () => {
           name: "lookup",
           input: {},
           providerExecuted: undefined,
-          providerMetadata: { openai: { itemId: "fc_item_1" } },
+          native: { openai: { itemId: "fc_item_1" } },
         },
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -4767,7 +4840,7 @@ describe("OpenAI Responses route", () => {
 
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         id: "call_1",
-        providerMetadata: { openai: { itemId: "fc_item_1" } },
+        native: { openai: { itemId: "fc_item_1" } },
       })
     }),
   )
@@ -4797,7 +4870,7 @@ describe("OpenAI Responses route", () => {
           name: "web_search",
           input: { type: "search", query: "effect 4" },
           providerExecuted: true,
-          providerMetadata: { openai: { itemId: "ws_1" } },
+          native: { openai: { itemId: "ws_1" } },
         },
         {
           type: "tool-result",
@@ -4805,7 +4878,7 @@ describe("OpenAI Responses route", () => {
           name: "web_search",
           result: { type: "json", value: item },
           providerExecuted: true,
-          providerMetadata: { openai: { itemId: "ws_1" } },
+          native: { openai: { itemId: "ws_1" } },
         },
       ])
     }),
@@ -4838,7 +4911,7 @@ describe("OpenAI Responses route", () => {
           name: "computer_use",
           input: { type: "click", x: 100, y: 200 },
           providerExecuted: true,
-          providerMetadata: { openai: { itemId: "computer_1" } },
+          native: { openai: { itemId: "computer_1" } },
         },
         {
           type: "tool-result",
@@ -4846,7 +4919,7 @@ describe("OpenAI Responses route", () => {
           name: "computer_use",
           result: { type: "json", value: item },
           providerExecuted: true,
-          providerMetadata: { openai: { itemId: "computer_1" } },
+          native: { openai: { itemId: "computer_1" } },
         },
       ])
     }),
@@ -4898,7 +4971,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
-        providerMetadata: { openai: { itemId: "ig_1" } },
+        native: { openai: { itemId: "ig_1" } },
       })
       expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
         id: "ig_1",
@@ -4908,7 +4981,7 @@ describe("OpenAI Responses route", () => {
           type: "content",
           value: [{ type: "file", uri: "data:image/png;base64,AQID", mime: "image/png" }],
         },
-        providerMetadata: { openai: { itemId: "ig_1" } },
+        native: { openai: { itemId: "ig_1" } },
       })
 
       const prepared = yield* Effect.forEach([false, true], (store) =>
@@ -4954,7 +5027,7 @@ describe("OpenAI Responses route", () => {
 
       expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
         result: { type: "error", value: item.error },
-        providerMetadata: { openai: { itemId: "ws_failed" } },
+        native: { openai: { itemId: "ws_failed" } },
       })
 
       const prepared = yield* compileRequest(
@@ -4987,7 +5060,7 @@ describe("OpenAI Responses route", () => {
         Effect.flip,
       )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("invalid image base64")
     }),
   )
@@ -5015,7 +5088,7 @@ describe("OpenAI Responses route", () => {
         name: "code_interpreter",
         input: { code: "print(1+1)", container_id: "cnt_xyz" },
         providerExecuted: true,
-        providerMetadata: { openai: { itemId: "ci_1" } },
+        native: { openai: { itemId: "ci_1" } },
       })
       const toolResult = response.events.find((event) => event.type === "tool-result")
       expect(toolResult).toEqual({
@@ -5024,7 +5097,7 @@ describe("OpenAI Responses route", () => {
         name: "code_interpreter",
         result: { type: "json", value: item },
         providerExecuted: true,
-        providerMetadata: { openai: { itemId: "ci_1" } },
+        native: { openai: { itemId: "ci_1" } },
       })
     }),
   )
@@ -5169,7 +5242,7 @@ describe("OpenAI Responses route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", code: "internal_error" }))), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "internal_error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "internal_error" })
     }),
   )
 
@@ -5182,7 +5255,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "internal_error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "internal_error" })
     }),
   )
 
@@ -5208,7 +5281,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "ProviderInternal" },
+        reason: { _tag: "Provider" },
         message: "server_error: Upstream model unavailable",
       })
     }),
@@ -5290,7 +5363,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "context_length_exceeded: prompt too long",
       })
     }),
@@ -5317,7 +5390,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "context_length_exceeded: prompt too long",
       })
     }),
@@ -5340,7 +5413,7 @@ describe("OpenAI Responses route", () => {
         Effect.flip,
       )
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "Something went wrong" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "Something went wrong" })
     }),
   )
 
@@ -5350,7 +5423,7 @@ describe("OpenAI Responses route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", error: null }))), Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "UnknownProvider" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain('"error":null')
       expect(error.reason.body).toBe(error.message)
     }),
@@ -5362,7 +5435,7 @@ describe("OpenAI Responses route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error", sequence_number: 2 }))), Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain('"type":"error"')
       expect(error.reason.body).toBe(error.message)
     }),
@@ -5377,7 +5450,7 @@ describe("OpenAI Responses route", () => {
           Effect.flip,
         )
 
-      expect(error.reason).toMatchObject({ _tag: "UnknownProvider" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain('"resp_failed_3"')
       expect(error.reason.body).toBe(error.message)
     }),

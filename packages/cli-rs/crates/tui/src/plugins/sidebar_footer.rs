@@ -38,17 +38,11 @@ fn view(read: &dyn abi::Read, session: &str) -> Node {
         .session(session)
         .map(|session| abi::LocationRef { directory: session.info.location.directory.0, workspace: None })
         .unwrap_or(info.location);
-    let connected =
-        match (read.integrations(Some(&location)), read.providers(Some(&location)), read.models(Some(&location))) {
-            (Some(integrations), Some(providers), Some(models)) => {
-                Some(crate::local::has_connected_provider(&integrations, &providers, &models))
-            }
-            _ => None,
-        };
     let branch = read.vcs(Some(&location)).and_then(|vcs| vcs.branch.current);
     let dismissed = read.storage_get(KEY).and_then(|value| value.get("dismissed")?.as_bool()).unwrap_or(false);
     let mut children = Vec::new();
-    if info.size.1 >= 22 && connected == Some(false) && !dismissed {
+    // The connection check walks every model, so only a card that could show asks it.
+    if info.size.1 >= 22 && !dismissed && !connected(read, &location).unwrap_or(true) {
         children.push(card());
     }
     let home = opencode_local::paths::home();
@@ -65,6 +59,12 @@ fn view(read: &dyn abi::Read, session: &str) -> Node {
         .on_click(Click::command("workspace.directory").input(location.directory));
     children.push(Node::column(vec![path]));
     Node::column(children).gap(1)
+}
+
+fn connected(read: &dyn abi::Read, location: &abi::LocationRef) -> Option<bool> {
+    let (integrations, providers, models) =
+        (read.integrations(Some(location)), read.providers(Some(location)), read.models(Some(location)));
+    Some(crate::local::has_connected_provider(&integrations?, &providers?, &models?))
 }
 
 fn card() -> Node {

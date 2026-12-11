@@ -93,6 +93,8 @@ pub enum Check {
     NonEmpty,
     /// `parseServerURL`: an HTTP(S) URL without credentials, query or fragment, without trailing slashes.
     ServerUrl,
+    /// `inferServerURL`: an HTTP(S) URL as typed, or a host, which gets a scheme.
+    ServerHost,
 }
 
 impl Flag {
@@ -263,7 +265,7 @@ const SERVER_TEXT: &str = "Connect to a server URL instead of the background ser
 const SESSION_TEXT: &str = "Session ID to continue, or to create if it does not exist";
 
 const STANDALONE: Flag = boolean("standalone", STANDALONE_TEXT);
-const SERVER: Flag = string("server", SERVER_TEXT);
+const SERVER: Flag = string("server", SERVER_TEXT).check(Check::ServerHost);
 const PRINT_LOGS: Flag = boolean("print-logs", "Print logs to stderr (server logs require --standalone)");
 const SERVER_FLAGS: &[Flag] = &[STANDALONE, SERVER];
 
@@ -327,6 +329,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         Spec::new("upgrade", "Upgrade OpenCode to the latest or a specific version").alias("update").params(&[
             Param::Arg(optional("target", "Version to upgrade to (with or without a leading v)")),
             Param::Flag(choice("method", "Installation method to use", UPGRADE_METHODS).alias(&["m"])),
+            Param::Flag(boolean("check", "Only report whether a newer release exists").own()),
         ]),
         Spec::new("uninstall", "Uninstall OpenCode, keeping session data, configuration, and state").params(&[
             Param::Flag(boolean("dry-run", "Show what would be removed without removing")),
@@ -676,11 +679,14 @@ pub enum Command {
     Serve(ServeArgs),
 }
 
-// `upgrade`, `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses
-// them again.
 #[derive(Debug)]
-pub struct UpgradeArgs;
+pub struct UpgradeArgs {
+    pub target: Option<String>,
+    pub method: Option<String>,
+    pub check: bool,
+}
 
+// `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses them again.
 #[derive(Debug)]
 pub struct UninstallArgs;
 
@@ -1031,7 +1037,11 @@ fn permissions(values: &mut Values) -> PermissionFlags {
 fn command(path: &[&str], v: &mut Values) -> Option<Command> {
     Some(match path {
         [] => return None,
-        ["upgrade"] => Command::Upgrade(UpgradeArgs),
+        ["upgrade"] => Command::Upgrade(UpgradeArgs {
+            target: v.string("target"),
+            method: v.string("method"),
+            check: v.flag("check"),
+        }),
         ["uninstall"] => Command::Uninstall(UninstallArgs),
         ["acp"] => Command::Acp(AcpArgs { login: v.flag("login") }),
         ["api"] => Command::Api(ApiArgs {

@@ -10,7 +10,7 @@ import { tmpdir } from "./fixture/fixture"
 // after scrolling to the top) must still toggle when its disclosure is clicked.
 test("clicking a backfilled thought group toggles it", async () => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 112, height: 34, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 112, height: 34, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const session = {
@@ -56,6 +56,7 @@ test("clicking a backfilled thought group toggles it", async () => {
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -66,11 +67,12 @@ test("clicking a backfilled thought group toggles it", async () => {
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) => frame.includes("Turn 13 answer"))
     setup.mockInput.pressKey("g", { ctrl: true })
     await setup.waitForFrame((frame) => frame.includes("Turn 00 prompt"))

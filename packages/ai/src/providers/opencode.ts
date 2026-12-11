@@ -2,6 +2,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleInteractionsImages } from "../protocols/google-interactions-images.js"
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
 import { MiniMaxVideo } from "../protocols/minimax-video.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
@@ -15,8 +16,10 @@ import { SeedanceVideo } from "../protocols/seedance-video.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { XAIVideo } from "../protocols/xai-video.js"
+import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { mergeRequestOptions } from "../schema/index.js"
+import catalog from "./catalog/opencode.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
@@ -32,14 +35,16 @@ const google = {
 const xai = { baseURL: "https://opencode.ai/inference/xai/v1" }
 
 /**
- * OpenCode's pay-as-you-go API. Each format is served under its own path with the auth header and `providerMetadata`
- * key of the provider it follows. Chat Completions is the default language API; pick another with `{ api }`.
+ * OpenCode's pay-as-you-go API. Each format is served under its own path with the auth header and `native`
+ * metadata key of the provider it follows. A bundled model uses the API models.dev recommends for it; any other model uses Chat
+ * Completions unless `{ api }` picks another.
  */
 export const opencode = Provider.make({
   id: "opencode",
   name: "OpenCode",
   baseURL: "https://opencode.ai/inference/openai/v1",
   auth: Provider.apiKey(env),
+  catalog,
   apis: {
     language: [
       OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
@@ -52,7 +57,12 @@ export const opencode = Provider.make({
       GoogleInteractions.api.with<GoogleInteractions.NativeOptionsInput>({ ...google, metadataKey: "google" }),
       MistralChat.api.with<MistralChat.NativeOptionsInput>({ metadataKey: "mistral" }),
     ],
-    image: [OpenAIImages.api, GoogleImages.api.with(google), XAIImages.api.with(xai)],
+    image: [
+      OpenAIImages.api,
+      GoogleImages.api.with(google),
+      GoogleInteractionsImages.api.with({ ...google, metadataKey: "google" }),
+      XAIImages.api.with(xai),
+    ],
     video: [
       GoogleInteractionsVideo.api.with(google),
       XAIVideo.api.with(xai),
@@ -73,5 +83,17 @@ export const opencode = Provider.make({
 })
 
 export type Settings = Provider.SettingsOf<typeof opencode>
+
+/**
+ * Resolves `modelID` through `opencode(settings).model(modelID)` so bundled OpenCode models select their API,
+ * endpoint, and auth header from the bundled catalog; any other ID defaults to Chat Completions.
+ */
+type Built = ReturnType<typeof opencode>
+
+export const model = <const ID extends Built["models"][number] | (string & {})>(
+  modelID: ID,
+  settings?: Settings & ProviderPackage.Settings,
+): Built extends { readonly model: (id: ID) => infer M } ? M : never =>
+  opencode(settings as Settings).model(modelID) as never
 
 export * as OpenCode from "./opencode.js"

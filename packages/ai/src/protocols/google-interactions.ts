@@ -5,18 +5,17 @@ import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
-  ContentPolicyError,
-  InvalidProviderOutputError,
   StreamEvent,
   ProviderID,
   Usage,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
   type SystemMessage,
   type ToolDefinition,
   type ToolEntry,
   type ToolResultPart,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { foldTools, type ToolUpdateEncoding } from "../tool-updates.js"
 import { Media } from "../media.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
@@ -51,81 +50,72 @@ export type NativeOptionsInput = OptionsInput
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 // =============================================================================
-// Request Body Schema
+// Request Body
 // =============================================================================
 const Text = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
-const MediaContent = Schema.Struct({
-  type: Schema.Literals(["image", "audio", "video", "document"]),
-  data: Schema.optional(Schema.String),
-  uri: Schema.optional(Schema.String),
-  mime_type: Schema.String,
-})
-const Content = Schema.Union([Text, MediaContent])
-const FunctionTool = Schema.Struct({
-  type: Schema.Literal("function"),
-  name: Schema.String,
-  description: Schema.String,
-  parameters: JsonObject,
-})
-const SystemInputStep = Schema.Struct({
-  type: Schema.Literal("system_input"),
-  content: Schema.optional(Schema.Array(Text)),
-  removed_tools: Schema.optional(
-    Schema.Array(Schema.Struct({ type: Schema.Literal("function"), name: Schema.String })),
-  ),
-  added_tools: Schema.optional(Schema.Array(FunctionTool)),
-})
-type SystemInputStep = typeof SystemInputStep.Type
-const InputStep = Schema.Union([
-  Schema.Struct({ type: Schema.Literals(["user_input", "model_output"]), content: Schema.Array(Content) }),
-  Schema.Struct({
-    type: Schema.Literal("thought"),
-    signature: Schema.optional(Schema.String),
-    summary: Schema.optional(Schema.Array(Text)),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("function_call"),
-    id: Schema.String,
-    name: Schema.String,
-    arguments: Schema.Unknown,
-    signature: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("function_result"),
-    call_id: Schema.String,
-    name: Schema.String,
-    result: Schema.Unknown,
-    is_error: Schema.optional(Schema.Boolean),
-  }),
-  SystemInputStep,
-])
-type InputStep = typeof InputStep.Type
-const ToolChoice = Schema.Union([
-  Schema.Literals(["auto", "any", "none"]),
-  Schema.Struct({ allowed_tools: Schema.Struct({ mode: Schema.Literal("any"), tools: Schema.Array(Schema.String) }) }),
-])
-const Body = Schema.Struct({
-  model: Schema.String,
-  input: Schema.optional(Schema.Array(InputStep)),
-  stream: Schema.Literal(true),
-  store: Schema.Boolean,
-  previous_interaction_id: Schema.optional(Schema.String),
-  continuation_token: Schema.optional(Schema.String),
-  system_instruction: Schema.optional(Schema.String),
-  service_tier: Schema.optional(Schema.String),
-  safety_settings: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, threshold: Schema.String }))),
-  tools: Schema.optional(Schema.Array(FunctionTool)),
-  generation_config: Schema.Struct({
-    max_output_tokens: Schema.optional(Schema.Number),
-    temperature: Schema.optional(Schema.Number),
-    top_p: Schema.optional(Schema.Number),
-    seed: Schema.optional(Schema.Number),
-    stop_sequences: Schema.optional(Schema.Array(Schema.String)),
-    thinking_level: Schema.optional(ThinkingLevel),
-    thinking_summaries: Schema.optional(Schema.String),
-    tool_choice: Schema.optional(ToolChoice),
-  }),
-})
+type MediaContent = {
+  readonly type: "image" | "audio" | "video" | "document"
+  readonly data?: string
+  readonly uri?: string
+  readonly mime_type: string
+}
+type Content = typeof Text.Type | MediaContent
+type FunctionTool = {
+  readonly type: "function"
+  readonly name: string
+  readonly description: string
+  readonly parameters: JsonObject
+}
+type SystemInputStep = {
+  readonly type: "system_input"
+  readonly content?: ReadonlyArray<typeof Text.Type>
+  readonly removed_tools?: ReadonlyArray<{ readonly type: "function"; readonly name: string }>
+  readonly added_tools?: ReadonlyArray<FunctionTool>
+}
+type InputStep =
+  | { readonly type: "user_input" | "model_output"; readonly content: ReadonlyArray<Content> }
+  | { readonly type: "thought"; readonly signature?: string; readonly summary?: ReadonlyArray<typeof Text.Type> }
+  | {
+      readonly type: "function_call"
+      readonly id: string
+      readonly name: string
+      readonly arguments: unknown
+      readonly signature?: string
+    }
+  | {
+      readonly type: "function_result"
+      readonly call_id: string
+      readonly name: string
+      readonly result: unknown
+      readonly is_error?: boolean
+    }
+  | SystemInputStep
+type Body = {
+  readonly model: string
+  readonly input?: ReadonlyArray<InputStep>
+  readonly stream: true
+  readonly store: boolean
+  readonly previous_interaction_id?: string
+  readonly continuation_token?: string
+  readonly system_instruction?: string
+  readonly service_tier?: string
+  readonly safety_settings?: ReadonlyArray<{ readonly type: string; readonly threshold: string }>
+  readonly tools?: ReadonlyArray<FunctionTool>
+  readonly generation_config: {
+    readonly max_output_tokens?: number
+    readonly temperature?: number
+    readonly top_p?: number
+    readonly seed?: number
+    readonly stop_sequences?: ReadonlyArray<string>
+    readonly thinking_level?: typeof ThinkingLevel.Type
+    readonly thinking_summaries?: string
+    readonly tool_choice?:
+      | "auto"
+      | "any"
+      | "none"
+      | { readonly allowed_tools: { readonly mode: "any"; readonly tools: ReadonlyArray<string> } }
+  }
+}
 
 // =============================================================================
 // Streaming Event Schema
@@ -281,7 +271,7 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
     return yield* ProviderShared.invalidRequest(
       `Google Interactions does not support ${asset.mediaType} document input`,
     )
-  const type: (typeof MediaContent.Type)["type"] =
+  const type: MediaContent["type"] =
     asset.kind === "image" || asset.kind === "audio" || asset.kind === "video" ? asset.kind : "document"
   const uri =
     asset.kind === "video" && asset.source.type === "url" && /^https?:\/\//i.test(asset.source.url)
@@ -289,17 +279,17 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
       : MediaInput.refID(asset, ProviderID.make("google"))
   if (uri !== undefined) return { type, uri, mime_type: asset.mediaType }
   const inline = yield* ProviderShared.requireInlineMedia("Google Interactions", asset)
-  return { type, data: inline.base64, mime_type: inline.mime }
+  return { type, data: inline.base64, mime_type: inline.mediaType }
 })
 
-const signature = (metadata: ProviderMetadata | undefined, key: string) => {
+const signature = (metadata: NativeMetadata | undefined, key: string) => {
   const value = metadata?.[key]
   return typeof value?.interactionSignature === "string" ? value.interactionSignature : undefined
 }
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const steps: InputStep[] = []
-  const key = Api.record(request.model.api).metadataKey ?? request.model.provider
+  const key = request.model.api.metadataKey ?? request.model.provider
   const native = supportsSystemUpdates(request)
   // Updates since the last model step go out as one `system_input`, since Google accepts only one per turn.
   const held: SystemMessage[] = []
@@ -323,7 +313,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
     if (message.role === "assistant" && message.content.length > 0) yield* release()
     const start = steps.length
     // Consecutive ordinary content remains one native message; tools and thoughts retain their chronology.
-    const append = (content: typeof Content.Type) => {
+    const append = (content: Content) => {
       const type = message.role === "assistant" ? "model_output" : "user_input"
       const last = steps.at(-1)
       if (steps.length > start && last?.type === type)
@@ -353,7 +343,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
         continue
       }
       if (message.role === "assistant" && part.type === "reasoning") {
-        const thoughtSignature = signature(part.providerMetadata, key)
+        const thoughtSignature = signature(part.native, key)
         steps.push({
           type: "thought",
           signature: thoughtSignature,
@@ -363,7 +353,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
         continue
       }
       if (message.role === "assistant" && part.type === "tool-call") {
-        const toolSignature = signature(part.providerMetadata, key)
+        const toolSignature = signature(part.native, key)
         steps.push({
           type: "function_call",
           id: part.id,
@@ -456,13 +446,15 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
   if (part.result.type === "json" && ProviderShared.isRecord(part.result.value)) return part.result.value
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
 
-  return yield* Effect.forEach(part.result.value, (item): Effect.Effect<typeof Content.Type, AIError> => {
+  return yield* Effect.forEach(part.result.value, (item): Effect.Effect<Content, AIError> => {
     if (item.type === "text") return Effect.succeed({ type: "text", text: item.text })
     return mediaContent(GeminiGenerateContent.toolMedia(item))
   })
 })
 
-const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<Body, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   if (definitions.some((tool) => tool.native !== undefined))
@@ -510,7 +502,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
 // =============================================================================
 // Stream Parsing
 // =============================================================================
-const metadata = (state: ParserState, step: OutputStep): ProviderMetadata => ({
+const metadata = (state: ParserState, step: OutputStep): NativeMetadata => ({
   [state.metadataKey]: { interactionSignature: step.signature },
 })
 const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserState["continuedUsage"]) => {
@@ -539,7 +531,7 @@ const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserSta
       ? ProviderShared.totalTokens(input, output, undefined)
       : (usage?.total_tokens ?? undefined),
     // Keep re-billed input in provider metadata, separate from the logical call's input.
-    providerMetadata: {
+    native: {
       [key]: continued.length
         ? {
             total_input_tokens: sum((hop) => hop.total_input_tokens),
@@ -581,10 +573,10 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
     tools = ToolStream.start(tools, index, {
       id: step.id,
       name: step.name,
-      providerMetadata: metadata(state, step),
+      native: metadata(state, step),
       input: step.arguments && Object.keys(step.arguments).length ? encodeJson(step.arguments) : "",
     })
-    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
+    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, native: metadata(state, step) }))
   } else
     return yield* ProviderShared.eventError(ADAPTER, `Unsupported Interactions step: ${step.type}`, encodeJson(step))
   return [
@@ -626,7 +618,7 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
       {
         ...state,
         steps: { ...state.steps, [index]: next },
-        tools: tool ? { ...state.tools, [index]: { ...tool, providerMetadata: metadata(state, next) } } : state.tools,
+        tools: tool ? { ...state.tools, [index]: { ...tool, native: metadata(state, next) } } : state.tools,
       },
       events,
     ] satisfies StepResult
@@ -681,11 +673,16 @@ const INVALID_OUTPUT_CODES = new Set(["MISSING_THOUGHT_SIGNATURE", "TOO_MANY_TOO
 const failureReason = (route: string, code: string | undefined, message: string, data: unknown, rawBody: string) => {
   const normalized = code?.trim().toUpperCase().replaceAll("-", "_")
   if (normalized && RECOVERABLE_CODES.has(normalized))
-    return new InvalidProviderOutputError({ route, message, body: rawBody, classification: "incomplete-stream" })
+    return new AIError.Provider({
+      message,
+      body: rawBody,
+      code: reportedCode(rawBody, undefined),
+      problem: "incomplete-stream",
+    })
   if (normalized && INVALID_OUTPUT_CODES.has(normalized))
-    return new InvalidProviderOutputError({ route, message, body: rawBody })
+    return new AIError.InvalidOutput({ route, message, body: rawBody, code: reportedCode(rawBody, undefined) })
   if (normalized && (normalized === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(normalized)))
-    return new ContentPolicyError({ message, body: rawBody })
+    return new AIError.ContentFilter({ message, body: rawBody, code: reportedCode(rawBody, undefined) })
   return classifyProviderFailure({ message, data, rawBody })
 }
 
@@ -775,7 +772,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
               : "stop",
         raw: interaction.status,
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
-        providerMetadata: { [state.metadataKey]: { interactionId: interaction.id } },
+        native: { [state.metadataKey]: { interactionId: interaction.id } },
       })
       return [{ ...state, lifecycle, tools: pending.tools }, events] satisfies StepResult
     }
@@ -785,7 +782,6 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
 // =============================================================================
 // Transport
 // =============================================================================
-type Body = typeof Body.Type
 export interface Prepared {
   readonly http: HttpTransport.HttpPrepared<string>
   readonly input: TransportPrepareInput<Body>
@@ -873,7 +869,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
             ),
             Stream.takeUntil((event) => event.event_type === "interaction.completed"),
             Stream.catchIf(
-              (error) => error.reason._tag === "Transport" && error.reason.code !== "Timeout",
+              (error) => error.reason._tag === "Network",
               (error) => {
                 dropped = error
                 return Stream.empty
@@ -898,12 +894,12 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                     if (!lastError) return Stream.empty
                     return Stream.fail(
                       new AIError({
-                        reason: new InvalidProviderOutputError({
-                          route: label,
+                        reason: new AIError.Provider({
                           message: lastError.reason.message,
-                          classification: "incomplete-stream",
+                          problem: "incomplete-stream",
                           cause: lastError,
                           http: lastError.reason.http,
+                          code: reportedCode(undefined, lastError.reason.http),
                         }),
                       }),
                     )
@@ -959,13 +955,14 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
 export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
+  nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       lifecycle: Lifecycle.initial(),
       hop: 0,
       hasToolCalls: false,

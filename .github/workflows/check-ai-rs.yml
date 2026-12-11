@@ -1,0 +1,50 @@
+name: check-ai-rs
+
+# Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests run it when they change packages/ai-rs;
+# dev pushes also run it when TS cassettes, bundled catalogs, or http-recorder change so cross-language drift
+# surfaces on dev without blocking unrelated TS pull requests.
+on:
+  pull_request:
+    paths:
+      - packages/ai-rs/**
+      - .github/workflows/check-ai-rs.yml
+  push:
+    branches: [dev]
+    paths:
+      - packages/ai-rs/**
+      - packages/ai/test/fixtures/recordings/**
+      - packages/ai/src/providers/catalog/**
+      - packages/http-recorder/src/**
+      - .github/workflows/check-ai-rs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/ai-rs
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: ai-rs-linux
+          workspaces: packages/ai-rs -> target
+          cache-workspace-crates: true
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --workspace --all-features --examples --no-fail-fast
+      - name: Print cassette coverage & verify guards
+        run: cargo test --locked -p opencode-ai-replay --test cassette_guards -- --nocapture
+      - name: Verify recordings untouched
+        run: git diff --exit-code -- ../ai/test/fixtures/recordings

@@ -65,6 +65,8 @@ export type ProviderAccounts = {
   readonly activeID: string | undefined
   /** The active account needs a fresh sign-in. For Claude Agent it is the latest check of `claude`. */
   readonly problem: boolean
+  /** The identity whose sign-in this is. An identity has one account, so there is no other to add. */
+  readonly identity?: string
 }
 
 type DialogMeta = {
@@ -336,6 +338,7 @@ export type ProviderDialogBody =
       readonly busy: boolean
       readonly activeID: string | undefined
       readonly canAdd: boolean
+      readonly identity: string | undefined
     }
   | { readonly kind: "claude"; readonly checking: boolean; readonly canCheck: boolean; readonly timedOut: boolean }
   | { readonly kind: "no-models"; readonly refreshing: boolean }
@@ -400,7 +403,8 @@ function selectBody(
       action: step.action,
       busy,
       activeID: step.action.type === "activating" ? step.action.accountID : state.accounts.activeID,
-      canAdd: !busy && (connect?.methods.length ?? 0) > 0,
+      canAdd: !busy && (connect?.methods.length ?? 0) > 0 && state.accounts.identity === undefined,
+      identity: state.accounts.identity,
     }
   }
 

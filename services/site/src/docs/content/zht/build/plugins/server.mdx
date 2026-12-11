@@ -221,7 +221,7 @@ await ctx.agent.reload()
 
 #### 參考
 
-Schema：[`Agent.Info`](/api#schema-Agent.Info)
+Schema：[`Agent.Info`](/build/api#schema-Agent.Info)
 
 ```ts
 interface AgentContext {
@@ -295,7 +295,7 @@ await ctx.provider.transform((editor) => {
 
 #### 參考
 
-Schema：[`Provider.Info`](/api#schema-Provider.Info)、[`Model.Info`](/api#schema-Model.Info)
+Schema：[`Provider.Info`](/build/api#schema-Provider.Info)、[`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ProviderDomain extends ProviderApi {
@@ -365,7 +365,7 @@ await ctx.model.reload()
 
 #### 參考
 
-Schema：[`Model.Info`](/api#schema-Model.Info)
+Schema：[`Model.Info`](/build/api#schema-Model.Info)
 
 ```ts
 interface ModelDomain extends ModelApi {
@@ -424,8 +424,8 @@ await ctx.command.reload()
 
 #### 參考
 
-Schema：[`Command.Info`](/api#schema-Command.Info)、
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery)
+Schema：[`Command.Info`](/build/api#schema-Command.Info)、
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)
 
 ```ts
 interface CommandContext {
@@ -518,8 +518,8 @@ await ctx.integration.reload()
 
 #### 參考
 
-Schema：[`Integration.Info`](/api#schema-Integration.Info)、[`Integration.Method`](/api#schema-Integration.Method)、
-[`Connection.Info`](/api#schema-Connection.Info)、[`Form.Answer`](/api#schema-Form.Answer)
+Schema：[`Integration.Info`](/build/api#schema-Integration.Info)、[`Integration.Method`](/build/api#schema-Integration.Method)、
+[`Connection.Info`](/build/api#schema-Connection.Info)、[`Form.Answer`](/build/api#schema-Form.Answer)
 
 ```ts
 interface IntegrationContext {
@@ -619,8 +619,8 @@ await ctx.mcp.reload()
 
 #### 參考
 
-Schema：[`Mcp.Server`](/api#schema-Mcp.Server)、[`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded)、
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded)
+Schema：[`Mcp.Server`](/build/api#schema-Mcp.Server)、[`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded)、
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)
 
 ```ts
 interface MCPContext {
@@ -648,7 +648,7 @@ const plugins = await ctx.plugin.list()
 
 #### 參考
 
-Schema：[`Plugin.Info`](/api#schema-Plugin.Info)、[`Plugin.Source`](/api#schema-Plugin.Source)
+Schema：[`Plugin.Info`](/build/api#schema-Plugin.Info)、[`Plugin.Source`](/build/api#schema-Plugin.Source)
 
 ```ts
 interface PluginContext {
@@ -685,8 +685,8 @@ await ctx.reference.reload()
 
 #### 參考
 
-Schema：[`Reference.Info`](/api#schema-Reference.Info)、[`Reference.LocalSource`](/api#schema-Reference.LocalSource)、
-[`Reference.GitSource`](/api#schema-Reference.GitSource)
+Schema：[`Reference.Info`](/build/api#schema-Reference.Info)、[`Reference.LocalSource`](/build/api#schema-Reference.LocalSource)、
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource)
 
 ```ts
 interface ReferenceContext {
@@ -840,9 +840,9 @@ await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
 
 #### 參考
 
-Schema：[`Session.Info`](/api#schema-Session.Info)、[`Model.Ref`](/api#schema-Model.Ref)、
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User)、[`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic)、
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info)
+Schema：[`Session.Info`](/build/api#schema-Session.Info)、[`Model.Ref`](/build/api#schema-Model.Ref)、
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User)、[`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic)、
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)
 
 ```ts
 interface SessionContext {
@@ -913,7 +913,7 @@ await ctx.skill.reload()
 
 #### 參考
 
-Schema：[`Skill.Info`](/api#schema-Skill.Info)
+Schema：[`Skill.Info`](/build/api#schema-Skill.Info)
 
 ```ts
 interface SkillContext {
@@ -1071,8 +1071,8 @@ await registration.dispose()
 
 #### 參考
 
-Schema：[`Tool.Content`](/api#schema-Tool.Content)、[`Tool.TextContent`](/api#schema-Tool.TextContent)、
-[`Tool.FileContent`](/api#schema-Tool.FileContent)
+Schema：[`Tool.Content`](/build/api#schema-Tool.Content)、[`Tool.TextContent`](/build/api#schema-Tool.TextContent)、
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent)
 
 ```ts
 interface ToolContext {
@@ -1129,8 +1129,8 @@ OpenCode 會在呼叫它之前檢查目錄存在且沒有儲存庫，然後重�
 
 #### 參考
 
-Schema：[`Vcs.Info`](/api#schema-Vcs.Info)、[`Vcs.FileStatus`](/api#schema-Vcs.FileStatus)、
-[`FileDiff.Info`](/api#schema-FileDiff.Info)
+Schema：[`Vcs.Info`](/build/api#schema-Vcs.Info)、[`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus)、
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info)
 
 ```ts
 interface VcsContext {
@@ -1312,7 +1312,7 @@ await ctx.websearch.reload()
 
 #### 參考
 
-Schema：[`WebSearch.Provider`](/api#schema-WebSearch.Provider)、[`WebSearch.Result`](/api#schema-WebSearch.Result)
+Schema：[`WebSearch.Provider`](/build/api#schema-WebSearch.Provider)、[`WebSearch.Result`](/build/api#schema-WebSearch.Result)
 
 ```ts
 interface WebSearchContext {
@@ -1347,7 +1347,7 @@ return () => controller.abort()
 
 #### 參考
 
-Schema：[`V2EventEncoded`](/api#schema-V2EventEncoded)
+Schema：[`V2EventEncoded`](/build/api#schema-V2EventEncoded)
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

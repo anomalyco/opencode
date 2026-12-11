@@ -1,5 +1,4 @@
 import { AI, ai } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -75,7 +74,7 @@ const fixture = Effect.gen(function* () {
       .stream(ai.request({ model: resolved.model, prompt: "Hello" }))
       .pipe(
         Stream.runCollect,
-        Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+        Effect.provide(AI.layer.pipe(Layer.fresh)),
         Effect.provideService(HttpClient.HttpClient, http),
       )
   }).pipe(Effect.provide(ModelResolver.layer))

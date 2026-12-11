@@ -1,11 +1,19 @@
-import { Schema } from "effect"
-import { ModelID, ProviderID } from "./ids.js"
+import { Duration, Schema, Struct } from "effect"
+import type { MaxTokensField } from "@opencode/schema/model-compatibility"
 import type { Api } from "../api.js"
-import type { CompactionOperations } from "../route/client.js"
+import type { ApiKeyInput } from "../secret.js"
+import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
 
+/** Any JSON value. Declared locally so Promise types never reference `effect/Schema`. */
+export type Json = string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json }
+export const Json: Schema.Codec<Json> = Schema.Json
+
+/** A JSON object. */
+export type JsonObject = { readonly [key: string]: Json }
+
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
-export type JsonSchema = Schema.Schema.Type<typeof JsonSchema>
+export type JsonSchema = { readonly [x: string]: unknown }
 
 export const mergeJsonRecords = (
   ...items: ReadonlyArray<Record<string, unknown> | undefined>
@@ -40,10 +48,13 @@ const mergeStringRecords = (
 export const NativeOptions = Schema.Record(Schema.String, Schema.Unknown)
 export type NativeOptions = Schema.Schema.Type<typeof NativeOptions>
 
-export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "AI.ProviderMetadata",
+/** The provider options requests on a model take. */
+export type NativeOptionsOf<M> = M extends { readonly "~options"?: infer Options } ? NonNullable<Options> : never
+
+export const NativeMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
+  identifier: "AI.NativeMetadata",
 })
-export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
+export type NativeMetadata = Schema.Schema.Type<typeof NativeMetadata>
 
 export const mergeNativeOptions = (...items: ReadonlyArray<NativeOptions | undefined>): NativeOptions | undefined =>
   mergeJsonRecords(...items)
@@ -72,25 +83,35 @@ export interface ClientTls {
   readonly passphrase?: string
 }
 
-/** Per-phase time limits in milliseconds. */
-export interface TimeoutConfig {
+/**
+ * Per-phase time limits, each `false` to disable it. The Effect API takes any `Duration.Input`, where a number is
+ * milliseconds; the Promise API takes milliseconds.
+ */
+export interface TimeoutConfig<Time = Duration.Input> {
   /** The whole request, from send until the response completes. Unbounded when unset. */
-  readonly total?: HttpTimeout
+  readonly total?: Time | false
   /** Until response headers arrive. */
-  readonly headers?: HttpTimeout
+  readonly headers?: Time | false
   /** Between streamed response chunks once headers have arrived. */
-  readonly chunk?: HttpTimeout
+  readonly chunk?: Time | false
 }
 
-/** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
-export type RequestTimeout = HttpTimeout | TimeoutConfig
+/** A limit for the whole request, `false` to disable it, or per-phase limits. */
+export type RequestTimeout<Time = Duration.Input> = Time | false | TimeoutConfig<Time>
+
+/** Per-phase limits decoded from a `RequestTimeout`, defaults applied; a disabled phase is `Duration.infinity`. */
+export interface Timeouts {
+  readonly total: Duration.Duration
+  readonly headers: Duration.Duration
+  readonly chunk: Duration.Duration
+}
 
 /** HTTP settings shared by requests, models and routes. */
-export interface HttpOptions {
+export interface HttpOptions<Time = Duration.Input> {
   /** Merged over the provider's headers; these win. */
   readonly headers?: Record<string, string>
   /** Applied to every HTTP request. */
-  readonly timeout?: RequestTimeout
+  readonly timeout?: RequestTimeout<Time>
   readonly query?: Record<string, string>
   /** Deep-merged over the provider-native JSON body. */
   readonly body?: Record<string, unknown>
@@ -100,26 +121,81 @@ export interface HttpOptions {
   readonly tls?: ClientTls
 }
 
+/** The HTTP option types with their time limits as `Time`, for an API to narrow from one definition. */
+export interface HttpOptionTypes<Time> {
+  readonly timeout: RequestTimeout<Time>
+  readonly timeoutConfig: TimeoutConfig<Time>
+  readonly options: HttpOptions<Time>
+  readonly request: RequestHttpOptions<Time>
+}
+
 /** HTTP settings for one request. */
-export interface RequestHttpOptions extends HttpOptions {
+export interface RequestHttpOptions<Time = Duration.Input> extends HttpOptions<Time> {
   /** Sends this call through `fetch` instead of the client's HTTP executor. */
   readonly fetch?: typeof globalThis.fetch
 }
 
-/** Transport settings shared by requests, models and routes. */
+/** A request, or request input, of the Effect API with its `http` time limits in milliseconds. */
+export type PromiseRequest<Request> = Request extends unknown
+  ? Omit<Request, "http"> & { readonly http?: HttpOptionTypes<number>["request"] }
+  : never
+
+/**
+ * Deployment transport settings of models and APIs. Both APIs share models and APIs, so their time limits are
+ * milliseconds; a request's own `http` takes a `Duration` in the Effect API.
+ */
 export interface TransportOptions {
-  readonly http?: HttpOptions
+  readonly http?: HttpOptions<number>
 }
 
 /** The fields every request shares, whatever its modality. */
 export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
+  /** Provider options. Keys the model's API types map to its own fields; any other key is sent as written. */
   readonly native?: Options
   readonly http?: RequestHttpOptions
+  /** This call's API key, sent the way the model's API sends one; it wins over the provider's credential. */
+  readonly apiKey?: ApiKeyInput
 }
 
-export const timeoutConfig = (timeout: RequestTimeout | undefined): TimeoutConfig =>
-  typeof timeout === "object" ? timeout : { total: timeout }
+export const timeoutConfig = <Time extends Duration.Input>(
+  timeout: RequestTimeout<Time> | undefined,
+): TimeoutConfig<Time> => (isTimeoutConfig(timeout) ? timeout : { total: timeout })
+
+const DEFAULT_HTTP_TIMEOUT = Duration.millis(DEFAULT_HTTP_TIMEOUT_MS)
+const DEFAULT_CHUNK_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
+
+/**
+ * Decode a `RequestTimeout` into the `Duration` of each phase. Unlike headers and chunks, `total` has no default, and a
+ * zero `total` means no whole-request limit, as it always has.
+ */
+export const decodeTimeouts = (timeout: RequestTimeout | undefined): Timeouts => {
+  const config = timeoutConfig(timeout)
+  const total = decodeTimeout(config.total, Duration.infinity)
+  return {
+    total: Duration.isZero(total) ? Duration.infinity : total,
+    headers: decodeTimeout(config.headers, DEFAULT_HTTP_TIMEOUT),
+    chunk: decodeTimeout(config.chunk, DEFAULT_CHUNK_TIMEOUT),
+  }
+}
+
+/** Decode one time option: `fallback` when unset, `Duration.infinity` when `false`. */
+export const decodeTimeout = (timeout: Duration.Input | false | undefined, fallback: Duration.Duration) => {
+  if (timeout === undefined) return fallback
+  if (timeout === false) return Duration.infinity
+  return Duration.fromInputUnsafe(timeout)
+}
+
+const DURATION_FIELDS = ["weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"]
+
+// A `Duration`, a `[seconds, nanos]` tuple and a `Duration.DurationObject` are objects too.
+const isTimeoutConfig = <Time extends Duration.Input>(
+  timeout: RequestTimeout<Time> | undefined,
+): timeout is TimeoutConfig<Time> =>
+  typeof timeout === "object" &&
+  !Array.isArray(timeout) &&
+  !Duration.isDuration(timeout) &&
+  !DURATION_FIELDS.some((field) => field in timeout)
 
 const last = <A>(values: ReadonlyArray<A | undefined>) => values.findLast((value) => value !== undefined)
 
@@ -127,7 +203,9 @@ const someDefined = <A extends object>(value: A) =>
   Object.values(value).some((item) => item !== undefined) ? value : undefined
 
 /** Merge transport settings; later items win, headers, query and body merge by key. */
-export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefined>): TransportOptions => {
+export const mergeTransport = <Time extends Duration.Input = Duration.Input>(
+  ...items: ReadonlyArray<{ readonly http?: HttpOptions<Time> } | undefined>
+): { readonly http?: HttpOptions<Time> } => {
   const http = items.map((item) => item?.http)
   const timeouts = http.map((item) => timeoutConfig(item?.timeout))
   return {
@@ -160,18 +238,19 @@ export const GenerationOptions = Schema.Struct({
 export interface GenerationOptionsFields extends Schema.Schema.Type<typeof GenerationOptions> {}
 
 /** Pick the generation knobs out of each item; later items win per knob. */
+// `Object.fromEntries` can't carry the field names back to the type.
 export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields | undefined>) =>
   Object.fromEntries(
-    Object.keys(GenerationOptions.fields).map((key) => [
-      key,
-      last(items.map((item) => item?.[key as keyof GenerationOptionsFields])),
-    ]),
+    Struct.keys(GenerationOptions.fields).map((key) => [key, last(items.map((item) => item?.[key]))]),
   ) as GenerationOptionsFields
 
-/** Request options a model applies under each request: the same keys as a request, and the request wins. */
-export interface RequestOptions extends TransportOptions, GenerationOptionsFields {
+/** Options a model applies under each request: the same keys as a request, and the request wins. */
+export interface ModelOptions extends TransportOptions {
   readonly native?: NativeOptions
 }
+
+/** A language model's options, which also carry the portable sampling knobs. */
+export interface RequestOptions extends ModelOptions, GenerationOptionsFields {}
 
 /** Merge model options; later items win per key. Empty results are `undefined`. */
 export const mergeRequestOptions = (
@@ -196,41 +275,21 @@ export const ReasoningEffort = Schema.declare<ReasoningEffort>(
 )
 
 /** Tool schema sanitizer for a model family. `none` opts out of the protocol and model-name defaults. */
-export const LanguageModelSanitizerCompatibility = Schema.Literals(["gemini", "moonshot", "none"])
-export type LanguageModelSanitizerCompatibility = Schema.Schema.Type<typeof LanguageModelSanitizerCompatibility>
+export type LanguageModelSanitizerCompatibility = "gemini" | "moonshot" | "none"
 
-export const LanguageModelMaxTokensFieldCompatibility = Schema.Literals(["max_completion_tokens", "max_tokens"])
-export type LanguageModelMaxTokensFieldCompatibility = Schema.Schema.Type<
-  typeof LanguageModelMaxTokensFieldCompatibility
->
-
-export const LanguageModelCacheFormatCompatibility = Schema.Literals(["anthropic", "alibaba"])
-export type LanguageModelCacheFormatCompatibility = Schema.Schema.Type<typeof LanguageModelCacheFormatCompatibility>
-
-export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompatibility>(
-  "AI.LanguageModelCompatibility",
-)({
-  sanitizer: Schema.optional(LanguageModelSanitizerCompatibility),
-  reasoningField: Schema.optional(Schema.String),
+/** How the model's endpoint departs from its protocol on the wire; the protocol adapts each request to it. */
+export interface LanguageModelCompatibility {
+  readonly sanitizer?: LanguageModelSanitizerCompatibility
+  readonly reasoningField?: string
   /** Require every assistant message to include its reasoning field, even when empty. */
-  requireReasoning: Schema.optional(Schema.Boolean),
-  maxTokensField: Schema.optional(LanguageModelMaxTokensFieldCompatibility),
-  requireFinishReason: Schema.optional(Schema.Boolean),
-  requireAssistantAfterTool: Schema.optional(Schema.Boolean),
-  /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
-  cacheFormat: Schema.optional(LanguageModelCacheFormatCompatibility),
-  zaiToolStream: Schema.optional(Schema.Boolean),
-  requireSignature: Schema.optional(Schema.Boolean),
-  /** Supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
-  supportsThinkingBlockBinding: Schema.optional(Schema.Boolean),
-}) {}
-
-export namespace LanguageModelCompatibility {
-  export type Input = LanguageModelCompatibility | ConstructorParameters<typeof LanguageModelCompatibility>[0]
-
-  /** Normalize model/upstream compatibility metadata without projecting requests. */
-  export const make = (input: Input) =>
-    input instanceof LanguageModelCompatibility ? input : new LanguageModelCompatibility(input)
+  readonly requireReasoning?: boolean
+  readonly maxTokensField?: MaxTokensField
+  readonly requireFinishReason?: boolean
+  readonly requireAssistantAfterTool?: boolean
+  /** Send `""` instead of `null` content on assistant messages that only carry tool calls. */
+  readonly requireAssistantContent?: boolean
+  readonly zaiToolStream?: boolean
+  readonly requireSignature?: boolean
 }
 
 /**
@@ -256,6 +315,12 @@ export interface Capabilities {
      * stays declared, so list `remove` only for models that follow that announcement.
      */
     readonly updates?: ReadonlyArray<"add" | "remove" | "replace">
+    /**
+     * Accepts async tool calls: the model continues past a call whose result is `running` and takes the final result
+     * in a later request. Only protocols that lower async tools honor it, so far OpenAI Responses (`async: true` on the
+     * tool). Elsewhere, or unset, async tools are ordinary tools and running results fold into final ones.
+     */
+    readonly async?: boolean
   }
   readonly reasoning?: {
     readonly supported?: boolean
@@ -268,6 +333,8 @@ export interface Capabilities {
     readonly budget?: { readonly min?: number; readonly max?: number }
     /** Accepts per-message effort updates. Detected from the model ID when unset. */
     readonly updates?: boolean
+    /** Accepts Anthropic's thinking-prefix mismatch controls (`block_binding`). Detected from the model ID when unset. */
+    readonly blockBinding?: boolean
   }
   readonly cache?:
     | false
@@ -278,6 +345,13 @@ export interface Capabilities {
          * this is true; other protocols omit it only when this is false. Session-affinity headers still flow regardless.
          */
         readonly affinity?: boolean
+        /**
+         * Takes inline cache markers. The automatic policy places them on `targets` (all three when unset), at most
+         * `maxBreakpoints` (4 when unset) counting the request's own, and a request's `cache` object only narrows
+         * them. Unset: the endpoint caches without markers, so none are placed. On Bedrock, IDs that don't name a
+         * cache-capable Claude release, such as application inference profile ARNs, opt in with `targets` listing
+         * `tools`.
+         */
         readonly explicit?:
           | true
           | {
@@ -307,9 +381,9 @@ export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefi
   return defined.reduce<Capabilities>(
     (merged, layer) =>
       Object.fromEntries(
-        [...new Set([...Object.keys(merged), ...Object.keys(layer)])].flatMap((key) => {
-          const before = merged[key as keyof Capabilities]
-          const after = layer[key as keyof Capabilities]
+        [...new Set([...Struct.keys(merged), ...Struct.keys(layer)])].flatMap((key) => {
+          const before = merged[key]
+          const after = layer[key]
           if (after === undefined) return before === undefined ? [] : [[key, before]]
           if (isRecord(before) && isRecord(after)) return [[key, { ...before, ...after }]]
           return [[key, after]]
@@ -319,108 +393,121 @@ export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefi
   )
 }
 
-export class LanguageModel<
+/** A model's token limits. */
+export interface Limits {
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
+}
+
+/**
+ * What a model costs: models.dev v2 `cost` in camelCase. Prices are USD per million units of `unit` (tokens when
+ * unset). An override replaces the prices it sets while its `when` holds; a multiplier scales them.
+ */
+export interface Cost {
+  readonly text?: ModalityCost
+  readonly image?: ModalityCost
+  readonly audio?: ModalityCost
+  readonly video?: ModalityCost
+  readonly webSearch?: {
+    readonly price: number
+    readonly overrides?: ReadonlyArray<Override<{ readonly price?: number }>>
+  }
+  readonly multipliers?: ReadonlyArray<{ readonly when: CostWhen; readonly factor: CostFactor }>
+}
+
+export interface ModalityCost {
+  readonly input?: InputPrices & Priced<InputPrices>
+  readonly output?: OutputPrices & Priced<OutputPrices>
+}
+
+interface InputPrices {
+  readonly price: number
+  readonly cache?: CachePrices & { readonly explicit?: CachePrices }
+}
+
+interface OutputPrices {
+  readonly price: number
+  readonly reasoning?: number
+}
+
+/** A cache write price, or one per cache lifetime. */
+interface CachePrices {
+  readonly read?: number
+  readonly write?: number | { readonly [ttl: string]: number }
+  readonly storage?: number
+}
+
+interface Priced<Prices> {
+  readonly unit?: OpenString<"token" | "character" | "image" | "megapixel" | "second" | "minute">
+  readonly overrides?: ReadonlyArray<Override<Partial<Prices>>>
+}
+
+type Override<Prices> = { readonly when: CostWhen } & Prices
+
+/** A factor for every price, or one per modality or price. */
+export type CostFactor = number | { readonly [key: string]: CostFactor }
+
+type CostValue = string | number | boolean
+
+export type CostCondition =
+  | { readonly equals: CostValue }
+  | { readonly in: ReadonlyArray<CostValue> }
+  | { readonly gt: number | string }
+  | { readonly gte: number | string }
+  | { readonly lt: number | string }
+  | { readonly lte: number | string }
+  | { readonly minItems: number }
+
+/** When a price applies: every listed condition holds, and `all`, `any` and `not` combine more. */
+export type CostWhen = {
+  readonly [Key in
+    | "context"
+    | "duration"
+    | "megapixels"
+    | "inputImages"
+    | "serviceTier"
+    | "region"
+    | "date"
+    | "utcDays"
+    | "utcHours"
+    | "holiday"
+    | "thinking"
+    | "resolution"
+    | "quality"
+    | "aspectRatio"
+    | "generateAudio"
+    | "mode"
+    | "inputVideo"
+    | "fps"
+    | "steps"
+    | "searchContextSize"
+    | "speakerLabels"
+    | "keytermsPrompt"
+    | "domain"
+    | "websocket"
+    | "style"
+    | "voiceControl"
+    | "batch"]?: CostCondition
+} & {
+  readonly all?: ReadonlyArray<CostWhen>
+  readonly any?: ReadonlyArray<CostWhen>
+  readonly not?: CostWhen
+}
+
+/** What a model takes and returns: `text`, a media kind such as `image`, or a MIME type such as `image/png`. */
+export interface Modalities {
+  readonly input: ReadonlyArray<string>
+  readonly output: ReadonlyArray<string>
+}
+
+/** A model on a language API: the plain `Model` record of kind `language`. */
+export type LanguageModel<
   Options extends NativeOptions = NativeOptions,
-  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
-> {
-  declare protected readonly _NativeOptions: Options
-  readonly id: ModelID
-  readonly provider: ProviderID
-  /** The API the model is reached through. */
-  readonly api: Api.LanguageApi<string, NativeOptions, Compact>
-  readonly options?: RequestOptions
-  readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility
+  Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
+> = Model<"language", Options, Compact>
 
-  constructor(input: LanguageModel.ConstructorInput<Compact>) {
-    this.id = input.id
-    this.provider = input.provider
-    this.api = input.api
-    this.options = input.options
-    this.capabilities = input.capabilities
-    this.compatibility = input.compatibility
-  }
-
-  static make<
-    Options extends NativeOptions = NativeOptions,
-    Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
-  >(input: LanguageModel.Input<Compact>) {
-    return new LanguageModel<Options, Compact>({
-      id: ModelID.make(input.id),
-      provider: ProviderID.make(input.provider),
-      api: input.api,
-      // The API's options are a preset under the model's own.
-      options: mergeRequestOptions(apiOptions((input.api as Api.Language).options, input.id), input.options),
-      capabilities: input.capabilities,
-      compatibility:
-        input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
-    })
-  }
-
-  static input<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
-    model: LanguageModel<Options, Compact>,
-  ): LanguageModel.ConstructorInput<Compact> {
-    return {
-      id: model.id,
-      provider: model.provider,
-      api: model.api,
-      options: model.options,
-      capabilities: model.capabilities,
-      compatibility: model.compatibility,
-    }
-  }
-
-  static update<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
-    model: LanguageModel<Options>,
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, NativeOptions, Compact> },
-  ): LanguageModel<Options, Compact>
-  static update<Options extends NativeOptions, Compact extends CompactionOperations | undefined>(
-    model: LanguageModel<Options, Compact>,
-    patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
-  ): LanguageModel<Options, Compact>
-  static update<Options extends NativeOptions>(
-    model: LanguageModel<Options>,
-    patch: Partial<LanguageModel.Input>,
-  ): LanguageModel<Options>
-  static update<Options extends NativeOptions>(model: LanguageModel<Options>, patch: Partial<LanguageModel.Input>) {
-    if (Object.keys(patch).length === 0) return model
-    return LanguageModel.make<Options>({
-      ...LanguageModel.input(model),
-      ...patch,
-      api: patch.api ?? model.api,
-    })
-  }
-}
-
-const apiOptions = (value: Api.Options | undefined, modelID: string) =>
-  typeof value === "function" ? value(modelID) : value
-
-export namespace LanguageModel {
-  export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
-    readonly id: ModelID
-    readonly provider: ProviderID
-    readonly api: Api.LanguageApi<string, NativeOptions, Compact>
-    readonly options?: RequestOptions
-    readonly capabilities?: Capabilities
-    readonly compatibility?: LanguageModelCompatibility
-  }
-
-  export type Input<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = Omit<
-    ConstructorInput<Compact>,
-    "id" | "provider" | "compatibility"
-  > & {
-    readonly id: string | ModelID
-    readonly provider: string | ProviderID
-    readonly compatibility?: LanguageModelCompatibility.Input
-  }
-}
-
-export type LanguageModelInput = LanguageModel.Input
-
-export type LanguageModelNativeOptions<SelectedModel> =
-  SelectedModel extends LanguageModel<infer Options> ? Options : never
-
-export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => value instanceof LanguageModel, {
+export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => isModel(value, "language"), {
   expected: "AI.LanguageModel",
 })
 

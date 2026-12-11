@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { Media } from "../../media.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import { Usage, type AIError, type ProviderMetadata } from "../../schema/index.js"
+import { Usage, type AIError, type NativeMetadata } from "../../schema/index.js"
 import {
   SpeechAudioDeltaEvent,
   SpeechFinishEvent,
@@ -85,7 +85,7 @@ export const finish = (
     readonly mediaType: string | undefined
     readonly info?: Media.Info
     readonly usage?: Usage
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
     readonly detail?: string
   },
 ): Effect.Effect<ReadonlyArray<SpeechEvent>, AIError> => {
@@ -97,7 +97,7 @@ export const finish = (
     SpeechFinishEvent.make({
       audio: Media.bytes(concatBytes(state.chunks), output.mediaType, { info: output.info }),
       usage: output.usage,
-      providerMetadata: output.providerMetadata,
+      native: output.native,
     }),
   ])
 }

@@ -6,14 +6,12 @@ export {
   ToolCallID,
   JsonSchema,
   NativeOptions,
-  ProviderMetadata,
+  NativeMetadata,
   GenerationOptions,
   HttpTimeout,
   RequestEncoding,
   ReasoningEfforts,
   ReasoningEffort,
-  LanguageModelCompatibility,
-  LanguageModel,
   LanguageModelSchema,
   CacheTTL,
   CacheHint,
@@ -24,7 +22,6 @@ export {
   TextPart,
   MediaPart,
   ToolResultValue,
-  ToolOutput,
   ToolCallPart,
   ToolResultPart,
   ReasoningPart,
@@ -60,6 +57,7 @@ export {
   ToolCall,
   ToolResult,
   FinishDetails,
+  PartialResponse,
   StepFinish,
   Finish,
   MediaEvent,
@@ -67,35 +65,27 @@ export {
   StreamEvent,
   HttpContext,
   HttpRateLimitDetails,
-  InvalidRequestError,
-  UnsupportedOperationError,
-  ProviderConfigurationError,
-  AuthenticationError,
-  RateLimitError,
-  QuotaExceededError,
-  ContentPolicyError,
-  ProviderInternalError,
   TransportType,
   TransportOperation,
-  TransportError,
-  InvalidProviderOutputError,
-  UnknownProviderError,
-  TimeoutError,
+  TimeoutScope,
   AIErrorReason,
   AIError,
+  isRetryable,
+  isContextOverflow,
 } from "./schema/index.js"
 export type {
   BaseRequest,
-  AIErrorDetails,
-  AIErrorKind,
+  LanguageModel,
+  LanguageModelCompatibility,
+  ModelOptions,
   Capabilities,
   ContentPartInput,
+  DeprecatedNative,
   GenerationOptionsFields,
   HttpOptions,
   RequestHttpOptions,
   RequestOptions,
-  LanguageModelInput,
-  LanguageModelNativeOptions,
+  NativeOptionsOf,
   LLMRequest,
   MediaPartInput,
   RequestTimeout,
@@ -108,20 +98,20 @@ export type {
   TransportOptions,
   UsageInput,
 } from "./schema/index.js"
-export { ImageAspectRatio, ImageEvent, ImageModel, ImageModelSchema, ImageResponse } from "./image.js"
+export { ImageAspectRatio, ImageEvent, ImageModelSchema, ImageResponse } from "./image.js"
 export type {
   ImageJob,
-  ImageModelOptions,
+  ImageModel,
   ImageOptions,
   ImageRequest,
   ImageRequestInput,
   ImageResolution,
   ImageStatus,
 } from "./image.js"
-export { VideoAspectRatio, VideoEvent, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
+export { VideoAspectRatio, VideoEvent, VideoModelSchema, VideoResponse } from "./video.js"
 export type {
   VideoJob,
-  VideoModelOptions,
+  VideoModel,
   VideoOptions,
   VideoRequest,
   VideoRequestInput,
@@ -135,8 +125,6 @@ export {
   DecisionAnswer,
   DecisionJsonPart,
   DecisionMediaPart,
-  DecisionModel,
-  DecisionModelCompatibility,
   DecisionModelSchema,
   DecisionPart,
   DecisionQuestion,
@@ -154,7 +142,8 @@ export type {
   DecisionAnswersFor,
   DecisionInput,
   DecisionMediaPartInput,
-  DecisionModelOptions,
+  DecisionModel,
+  DecisionModelCompatibility,
   DecisionOptions,
   DecisionPartInput,
   DecisionQuestions,
@@ -162,20 +151,19 @@ export type {
   DecisionRequestInput,
   DecisionResponseFor,
 } from "./decision.js"
-export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
+export { EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
-  EmbeddingModelOptions,
+  EmbeddingModel,
   EmbeddingOptions,
   EmbeddingRequest,
   EmbeddingRequestInput,
   EmbeddingValueInput,
 } from "./embedding.js"
-export { SpeechEvent, SpeechModel, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
+export type { SpeechFormat, SpeechModel, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
 export {
   TranscriptionEvent,
-  TranscriptionModel,
   TranscriptionModelSchema,
   TranscriptionResponse,
   TranscriptionSegment,
@@ -184,28 +172,29 @@ export {
 } from "./transcription.js"
 export type {
   TranscriptionJob,
-  TranscriptionModelOptions,
+  TranscriptionModel,
   TranscriptionOptions,
   TranscriptionRequest,
   TranscriptionRequestInput,
   TranscriptionStatus,
 } from "./transcription.js"
-export { Media } from "./media.js"
-export type { Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
+export type { Model } from "./model.js"
+export type { CompactionCapability, DecisionApi, EmbeddingApi, LanguageApi, MediaApi } from "./api.js"
+export type { AuthSource } from "./auth-source.js"
+export { Secret } from "./secret.js"
+export type { ApiKeyInput } from "./secret.js"
+export type { JobOptions, Status as GenerationStatus } from "./generation.js"
 export type {
-  ExecutableTool,
-  Tool,
   ToolChangesInput,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
   ToolModelOutputInput,
-  ToolOptions,
   ToolOutputEncoded,
   ToolOutputSchema,
   ToolOutputValue,
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./text.js"
-export type { Collected, CollectResult } from "./loop.js"
+export type { LLMLoopInput, LLMRequestInput, TextInput } from "./text.js"
+export type { Collected } from "./loop.js"

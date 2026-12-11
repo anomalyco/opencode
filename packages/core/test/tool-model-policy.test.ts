@@ -11,6 +11,7 @@ import { Instructions } from "@opencode/core/instructions/index"
 import { Location } from "@opencode/core/location"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Model } from "@opencode/core/model"
+import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { Provider } from "@opencode/core/provider"
 import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -28,8 +29,9 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Effect, Layer, Schema } from "effect"
 import { testEffect } from "./lib/effect"
 import { readInitial } from "./lib/instructions"
-import { codeModeListings, registerToolPlugin } from "./lib/tool"
+import { codeModeListings, registerToolPlugin, toolIdentity } from "./lib/tool"
 import { PluginTestLayer } from "./plugin/fixture"
+import { agentHost, host } from "./plugin/host"
 
 const makeModel = (
   providerID: string,
@@ -212,6 +214,18 @@ const setupContext = Effect.gen(function* () {
 const names = (selected: SessionContext.Selection) => selected.tools.definitions.map((tool) => tool.name)
 const paths = (selected: SessionContext.Selection) =>
   codeModeListings(selected.tools.codeModeCatalog!).map((entry) => entry.path)
+const selectExplore = Effect.gen(function* () {
+  const { context } = yield* setupContext
+  const agents = yield* Agent.Service
+  const sessions = yield* Session.Service
+  yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
+  const session = yield* sessions.create({
+    location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+    agent: Agent.ID.make("explore"),
+    model: Model.Ref.make({ providerID: Provider.ID.make("anthropic"), id: Model.ID.make("claude-sonnet-4-5") }),
+  })
+  return yield* context.select(session.id)
+})
 const defaultIt = testEffect(makeContextLayer(undefined))
 const codeModeIt = testEffect(makeContextLayer("full_codemode"))
 
@@ -261,7 +275,7 @@ describe("SessionContext.select model tool policy", () => {
         const directInstructions = (yield* readInitial(gptDirect.instructions)).text
         expect(directInstructions).toContain("Alpha docs")
         expect(directInstructions).not.toContain("through `execute`")
-        // Without `execute`, as for the explore agent, the search and fetch tools stay direct.
+        // Without `execute`, the search and fetch tools stay direct.
         for (const name of ["glob", "grep", "webfetch"]) expect(names(gptDirect)).toContain(name)
         const deepseekDirect = yield* select("deepseek", "deepseek-reasoner", [
           { action: "execute", resource: "*", effect: "deny" },
@@ -285,5 +299,32 @@ describe("SessionContext.select model tool policy", () => {
           SessionRunnerModel.ModelUnavailableError,
         )
       }),
+  )
+
+  defaultIt.effect("keeps the explore agent's tools direct without execute when full_codemode is off", () =>
+    Effect.gen(function* () {
+      expect(names(yield* selectExplore).join(",")).toBe("glob,grep,read,shell,webfetch,websearch")
+    }),
+  )
+
+  codeModeIt.effect("gives the explore agent Code Mode without write access", () =>
+    Effect.gen(function* () {
+      const selected = yield* selectExplore
+      expect(names(selected)).toEqual(["execute"])
+      expect(paths(selected)).toEqual(["read", "shell", "websearch"])
+
+      const result = yield* selected.tools.execute({
+        sessionID: selected.session.id,
+        agent: Agent.ID.make("explore"),
+        messageID: toolIdentity.messageID,
+        call: {
+          type: "tool-call",
+          id: "call-explore-write",
+          name: "execute",
+          input: { code: 'try { await Bun.write("notes.txt", "x") } catch (error) { return error.message }' },
+        },
+      })
+      expect(result.content?.map((part) => (part.type === "text" ? part.text : "")).join("")).toBe("Permission denied: edit")
+    }),
   )
 })

@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
@@ -13,7 +14,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
 import type { Protocol } from "../route/protocol.js"
-import { type LLMRequest, ProviderMetadata, ReasoningEffort } from "../schema/index.js"
+import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export interface GatewayOptions {
@@ -90,7 +91,7 @@ export type NativeOptionsInput = OpenResponsesNativeOptionsInput &
 
 const GatewayOptionsSchema = Schema.Struct({
   gateway: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  upstream: Schema.optional(ProviderMetadata),
+  upstream: Schema.optional(NativeMetadata),
   reasoningEffort: Schema.optional(ReasoningEffort),
   thinking: Schema.optional(
     Schema.Struct({
@@ -159,7 +160,11 @@ const api = <const Name extends string, Body, Event, State>(input: {
   Api.http({
     name: input.name,
     kind: "language",
-    protocol: gatewayProtocol(input.protocol, { id: input.id, prepare: prepare(input.api) }),
+    protocol: gatewayProtocol(input.protocol, {
+      id: input.id,
+      prepare: prepare(input.api),
+      nativeKeys: Object.keys(GatewayOptionsSchema.fields),
+    }),
     path: input.path,
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
@@ -191,7 +196,7 @@ export const vercelAIGateway = Provider.make({
         options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
         // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
         compatibility: (modelID) => ({ requireSignature: modelID.startsWith("anthropic/") }),
-        cachePolicy: "gateway",
+        capabilities: (modelID) => ({ cache: { explicit: gatewayCache(modelID) } }),
       }),
       api({
         name: "responses",

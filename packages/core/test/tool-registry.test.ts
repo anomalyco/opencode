@@ -39,6 +39,8 @@ import { codeModeServices } from "./fixture/codemode"
 const imageStore = Layer.mock(Image.Service, {
   normalize: (resource, content) => {
     if (resource === "corrupt.png") return Effect.fail(new Image.DecodeError({ resource }))
+    if (resource === "passthrough.png") return Effect.succeed(content)
+    if (resource === "unavailable.png") return Effect.fail(new Image.ResizerUnavailableError())
     if (resource === "too-large.png")
       return Effect.fail(
         new Image.SizeError({
@@ -1046,35 +1048,26 @@ describe("Tool", () => {
       }),
   )
 
-  it.effect("caches the 5 most recently used Code Mode catalogs and invalidates on registry changes", () =>
+  it.effect("caches the 32 most recently used Code Mode catalogs and invalidates on registry changes", () =>
     Effect.gen(function* () {
+      const limit = 32
       const service = yield* Tool.Service
-      yield* transform(service, {
-        t1: make(),
-        t2: make(),
-        t3: make(),
-        t4: make(),
-        t5: make(),
-        t6: make(),
-      })
+      yield* transform(service, Object.fromEntries(Array.from({ length: limit + 1 }, (_, i) => [`t${i + 1}`, make()])))
       const deny = (action: string) => Permission.Policy.fromRules([{ action, resource: "*", effect: "deny" }])
 
-      const s1 = yield* service.snapshot(deny("t1"))
-      const s2 = yield* service.snapshot(deny("t2"))
-      const s3 = yield* service.snapshot(deny("t3"))
-      const s4 = yield* service.snapshot(deny("t4"))
-      const s5 = yield* service.snapshot(deny("t5"))
+      const snapshots = []
+      for (let i = 1; i <= limit; i++) snapshots.push(yield* service.snapshot(deny(`t${i}`)))
 
-      // Touch s1 so s2 becomes least recently used, then insert a 6th distinct tool set.
-      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(s1.codeModeCatalog)
-      const s6 = yield* service.snapshot(deny("t6"))
+      // Touch t1 so t2 becomes least recently used, then insert one more distinct tool set.
+      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(snapshots[0].codeModeCatalog)
+      const extra = yield* service.snapshot(deny(`t${limit + 1}`))
 
-      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(s1.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t3"))).codeModeCatalog).toBe(s3.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t4"))).codeModeCatalog).toBe(s4.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t5"))).codeModeCatalog).toBe(s5.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t6"))).codeModeCatalog).toBe(s6.codeModeCatalog)
-      expect((yield* service.snapshot(deny("t2"))).codeModeCatalog).not.toBe(s2.codeModeCatalog)
+      expect((yield* service.snapshot(deny("t1"))).codeModeCatalog).toBe(snapshots[0].codeModeCatalog)
+      for (let i = 3; i <= limit; i++) {
+        expect((yield* service.snapshot(deny(`t${i}`))).codeModeCatalog).toBe(snapshots[i - 1].codeModeCatalog)
+      }
+      expect((yield* service.snapshot(deny(`t${limit + 1}`))).codeModeCatalog).toBe(extra.codeModeCatalog)
+      expect((yield* service.snapshot(deny("t2"))).codeModeCatalog).not.toBe(snapshots[1].codeModeCatalog)
 
       // Invalidates inside State.batch before notify runs, as well as on reload.
       const beforeBatch = yield* service.snapshot(deny("t1"))
@@ -1531,7 +1524,7 @@ describe("Tool", () => {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service
       yield* transform(service, { echo: make(), constant: constant("renamed") })
-      yield* transform(service, { direct: constant("direct") }, { codemode: false })
+      yield* transform(service, { direct: constant("direct"), denied: constant("denied") }, { codemode: false })
       const seen: string[] = []
       yield* hooks.register("tool", "execute.before", (event) =>
         Effect.sync(() => {
@@ -1540,7 +1533,9 @@ describe("Tool", () => {
         }),
       )
       yield* hooks.register("tool", "execute.after", (event) => Effect.sync(() => void seen.push(event.tool)))
-      const snapshot = yield* service.snapshot()
+      const snapshot = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "denied", resource: "*", effect: "deny" }]),
+      )
       const program = (code: string) =>
         snapshot.execute({
           sessionID,
@@ -1552,8 +1547,11 @@ describe("Tool", () => {
         output: JSON.stringify({ text: "renamed" }),
       })
       expect(seen).toContain("constant")
-      // A program can only reach its own tools, however the call is renamed.
-      for (const name of ["direct", "missing"])
+      expect((yield* program('return await tools.echo({ text: "direct" })')).output).toMatchObject({
+        output: JSON.stringify({ text: "direct" }),
+      })
+      // A program can only reach tools offered by the request, however the call is renamed.
+      for (const name of ["denied", "missing"])
         expect(
           (yield* program(`try { await tools.echo({ text: "${name}" }) } catch (e) { return e.message }`)).output,
         ).toMatchObject({ output: `Tool is not available for this request: ${name}` })
@@ -1702,7 +1700,7 @@ describe("Tool", () => {
     }),
   )
 
-  full.effect("a plugin before hook fires once when a suspend cannot save and the run continues in place", () =>
+  full.effect("a plugin before hook fires once when a suspend cannot save and the run ends interrupted", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service
@@ -1758,156 +1756,14 @@ describe("Tool", () => {
         .pipe(Effect.forkScoped)
       yield* Deferred.await(called)
       const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
-      // The snapshot can't be saved, so the run continues here from its suspended VM state: the call runs again.
+      // The snapshot can't be saved, so the run ends here instead of continuing or being resumed.
       expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
-      const result = yield* Fiber.join(execution)
-      expect(result.output).toMatchObject({ output: "rewritten", toolCalls: [{ tool: "slow", status: "completed" }] })
-      expect(attempts).toBe(2)
-      // The hook fired once, saw the program's input, and its rewritten input is what the re-run ran with.
+      const exit = yield* Effect.exit(Fiber.join(execution))
+      expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+      expect(attempts).toBe(1)
+      // The hook fired once, saw the program's input, and the run ended without a second call.
       expect(before).toEqual([{ id: expect.any(String), input: { text: "original" } }])
-      expect(after).toEqual([{ id: before[0]!.id, input: { text: "rewritten" } }])
-    }),
-  )
-
-  full.effect("a redirected Code Mode call fires its before hook again after a re-run", () =>
-    Effect.gen(function* () {
-      const service = yield* Tool.Service
-      const hooks = yield* PluginHooks.Service
-      const bus = yield* Bus.Service
-      const called = yield* Deferred.make<void>()
-      let attempts = 0
-      yield* transform(service, {
-        slow: {
-          ...make(),
-          name: "slow",
-          options: { codemode: { idempotent: true } },
-          execute: () => Effect.die("redirected away"),
-        },
-        target: {
-          ...make(),
-          name: "target",
-          // Even an idempotent target keeps no outcome: a redirected call is not replayed.
-          options: { codemode: { idempotent: true } },
-          execute: ({ text }: { text: string }) =>
-            Effect.suspend(() => {
-              attempts++
-              if (attempts > 1) return Effect.succeed({ output: { text } })
-              return Effect.andThen(Deferred.succeed(called, undefined), Effect.never)
-            }),
-        },
-      })
-      const before: Array<{ id: string; input: unknown }> = []
-      yield* hooks.register("tool", "execute.before", (event) =>
-        Effect.sync(() => {
-          if (event.tool !== "slow") return
-          before.push({ id: event.id, input: event.input })
-          event.tool = "target"
-          event.input = { text: "redirected" }
-        }),
-      )
-      const snapshot = yield* service.snapshot()
-      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
-        Stream.filter((event) => event.data.id === "call-redirect"),
-        Stream.take(1),
-        Stream.runHead,
-        Effect.forkScoped,
-      )
-      yield* Effect.yieldNow
-      const execution = yield* snapshot
-        .execute({
-          sessionID,
-          ...identity,
-          call: {
-            type: "tool-call",
-            id: "call-redirect",
-            name: "execute",
-            input: { code: 'return (await tools.slow({ text: "original" })).text' },
-          },
-        })
-        .pipe(Effect.forkScoped)
-      yield* Deferred.await(called)
-      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
-      // The snapshot can't be saved, so the call runs again here; a redirect keeps no outcome to replay.
-      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
-      const result = yield* Fiber.join(execution)
-      expect(result.output).toMatchObject({ output: "redirected", toolCalls: [{ tool: "slow", status: "completed" }] })
-      expect(attempts).toBe(2)
-      // The hook saw the program's input both times instead of being skipped on the re-run.
-      expect(before).toEqual([
-        { id: expect.any(String), input: { text: "original" } },
-        { id: expect.any(String), input: { text: "original" } },
-      ])
-    }),
-  )
-
-  full.effect("a nested tool.call fires its own before hook when its Code Mode call is replayed", () =>
-    Effect.gen(function* () {
-      const service = yield* Tool.Service
-      const hooks = yield* PluginHooks.Service
-      const bus = yield* Bus.Service
-      const called = yield* Deferred.make<void>()
-      let attempts = 0
-      yield* transform(service, {
-        outer: {
-          ...make(),
-          name: "outer",
-          options: { codemode: { idempotent: true } },
-          execute: ({ text }: { text: string }, context) =>
-            Effect.gen(function* () {
-              yield* context.tool.call("inner", { text: "nested" })
-              attempts++
-              if (attempts > 1) return { output: { text } }
-              yield* Deferred.succeed(called, undefined)
-              return yield* Effect.never
-            }),
-        },
-        inner: { ...make(), name: "inner" },
-      })
-      const before: Array<{ id: string; tool: string; input: unknown }> = []
-      yield* hooks.register("tool", "execute.before", (event) =>
-        Effect.sync(() => {
-          if (event.tool !== "outer" && event.tool !== "inner") return
-          before.push({ id: event.id, tool: event.tool, input: event.input })
-          event.input = { text: `${event.tool}-rewritten` }
-        }),
-      )
-      const snapshot = yield* service.snapshot()
-      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
-        Stream.filter((event) => event.data.id === "call-nested"),
-        Stream.take(1),
-        Stream.runHead,
-        Effect.forkScoped,
-      )
-      yield* Effect.yieldNow
-      const execution = yield* snapshot
-        .execute({
-          sessionID,
-          ...identity,
-          call: {
-            type: "tool-call",
-            id: "call-nested",
-            name: "execute",
-            input: { code: 'return (await tools.outer({ text: "original" })).text' },
-          },
-        })
-        .pipe(Effect.forkScoped)
-      yield* Deferred.await(called)
-      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
-      // The snapshot can't be saved, so the outer call runs again here with the outcome of its first before hook.
-      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
-      const result = yield* Fiber.join(execution)
-      expect(result.output).toMatchObject({
-        output: "outer-rewritten",
-        toolCalls: [{ tool: "outer", status: "completed" }],
-      })
-      expect(attempts).toBe(2)
-      // The outer call's outcome is replayed, while the nested call is its own call and fires its hook again.
-      expect(before.map((event) => [event.tool, event.input])).toEqual([
-        ["outer", { text: "original" }],
-        ["inner", { text: "nested" }],
-        ["inner", { text: "nested" }],
-      ])
-      expect(new Set(before.map((event) => event.id)).size).toBe(3)
+      expect(after).toEqual([])
     }),
   )
 
@@ -1953,6 +1809,53 @@ describe("Tool", () => {
         { type: "text", text: "snapshot" },
         { type: "text", text: "[1 image omitted: could not be decoded.]" },
         { type: "text", text: "[1 image omitted: could not be resized below the image size limit.]" },
+      ])
+    }),
+  )
+
+  it.effect("repairs tool image MIME from magic bytes and omits invalid base64 or non-image payloads", () =>
+    Effect.gen(function* () {
+      const webp = Buffer.from("RIFF\x00\x00\x00\x00WEBP", "latin1").toString("base64")
+      const pdf = Buffer.from("%PDF-1.7").toString("base64")
+      const service = yield* Tool.Service
+      yield* transform(
+        service,
+        {
+          sniff: {
+            name: "sniff",
+            description: "Return mislabeled images",
+            input: Schema.Struct({ text: Schema.String }),
+            output: Schema.Struct({ text: Schema.String }),
+            execute: ({ text }) =>
+              Effect.succeed({
+                output: { text },
+                content: [
+                  {
+                    type: "file",
+                    uri: `data:image/png;base64,${webp}`,
+                    mime: "IMAGE/PNG; charset=binary",
+                    name: "passthrough.png",
+                  },
+                  {
+                    type: "file",
+                    uri: `data:image/png;base64,${webp}`,
+                    mime: "image/png",
+                    name: "unavailable.png",
+                  },
+                  { type: "file", uri: "data:image/png;base64,not!valid", mime: "image/png", name: "bad.png" },
+                  { type: "file", uri: `data:image/png;base64,${pdf}`, mime: "image/png", name: "doc.png" },
+                ],
+              }),
+          },
+        },
+        { codemode: false },
+      )
+
+      const execution = yield* executeTool(service, call("sniff"))
+      expect(execution.content).toEqual([
+        { type: "file", uri: `data:image/webp;base64,${webp}`, mime: "image/webp", name: "passthrough.png" },
+        { type: "file", uri: `data:image/webp;base64,${webp}`, mime: "image/webp", name: "unavailable.png" },
+        { type: "text", text: "[2 images omitted: could not be decoded.]" },
       ])
     }),
   )
@@ -2176,6 +2079,49 @@ describe("Tool", () => {
       expect(executed).toEqual(["old:request"])
       // The inner tool's own progress would replace the call rows, so it is not published.
       expect(progress).toEqual([{ toolCalls: [{ tool: "echo", status: "running", input: { text: "request" } }] }])
+    }),
+  )
+
+  it.effect("allows offered direct tools inside execute without exposing them or splitting catalog cache", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { visible: make() })
+      yield* transform(service, { direct: make(), secret: make() }, { codemode: false })
+      yield* transform(service, { echo: make() }, { codemode: false, namespace: "acme" })
+
+      const full = yield* service.snapshot()
+      const denied = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "secret", resource: "*", effect: "deny" }]),
+      )
+      expect(full.codeModeCatalog).toBe(denied.codeModeCatalog)
+      expect(codeModeListings(full.codeModeCatalog!).map((i) => i.path)).toEqual(["visible"])
+
+      const exec = (snap: Tool.Snapshot, code: string, definitions?: Map<string, (typeof full.definitions)[number]>) =>
+        snap.execute({
+          ...call("execute"),
+          definitions,
+          call: { type: "tool-call", id: "call-ex", name: "execute", input: { code } },
+        })
+      const code = `return [Object.keys(tools), search({}).items.map((i) => i.path), await tools.direct({ text: "d" }), await tools.acme_echo({ text: "f" }), await tools.acme.echo({ text: "n" })]`
+      expect(JSON.parse(((yield* exec(full, code)).output as { output: string }).output)).toEqual([
+        ["visible"],
+        ["tools.visible"],
+        { text: "d" },
+        { text: "f" },
+        { text: "n" },
+      ])
+
+      const miss = (snap: Tool.Snapshot, name: string, defs?: Map<string, (typeof full.definitions)[number]>) =>
+        exec(snap, `return await tools.${name}({ text: "no" }).catch((e) => e.message)`, defs)
+      const onlyExec = new Map(full.definitions.filter((d) => d.name === "execute").map((d) => [d.name, d]))
+      expect((yield* miss(denied, "secret")).output).toMatchObject({
+        output: expect.stringContaining("Unknown tool 'secret'"),
+        toolCalls: [],
+      })
+      expect((yield* miss(full, "direct", onlyExec)).output).toMatchObject({
+        output: expect.stringContaining("Unknown tool 'direct'"),
+        toolCalls: [],
+      })
     }),
   )
 })

@@ -6,6 +6,7 @@ import type { LanguageModelCompatibility, Capabilities } from "../schema/index.j
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { cacheControl } from "./utils/cache.js"
+import { QWEN } from "../cache-policy.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 
 export type ReasoningEffort = OpenResponsesOptions.ReasoningEffort
@@ -51,21 +52,8 @@ export const capabilities = { tools: { strict: false } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "alibaba-chat",
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   body: {
-    schema: Schema.Struct({
-      ...OpenAIChat.bodyFields,
-      enable_thinking: Options.fields.enableThinking,
-      thinking_budget: Options.fields.thinkingBudget,
-      preserve_thinking: Options.fields.preserveThinking,
-      clear_thinking: Options.fields.clearThinking,
-      thinking: Options.fields.thinking,
-      parallel_tool_calls: Options.fields.parallelToolCalls,
-      repetition_penalty: Options.fields.repetitionPenalty,
-      top_k: Schema.optional(Schema.Int),
-      response_format: Options.fields.responseFormat,
-      enable_search: Options.fields.enableSearch,
-      search_options: Options.fields.searchOptions,
-    }),
     from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
       const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
       return {
@@ -101,8 +89,8 @@ export const api = Api.http({
   protocol,
   path: OpenAIChat.PATH,
   framing: Framing.sse,
-  capabilities,
-  cachePolicy: "qwen",
+  capabilities: (modelID) =>
+    modelID.toLowerCase().startsWith("qwen") ? { ...capabilities, cache: { explicit: QWEN } } : capabilities,
 })
 
 export * as AlibabaChat from "./alibaba-chat.js"

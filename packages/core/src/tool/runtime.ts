@@ -1,9 +1,8 @@
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
-import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaIssue, SchemaRepresentation } from "effect"
+import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
 import { Permission } from "../permission.js"
 
@@ -19,6 +18,27 @@ export const codecFor = (schema: JsonSchema.JsonSchema) => {
   const codec = Result.try(() => jsonSchema(schema)).pipe(Result.getOrUndefined)
   jsonSchemas.set(schema, codec)
   return codec
+}
+
+/**
+ * The schema without `description` annotations at any depth, for a tool that reuses a documented API schema but
+ * needs a shorter signature. Validation is unchanged.
+ */
+export const withoutDescriptions = <S extends Schema.Top>(schema: S) =>
+  Schema.make<
+    Schema.Codec<
+      Schema.Schema.Type<S>,
+      Schema.Codec.Encoded<S>,
+      Schema.Codec.DecodingServices<S>,
+      Schema.Codec.EncodingServices<S>
+    >
+  >(stripDescriptions(schema.ast))
+
+const stripDescriptions = (ast: SchemaAST.AST): SchemaAST.AST => {
+  const inner = "recur" in ast && typeof ast.recur === "function" ? ast.recur(stripDescriptions) : ast
+  return SchemaAST.resolveDescription(inner) === undefined
+    ? inner
+    : Schema.make<Schema.Top>(inner).annotate({ description: undefined }).ast
 }
 
 const codemodeOverrides = (tool: Tool.Info<any, any>, codemode: boolean) =>
@@ -41,7 +61,7 @@ export const definition = (tool: Tool.Info<any, any>, codemode = false): ToolDef
 
 /** The input a tool call receives, checked against its direct or Code Mode input schema. */
 export const decode = (tool: Tool.Info<any, any>, input: unknown, codemode = false) =>
-  decodeInput(tool, codemodeOverrides(tool, codemode)?.input ?? tool.input, input)
+  decodeInput(tool, codemodeOverrides(tool, codemode)?.input ?? tool.input, input, codemode)
 
 /** A tool's result checked against its direct or Code Mode output schema, with its content normalized. */
 export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode = false) =>
@@ -108,13 +128,34 @@ const settlementMessage = (error: Permission.Error) => {
   }
 }
 
-const decodeInput = (tool: Pick<Tool.Info, "name" | "options">, schema: Tool.ValueSchema<any>, value: unknown) =>
+const decodeInput = (
+  tool: Pick<Tool.Info, "name" | "options">,
+  schema: Tool.ValueSchema<any>,
+  value: unknown,
+  codemode: boolean,
+) =>
   Effect.gen(function* () {
     const result = yield* validateInput(schema, value)
-    if (result.issues)
-      return yield* new Tool.Error({ message: formatInputIssues(effectiveName(tool), result.issues, value) })
-    return result.value
+    if (!result.issues) return result.value
+    return yield* new Tool.Error({
+      message: codemode
+        ? yield* formatCodeModeIssues(tool, schema, result.issues, value)
+        : formatInputIssues(effectiveName(tool), result.issues, value),
+    })
   })
+
+// A program sees only the error, so it also names the input the program should have sent.
+const formatCodeModeIssues = (
+  tool: Pick<Tool.Info, "name" | "options">,
+  schema: Tool.ValueSchema<any>,
+  issues: ReadonlyArray<StandardSchemaV1.Issue>,
+  value: unknown,
+) =>
+  Effect.promise(() => import("@opencode/codemode")).pipe(
+    Effect.map((codemode) =>
+      formatInputIssues(effectiveName(tool), issues, value, codemode.jsonSchemaToTypeScript(inputJsonSchema(schema))),
+    ),
+  )
 
 const validateInput = (
   schema: Tool.ValueSchema<any>,
@@ -133,7 +174,12 @@ const validateInput = (
   })
 }
 
-const formatInputIssues = (tool: string, issues: ReadonlyArray<StandardSchemaV1.Issue>, value: unknown) => {
+const formatInputIssues = (
+  tool: string,
+  issues: ReadonlyArray<StandardSchemaV1.Issue>,
+  value: unknown,
+  signature?: string,
+) => {
   const details = issues.slice(0, 5).map((issue) => {
     const path =
       issue.path?.reduce<string>((path, segment) => {
@@ -144,7 +190,7 @@ const formatInputIssues = (tool: string, issues: ReadonlyArray<StandardSchemaV1.
     return `- ${path}: ${issue.message}`
   })
   if (issues.length > 5) details.push(`- ...and ${issues.length - 5} more ${issues.length === 6 ? "issue" : "issues"}`)
-  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}\n\nArguments provided:\n${JSON.stringify(value, null, 2)}\n\nUpdate the arguments and call the tool again.`
+  return `Invalid arguments for tool "${tool}":\n${details.join("\n")}${signature === undefined ? "" : `\n\nExpected input: ${signature}`}\n\nArguments provided:\n${JSON.stringify(value, null, 2)}\n\nUpdate the arguments and call the tool again.`
 }
 
 const jsonSchema = (schema: JsonSchema.JsonSchema) => {
@@ -219,6 +265,16 @@ const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema =
   if (!Schema.isSchema(schema)) return schema
   return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
 }
+
+// Effect emits `{ not: { type: "null" } }` for an empty struct; providers need tool parameters to describe an object.
+const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {
+  const { not, ...rest } = Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
+  if (!isRecord(not) || not.type !== "null" || Object.keys(not).length !== 1) return undefined
+  if (!Object.keys(rest).every((key) => annotationKeywords.has(key))) return undefined
+  return { ...rest, type: "object", properties: {}, additionalProperties: false }
+}
+
+const annotationKeywords = new Set(["title", "description", "default", "examples", "readOnly", "writeOnly"])
 
 const outputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema => {
   if (isStandardSchema(schema)) return cached(outputJsonSchemas, schema, () => standardJsonSchema(schema, "output"))

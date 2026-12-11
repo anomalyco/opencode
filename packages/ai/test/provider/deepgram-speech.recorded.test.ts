@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
+import { ai } from "../../src/effect.js"
 import { Speech } from "../../src/speech.js"
 import { Deepgram } from "../../src/providers/deepgram.js"
 import { recordedTests } from "../recorded-test.js"
@@ -7,7 +8,7 @@ import { TEXT, collectSpeech } from "./speech-recording.js"
 
 const model = Deepgram.deepgram({
   apiKey: process.env.DEEPGRAM_API_KEY ?? "fixture",
-}).model("aura-2-thalia-en", { api: "deepgram-speech" })
+}).speech("aura-2-thalia-en", { api: "deepgram-speech" })
 
 const recorded = recordedTests({
   prefix: "deepgram-speech",
@@ -25,7 +26,7 @@ describe("Deepgram Speech recorded", () => {
 
       expect(response.audio.mediaType).toBe("audio/mpeg")
       expect(response.audio.info).toEqual({ format: "mp3" })
-      expect((yield* response.audio.bytes()).length).toBeGreaterThan(0)
+      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
       expect(response.usage).toEqual({ experimental: { inputCharacters: expect.any(Number) } })
     }),
   )

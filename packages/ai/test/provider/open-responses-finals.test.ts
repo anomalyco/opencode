@@ -2,16 +2,16 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatible } from "../../src/providers/openai-compatible.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
 const request = ai.request({
-  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-    "example-model",
-  ),
+  model: openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model", {
+    api: "responses",
+  }),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
@@ -41,7 +41,7 @@ describe("Open Responses completed item text", () => {
             type: "text-end",
             id: "msg_1",
             text,
-            providerMetadata: { "openai-compatible": { itemId: "msg_1", phase: "final_answer" } },
+            native: { "openai-compatible": { itemId: "msg_1", phase: "final_answer" } },
           },
         ])
       }),
@@ -141,7 +141,7 @@ describe("Open Responses completed item reasoning", () => {
         )
         expect(response.reasoning).toBe(fixture.text)
         expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
-        expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+        expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
           "openai-compatible": { itemId: "rs_1", reasoningEncryptedContent: "encrypted" },
         })
       }),
