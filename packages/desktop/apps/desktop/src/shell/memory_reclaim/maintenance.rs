@@ -312,6 +312,7 @@ pub(super) fn run_tail_hooks(
                     && let Some(store) = h.as_mut()
                 {
                     store.evict_index();
+                    store.checkpoint_idle();
                 }
                 crate::surfaces::browser::rpc::trim_cold_captures(s);
             }
@@ -379,9 +380,11 @@ fn run_quiet_cleanups(s: &mut App) {
             && !crate::plugin_host::ui::editors::plugin_focused(s, crate::browser::PLUGIN)
             && let Ok(mut h) = browser.history.try_borrow_mut()
             && let Some(store) = h.as_mut()
-            && store.index_bytes() > 0
         {
-            store.evict_index();
+            if store.index_bytes() > 0 {
+                store.evict_index();
+            }
+            store.checkpoint_idle();
         }
         crate::surfaces::browser::rpc::trim_cold_captures(s);
     }

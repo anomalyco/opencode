@@ -420,6 +420,9 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
                 {
                     browser_pane::installer::quit();
                     s.workspace_panes.browser.host.shutdown_sidecar();
+                    if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
+                        *h = None;
+                    }
                 }
             }
             crate::plugin_host::dispose_window(s, opencode_plugin_spec::DisposeReason::Quit);
@@ -438,6 +441,9 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             #[cfg(not(target_arch = "wasm32"))]
             if !s.window.is_settings() && (is_quit || !s.other_windows()) {
                 s.workspace_panes.browser.host.shutdown_sidecar();
+                if let Ok(mut h) = s.workspace_panes.browser.history.try_borrow_mut() {
+                    *h = None;
+                }
             }
             crate::plugin_host::dispose_window(
                 s,

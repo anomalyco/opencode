@@ -9,8 +9,9 @@ use std::time::Duration;
 use rune::time::{Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::page::{FoundPage, MAX_INDEX_PAGES, MAX_PAGES, PageVisit, page_key, page_title};
+use super::page::{FoundPage, MAX_INDEX_PAGES, MAX_PAGES, PageVisit, page_key, sanitize_page_title, sanitize_url};
 use super::search::{PageIndex, Query, frequency, recency};
+use super::wal::WalCheckpointer;
 
 const FILE_NAME: &str = "history.sqlite";
 const PRUNE_ROOM: usize = 500;
@@ -91,10 +92,11 @@ fn now_ms() -> i64 {
 /// in-memory frecency index ([`MAX_INDEX_PAGES`] hot rows, auto-unloaded after idle TTL) and
 /// `PRAGMA secure_delete = ON`.
 pub struct HistoryStore {
-    conn: Connection,
+    conn: Option<Connection>,
     path: PathBuf,
     index: IndexState,
     visits_since_prune: usize,
+    wal: WalCheckpointer,
 }
 
 impl HistoryStore {
@@ -121,6 +123,9 @@ impl HistoryStore {
         let schema = "
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 250;
+            PRAGMA wal_autocheckpoint = 256;
+            PRAGMA journal_size_limit = 1048576;
             PRAGMA secure_delete = ON;
             PRAGMA cache_size = -256;
             PRAGMA temp_store = MEMORY;
@@ -141,7 +146,8 @@ impl HistoryStore {
             ) WITHOUT ROWID;
         ";
         conn.execute_batch(schema).map_err(|e| format!("init history schema: {e}"))?;
-        Ok(Self { conn, path, index: IndexState::Unloaded, visits_since_prune: 0 })
+        let wal = WalCheckpointer::new(&path);
+        Ok(Self { conn: Some(conn), path, index: IndexState::Unloaded, visits_since_prune: 0, wal })
     }
 
     pub fn path(&self) -> &Path {
@@ -149,13 +155,21 @@ impl HistoryStore {
     }
 
     fn shrink_sqlite(&self) {
-        self.conn.release_memory().ok();
+        if let Some(conn) = self.conn.as_ref() {
+            conn.release_memory().ok();
+        }
     }
 
     /// Drops the in-memory omnibox search index to reclaim RAM without touching `history.sqlite`.
     pub fn evict_index(&mut self) {
         step_index(&mut self.index, IndexEvent::Evict);
         self.shrink_sqlite();
+    }
+
+    /// Schedules an off-UI `PRAGMA wal_checkpoint(TRUNCATE)` when `history.sqlite-wal` has
+    /// accumulated writes since the last truncation, without blocking the UI thread.
+    pub fn checkpoint_idle(&mut self) {
+        self.wal.checkpoint_idle(&self.path);
     }
 
     /// Approximate heap bytes currently held by the loaded omnibox `PageIndex` (`0` when unloaded).
@@ -185,8 +199,8 @@ impl HistoryStore {
         if let IndexState::Loaded { index, coverage: Coverage::Complete, .. } = &self.index {
             return index.size();
         }
-        self.conn
-            .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+        let Some(conn) = self.conn.as_ref() else { return 0 };
+        conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .map(|n| n.max(0) as usize)
             .unwrap_or(0)
     }
@@ -198,8 +212,10 @@ impl HistoryStore {
         let IndexState::Loaded { index: idx, coverage, .. } = &self.index else {
             return Vec::new();
         };
+        let Some(conn) = self.conn.as_ref() else {
+            return Vec::new();
+        };
         let is_partial = *coverage == Coverage::Partial;
-        let conn = &self.conn;
         idx.find_pages_with_cold(
             text,
             limit,
@@ -228,15 +244,17 @@ impl HistoryStore {
         )
     }
 
-    /// Records a visit to `url`. Non-web/preview/credentialed URLs are silently ignored.
+    /// Records a visit to `url`. Non-web/preview/credentialed URLs are silently ignored, and
+    /// sensitive OAuth/SAML/auth query and fragment parameters are stripped before persistence.
     pub fn visit(&mut self, url: &str, title: &str, typed: bool) {
         step_index(&mut self.index, IndexEvent::MaybeExpire(Instant::now()));
-        let Some(key) = page_key(url) else { return };
-        let clean_title = page_title(title);
+        let clean_url = sanitize_url(url);
+        let Some(key) = page_key(&clean_url) else { return };
+        let clean_title = sanitize_page_title(title, url);
         let typed_inc: i64 = if typed { 1 } else { 0 };
         let now = now_ms();
-        let row = self
-            .conn
+        let Some(conn) = self.conn.as_ref() else { return };
+        let row = conn
             .query_row(
                 "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, ?4, ?5)
                  ON CONFLICT (key) DO UPDATE SET
@@ -246,7 +264,7 @@ impl HistoryStore {
                    typed = typed + excluded.typed,
                    visited = excluded.visited
                  RETURNING id, url, title, visits, typed, visited",
-                params![key, url, clean_title, typed_inc, now],
+                params![key, clean_url.as_ref(), clean_title, typed_inc, now],
                 row_to_visit,
             )
             .ok();
@@ -279,6 +297,7 @@ impl HistoryStore {
                     }
                 }
             }
+            self.wal.note_write(&self.path, 1);
         }
     }
 
@@ -289,9 +308,9 @@ impl HistoryStore {
         if host.is_empty() {
             return;
         }
+        let Some(conn) = self.conn.as_ref() else { return };
         let prefix = format!("{host}/");
-        let count: i64 = self
-            .conn
+        let count: i64 = conn
             .query_row(
                 "SELECT count(*) FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)",
                 params![host, &prefix, format!("{host}0")],
@@ -303,7 +322,7 @@ impl HistoryStore {
             return;
         }
         let mut stale: Vec<i64> = Vec::with_capacity(over);
-        if let Ok(mut stmt) = self.conn.prepare(
+        if let Ok(mut stmt) = conn.prepare(
             "SELECT id FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)
              ORDER BY visited ASC, id ASC LIMIT ?4",
         ) && let Ok(rows) = stmt.query_map(
@@ -315,7 +334,7 @@ impl HistoryStore {
             }
         }
         for id in stale {
-            if self.conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok()
+            if conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok()
                 && let IndexState::Loaded { index, .. } = &mut self.index
             {
                 index.remove(id);
@@ -326,13 +345,14 @@ impl HistoryStore {
     /// Updates a stored page's title without incrementing visit counts.
     pub fn retitle(&mut self, url: &str, title: &str) {
         step_index(&mut self.index, IndexEvent::MaybeExpire(Instant::now()));
-        let Some(key) = page_key(url) else { return };
-        let next = page_title(title);
+        let clean_url = sanitize_url(url);
+        let Some(key) = page_key(&clean_url) else { return };
+        let next = sanitize_page_title(title, url);
         if next.is_empty() {
             return;
         }
-        let existing = self
-            .conn
+        let Some(conn) = self.conn.as_ref() else { return };
+        let existing = conn
             .query_row(
                 "SELECT id, url, title, visits, typed, visited FROM pages WHERE key = ?1",
                 [&key],
@@ -345,13 +365,14 @@ impl HistoryStore {
         if visit.title == next {
             return;
         }
-        if self.conn.execute("UPDATE pages SET title = ?1 WHERE id = ?2", params![&next, id]).is_ok() {
+        if conn.execute("UPDATE pages SET title = ?1 WHERE id = ?2", params![&next, id]).is_ok() {
             visit.title = next;
             if let IndexState::Loaded { index, coverage, .. } = &mut self.index
                 && (*coverage == Coverage::Complete || index.contains(id))
             {
                 index.set(id, &visit);
             }
+            self.wal.note_write(&self.path, 1);
         }
     }
 
@@ -362,13 +383,14 @@ impl HistoryStore {
         let now = now_ms();
         let mut distinct: HashMap<String, PageVisit> = HashMap::new();
         for p in pages {
-            let Some(key) = page_key(&p.url) else { continue };
+            let clean_url = sanitize_url(&p.url);
+            let Some(key) = page_key(&clean_url) else { continue };
             if p.visits < 1 {
                 continue;
             }
             let next = PageVisit {
-                url: p.url.clone(),
-                title: page_title(&p.title),
+                url: clean_url.into_owned(),
+                title: sanitize_page_title(&p.title, &p.url),
                 visits: p.visits,
                 typed: p.typed.max(0).min(p.visits),
                 visited: p.visited.clamp(0, now),
@@ -392,7 +414,10 @@ impl HistoryStore {
                 .or_insert(next);
         }
         let imported = distinct.len();
-        let tx = self.conn.transaction().map_err(|e| format!("begin import tx: {e}"))?;
+        let Some(conn) = self.conn.as_mut() else {
+            return Err("history db closed".into());
+        };
+        let tx = conn.transaction().map_err(|e| format!("begin import tx: {e}"))?;
         let mut updated: Vec<(i64, PageVisit)> = Vec::with_capacity(imported);
         {
             let mut stmt = tx
@@ -447,13 +472,16 @@ impl HistoryStore {
         if !shrank {
             self.shrink_sqlite();
         }
+        if imported > 0 {
+            self.wal.note_write(&self.path, imported);
+        }
         Ok(imported)
     }
 
     /// One-time migration of legacy `plugin.browser/history` JSON visits into `history.sqlite`.
     pub fn adopt(&mut self, legacy: &[(String, String)]) {
-        let done = self
-            .conn
+        let Some(conn) = self.conn.as_mut() else { return };
+        let done = conn
             .query_row("SELECT 1 FROM meta WHERE key = 'adopted'", [], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
@@ -463,7 +491,7 @@ impl HistoryStore {
             return;
         }
         let now = now_ms();
-        let Ok(tx) = self.conn.transaction() else { return };
+        let Ok(tx) = conn.transaction() else { return };
         let mut added: Vec<(i64, PageVisit)> = Vec::new();
         if let Ok(mut stmt) = tx.prepare(
             "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, 0, ?4)
@@ -471,9 +499,13 @@ impl HistoryStore {
              RETURNING id, url, title, visits, typed, visited",
         ) {
             for (pos, (url, title)) in legacy.iter().enumerate() {
-                if let Some(key) = page_key(url)
+                let clean_url = sanitize_url(url);
+                if let Some(key) = page_key(&clean_url)
                     && let Ok(Some(row)) = stmt
-                        .query_row(params![key, url, page_title(title), now - pos as i64], row_to_visit)
+                        .query_row(
+                            params![key, clean_url.as_ref(), sanitize_page_title(title, url), now - pos as i64],
+                            row_to_visit,
+                        )
                         .optional()
                 {
                     added.push(row);
@@ -483,6 +515,7 @@ impl HistoryStore {
         tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('adopted', '1')", []).ok();
         step_index(&mut self.index, IndexEvent::MaybeExpire(Instant::now()));
         if tx.commit().is_ok() {
+            let added_count = added.len();
             let trimmed = match &mut self.index {
                 IndexState::Loaded { .. } if added.len() > MAX_INDEX_PAGES => {
                     self.evict_index();
@@ -504,25 +537,28 @@ impl HistoryStore {
             if trimmed {
                 step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::Partial));
             }
+            self.wal.note_write(&self.path, added_count.max(1));
         }
     }
 
     /// Removes one page from history (e.g. Shift+Delete in the address bar).
     pub fn remove(&mut self, url: &str) -> bool {
         step_index(&mut self.index, IndexEvent::MaybeExpire(Instant::now()));
-        let Some(key) = page_key(url) else { return false };
-        let id = self
-            .conn
+        let clean_url = sanitize_url(url);
+        let Some(key) = page_key(&clean_url) else { return false };
+        let Some(conn) = self.conn.as_ref() else { return false };
+        let id = conn
             .query_row("SELECT id FROM pages WHERE key = ?1", [&key], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
             .flatten();
         let Some(id) = id else { return false };
-        if self.conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok() {
+        if conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok() {
             if let IndexState::Loaded { index, .. } = &mut self.index {
                 index.remove(id);
             }
             self.reconcile_coverage();
+            self.wal.note_write(&self.path, 1);
             return true;
         }
         false
@@ -530,9 +566,13 @@ impl HistoryStore {
 
     /// Deletes every history row and reclaims freed pages (`PRAGMA secure_delete = ON` + `VACUUM`).
     pub fn clear(&mut self) -> Result<(), String> {
-        self.conn.execute("DELETE FROM pages", []).map_err(|e| format!("clear history: {e}"))?;
-        self.conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").ok();
+        let Some(conn) = self.conn.as_ref() else {
+            return Err("history db closed".into());
+        };
+        conn.execute("DELETE FROM pages", []).map_err(|e| format!("clear history: {e}"))?;
+        conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").ok();
         self.visits_since_prune = 0;
+        self.wal.note_cleared();
         self.evict_index();
         Ok(())
     }
@@ -542,8 +582,8 @@ impl HistoryStore {
             IndexState::Loaded { index, coverage: Coverage::Partial, .. } => index.size(),
             _ => return,
         };
-        let db_count = self
-            .conn
+        let Some(conn) = self.conn.as_ref() else { return };
+        let db_count = conn
             .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .map(|n| n.max(0) as usize)
             .unwrap_or(usize::MAX);
@@ -559,7 +599,8 @@ impl HistoryStore {
         let mut idx = PageIndex::default();
         let mut coverage = Coverage::Complete;
         let limit = (MAX_INDEX_PAGES + 1) as i64;
-        if let Ok(mut stmt) = self.conn.prepare(
+        if let Some(conn) = self.conn.as_ref()
+            && let Ok(mut stmt) = conn.prepare(
             "SELECT id, url, title, visits, typed, visited FROM pages ORDER BY visited DESC, id DESC LIMIT ?1",
         ) && let Ok(rows) = stmt.query_map([limit], row_to_visit)
         {
@@ -579,8 +620,9 @@ impl HistoryStore {
     fn prune(&mut self, room: usize) {
         let keep = MAX_PAGES.saturating_sub(room);
         let now = now_ms();
+        let Some(conn) = self.conn.as_mut() else { return };
         let mut scored: Vec<(i64, f64, i64)> = Vec::new();
-        if let Ok(mut stmt) = self.conn.prepare("SELECT id, visits, typed, visited FROM pages")
+        if let Ok(mut stmt) = conn.prepare("SELECT id, visits, typed, visited FROM pages")
             && let Ok(rows) = stmt.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
             })
@@ -590,7 +632,7 @@ impl HistoryStore {
             }
         }
         if scored.len() <= keep {
-            self.shrink_sqlite();
+            conn.release_memory().ok();
             return;
         }
         // Partition the lowest `drop_count` in O(n), then sort only those (the index drops them in
@@ -608,7 +650,7 @@ impl HistoryStore {
         }
         scored.sort_unstable_by(cmp);
         let drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
-        let committed = if let Ok(tx) = self.conn.transaction() {
+        let committed = if let Ok(tx) = conn.transaction() {
             if let Ok(mut stmt) = tx.prepare("DELETE FROM pages WHERE id = ?1") {
                 for id in &drop_ids {
                     stmt.execute([id]).ok();
@@ -626,8 +668,17 @@ impl HistoryStore {
                 }
             }
             self.reconcile_coverage();
+            self.wal.note_write(&self.path, drop_count);
         }
         self.shrink_sqlite();
+    }
+}
+
+impl Drop for HistoryStore {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            self.wal.close_off_ui(conn);
+        }
     }
 }
 
