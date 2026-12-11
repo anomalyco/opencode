@@ -1,7 +1,7 @@
 //! A diagram in a reply opens full size: the expand button on its card (shown on hover), a
 //! double-click on it, or Space while the pointer is over it grows the card out of its place in
-//! the reply to fill the window over a scrim. There a pinch, ⌘+ and ⌘− zoom it, two fingers or
-//! a drag pan it, ⌘0 fits it again, and Esc, Space or a click outside shrinks it back into its
+//! the reply to fill the window over a scrim. There a mouse wheel, pinch, ⌘+ and ⌘− zoom it, two
+//! fingers or a drag pan it, ⌘0 fits it again, and Esc, Space or a click outside shrinks it back into its
 //! place. In the column a wide diagram shrinks only as far as `DIAGRAM_MIN_SCALE` (so its labels
 //! stay readable) and past that scrolls sideways, as a wide table or code block does; this is
 //! where it's read whole.
