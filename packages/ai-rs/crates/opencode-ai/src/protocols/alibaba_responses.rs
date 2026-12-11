@@ -218,6 +218,10 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
         NATIVE_KEYS
     }
 
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
+    }
+
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         let opts = AlibabaResponsesOptions::parse(&request.native)?;
         let mut body =

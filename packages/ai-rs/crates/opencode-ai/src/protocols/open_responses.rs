@@ -268,6 +268,10 @@ impl LanguageProtocol for OpenResponsesProtocol {
         NATIVE_KEYS
     }
 
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        request.model.capabilities().reasoning_updates == Some(true)
+    }
+
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         encode_request_with_adapter(request, &BaseAdapter)
     }

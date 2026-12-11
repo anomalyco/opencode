@@ -407,6 +407,10 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::NATIVE_KEYS
     }
 
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
+    }
+
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         let key = request.model.metadata_key();
         let mut rewritten = request.clone();

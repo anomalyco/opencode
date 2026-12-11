@@ -620,6 +620,18 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         }
     }
 
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        AnthropicMessagesProtocol.supports_effort_updates(request)
+    }
+
+    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+        AnthropicMessagesProtocol.tool_update_kinds()
+    }
+
+    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+        AnthropicMessagesProtocol.tool_update_placeable(request, index)
+    }
+
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         encode_anthropic_request(request)
     }
