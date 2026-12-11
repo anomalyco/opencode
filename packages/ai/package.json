@@ -8,8 +8,8 @@
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",
     "test": "bun test --timeout 30000 --only-failures",
-    "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json",
-    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json",
+    "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json && bun run script/promise-surface.ts",
+    "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && bun run script/promise-surface.ts",
     "build": "tsc -p tsconfig.build.json",
     "pack": "bun run script/pack.ts"
   },
