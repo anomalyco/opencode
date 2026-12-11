@@ -493,7 +493,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
                 last.cache = Some(hint.clone());
             }
         }
-        Message::User(UserMessage { content }) => {
+        Message::User(UserMessage { content, .. }) => {
             let idx = content
                 .iter()
                 .rposition(|p| matches!(p, UserContentPart::Text(_)))
@@ -512,7 +512,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
                 }
             }
         }
-        Message::Assistant(AssistantMessage { content }) => {
+        Message::Assistant(AssistantMessage { content, .. }) => {
             let is_cacheable = |p: &AssistantContentPart| {
                 !matches!(
                     p,

@@ -442,7 +442,7 @@ impl LanguageProtocol for MetaResponsesProtocol {
                             other => other.clone(),
                         })
                         .collect();
-                    Message::Assistant(AssistantMessage { content })
+                    Message::Assistant(AssistantMessage::new(content))
                 }
                 other => other.clone(),
             })

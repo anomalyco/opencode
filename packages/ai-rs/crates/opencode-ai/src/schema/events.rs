@@ -10,7 +10,7 @@ use crate::error::{AiError, Result};
 use crate::response::ResponseFold;
 use crate::schema::finish::FinishDetails;
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::{AssistantMessage, CompactionPart};
+use crate::schema::messages::{AssistantMessage, CompactionPart, Message};
 use crate::schema::options::NativeMetadata;
 use crate::schema::tools::ToolResultValue;
 
@@ -419,6 +419,38 @@ pub struct TextResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     pub finish: FinishDetails,
+}
+
+/// Which compaction mechanism to invoke on a model's API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompactionMechanism {
+    /// Dedicated compaction endpoint (e.g. `POST /responses/compact`).
+    Endpoint,
+    /// Streamed in-band compaction trigger (`compaction_trigger`).
+    Trigger,
+}
+
+/// A replacement context window returned by explicit endpoint compaction (`/responses/compact`).
+///
+/// Replaces the whole input window; do not append to prior history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactionResponse {
+    pub replacement: Vec<Message>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+/// A single encrypted checkpoint returned by trigger compaction (`compaction_trigger`).
+///
+/// Retained history and replacement-window construction belong to the caller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactionCheckpointResponse {
+    pub checkpoint: CompactionPart,
+    #[serde(rename = "responseID")]
+    pub response_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 /// Provider-neutral stream of [`StreamEvent`] items with convenience folding methods.

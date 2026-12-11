@@ -12,6 +12,7 @@
 pub mod api;
 pub(crate) mod async_tools;
 pub mod auth;
+pub(crate) mod catalog;
 pub mod classify;
 pub mod client;
 pub mod error;
@@ -33,7 +34,7 @@ pub mod transport;
 #[cfg(test)]
 mod tools_unit_tests;
 
-/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::converse()`, `apis::gemini()`, `apis::openai_images()`, ...).
+/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::responses()`, `apis::converse()`, `apis::gemini()`, `apis::openai_images()`, ...).
 pub mod apis {
     #[cfg(feature = "image")]
     pub use crate::protocols::alibaba_images::api as alibaba_images;
@@ -90,6 +91,7 @@ pub mod apis {
     pub use crate::protocols::openrouter_video::api as openrouter_video;
     #[cfg(feature = "video")]
     pub use crate::protocols::seedance_video::api as seedance_video;
+
     #[cfg(feature = "decision")]
     pub use crate::protocols::system_one::api as system_one;
     #[cfg(feature = "image")]
@@ -111,7 +113,10 @@ pub mod ai {
     use crate::client::{Client, RunOptions};
     use crate::error::Result;
     use crate::loop_runner::{Collected, LoopOptions};
-    use crate::schema::events::{EventStream, TextResponse};
+    use crate::schema::events::{
+        CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
+        TextResponse,
+    };
     use crate::schema::media::MediaAsset;
     use crate::schema::request::Request;
     use crate::transport::TimedBodyStream;
@@ -370,9 +375,42 @@ pub mod ai {
     pub async fn write(asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
         DEFAULT_CLIENT.write(asset, path).await
     }
+
+    /// Whether `request`'s model API supports compaction through `mechanism`.
+    pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
+        DEFAULT_CLIENT.can_compact(request, mechanism)
+    }
+
+    /// Run explicit endpoint compaction (`POST /responses/compact`).
+    pub async fn compact(request: Request) -> Result<CompactionResponse> {
+        DEFAULT_CLIENT.compact(request).await
+    }
+
+    /// Run explicit endpoint compaction with per-call [`RunOptions`].
+    pub async fn compact_with(request: Request, options: RunOptions) -> Result<CompactionResponse> {
+        DEFAULT_CLIENT.compact_with(request, options).await
+    }
+
+    /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
+    pub async fn compact_checkpoint(request: Request) -> Result<CompactionCheckpointResponse> {
+        DEFAULT_CLIENT.compact_checkpoint(request).await
+    }
+
+    /// Run trigger compaction with per-call [`RunOptions`].
+    pub async fn compact_checkpoint_with(
+        request: Request,
+        options: RunOptions,
+    ) -> Result<CompactionCheckpointResponse> {
+        DEFAULT_CLIENT
+            .compact_checkpoint_with(request, options)
+            .await
+    }
 }
 
-pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest, LanguageProtocol};
+pub use api::{
+    Api, ApiKind, ApiOverrides, CompactionProtocol, CompiledRequest, LanguageProtocol,
+    WebSocketProtocolSupport,
+};
 pub use client::{Client, ClientBuilder, RunOptions};
 pub use error::{
     AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
@@ -420,8 +458,9 @@ pub use media::video::{
 };
 pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
-    AudioMeter, EventStream, ExperimentalUsage, FinishEvent, ImageMeter, StreamEvent, TextResponse,
-    Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
+    AudioMeter, CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
+    ExperimentalUsage, FinishEvent, ImageMeter, StreamEvent, TextResponse, Usage, UsageCost,
+    UsageCostSource, UsageFlow, VideoMeter,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::media::{
@@ -430,15 +469,16 @@ pub use schema::media::{
 };
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
-    ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
-    UserContentPart, UserMessage,
+    MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage,
+    ToolResultPart, UserContentPart, UserMessage,
 };
 pub use schema::options::{
-    CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
-    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
-    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput,
-    NativeMetadata, NativeOptions, ReasoningEffort, RequestEncoding, Timeout, TimeoutConfig,
-    ToolCapabilities, ToolSchemaSanitizer, ToolUpdateKind,
+    CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy,
+    CachePolicyObject, CacheTarget, CacheTierConfig, Capabilities, ClientTls, Compatibility,
+    DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability, FreeformFormat,
+    HttpOptions, MaxTokensField, MediaInput, ModelLimits, ModelModalities, NativeMetadata,
+    NativeOptions, ReasoningBudget, ReasoningCapabilities, ReasoningDefault, ReasoningEffort,
+    RequestEncoding, Timeout, TimeoutConfig, ToolCapabilities, ToolSchemaSanitizer, ToolUpdateKind,
 };
 pub use schema::request::Request;
 pub use schema::tools::{
@@ -450,8 +490,12 @@ pub use secret::Secret;
 pub use tool::{
     IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolModelOutputInput, TypedToolBuilder,
 };
+#[cfg(feature = "websocket")]
+pub use transport::TungsteniteConnector;
 pub use transport::{
     ChannelCheckpoint, Continuation, ContinuationAttempt, HttpMiddleware, HttpRequest,
     HttpResponse, MemoryContinuation, Next, Transport, TransportError, WebSocketChannel,
-    WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions, middleware_fn,
+    WebSocketConnector, WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketFrame,
+    WebSocketHandshake, WebSocketHookContext, WebSocketOptions, WebSocketPool,
+    WebSocketPoolSettings, WebSocketSource, middleware_fn,
 };

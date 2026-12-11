@@ -2287,3 +2287,41 @@ fn mantle_messages_signs_with_mantle_service_applies_top_p_cache_and_provider_ap
         "Bearer provider-level-bearer"
     );
 }
+// =============================================================================
+// 5. BEDROCK MANTLE RESPONSES (1 / 1 recorded cassette)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_bedrock_mantle_responses_streams_text() {
+    let transport =
+        CassetteTransport::load("bedrock-mantle/streams-text", ReplayOptions::default())
+            .expect("cassette loads");
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .build()
+        .unwrap();
+    let model = amazon_bedrock::mantle::responses_model(
+        amazon_bedrock::builder()
+            .region("us-east-1")
+            .api_key("fixture"),
+        "openai.gpt-oss-120b",
+    )
+    .unwrap();
+    assert_eq!(model.metadata_key(), "mantle");
+
+    let res = client
+        .generate(
+            Request::prompt(model, "Reply with exactly: hello")
+                .max_tokens(256)
+                .temperature(0.0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().to_ascii_lowercase().contains("hello"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}

@@ -51,6 +51,8 @@ default = [
   "venice",
   "vercel-ai-gateway",
   "xai",
+  "catalog",
+
   "zai",
   "zai-coding-plan",
   "embedding",
@@ -71,7 +73,8 @@ rustls-ring = [
   "dep:ring",
 ]
 native-tls = ["reqwest-transport", "reqwest/native-tls"]
-websocket = []
+websocket = ["dep:tokio-tungstenite", "dep:rustls", "dep:ring"]
+catalog = []
 
 # Modalities
 decision = []
@@ -88,7 +91,7 @@ amazon-bedrock = ["dep:ring", "anthropic", "openai-compatible"]
 anthropic = []
 anthropic-compatible = []
 assemblyai = ["transcription"]
-azure = ["anthropic", "openai-compatible"]
+azure = ["anthropic", "openai-compatible", "openai-responses"]
 baseten = ["openai-compatible", "decision"]
 byteplus = ["video"]
 cartesia = ["speech"]
@@ -109,9 +112,10 @@ meta = []
 minimax = []
 mistral = []
 moonshot = []
-openai = []
-openai-compatible = []
-opencode = ["anthropic", "openai-compatible"]
+openai-responses = []
+openai = ["openai-responses"]
+openai-compatible = ["openai-responses"]
+opencode = ["anthropic", "openai-compatible", "openai-responses"]
 openrouter = []
 togetherai = []
 typesafe-ai = ["decision"]
@@ -137,6 +141,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
 url.workspace = true
 
 [dev-dependencies]

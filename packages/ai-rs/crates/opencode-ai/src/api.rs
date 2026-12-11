@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -11,14 +12,19 @@ use serde_json::{Map, Value};
 use crate::client::RunOptions;
 use crate::error::Result;
 use crate::provider::AuthSource;
-use crate::schema::events::EventStream;
+use crate::schema::events::{
+    CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
+};
 use crate::schema::options::{
     Capabilities, Compatibility, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
     ToolUpdateKind,
 };
 use crate::schema::request::Request;
 use crate::schema::tools::ToolEntry;
-use crate::transport::{BoxFuture, ExecutedResponse, HttpRequest, RequestExecutor};
+use crate::transport::{
+    BoxFuture, ExecutedResponse, HttpMiddleware, HttpRequest, RequestExecutor,
+    WebSocketChannelDriver, WebSocketChannelExecution, WebSocketOptions, WebSocketSource,
+};
 
 /// Modality served by an [`Api`].
 ///
@@ -44,6 +50,66 @@ pub struct CompiledRequest {
     pub protocol: String,
     pub http_request: HttpRequest,
     pub body: Map<String, Value>,
+}
+
+/// Factory constructing a protocol-specific [`WebSocketChannelDriver`] from the compiled wire body.
+pub type WebSocketDriverFactory =
+    Box<dyn Fn(&Map<String, Value>) -> Result<Box<dyn WebSocketChannelDriver>> + Send + Sync>;
+
+/// Decoder turning a [`WebSocketChannelExecution`] into a provider-neutral [`EventStream`].
+pub type WebSocketStreamDecoder =
+    Box<dyn Fn(&Request, WebSocketChannelExecution) -> EventStream + Send + Sync>;
+
+/// WebSocket channel configuration supplied by a [`LanguageProtocol`] that supports WebSocket mode.
+pub struct WebSocketProtocolSupport {
+    /// Connection age after which a pooled socket rotates between calls (e.g. 55 minutes).
+    pub rotate_after: Option<Duration>,
+    /// Extra handshake headers (only applied when not already set).
+    pub default_headers: Vec<(String, String)>,
+    /// Build a [`WebSocketChannelDriver`] from the compiled JSON body.
+    pub make_driver: WebSocketDriverFactory,
+    /// Decode a WebSocket frame stream into provider-neutral [`EventStream`].
+    pub decode_ws_stream: WebSocketStreamDecoder,
+}
+
+/// Compaction operations supported by a [`LanguageProtocol`] (endpoint and/or trigger).
+pub trait CompactionProtocol: Send + Sync {
+    fn supports_endpoint(&self) -> bool {
+        false
+    }
+
+    fn supports_trigger(&self) -> bool {
+        false
+    }
+
+    fn compact_endpoint<'a>(
+        &'a self,
+        _request: &'a Request,
+        _executor: &'a RequestExecutor,
+        _middlewares: &'a [Arc<dyn HttpMiddleware>],
+    ) -> BoxFuture<'a, Result<CompactionResponse>> {
+        Box::pin(async {
+            Err(crate::error::AiError::unsupported(
+                "compact",
+                "This API does not support explicit compaction",
+            ))
+        })
+    }
+
+    fn compact_trigger<'a>(
+        &'a self,
+        _request: &'a Request,
+        _executor: &'a RequestExecutor,
+        _middlewares: &'a [Arc<dyn HttpMiddleware>],
+        _websocket: Option<(&'a WebSocketSource, &'a WebSocketOptions)>,
+    ) -> BoxFuture<'a, Result<CompactionCheckpointResponse>> {
+        Box::pin(async {
+            Err(crate::error::AiError::unsupported(
+                "compact.trigger",
+                "This API does not support trigger compaction",
+            ))
+        })
+    }
 }
 
 /// Pure wire protocol implemented by every built-in language API (`openai_chat`, `openai_responses`,
@@ -120,6 +186,16 @@ pub trait LanguageProtocol: Send + Sync + 'static {
     /// Whether a specific tool entry can be added or removed in place.
     fn tool_update_declarable(&self, _tool: &ToolEntry) -> bool {
         true
+    }
+
+    /// Optional WebSocket channel support (e.g. OpenAI Responses WebSocket mode).
+    fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
+        None
+    }
+
+    /// Optional compaction support (`/responses/compact` and/or `compaction_trigger`).
+    fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
+        None
     }
 
     /// Encode the canonical [`Request`] into the protocol's wire JSON object.
@@ -316,7 +392,6 @@ impl fmt::Debug for ApiOverrides {
             .field("metadata_key", &self.metadata_key)
             .field("headers", &self.headers)
             .field("query", &self.query)
-            .field("http", &self.http)
             .field("capabilities", &self.capabilities)
             .field("compatibility", &self.compatibility)
             .field("native_defaults", &self.native_defaults)
@@ -482,7 +557,22 @@ impl Api {
     pub fn native_keys(&self) -> &'static [&'static str] {
         match &self.implementation {
             ApiImpl::Language(protocol) => protocol.native_keys(),
+
             _ => &[],
+        }
+    }
+
+    /// Whether this API supports the given compaction mechanism.
+    pub fn supports_compaction(&self, mechanism: CompactionMechanism) -> bool {
+        match &self.implementation {
+            ApiImpl::Language(p) => match p.compaction() {
+                Some(c) => match mechanism {
+                    CompactionMechanism::Endpoint => c.supports_endpoint(),
+                    CompactionMechanism::Trigger => c.supports_trigger(),
+                },
+                None => false,
+            },
+            _ => false,
         }
     }
 

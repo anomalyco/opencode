@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::protocols::shared::openai_default_options;
-use crate::protocols::{anthropic_messages, openai_chat};
+use crate::protocols::shared::{openai_default_options, openai_responses_default_options};
+use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::{HttpOptions, NativeOptions, deep_merge_json};
 use crate::secret::Secret;
@@ -142,6 +142,24 @@ impl AzureBuilder {
         let messages_auth = azure_header_auth("x-api-key", self.api_key.clone());
         let use_deployments = self.use_deployment_based_urls;
 
+        let responses_api = openai_responses::api().with(|o| {
+            if use_deployments {
+                let root_clone = root.clone();
+                o.base_url_fn = Some(Arc::new(move |model_id| {
+                    Ok(format!("{root_clone}/deployments/{model_id}"))
+                }));
+                o.query = openai_query.clone();
+            } else if is_proxy {
+                o.base_url = Some(root.clone());
+                o.query = self.query_params.clone();
+            } else {
+                o.base_url = Some(format!("{root}/v1"));
+                o.query = openai_query.clone();
+            }
+            o.auth = Some(openai_auth.clone());
+            o.native_defaults_fn = Some(Arc::new(openai_responses_default_options));
+        });
+
         let chat_api = openai_chat::api().with(|o| {
             if use_deployments {
                 let root_clone = root.clone();
@@ -177,6 +195,7 @@ impl AzureBuilder {
         let mut pb = Provider::builder("azure")
             .http(self.http)
             .native_defaults(self.native_defaults)
+            .api(responses_api)
             .api(chat_api)
             .api(messages_api);
 
@@ -249,6 +268,13 @@ fn missing_azure_key(message: impl Into<String>) -> AiError {
         http: None,
         code: Some("missing_azure_api_key".into()),
     })
+}
+
+/// Build an Azure OpenAI Responses [`Model`] directly from an [`AzureBuilder`].
+pub fn responses_model(builder: AzureBuilder, model_id: impl Into<String>) -> Result<Model> {
+    builder
+        .build()?
+        .model_with(model_id, ModelDefinition::api("responses"))
 }
 
 /// Build an Azure Chat Completions [`Model`] directly from an [`AzureBuilder`].

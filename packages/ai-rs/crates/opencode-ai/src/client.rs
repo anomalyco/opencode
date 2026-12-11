@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
@@ -18,16 +19,25 @@ use crate::protocols::prepare::{
     tools_update,
 };
 use crate::protocols::shared::{join_url, project_tool_schemas, with_native};
-use crate::schema::events::{EventStream, TextResponse};
+use crate::schema::events::{
+    CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
+    TextResponse,
+};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
 use crate::schema::options::{HttpOptions, deep_merge_json};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
 use crate::transport::TimedBodyStream;
+use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::websocket::{
+    FrameStream, WebSocketChannelExchange, WebSocketPool, WebSocketPoolSettings, WebSocketSource,
+    to_websocket_url,
+};
+
 use crate::transport::{
     Continuation, HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector,
-    WebSocketOptions,
+    WebSocketHandshake, WebSocketOptions,
 };
 
 /// Per-call execution options (`middleware`, `websocket`, `continuation`).
@@ -59,11 +69,11 @@ impl RunOptions {
     }
 }
 
-/// Configured inference client holding an HTTP executor, middleware chain, injectable clock, and optional WS connector.
+/// Configured inference client holding an HTTP executor, middleware chain, injectable clock, and optional WebSocket source.
 #[derive(Clone)]
 pub struct Client {
     executor: RequestExecutor,
-    websocket: Option<Arc<dyn WebSocketConnector>>,
+    websocket: Option<WebSocketSource>,
     clock: Arc<dyn Clock>,
 }
 
@@ -84,7 +94,10 @@ impl Client {
     }
 
     pub fn websocket_connector(&self) -> Option<&Arc<dyn WebSocketConnector>> {
-        self.websocket.as_ref()
+        match &self.websocket {
+            Some(WebSocketSource::Connector(c)) => Some(c),
+            _ => None,
+        }
     }
 
     pub fn clock(&self) -> &Arc<dyn Clock> {
@@ -185,6 +198,58 @@ impl Client {
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
+
+                if let Some(ws_options) = options.websocket.as_ref() {
+                    let Some(ws_source) = self.websocket.as_ref() else {
+                        return Err(AiError::invalid_request(
+                            "webSocket: { session } needs a WebSocket pool: Client::builder().websocket_pool() or .websocket_pool_with(...)",
+                        ));
+                    };
+                    if let Some(ws_support) = protocol.websocket_support() {
+                        let ws_url = to_websocket_url(&compiled.http_request.url)?;
+                        let mut handshake = WebSocketHandshake::new(ws_url);
+                        for (k, v) in &compiled.http_request.headers {
+                            if k != "content-length" {
+                                handshake.set_header(k.clone(), v.clone());
+                            }
+                        }
+                        for (k, v) in &ws_support.default_headers {
+                            handshake
+                                .headers
+                                .entry(k.to_ascii_lowercase())
+                                .or_insert_with(|| v.clone());
+                        }
+                        let driver = (ws_support.make_driver)(&compiled.body)?;
+                        let executor = self.executor.clone();
+                        let http_request = compiled.http_request.clone();
+                        let middlewares = options.middlewares.clone();
+                        let fallback = Box::new(move || {
+                            Box::pin(async move {
+                                let resp = executor
+                                    .execute(http_request, timeouts, &middlewares)
+                                    .await?;
+                                let sse = SseStream::new(resp.body, SseOptions::default());
+                                let frames: FrameStream =
+                                    Box::pin(sse.map(|item| item.map(|ev| ev.data)));
+                                Ok(frames)
+                            })
+                                as crate::transport::ws_trait::WsBoxFuture<
+                                    'static,
+                                    Result<FrameStream>,
+                                >
+                        });
+                        let exchange = WebSocketChannelExchange {
+                            handshake,
+                            rotate_after: ws_support.rotate_after,
+                            fallback,
+                            driver,
+                            request: Some(resolved.clone()),
+                        };
+                        let execution = ws_source.execute(ws_options, exchange).await?;
+                        return Ok((ws_support.decode_ws_stream)(&resolved, execution));
+                    }
+                }
+
                 protocol
                     .execute_stream(&resolved, compiled, &self.executor, timeouts, &options)
                     .await
@@ -268,6 +333,91 @@ impl Client {
         collect_stream(stream).await
     }
 
+    /// Whether `request`'s model API supports compaction through `mechanism`.
+    pub fn can_compact(&self, request: &Request, mechanism: CompactionMechanism) -> bool {
+        request.model.can_compact(mechanism)
+    }
+
+    /// Run explicit endpoint compaction (e.g. `POST /responses/compact`), returning a replacement
+    /// message window.
+    pub async fn compact(&self, request: Request) -> Result<CompactionResponse> {
+        self.compact_with(request, RunOptions::default()).await
+    }
+
+    /// Run explicit endpoint compaction with per-call [`RunOptions`].
+    pub async fn compact_with(
+        &self,
+        request: Request,
+        options: RunOptions,
+    ) -> Result<CompactionResponse> {
+        let protocol = match request.model.api().implementation.clone() {
+            ApiImpl::Language(p) => p,
+            _ => {
+                return Err(unsupported_compaction(
+                    &request,
+                    CompactionMechanism::Endpoint,
+                ));
+            }
+        };
+        let Some(compaction) = protocol.compaction().filter(|c| c.supports_endpoint()) else {
+            return Err(unsupported_compaction(
+                &request,
+                CompactionMechanism::Endpoint,
+            ));
+        };
+        let prepared = prepare_request(&request, protocol.as_ref());
+        compaction
+            .compact_endpoint(&prepared, &self.executor, &options.middlewares)
+            .await
+    }
+
+    /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
+    pub async fn compact_checkpoint(
+        &self,
+        request: Request,
+    ) -> Result<CompactionCheckpointResponse> {
+        self.compact_checkpoint_with(request, RunOptions::default())
+            .await
+    }
+
+    /// Run trigger compaction with per-call [`RunOptions`] (HTTP SSE or WebSocket).
+    pub async fn compact_checkpoint_with(
+        &self,
+        request: Request,
+        options: RunOptions,
+    ) -> Result<CompactionCheckpointResponse> {
+        let protocol = match request.model.api().implementation.clone() {
+            ApiImpl::Language(p) => p,
+            _ => {
+                return Err(unsupported_compaction(
+                    &request,
+                    CompactionMechanism::Trigger,
+                ));
+            }
+        };
+        let Some(compaction) = protocol.compaction().filter(|c| c.supports_trigger()) else {
+            return Err(unsupported_compaction(
+                &request,
+                CompactionMechanism::Trigger,
+            ));
+        };
+        let ws = match options.websocket.as_ref() {
+            Some(ws_opts) => {
+                let Some(ws_source) = self.websocket.as_ref() else {
+                    return Err(AiError::invalid_request(
+                        "webSocket: { session } needs a WebSocket pool: Client::builder().websocket_pool() or .websocket_pool_with(...)",
+                    ));
+                };
+                Some((ws_source, ws_opts))
+            }
+            None => None,
+        };
+        let prepared = prepare_request(&request, protocol.as_ref());
+        compaction
+            .compact_trigger(&prepared, &self.executor, &options.middlewares, ws)
+            .await
+    }
+
     /// Embed one or more values with an embedding model, splitting automatically when needed.
     #[cfg(feature = "embedding")]
     pub async fn embed(
@@ -323,12 +473,30 @@ impl Client {
     }
 }
 
+fn unsupported_compaction(request: &Request, mechanism: CompactionMechanism) -> AiError {
+    let (op, label) = match mechanism {
+        CompactionMechanism::Endpoint => ("compact", "explicit"),
+        CompactionMechanism::Trigger => ("compact.trigger", "trigger"),
+    };
+    AiError::new(AiErrorReason::Unsupported {
+        message: format!(
+            "{}/{} does not support {label} compaction",
+            request.model.provider(),
+            request.model.api().name()
+        ),
+        operation: op.into(),
+        provider: Some(request.model.provider().to_owned()),
+        route: Some(request.model.api().name().to_owned()),
+    })
+}
+
 /// Hand-written builder for [`Client`].
 #[derive(Default)]
 pub struct ClientBuilder {
     transport: Option<Arc<dyn Transport>>,
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
-    websocket: Option<Arc<dyn WebSocketConnector>>,
+    websocket: Option<WebSocketSource>,
+    websocket_pool_settings: Option<WebSocketPoolSettings>,
     clock: Option<Arc<dyn Clock>>,
 }
 
@@ -344,7 +512,36 @@ impl ClientBuilder {
     }
 
     pub fn websocket_connector(mut self, connector: Arc<dyn WebSocketConnector>) -> Self {
-        self.websocket = Some(connector);
+        self.websocket = Some(WebSocketSource::Connector(connector));
+        self.websocket_pool_settings = None;
+        self
+    }
+
+    /// Enable an owned session [`WebSocketPool`] with default settings.
+    pub fn websocket_pool(mut self) -> Self {
+        self.websocket = None;
+        self.websocket_pool_settings = Some(WebSocketPoolSettings::default());
+        self
+    }
+
+    /// Enable an owned session [`WebSocketPool`] with custom [`WebSocketPoolSettings`].
+    pub fn websocket_pool_with(mut self, settings: WebSocketPoolSettings) -> Self {
+        self.websocket = None;
+        self.websocket_pool_settings = Some(settings);
+        self
+    }
+
+    /// Attach an externally managed [`WebSocketPool`] shared across clients.
+    pub fn websocket_pool_arc(mut self, pool: Arc<WebSocketPool>) -> Self {
+        self.websocket = Some(WebSocketSource::Pool(pool));
+        self.websocket_pool_settings = None;
+        self
+    }
+
+    /// Attach an explicit [`WebSocketSource`] (pool or direct connector).
+    pub fn websocket_source(mut self, source: WebSocketSource) -> Self {
+        self.websocket = Some(source);
+        self.websocket_pool_settings = None;
         self
     }
 
@@ -370,9 +567,14 @@ impl ClientBuilder {
                 }
             }
         };
+        let websocket = match (self.websocket, self.websocket_pool_settings) {
+            (Some(src), _) => Some(src),
+            (None, Some(settings)) => Some(WebSocketSource::Pool(WebSocketPool::new(settings)?)),
+            (None, None) => None,
+        };
         Ok(Client {
             executor: RequestExecutor::new(transport, self.middlewares),
-            websocket: self.websocket,
+            websocket,
             clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
         })
     }
@@ -416,6 +618,7 @@ fn validate_request(request: &Request) -> Result<()> {
                     match part {
                         AssistantContentPart::Media(m) => check_not_file_uri(&m.media.source)?,
                         AssistantContentPart::ToolResult(tr) => check_tool_result_uris(&tr.result)?,
+
                         _ => {}
                     }
                 }
@@ -551,6 +754,7 @@ fn compile_language_request(
 
     validate_request(request)?;
     let resolved = prepare_request(request, protocol);
+
     validate_request(&resolved)?;
 
     let mut query = resolved.model.query().clone();
@@ -574,7 +778,7 @@ fn compile_language_request(
         deep_merge_json(&mut body, overlay);
     }
 
-    let path = request
+    let path = resolved
         .model
         .api()
         .overrides
@@ -615,10 +819,10 @@ fn compile_language_request(
         http_request.set_header(k, v);
     }
     http_request.body = Some(Bytes::from(bytes));
-    request
+    resolved
         .model
         .auth()
-        .apply_custom(&mut http_request, request.api_key.as_ref())?;
+        .apply_custom(&mut http_request, resolved.api_key.as_ref())?;
 
     let compiled = CompiledRequest {
         api: resolved.model.api().name().to_owned(),

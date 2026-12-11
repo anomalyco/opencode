@@ -111,6 +111,7 @@ pub fn tools(request: &Request) -> BTreeMap<String, CustomToolSpec> {
         .as_deref()
         .or_else(|| caps.tools.as_ref().and_then(|t| t.freeform.as_deref()))
         .unwrap_or(&[]);
+
     if formats.is_empty() {
         return BTreeMap::new();
     }
