@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Stream } from "effect"
 import {
   AIError,
@@ -211,15 +212,7 @@ export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.
       }),
     ).pipe(
       Effect.flatMap(() => {
-        if (finish === undefined)
-          return Effect.fail(
-            new AIError({
-              reason: new AIError.Provider({
-                message: "The stream ended without a finish event.",
-                problem: "incomplete-stream",
-              }),
-            }),
-          )
+        if (finish === undefined) return Effect.fail(incompleteStreamError("The stream ended without a finish event."))
         const last = steps.length - 1
         return Effect.succeed({
           message: steps[last].message,

@@ -8,6 +8,7 @@ import {
   type TransportOperation,
   withContext,
 } from "../../schema/index.js"
+import { causeChain } from "../executor-service.js"
 import type { ChannelObservation, WebSocketChannelExecutor } from "./websocket-channel.js"
 
 /** Where a socket connects: the URL and handshake headers. */
@@ -32,7 +33,7 @@ export interface Connector {
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const OVERSIZED_BODY_PREFIX = 2000
 const IDLE_TIMEOUT = Duration.minutes(30)
-const transportError = (
+export const transportError = (
   message: string,
   input: {
     readonly operation: TransportOperation
@@ -58,7 +59,7 @@ const transportError = (
     }),
   })
 
-const annotateTransportError = (
+export const annotateTransportError = (
   error: AIError,
   input: { readonly phase: AIError.Network["phase"]; readonly delivery: AIError.Network["delivery"] },
 ) =>
@@ -80,9 +81,13 @@ const eventMessage = (event: Socket.WebSocketEvent) => {
 }
 
 const systemCode = (cause: unknown) =>
-  typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
-    ? cause.code
-    : undefined
+  causeChain(cause)
+    .map((item) =>
+      typeof item === "object" && item !== null && "code" in item && typeof item.code === "string"
+        ? item.code
+        : undefined,
+    )
+    .find((code) => code !== undefined)
 
 const binaryMessage = (data: unknown) => {
   if (data instanceof Uint8Array) return data

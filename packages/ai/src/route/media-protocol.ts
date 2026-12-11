@@ -4,6 +4,7 @@ import type { Status } from "../generation.js"
 import { Media } from "../media.js"
 import type { AuthInput } from "./auth.js"
 import { RequestExecutor } from "./executor.js"
+import { incompleteStreamError } from "./executor-service.js"
 import { AIError, type HttpContext, ProviderID } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
 
@@ -311,13 +312,7 @@ export const identity = (input: { readonly id: string; readonly name: string; re
     },
     /** A stream-time failure; the frame stays on `reason.body`. */
     frameError,
-    incomplete: () =>
-      new AIError({
-        reason: new AIError.Provider({
-          message: "The provider response ended unexpectedly.",
-          problem: "incomplete-stream",
-        }),
-      }),
+    incomplete: () => incompleteStreamError(),
     unsupported: (operation: string, message: string) =>
       new AIError({ reason: new AIError.Unsupported({ operation, provider, route: input.id, message }) }),
   }
