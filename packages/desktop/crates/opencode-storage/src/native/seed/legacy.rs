@@ -47,7 +47,9 @@ pub(super) fn is_legacy_dat_name(name: &str) -> bool {
 pub(super) fn has_legacy_dat_files(dir: &Path) -> Result<bool, String> {
     let entries = match fs::read_dir(dir) {
         Ok(it) => it,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+            return Ok(false);
+        }
         Err(e) => return Err(fail(format_args!("read_dir {}: {e}", dir.display()))),
     };
     for entry in entries {

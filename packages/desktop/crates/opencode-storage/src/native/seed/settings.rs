@@ -9,6 +9,7 @@
 //! - `packages/ui/src/theme/context.tsx:31-37` (`opencode-theme-id`, `opencode-color-scheme`)
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
@@ -77,6 +78,7 @@ fn raw_server_list_urls(state: &OfficialState<'_>) -> Vec<String> {
 /// Extracts and transforms all global settings rows without ever splicing partial fields from a
 /// stale secondary `settings.v3` copy.
 pub(super) fn extract_settings(
+    dir: &Path,
     state: &OfficialState<'_>,
     native_settings: &Value,
     renderer: &RendererStorage,
@@ -179,12 +181,19 @@ pub(super) fn extract_settings(
         .map(|z| json!(z).to_string());
 
     // 5. Onboarding completion: respect explicit boolean in `opencode.settings`; if absent on an
-    //    existing Electron profile (`install-state.ts:1-13`), treat as complete when any settings
-    //    or state exist so returning users never get a surprise `Documents/Default Project`.
-    let onboarding_complete = native_settings
-        .get("firstLaunchOnboardingComplete")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| raw_v3.is_some() || state.has_any());
+    //    existing Electron profile (`packages/desktop/src/main/storage/install-state.ts:1-13`),
+    //    treat as complete when `opencode.settings` (even empty or malformed), `settings.v3`,
+    //    state rows, or `window-state-*.json` exist so returning users never get a surprise
+    //    Default Project.
+    let onboarding_complete = match native_settings.get("firstLaunchOnboardingComplete").and_then(Value::as_bool) {
+        Some(explicit) => explicit,
+        None => {
+            dir.join("opencode.settings").exists()
+                || raw_v3.is_some()
+                || state.has_any()
+                || super::snapshot::has_window_state_files(dir)?
+        }
+    };
 
     Ok(ExtractedSettings {
         raw_v3,

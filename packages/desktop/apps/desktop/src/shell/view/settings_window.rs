@@ -24,7 +24,7 @@ pub(crate) fn window_title() -> String {
 pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
     let p = &pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
-    cx.reduced_motion(*s.appearance_state.reduced_motion);
+    cx.reduced_motion(s.effective_reduced_motion(cx.system_reduced_motion()));
     let zoom = s.effective_zoom_for(cx.system_text_scale()).clamp(0.25, 4.0);
     let mac = cfg!(target_os = "macos");
     let custom_titlebar = mac || chrome().caption_row;

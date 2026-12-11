@@ -38,7 +38,12 @@ pub(crate) fn reduced_motion_global() -> bool {
     REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) || crate::flag("--reduced-motion")
 }
 
-/// Where `App::reduced_motion` comes from: `--reduced-motion`, the setting and macOS's
+/// Updates the process-wide reduced-motion mirror on Frame 1 before `appearance::poll` runs.
+pub(crate) fn note_reduced_motion(on: bool) {
+    REDUCED_MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Where `App::reduced_motion` comes from: `--reduced-motion`, the setting and the OS's
 /// Reduce motion, which only the view can read (`note_system`).
 #[derive(Debug, Default)]
 pub struct Motion {
@@ -55,6 +60,21 @@ impl Motion {
     /// The view's reading of the system preference, for the next poll.
     pub fn note_system(&self, on: bool) {
         self.system.set(on);
+    }
+
+    /// Most recent system Reduce Motion reading observed by the view.
+    pub fn system_reading(&self) -> bool {
+        self.system.get()
+    }
+
+    /// Effective reduced-motion preference from the CLI flag, user setting, and system reading.
+    pub fn effective(&self, setting: ReduceMotion, system: bool) -> bool {
+        self.flag
+            || match setting {
+                ReduceMotion::System => system,
+                ReduceMotion::On => true,
+                ReduceMotion::Off => false,
+            }
     }
 }
 
@@ -244,14 +264,26 @@ impl App {
         tx.set_font_families(sans, mono);
     }
 
+    /// Effective reduced-motion preference on this frame, reading `system`
+    /// (`Cx::system_reduced_motion`) directly so OS Reduce Motion is honoured from Frame 1.
+    pub fn effective_reduced_motion(&self, system: bool) -> bool {
+        rune::Tracked::untracked(&self.appearance_state.motion)
+            .effective(self.settings.reduce_motion, system)
+    }
+
+    /// Effective reduced-motion preference using the most recent view reading of OS Reduce Motion.
+    pub fn effective_reduced_motion_now(&self) -> bool {
+        let motion = rune::Tracked::untracked(&self.appearance_state.motion);
+        let setting = rune::Tracked::untracked(&self.settings).reduce_motion;
+        motion.effective(setting, motion.system_reading())
+    }
+
     /// Sets `reduced_motion` from the flag, the setting and the system; true when it changed.
     pub fn apply_reduce_motion(&mut self) -> bool {
-        let on = self.appearance_state.motion.flag
-            || match self.settings.reduce_motion {
-                ReduceMotion::System => self.appearance_state.motion.applied,
-                ReduceMotion::On => true,
-                ReduceMotion::Off => false,
-            };
+        let on = self.appearance_state.motion.effective(
+            self.settings.reduce_motion,
+            self.appearance_state.motion.applied,
+        );
         REDUCED_MOTION.store(on, std::sync::atomic::Ordering::Relaxed);
         let changed = on != *self.appearance_state.reduced_motion;
         *self.appearance_state.reduced_motion = on;

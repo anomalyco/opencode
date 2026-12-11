@@ -62,8 +62,15 @@ pub fn desktop() -> Option<PathBuf> {
 }
 
 /// The user's Documents folder (moved by OneDrive or policy, too).
+///
+/// Queries `FOLDERID_Documents` with `KF_FLAG_DONT_VERIFY` so a fresh profile or OneDrive-backed
+/// account whose Documents folder does not exist yet still resolves instead of failing with
+/// `ERROR_FILE_NOT_FOUND`. Falls back to `FOLDERID_Profile\Documents` and `%USERPROFILE%\Documents`
+/// when the shell cannot resolve the known folder.
 pub fn documents() -> Option<PathBuf> {
-    known(&FOLDERID_Documents)
+    known_unverified(&FOLDERID_Documents)
+        .or_else(|| known_unverified(&FOLDERID_Profile).map(|dir| dir.join("Documents")))
+        .or_else(|| env_dir("USERPROFILE").map(|dir| dir.join("Documents")))
 }
 
 /// The user's Downloads folder (moved by OneDrive or custom drive redirection, too).

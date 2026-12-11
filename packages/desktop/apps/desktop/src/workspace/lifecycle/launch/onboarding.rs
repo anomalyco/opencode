@@ -1,27 +1,250 @@
-//! First-launch default project creation (`packages/desktop/src/main/lifecycle/onboarding.ts`).
+//! First-launch default project creation and persistent onboarding state machine
+//! (`packages/desktop/src/main/lifecycle/onboarding-machine.ts`, `onboarding.ts`,
+//! `packages/desktop/src/renderer/onboarding/index.tsx`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rune::Tx;
+use rune::machine::Effects;
+use rune::time::Instant;
 
 use crate::{App, Route};
 
-/// Set once a window took the first launch's draft, so a reconnect doesn't again.
-static FIRST_LAUNCH: AtomicBool = AtomicBool::new(false);
+const SETTINGS_NS: &str = "opencode.settings";
+const COMPLETE_KEY: &str = "firstLaunchOnboardingComplete";
+/// Bounded cap for waiting on deferred/pending plugin server discovery so onboarding never stalls.
+const PLUGIN_SOURCES_WAIT_CAP: Duration = Duration::from_millis(1_500);
 
-/// A new profile's first window, on Home with no tabs and no server added: Desktop's first launch
-/// (`lifecycle/onboarding.ts`, `renderer/onboarding`) makes `Documents/Default Project`, adds it as
-/// a project and opens a new session there with its composer ready, rather than an empty Home.
-pub(super) fn first_launch(s: &mut App, tx: &mut Tx) {
-    if !s.window.fresh
-        || !s.persists()
-        || *s.route != Route::Home
-        || !s.tabs.is_empty()
-        || !crate::servers::list().is_empty()
-        || crate::servers::local_server_disabled()
-        || !crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s))
-        || crate::storage::json("opencode.settings", "firstLaunchOnboardingComplete").and_then(|v| v.as_bool()) == Some(true)
+/// Whether a pending onboarding run is waiting for deferred/active plugin server discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingWait {
+    Idle,
+    PluginSources { since: Instant },
+    Settled,
+}
+
+/// Process-wide first-launch onboarding state machine
+/// (`packages/desktop/src/main/lifecycle/onboarding-machine.ts`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum State {
+    /// Startup has not yet decided whether this profile needs first-launch onboarding.
+    #[default]
+    Unknown,
+    /// First-launch onboarding has not completed yet (`next_attempt` starts at 1).
+    Pending { next_attempt: u32, wait: PendingWait },
+    /// One window claimed the run and is creating the default project directory.
+    Finishing { attempt: u32 },
+    /// Onboarding completed (created the default project or observed existing profile state).
+    Completed,
+}
+
+enum Event {
+    Initialized { complete: bool },
+    SyncedComplete,
+    AwaitPluginSources { now: Instant },
+    PluginSourcesReady,
+    FinishRequested { directory: Option<PathBuf> },
+    FinishSucceeded { attempt: u32 },
+    FinishFailed { attempt: u32 },
+}
+
+enum Effect {
+    MakeDirectory { attempt: u32, directory: PathBuf },
+    PersistComplete,
+}
+
+static STATE: Mutex<State> = Mutex::new(State::Unknown);
+
+fn step(state: &mut State, event: Event) -> Effects<Effect> {
+    match (*state, event) {
+        (State::Unknown, Event::Initialized { complete }) => {
+            *state = if complete {
+                State::Completed
+            } else {
+                State::Pending { next_attempt: 1, wait: PendingWait::Idle }
+            };
+            Effects::none()
+        }
+        (State::Unknown | State::Pending { .. }, Event::SyncedComplete) => {
+            *state = State::Completed;
+            Effects::none()
+        }
+        (State::Pending { next_attempt, wait: PendingWait::Idle }, Event::AwaitPluginSources { now }) => {
+            *state = State::Pending { next_attempt, wait: PendingWait::PluginSources { since: now } };
+            Effects::none()
+        }
+        (State::Pending { next_attempt, wait: PendingWait::PluginSources { .. } }, Event::PluginSourcesReady) => {
+            *state = State::Pending { next_attempt, wait: PendingWait::Settled };
+            Effects::none()
+        }
+        (State::Pending { .. }, Event::FinishRequested { directory: None }) => {
+            *state = State::Completed;
+            Effects::one(Effect::PersistComplete)
+        }
+        (State::Pending { next_attempt, .. }, Event::FinishRequested { directory: Some(directory) }) => {
+            *state = State::Finishing { attempt: next_attempt };
+            Effects::one(Effect::MakeDirectory { attempt: next_attempt, directory })
+        }
+        (State::Finishing { attempt }, Event::FinishSucceeded { attempt: done }) if attempt == done => {
+            *state = State::Completed;
+            Effects::one(Effect::PersistComplete)
+        }
+        (State::Finishing { attempt }, Event::FinishFailed { attempt: failed }) if attempt == failed => {
+            *state = State::Pending { next_attempt: attempt.saturating_add(1), wait: PendingWait::Idle };
+            Effects::none()
+        }
+        _ => Effects::none(),
+    }
+}
+
+fn dispatch(event: Event) -> Effects<Effect> {
+    let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    step(&mut guard, event)
+}
+
+fn current_state() -> State {
+    *STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn stored_complete() -> Option<bool> {
+    crate::storage::json(SETTINGS_NS, COMPLETE_KEY).and_then(|v| v.as_bool())
+}
+
+fn read_stored_from(st: &opencode_storage::Storage) -> Option<bool> {
+    st.state().json::<bool>(SETTINGS_NS, COMPLETE_KEY)
+}
+
+fn persist_complete() {
+    crate::storage::set_json(SETTINGS_NS, COMPLETE_KEY, &serde_json::Value::Bool(true));
+}
+
+/// Initializes the process-wide onboarding machine at launch from `opencode.settings` before
+/// `windowIds` is written (`packages/desktop/src/main/lifecycle/onboarding.ts:24-48`).
+///
+/// Persists `firstLaunchOnboardingComplete = false` on a truly fresh profile once Stage B confirms
+/// no Official Desktop seed is deferred, so an early close, sidecar failure, or `create_dir_all`
+/// error on Launch #1 still retries onboarding on Launch #2.
+pub(crate) fn initialize_from_launch(had_saved_windows: bool) {
+    if let Some(complete) = stored_complete() {
+        for _ in dispatch(Event::Initialized { complete }) {}
+        return;
+    }
+    for _ in dispatch(Event::Initialized { complete: had_saved_windows }) {}
+    crate::storage::with_storage(move |st| {
+        if crate::storage::seed_deferred() {
+            // Leave the key unwritten while Official Desktop migration is deferred so Retry #2's
+            // seed can insert `"true"` without conflicting with an earlier `"false"`.
+            return;
+        }
+        match read_stored_from(st) {
+            Some(true) => {
+                for _ in dispatch(Event::SyncedComplete) {}
+            }
+            Some(false) => {}
+            None => {
+                let value = if had_saved_windows { "true" } else { "false" };
+                st.state().set(SETTINGS_NS, COMPLETE_KEY, Arc::from(value));
+            }
+        }
+    });
+}
+
+fn ensure_initialized(had_saved_windows: bool) {
+    if current_state() != State::Unknown {
+        return;
+    }
+    let complete = stored_complete().unwrap_or(had_saved_windows);
+    for _ in dispatch(Event::Initialized { complete }) {}
+}
+
+fn drive_requested() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
     {
+        super::drive::requested()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+/// Shared launch eligibility for first-launch onboarding: persisting main window attached to the
+/// local sidecar, outside stories, Drive runs, disabled local server, and non-local `--server`.
+fn eligible_for_onboarding(s: &App) -> bool {
+    s.persists()
+        && !s.window.is_settings()
+        && rune::Tracked::untracked(&s.fixture_run.stage).is_none()
+        && !drive_requested()
+        && !crate::servers::local_server_disabled()
+        && crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s))
+}
+
+/// Shared launch eligibility for the first-launch splash screen (identical to onboarding, minus
+/// headless runs).
+pub(crate) fn eligible_for_splash(s: &App) -> bool {
+    !crate::headless() && eligible_for_onboarding(s)
+}
+
+/// Whether first-launch onboarding is still pending and not suppressed by a deferred Desktop seed.
+pub(crate) fn is_pending() -> bool {
+    if crate::storage::seed_deferred() || stored_complete() == Some(true) {
+        return false;
+    }
+    matches!(current_state(), State::Pending { .. })
+}
+
+fn non_empty_server_list(v: &serde_json::Value) -> bool {
+    v.get("servers")
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| v.as_array())
+        .is_some_and(|list| !list.is_empty())
+}
+
+/// Non-blocking in-memory check for remembered or hydrated SSH/WSL plugin server inventories
+/// before those plugin halves finish booting.
+fn has_saved_plugin_servers() -> bool {
+    crate::plugin_host::server_sources::remembers("ssh")
+        || crate::plugin_host::server_sources::remembers("wsl")
+        || [("plugin.ssh", "servers"), ("plugin.wsl", "servers")]
+            .into_iter()
+            .any(|(ns, key)| crate::storage::json(ns, key).as_ref().is_some_and(non_empty_server_list))
+}
+
+/// True while built-in server plugins are still queued in deferred post-first-frame boot or any
+/// registered plugin server source has not finished its initial listing yet.
+fn plugin_server_discovery_pending(s: &App) -> bool {
+    let plugins = rune::Tracked::untracked(&s.plugins);
+    plugins.is_deferred("ssh")
+        || plugins.is_deferred("wsl")
+        || !crate::plugin_host::server_sources::pending_sources().is_empty()
+}
+
+/// Resumes deferred first-launch evaluation once plugin server discovery settles or hits
+/// [`PLUGIN_SOURCES_WAIT_CAP`].
+pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let State::Pending { wait: PendingWait::PluginSources { since }, .. } = current_state() else {
+        return false;
+    };
+    if !eligible_for_onboarding(s) {
+        return false;
+    }
+    let timed_out = Instant::now().saturating_duration_since(since) >= PLUGIN_SOURCES_WAIT_CAP;
+    if !plugin_server_discovery_pending(s) || timed_out {
+        for _ in dispatch(Event::PluginSourcesReady) {}
+        first_launch(s, tx);
+        return true;
+    }
+    false
+}
+
+/// A new profile's first window, on Home with no tabs and only the built-in sidecar server:
+/// Desktop's first launch (`lifecycle/onboarding.ts`, `renderer/onboarding/index.tsx`) makes
+/// `Documents/Default Project`, adds it as a project, and opens a new session draft there.
+pub(crate) fn first_launch(s: &mut App, tx: &mut Tx) {
+    if !eligible_for_onboarding(s) {
+        crate::view::splash::reveal_now(s, tx);
         return;
     }
     // The packet can arrive before the import report. Recheck all conditions after adoption
@@ -31,31 +254,98 @@ pub(super) fn first_launch(s: &mut App, tx: &mut Tx) {
         crate::storage::with_storage(move |_| deliver(Box::new(first_launch)));
         return;
     }
-    if crate::storage::seed_deferred() || FIRST_LAUNCH.swap(true, Ordering::Relaxed) {
+    super::flush_pending_beta_tabs(s, tx);
+    if crate::storage::seed_deferred() {
+        crate::view::splash::reveal_now(s, tx);
         return;
     }
-    let Some(dir) = documents_dir().map(|d| d.join(opencode_i18n::t!("desktop.onboarding.defaultProject"))) else { return };
-    if std::fs::create_dir_all(&dir).is_err() {
+    if stored_complete() == Some(true) {
+        for _ in dispatch(Event::SyncedComplete) {}
+        crate::view::splash::reveal_now(s, tx);
         return;
     }
-    let dir = dir.to_string_lossy().into_owned();
-    let server = crate::servers::runtime::active(s).clone();
-    crate::projects::home::add(s, &server, vec![dir.clone()], tx);
-    s.new_session_in(&dir, tx);
-    s.composer.focused = true;
+    ensure_initialized(!s.window.fresh);
+    let State::Pending { wait, .. } = current_state() else {
+        crate::view::splash::reveal_now(s, tx);
+        return;
+    };
+    let only_sidecar = crate::servers::registry::list(s).iter().all(|e| e.key().is_sidecar())
+        && !has_saved_plugin_servers();
+    let on_empty_home = *s.route == Route::Home && s.tabs.is_empty();
+    if on_empty_home && only_sidecar && plugin_server_discovery_pending(s) {
+        match wait {
+            PendingWait::Idle => {
+                for _ in dispatch(Event::AwaitPluginSources { now: Instant::now() }) {}
+                tx.wake_after(PLUGIN_SOURCES_WAIT_CAP);
+                return;
+            }
+            PendingWait::PluginSources { .. } => return,
+            PendingWait::Settled => {}
+        }
+    }
+    let should_trigger = on_empty_home && only_sidecar;
+    let directory = if should_trigger {
+        let Some(dir) = documents_dir().map(|d| d.join(opencode_i18n::t!("desktop.onboarding.defaultProject"))) else {
+            crate::view::splash::reveal_now(s, tx);
+            return;
+        };
+        Some(dir)
+    } else {
+        None
+    };
+
+    let effects = dispatch(Event::FinishRequested { directory });
+    if effects.is_empty() {
+        crate::view::splash::reveal_now(s, tx);
+        return;
+    }
+    for effect in effects {
+        match effect {
+            Effect::PersistComplete => {
+                persist_complete();
+                crate::view::splash::reveal_now(s, tx);
+            }
+            Effect::MakeDirectory { attempt, directory } => match std::fs::create_dir_all(&directory) {
+                Ok(()) => {
+                    for done in dispatch(Event::FinishSucceeded { attempt }) {
+                        if matches!(done, Effect::PersistComplete) {
+                            persist_complete();
+                        }
+                    }
+                    let dir = directory.to_string_lossy().into_owned();
+                    let server = crate::servers::runtime::active(s).clone();
+                    crate::projects::home::add(s, &server, vec![dir.clone()], tx);
+                    s.new_session_in(&dir, tx);
+                    if crate::auto_focus_composer(tx) {
+                        s.composer.focused = true;
+                    }
+                    crate::view::splash::onboarding_settled(s, tx);
+                }
+                Err(err) => {
+                    for _ in dispatch(Event::FinishFailed { attempt }) {}
+                    crate::status_toast::fail(
+                        s,
+                        opencode_i18n::t!("common.requestFailed"),
+                        err.to_string(),
+                    );
+                    crate::view::splash::reveal_now(s, tx);
+                }
+            },
+        }
+    }
 }
 
 /// The user's Documents folder, as Electron's `app.getPath("documents")` finds it; under the run's
 /// own root when `RUNE_DIRS_ROOT` moves every folder the app writes.
-fn documents_dir() -> Option<std::path::PathBuf> {
-    if let Some(root) = std::env::var_os("RUNE_DIRS_ROOT") {
-        return Some(std::path::PathBuf::from(root).join("Documents"));
+fn documents_dir() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("RUNE_DIRS_ROOT").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(root).join("Documents"));
     }
     #[cfg(target_os = "windows")]
     return win_install::documents();
     #[cfg(not(target_os = "windows"))]
     {
-        let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+        let home = rune::dirs::home()?;
         #[cfg(target_os = "linux")]
         if let Some(dir) = xdg_documents(&home) {
             return Some(dir);
@@ -64,15 +354,23 @@ fn documents_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-/// `XDG_DOCUMENTS_DIR` from `user-dirs.dirs`, as GLib reads it (`"$HOME/…"` or an absolute path).
+/// `XDG_DOCUMENTS_DIR` from `user-dirs.dirs`, as GLib reads it (`"$HOME/…"`, `"${HOME}/…"`, or an
+/// absolute path).
 #[cfg(target_os = "linux")]
-fn xdg_documents(home: &std::path::Path) -> Option<std::path::PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".config"));
+fn xdg_documents(home: &std::path::Path) -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
     let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
     let value = text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOCUMENTS_DIR="))?.trim().trim_matches('"');
-    let path = match value.strip_prefix("$HOME") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => std::path::PathBuf::from(value),
+    let path = if value == "$HOME" || value == "${HOME}" {
+        home.to_path_buf()
+    } else if let Some(rest) = value.strip_prefix("$HOME/").or_else(|| value.strip_prefix("${HOME}/")) {
+        home.join(rest.trim_start_matches('/'))
+    } else {
+        PathBuf::from(value)
     };
-    (path != home).then_some(path)
+    (path.is_absolute() && path != home).then_some(path)
 }

@@ -439,9 +439,16 @@ impl App {
         if !is_settings {
             let saved_tabs = doc.tabs.as_ref().map(|list| list.iter().map(|t| Tab::from_doc(t, doc.info(&t.key()))).collect());
             self.kernel.slots.get_mut(&restore::RESTORE).unread_tabs = doc.unread_tabs.clone();
-            // Desktop's tabs come into a fresh profile's first window only.
-            let beta = !local_disabled && self.window.fresh && server.base == DEFAULT_SERVER;
-            match saved_tabs.or_else(|| (beta && !deferred).then(tabs::from_beta).flatten()) {
+            // Desktop's tabs come into a fresh profile's first window only when no Desktop
+            // profile seed is deferred for retry; deferred launches gate application in
+            // `launch::first_reads` until `storage::is_ready()` reports the seed disposition.
+            let beta = !local_disabled
+                && self.window.fresh
+                && !crate::storage::seed_deferred()
+                && server.base == DEFAULT_SERVER;
+            match saved_tabs
+                .or_else(|| (beta && !deferred && crate::storage::is_ready()).then(tabs::from_beta).flatten())
+            {
                 Some(tabs) => *self.tabs = tabs,
                 None if !local_disabled && deferred => self.launch.set_phase(ServerKey::SIDECAR, launch::Phase::Waiting { beta_tabs: beta, fallback_fixture }),
                 None => {}
@@ -539,22 +546,22 @@ impl App {
         self.projects.sort_by_key(|p| std::cmp::Reverse(key(p)));
     }
 
-    /// Effective UI scale combining window zoom, OS text scale, and `appearance.fontSize`.
-    /// Equals `*self.zoom` bit-for-bit when `system_text_scale == 1.0` and `font_size == 14`.
+    /// Effective UI scale combining window zoom and OS text scale (`packages/app/src/settings/model.tsx`
+    /// stores `appearance.fontSize` passively without applying it to UI zoom).
+    /// Equals `*self.zoom` bit-for-bit when `system_text_scale == 1.0`.
     pub fn effective_zoom(&self) -> f32 {
-        crate::view::active_zoom(*self.zoom, self.settings.font_scale())
+        crate::view::active_zoom(*self.zoom)
     }
 
     /// Effective UI scale using an explicit `cx.system_text_scale()` reading.
     pub(crate) fn effective_zoom_for(&self, system_text_scale: f32) -> f32 {
-        crate::view::effective_zoom(*self.zoom, system_text_scale, self.settings.font_scale())
+        crate::view::effective_zoom(*self.zoom, system_text_scale)
     }
 
     /// Untracked variant of [`App::effective_zoom`] for layout/pose caches that read without tracking.
     pub(crate) fn effective_zoom_untracked(&self) -> f32 {
         let z = *rune::Tracked::untracked(&self.zoom);
-        let settings = rune::Tracked::untracked(&self.settings);
-        crate::view::active_zoom(z, settings.font_scale())
+        crate::view::active_zoom(z)
     }
 
     pub fn set_zoom(&mut self, dir: i32) {
@@ -562,6 +569,9 @@ impl App {
         self.gestures.zoom_pinch.leveled();
         if self.persists() {
             tabs::save_zoom(*self.zoom);
+        }
+        if !self.window.id.is_empty() {
+            crate::windows::sync_zoom(&self.window.id, *self.zoom);
         }
     }
 

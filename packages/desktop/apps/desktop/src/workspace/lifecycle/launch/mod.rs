@@ -15,7 +15,7 @@ pub mod image_pages;
 pub mod io_trace;
 pub mod last_exit;
 mod network;
-mod onboarding;
+pub(crate) mod onboarding;
 pub mod saved;
 mod shifts;
 pub mod trace;
@@ -223,6 +223,8 @@ pub struct Launch {
     /// What the saved state says of the tab the restored page was in, held until the page's
     /// family is loaded up to its root or the route leaves it (`saved::page_tab`).
     pub page_tab: saved::page_tab::PageTab,
+    /// Desktop Beta tabs waiting for Stage B storage to confirm `!seed_deferred()` before applying.
+    pub(super) pending_beta_tabs: Option<Vec<crate::tabs::Tab>>,
     /// The first reads' thread `setup` started before the first frame, for `on_ready`'s Start.
     #[cfg(not(target_arch = "wasm32"))]
     early: Option<Early>,
@@ -405,6 +407,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     #[cfg(any(target_os = "windows", target_os = "linux"))] image_pages::first_frame();
+    crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);
         #[cfg(not(target_arch = "wasm32"))]
@@ -591,7 +594,8 @@ pub(crate) fn parked_readiness(
 /// `poll`: the launch's first reads (`first_reads`), then the browser engine's background fetch
 /// once the launch is over.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let changed = first_reads(s, tx);
+    let mut changed = first_reads(s, tx);
+    changed |= onboarding::poll(s, tx);
     #[cfg(not(target_arch = "wasm32"))]
     engine_fetch(s);
     // The launch's other saved windows, one per turn once this one takes input.
@@ -609,6 +613,24 @@ fn saved_write(s: &mut App) {
     if *s.clock + 0.05 < at { return; }
     s.launch.saved_write = SavedWrite::Idle;
     save_first_screen(s);
+}
+
+/// Applies any queued Desktop Beta tabs once Stage B storage reports its seed disposition,
+/// suppressing them when a Desktop profile seed is deferred so Retry #2 never duplicates windows.
+pub(super) fn flush_pending_beta_tabs(s: &mut App, tx: &mut Tx) {
+    if !crate::storage::is_ready() {
+        return;
+    }
+    let Some(tabs) = s.launch.pending_beta_tabs.take() else {
+        return;
+    };
+    if crate::storage::seed_deferred() || tabs.is_empty() || s.tabs.iter().any(|t| !t.is_draft()) {
+        return;
+    }
+    let drafts: Vec<_> = s.tabs.drain(..).filter(crate::tabs::Tab::is_draft).collect();
+    *s.tabs = tabs;
+    s.tabs.extend(drafts);
+    crate::view::splash::reveal_now(s, tx);
 }
 
 /// The first reads land at once (nothing animates in on the first load), then connect.
@@ -666,9 +688,15 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         crate::servers::runtime::moved(s, &actual);
     }
     if let Some(tabs) = ready.beta_tabs {
-        let drafts: Vec<_> = s.tabs.drain(..).filter(crate::tabs::Tab::is_draft).collect();
-        *s.tabs = tabs;
-        s.tabs.extend(drafts);
+        s.launch.pending_beta_tabs = Some(tabs);
+        if crate::storage::is_ready() {
+            flush_pending_beta_tabs(s, tx);
+        } else {
+            // Flush pending beta tabs once Stage B reports its seed disposition. Any successful
+            // connection schedules its own onboarding callback (which flushes pending tabs first).
+            let deliver = s.deliverer();
+            crate::storage::with_storage(move |_| deliver(Box::new(flush_pending_beta_tabs)));
+        }
     }
     match result {
         Ok(first) => {

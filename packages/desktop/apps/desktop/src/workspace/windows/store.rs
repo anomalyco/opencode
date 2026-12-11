@@ -40,6 +40,7 @@ pub fn new_id() -> String {
 pub fn launch_ids() -> (Vec<String>, bool) {
     let saved = saved_ids();
     let fresh = saved.is_none();
+    crate::launch::onboarding::initialize_from_launch(!fresh);
     // Taken, not cloned: `ids` only grows from the saved list, so a changed length is a changed
     // list.
     let mut ids = saved.unwrap_or_default();

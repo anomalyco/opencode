@@ -301,13 +301,18 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
     let mut comments_budget = COMMENTS_BUDGET_BYTES;
 
     // 1. Settings (`settings.v3`, `rune.settings`, `language`, `zoom`, onboarding flag).
-    let ext = extract_settings(&state, &native_settings, &renderer, &mut notes)?;
+    let ext = extract_settings(dir, &state, &native_settings, &renderer, &mut notes)?;
     for (max, ns, key, val) in [
         (MAX_WINDOW_VALUE_BYTES, "opencode.global.dat", "settings.v3", ext.v3_json),
         (MAX_WINDOW_VALUE_BYTES, "opencode.global.dat", "rune.settings", ext.rune_settings_json),
         (1024, "opencode.global.dat", "language", ext.language_json),
         (64, "opencode.global.dat", "zoom", ext.zoom_json),
-        (16, "opencode.settings", "firstLaunchOnboardingComplete", ext.onboarding_complete.then(|| "true".to_owned())),
+        (
+            16,
+            "opencode.settings",
+            "firstLaunchOnboardingComplete",
+            Some(if ext.onboarding_complete { "true" } else { "false" }.to_owned()),
+        ),
     ] {
         if let Some(val) = val {
             push_budgeted(&mut global_rows, &mut global_budget, max, ns.into(), key.into(), val, &mut notes);

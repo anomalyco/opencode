@@ -276,7 +276,7 @@ enum Source {
     InPlace { db: PathBuf, opened: Quiet },
     /// The file with its WAL applied, in memory ([`super::image`]).
     Image,
-    /// Pre-SQLite profile holding only legacy `default.dat` / `opencode.*.dat` (and/or `opencode.settings`).
+    /// Pre-SQLite or minimal profile holding legacy `*.dat`, `opencode.settings`, or `window-state-*.json`.
     LegacyOnly,
 }
 
@@ -522,6 +522,41 @@ enum DirProbe {
     Error(String),
 }
 
+/// True when `name` matches Electron's per-window state filename (`/^window-state-.+\.json$/`,
+/// `packages/desktop/src/main/storage/install-state.ts:8`).
+fn is_window_state_name(name: &str) -> bool {
+    name.starts_with("window-state-")
+        && name.ends_with(".json")
+        && name.len() > "window-state-.json".len()
+}
+
+/// Quick check whether `dir` contains at least one `window-state-*.json` file
+/// (`packages/desktop/src/main/storage/install-state.ts:8`).
+pub(super) fn has_window_state_files(dir: &Path) -> Result<bool, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(it) => it,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+            return Ok(false);
+        }
+        Err(e) => return Err(path_err("read_dir ", dir, &e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else { continue };
+        if !is_window_state_name(name) {
+            continue;
+        }
+        match fs::metadata(entry.path()) {
+            Ok(meta) if meta.is_file() => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(path_err("stat ", &entry.path(), &e)),
+        }
+    }
+    Ok(false)
+}
+
 fn probe_dir(dir: &Path) -> DirProbe {
     let db = dir.join("drafts.sqlite");
     match fs::metadata(&db) {
@@ -536,16 +571,21 @@ fn probe_dir(dir: &Path) -> DirProbe {
     }
     let settings = dir.join("opencode.settings");
     match fs::metadata(&settings) {
-        Ok(m) if m.is_file() => DirProbe::LegacyOnly,
-        Ok(_) => DirProbe::Absent,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => DirProbe::Absent,
-        Err(e) => DirProbe::Error(path_err("stat ", &settings, &e)),
+        Ok(m) if m.is_file() => return DirProbe::LegacyOnly,
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return DirProbe::Error(path_err("stat ", &settings, &e)),
+    }
+    match has_window_state_files(dir) {
+        Ok(true) => DirProbe::LegacyOnly,
+        Ok(false) => DirProbe::Absent,
+        Err(e) => DirProbe::Error(e),
     }
 }
 
 /// Picks the **first** Official Desktop `userData` folder in `dirs` (deterministic channel
 /// priority order supplied by `dirs::official()`) that contains a Desktop profile (`drafts.sqlite`,
-/// legacy `*.dat` files, or `opencode.settings`).
+/// legacy `*.dat` files, `opencode.settings`, or `window-state-*.json`).
 ///
 /// **Strict channel isolation:** if the preferred channel's directory exists with a locked,
 /// corrupt, oversized, or stat-failing `drafts.sqlite`, returns `PickResult::Failed` so the
