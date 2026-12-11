@@ -2,7 +2,17 @@ import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
+import {
+  Effect,
+  JsonPointer,
+  JsonSchema,
+  Option,
+  Result,
+  Schema,
+  SchemaAST,
+  SchemaIssue,
+  SchemaRepresentation,
+} from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
 import { Permission } from "../permission.js"
 
@@ -85,12 +95,21 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
     }
   })
 
+const JsonMetadata = Schema.Record(Schema.String, Schema.Json)
+
 // Session events store result metadata as JSON. Drop `undefined` like JSON does, and settle anything else
 // non-JSON as a Tool.Error here, since a failed event encode later would leave the call running forever.
 const encodeMetadata = (metadata: Tool.Metadata) =>
-  Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json))(withoutUndefined(metadata)).pipe(
+  Schema.decodeUnknownEffect(JsonMetadata)(withoutUndefined(metadata)).pipe(
     Effect.mapError((error) => new Tool.Error({ message: `Tool returned non-JSON metadata: ${error.message}` })),
   )
+
+/**
+ * Failure and progress metadata as the session events store it: `undefined` dropped like JSON does, and
+ * `undefined` when anything else in it is not JSON, so a failed event encode cannot leave the call running.
+ */
+export const jsonMetadata = (metadata: Tool.Metadata): Tool.Metadata | undefined =>
+  Schema.decodeUnknownOption(JsonMetadata)(withoutUndefined(metadata)).pipe(Option.getOrUndefined)
 
 const withoutUndefined = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : withoutUndefined(item)))
