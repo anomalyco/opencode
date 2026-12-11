@@ -1,29 +1,66 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(any(
+    test,
+    feature = "openai-responses",
+    feature = "mistral",
+    feature = "amazon-bedrock"
+))]
+use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 #[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
+#[cfg(any(feature = "openai-responses", feature = "google"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Map, Number, Value};
+#[cfg(any(test, any_protocol))]
+use serde_json::Number;
+use serde_json::{Map, Value};
 
 use crate::error::{AiError, Result};
+#[cfg(any(test, any_language_protocol))]
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::{EffortPart, Message, SystemPart, ToolResultPart};
-use crate::schema::options::{
-    NativeMetadata, NativeOptions, ReasoningEffort, ToolSchemaSanitizer, ToolUpdateKind,
-    deep_merge_json,
-};
+#[cfg(any(test, feature = "openai-responses"))]
+use crate::schema::messages::EffortPart;
+use crate::schema::messages::Message;
+#[cfg(any(test, any_language_protocol))]
+use crate::schema::messages::{SystemPart, ToolResultPart};
+#[cfg(any(test, any_language_protocol))]
+use crate::schema::options::NativeMetadata;
+#[cfg(any(
+    feature = "openai",
+    feature = "azure",
+    feature = "amazon-bedrock",
+    feature = "opencode"
+))]
+use crate::schema::options::NativeOptions;
+use crate::schema::options::ToolSchemaSanitizer;
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "experimental",
+    feature = "openai",
+    feature = "azure",
+    feature = "amazon-bedrock",
+    feature = "opencode"
+))]
+use crate::schema::options::deep_merge_json;
+#[cfg(any(test, feature = "openai-responses"))]
+use crate::schema::options::{ReasoningEffort, ToolUpdateKind};
 use crate::schema::request::Request;
-use crate::schema::tools::{
-    ToolChanges, ToolDefinition, ToolEntry, ToolNamespace, ToolResultValue,
-};
+#[cfg(any(test, feature = "openai-responses"))]
+use crate::schema::tools::ToolChanges;
+#[cfg(any(test, any_language_protocol))]
+use crate::schema::tools::ToolResultValue;
+use crate::schema::tools::{ToolDefinition, ToolEntry, ToolNamespace};
 
+#[cfg(feature = "openai-responses")]
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Mint a deterministic-format unique item ID (`<prefix>_<hex>`) without external crates.
+#[cfg(feature = "openai-responses")]
 pub fn mint_item_id(prefix: &str) -> String {
     let seq = MINTED_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}_{seq:016x}")
@@ -603,6 +640,7 @@ pub fn join_url(base_url: &str, path: &str, query: &BTreeMap<String, String>) ->
 /// Parse a tool call's accumulated JSON argument string into either `ToolCall` or `ToolInputError`.
 ///
 /// Empty text decodes as `{}` (matching `StreamEvent.toolCallText` in TS).
+#[cfg(any(test, any_language_protocol))]
 pub fn tool_call_from_json_text(
     id: String,
     name: String,
@@ -636,6 +674,7 @@ pub fn tool_call_from_json_text(
 
 /// Encode an `f64` as a JSON number using JS-compatible integer representation for whole numbers
 /// (e.g. `0.0` -> `0`, `0.5` -> `0.5`).
+#[cfg(any(test, any_protocol))]
 pub fn json_number_f64(value: f64) -> Option<Value> {
     if !value.is_finite() {
         return None;
@@ -646,6 +685,7 @@ pub fn json_number_f64(value: f64) -> Option<Value> {
     Number::from_f64(value).map(Value::Number)
 }
 
+#[cfg(any(test, any_protocol))]
 pub fn sum_tokens(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (None, None) => None,
@@ -653,17 +693,20 @@ pub fn sum_tokens(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+#[cfg(any(test, any_protocol))]
 pub fn subtract_tokens(total: Option<u64>, part: Option<u64>) -> Option<u64> {
     total.map(|t| t.saturating_sub(part.unwrap_or(0)))
 }
 
 /// Compute inclusive total tokens: prefer `reported`, else `input + output` when either is present.
+#[cfg(any(test, any_protocol))]
 pub fn total_tokens(input: Option<u64>, output: Option<u64>, reported: Option<u64>) -> Option<u64> {
     reported.or_else(|| sum_tokens(input, output))
 }
 
 /// Per-modality token count reported by Google/Gemini APIs.
 #[derive(Debug, Clone)]
+#[cfg(any(feature = "decision", feature = "embedding"))]
 pub struct ModalityTokens {
     pub modality: String,
     pub tokens: Option<u64>,
@@ -671,6 +714,7 @@ pub struct ModalityTokens {
 
 /// Per-modality token flows (image, audio, video) derived from provider modality breakdowns.
 #[derive(Debug, Clone, Default)]
+#[cfg(any(feature = "decision", feature = "embedding"))]
 pub struct ModalityUsage {
     pub image: Option<crate::schema::events::UsageFlow<crate::schema::events::ImageMeter>>,
     pub audio: Option<crate::schema::events::UsageFlow<crate::schema::events::AudioMeter>>,
@@ -678,6 +722,7 @@ pub struct ModalityUsage {
 }
 
 /// Derive image, audio, and video input/output token meters from modality breakdowns.
+#[cfg(any(feature = "decision", feature = "embedding"))]
 pub fn modality_usage(
     input: Option<&[ModalityTokens]>,
     output: Option<&[ModalityTokens]>,
@@ -733,6 +778,7 @@ pub fn modality_usage(
 
 /// Inline base64 + data URL extracted from a `MediaAsset`.
 #[derive(Debug, Clone)]
+#[cfg(any(feature = "decision", feature = "embedding"))]
 pub struct InlineMedia {
     pub media_type: String,
     pub base64: String,
@@ -740,6 +786,7 @@ pub struct InlineMedia {
 }
 
 /// Require an inline (`Bytes` or `Base64`) media asset; fail with `InvalidRequest` for URL/Ref sources.
+#[cfg(any(feature = "decision", feature = "embedding"))]
 pub fn require_inline_media(
     route: &str,
     asset: &crate::schema::media::MediaAsset,
@@ -764,6 +811,7 @@ pub fn require_inline_media(
 }
 
 /// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
+#[cfg(feature = "decision")]
 pub fn media_reference(
     asset: &crate::schema::media::MediaAsset,
     provider: Option<&str>,
@@ -795,6 +843,7 @@ pub fn media_reference(
 }
 
 /// Merge two JSON objects with `overlay` winning on conflicts (mirrors TS `mergeJsonRecords`).
+#[cfg(any(feature = "decision", feature = "embedding", feature = "experimental"))]
 pub fn merge_json_records(
     base: &Map<String, Value>,
     overlay: Option<&Map<String, Value>>,
@@ -807,6 +856,7 @@ pub fn merge_json_records(
 }
 
 /// Validate that a JSON number is a valid probability in `[0.0, 1.0]`.
+#[cfg(feature = "decision")]
 pub fn validate_probability(value: f64, route: &str, body: &str) -> Result<f64> {
     if value.is_finite() && (0.0..=1.0).contains(&value) {
         return Ok(value);
@@ -820,6 +870,7 @@ pub fn validate_probability(value: f64, route: &str, body: &str) -> Result<f64> 
 
 /// Sanitize a replayed tool call/result name when it is not in the declared tool set
 /// (mirrors `flattenToolName` in `packages/ai/src/protocols/shared.ts`).
+#[cfg(feature = "amazon-bedrock")]
 pub fn sanitize_tool_name(
     name: &str,
     namespace: Option<&str>,
@@ -854,6 +905,12 @@ pub fn sanitize_tool_name(
 /// Sets `store: false` for all models and adds GPT-5 reasoning defaults
 /// (`reasoningEffort: "medium"`, `reasoningSummary: "auto"`) for `gpt-5*` models other than
 /// `gpt-5-chat` and `gpt-5-pro`, unless `reasoning_supported` is `Some(false)`.
+#[cfg(any(
+    feature = "openai",
+    feature = "azure",
+    feature = "amazon-bedrock",
+    feature = "opencode"
+))]
 pub fn openai_default_options_for(
     model_id: &str,
     reasoning_supported: Option<bool>,
@@ -872,21 +929,25 @@ pub fn openai_default_options_for(
 }
 
 /// Default OpenAI native options per model ID without catalog capability metadata.
+#[cfg(any(feature = "azure", feature = "amazon-bedrock"))]
 pub fn openai_default_options(model_id: &str) -> NativeOptions {
     openai_default_options_for(model_id, None)
 }
 
 /// Wrap chronological system update parts in `<system-update>` with XML-escaped body text.
+#[cfg(any(test, any_language_protocol))]
 pub(crate) fn wrap_system_update(parts: &[SystemPart]) -> String {
     crate::protocols::prepare::wrap_system_update(parts)
 }
 
 /// Join text parts with `"\n"` (matching TS `ProviderShared.joinText`).
+#[cfg(any(test, any_language_protocol))]
 pub(crate) fn join_text<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     parts.into_iter().collect::<Vec<_>>().join("\n")
 }
 
 /// Lower an unsupported chronological `Message::System` update into visible user text.
+#[cfg(any(test, any_language_protocol))]
 pub(crate) fn wrapped_system_update(
     message: &crate::schema::messages::SystemMessage,
 ) -> crate::schema::messages::TextPart {
@@ -910,9 +971,11 @@ pub(crate) fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum:
     minimum.max(half)
 }
 
+#[cfg(any(test, any_language_protocol))]
 pub(crate) const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 
 /// Whether body-level `prompt_cache_key` may be sent for this request.
+#[cfg(any(test, any_language_protocol))]
 pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) -> bool {
     !matches!(
         request.cache,
@@ -921,6 +984,7 @@ pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) 
 }
 
 /// Unicode-safe 64-char clamped `prompt_cache_key`, or `None` when disabled/unset.
+#[cfg(any(test, any_language_protocol))]
 pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Option<String> {
     if !sends_prompt_cache_key(request) {
         return None;
@@ -939,6 +1003,7 @@ pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Opt
 }
 
 /// Format a [`ToolResultPart`] as wire text (matching `ProviderShared.toolResultText`).
+#[cfg(any(test, any_language_protocol))]
 pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
     use crate::schema::tools::ToolResultContentPart;
     match &part.result {
@@ -1014,6 +1079,12 @@ pub(crate) fn generate_tool_call_id() -> String {
 }
 
 /// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options_for`).
+#[cfg(any(
+    feature = "openai",
+    feature = "azure",
+    feature = "amazon-bedrock",
+    feature = "opencode"
+))]
 pub fn openai_responses_default_options_for(
     model_id: &str,
     reasoning_supported: Option<bool>,
@@ -1032,11 +1103,13 @@ pub fn openai_responses_default_options_for(
 }
 
 /// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options`).
+#[cfg(any(feature = "azure", feature = "amazon-bedrock", feature = "opencode"))]
 pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
     openai_responses_default_options_for(model_id, None)
 }
 
 /// Extract provider-reported USD billing from `usage.cost` or `frame.copilot_usage.total_nano_aiu`.
+#[cfg(any(test, proto_open_responses, feature = "openai-responses"))]
 pub(crate) fn reported_billing(
     usage: &Map<String, Value>,
     frames: &[&Value],
@@ -1071,11 +1144,13 @@ pub(crate) fn reported_billing(
 
 /// Breakpoint counter shared by cache-control emitters (max 4 per request by default).
 #[derive(Debug, Clone)]
+#[cfg(any(test, proto_openai_chat))]
 pub(crate) struct CacheControlBudget {
     remaining: usize,
     pub(crate) dropped: usize,
 }
 
+#[cfg(any(test, proto_openai_chat))]
 impl CacheControlBudget {
     pub(crate) fn new(cap: usize) -> Self {
         Self {
@@ -1123,6 +1198,7 @@ pub(crate) fn gateway_cache(
 }
 
 /// Requested cache lifetime for routes that send it as a request-level option instead of inline markers.
+#[cfg(any(test, proto_openai_chat))]
 pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<String> {
     use crate::schema::options::{CachePolicy, format_cache_ttl};
     match request.cache.as_ref()? {
@@ -1132,6 +1208,7 @@ pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<S
 }
 
 /// Whether the cache policy places inline markers on this request.
+#[cfg(any(test, proto_openai_chat))]
 pub(crate) fn places_markers(request: &crate::schema::request::Request) -> bool {
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
@@ -1161,6 +1238,7 @@ pub(crate) fn places_markers(request: &crate::schema::request::Request) -> bool 
 }
 
 /// Insert OpenAI request-level cache TTL (`prompt_cache_retention` for `"24h"`, else `prompt_cache_options.ttl`).
+#[cfg(any(test, proto_openai_chat, feature = "openai-responses"))]
 pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String, Value>) {
     let Some(ttl) = ttl else {
         return;
@@ -1182,6 +1260,7 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 // =============================================================================
 
 /// Whether a system message is a pure reasoning-effort update marker.
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn effort_update(message: &Message) -> Option<&EffortPart> {
     match message {
         Message::System(sys) if sys.content.is_empty() && sys.tools.is_none() => {
@@ -1192,6 +1271,7 @@ pub fn effort_update(message: &Message) -> Option<&EffortPart> {
 }
 
 /// Whether a system message carries mid-conversation tool changes.
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
     match message {
         Message::System(sys) => sys.tools.as_ref(),
@@ -1200,6 +1280,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
 }
 
 /// Whether any message marker adds a tool.
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn adds_tools(request: &Request) -> bool {
     request
         .messages
@@ -1208,6 +1289,7 @@ pub fn adds_tools(request: &Request) -> bool {
 }
 
 /// Remove all reasoning-effort markers from `request.messages`.
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn strip_effort_updates(request: &Request) -> Request {
     let mut next = request.clone();
     next.messages.retain(|m| effort_update(m).is_none());
@@ -1215,6 +1297,7 @@ pub fn strip_effort_updates(request: &Request) -> Request {
 }
 
 /// Resolve effort updates against the requested top-level `current` effort.
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn resolve_effort_updates(
     request: &Request,
     current: Option<ReasoningEffort>,
@@ -1230,6 +1313,7 @@ pub fn resolve_effort_updates(
     (request.clone(), initial_effort)
 }
 
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> Vec<ToolEntry> {
     let added_map: HashMap<&str, &ToolEntry> = add.iter().map(|t| (t.name(), t)).collect();
     let mut kept: Vec<ToolEntry> = tools
@@ -1251,6 +1335,7 @@ pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> 
     kept
 }
 
+#[cfg(any(test, feature = "openai-responses"))]
 fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String> {
     let kept: HashSet<String> = flatten_tools(after).into_iter().map(|t| t.name).collect();
     flatten_tools(before)
@@ -1261,10 +1346,12 @@ fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String> {
 }
 
 /// Fold every `Message::tools(...)` marker into the request's top-level `tools`.
+#[cfg(any(test, feature = "openai-responses"))]
 pub fn fold_tool_updates(request: Request) -> Request {
     plan_tool_updates_with(request, &[], |_| true, |_, _| true)
 }
 
+#[cfg(any(test, feature = "openai-responses"))]
 fn plan_tool_updates_with(
     request: Request,
     supported: &[ToolUpdateKind],

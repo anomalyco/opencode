@@ -563,12 +563,14 @@ pub fn api() -> Api {
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
 /// used by compatible hosts (Moonshot, MiniMax).
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
     Send,
     Omit,
 }
 
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     Api::language(
         "messages",
@@ -579,10 +581,12 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     })
 }
 
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 struct PlainAnthropicMessagesProtocol {
     version_header: VersionHeader,
 }
 
+#[cfg(any(feature = "minimax", feature = "moonshot"))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
@@ -620,10 +624,12 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     }
 }
 
+#[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
 pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     encode_anthropic_request(request)
 }
 
+#[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
 pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
     decode_anthropic_stream(request, response, None)
 }

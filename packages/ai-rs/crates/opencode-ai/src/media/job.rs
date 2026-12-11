@@ -1,17 +1,25 @@
 //! Queued media generation polling, injectable clock, status, and retry helpers mirroring `packages/ai/src/generation.ts`.
 
+#[cfg(any_queued_media)]
 use std::collections::VecDeque;
+#[cfg(any_queued_media)]
 use std::future::Future;
+#[cfg(any_queued_media)]
 use std::pin::Pin;
+#[cfg(any_queued_media)]
 use std::sync::Arc;
+#[cfg(any_queued_media)]
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(any_queued_media)]
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 
 use crate::client::RunOptions;
-use crate::error::{AiError, AiErrorReason, Result, TimeoutScope};
+use crate::error::AiError;
+#[cfg(any_queued_media)]
+use crate::error::{AiErrorReason, Result, TimeoutScope};
 use crate::secret::Secret;
 use crate::transport::BoxFuture;
 
@@ -161,6 +169,7 @@ impl JobStatus {
 
 /// Result of submitting a queued job (`start`).
 #[derive(Debug)]
+#[cfg(any_queued_media)]
 pub(crate) struct StartedJob {
     pub id: String,
     pub status: JobStatus,
@@ -266,12 +275,14 @@ impl AwaitOptions {
 
 /// Explicit state machine for polling a queued generation until terminal status and result fetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any_queued_media)]
 enum PollPhase {
     PollStatus,
     SleepUntilNextPoll,
     FetchResult,
 }
 
+#[cfg(any_queued_media)]
 impl PollPhase {
     fn from_initial(status: &JobStatus) -> Self {
         match status {
@@ -322,7 +333,7 @@ where
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// using the real system clock.
-#[cfg(test)]
+#[cfg(all(test, feature = "transcription"))]
 pub(crate) async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -341,6 +352,7 @@ where
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// bounded by an injectable [`Clock`].
+#[cfg(any_queued_media)]
 pub(crate) async fn poll_wait_with_clock<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -397,7 +409,7 @@ where
 
 /// Stream progress observations while polling a started generation, then emit expanded result events,
 /// using the real system clock.
-#[cfg(test)]
+#[cfg(all(test, feature = "transcription"))]
 pub(crate) fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -430,6 +442,7 @@ where
 /// Mirrors `resultEvents` in `packages/ai/src/generation.ts`: every status poll, every sleep
 /// between polls, and the final result fetch are bounded by `poll.timeout` with back-pressure
 /// and zero background tasks or channels.
+#[cfg(any_queued_media)]
 pub(crate) fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF>(
     started: StartedJob,
     poll: PollConfig,
@@ -466,6 +479,7 @@ where
     })
 }
 
+#[cfg(any_queued_media)]
 enum PollStreamState<R, E> {
     StartCheck,
     Checking {
@@ -483,11 +497,16 @@ enum PollStreamState<R, E> {
     Done,
 }
 
+#[cfg(any_queued_media)]
 type BoxStatusFn = Box<dyn FnMut() -> BoxFuture<'static, Result<JobStatus>> + Send>;
+#[cfg(any_queued_media)]
 type BoxResultFn<R> = Box<dyn FnOnce() -> BoxFuture<'static, Result<R>> + Send>;
+#[cfg(any_queued_media)]
 type BoxProgressFn<E> = Box<dyn Fn(ProgressEvent) -> E + Send>;
+#[cfg(any_queued_media)]
 type BoxExpandFn<R, E> = Box<dyn FnOnce(R) -> Vec<E> + Send>;
 
+#[cfg(any_queued_media)]
 struct PollStream<R, E> {
     id: String,
     poll: PollConfig,
@@ -500,8 +519,10 @@ struct PollStream<R, E> {
     state: PollStreamState<R, E>,
 }
 
+#[cfg(any_queued_media)]
 impl<R, E> Unpin for PollStream<R, E> {}
 
+#[cfg(any_queued_media)]
 fn arm_deadline(
     id: &str,
     timeout: Duration,
@@ -512,6 +533,7 @@ fn arm_deadline(
     Ok(clock.deadline_sleep(remaining))
 }
 
+#[cfg(any_queued_media)]
 impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
     type Item = Result<E>;
 
@@ -690,6 +712,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
     }
 }
 
+#[cfg(any_queued_media)]
 fn remaining_timeout(
     id: &str,
     timeout: Duration,
@@ -706,6 +729,7 @@ fn remaining_timeout(
     Ok(timeout.saturating_sub(elapsed))
 }
 
+#[cfg(any_queued_media)]
 async fn run_within_deadline<T>(
     fut: impl Future<Output = Result<T>>,
     id: &str,
@@ -726,6 +750,7 @@ async fn run_within_deadline<T>(
     }
 }
 
+#[cfg(any_queued_media)]
 async fn sleep_within_deadline(
     interval: Duration,
     id: &str,
@@ -748,6 +773,7 @@ async fn sleep_within_deadline(
     Ok(())
 }
 
+#[cfg(any_queued_media)]
 fn ceil_duration_ms(duration: Duration) -> u64 {
     if duration.is_zero() {
         return 0;
@@ -756,6 +782,7 @@ fn ceil_duration_ms(duration: Duration) -> u64 {
     nanos.div_ceil(1_000_000).min(u64::MAX as u128) as u64
 }
 
+#[cfg(any_queued_media)]
 pub(crate) fn poll_timeout_error(id: &str, timeout: Duration) -> AiError {
     let ms = ceil_duration_ms(timeout);
     AiError::new(
