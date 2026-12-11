@@ -2,9 +2,9 @@
 // and psychoscript's globals, `psychoscript.d.ts` (written by `opencode-native plugin types`), and checks
 // `script/script-expect/*.ts`.
 //
-// Script plugins are JavaScript: each plugin is checked at its `init.js` (or an `entry` ending in `.js`) with
-// `allowJs` and `checkJs`. A directory the loader routes to its Luau carrier is skipped, not refused, and the
-// refusal fixtures stay TypeScript on purpose; `erasableSyntaxOnly` is theirs alone.
+// Each plugin is checked at its entry, JavaScript with `allowJs` and `checkJs` or TypeScript with
+// `erasableSyntaxOnly`, the types psychoscript erases. A directory the loader routes to its Luau carrier is skipped,
+// not refused.
 //
 // Usage: bun run script/check-plugin-types.ts
 import { mkdtemp, rm } from "node:fs/promises"
@@ -20,14 +20,13 @@ const compilerOptions = {
   noLib: true,
   allowJs: true,
   checkJs: true,
+  allowImportingTsExtensions: true,
+  erasableSyntaxOnly: true,
   target: "es2023",
   types: [],
   module: "preserve",
   moduleResolution: "bundler",
 }
-
-// The refusal fixtures are TypeScript, so they can name the non-erasable syntax a script plugin may not use.
-const refusalOptions = { ...compilerOptions, erasableSyntaxOnly: true }
 
 let work: string | undefined
 let failed = false
@@ -104,7 +103,7 @@ function writeGlobals(dir: string) {
 async function refused(file: string, tsc: string, config: string, globals: string) {
   const wants = Array.from((await Bun.file(file).text()).matchAll(/^\/\/ expect: (.+)$/gm), (match) => match[1])
   if (wants.length === 0) throw new Error(`${path.relative(root, file)} names no "// expect: <text>" line`)
-  const result = await runTsc(tsc, config, [globals, stub, file], refusalOptions)
+  const result = await runTsc(tsc, config, [globals, stub, file])
   const missing = wants.filter((want) => !result.output.includes(want))
   if (result.exitCode === 0 || missing.length > 0) {
     console.error(
@@ -140,8 +139,7 @@ function manifestEntry(text: string): string | undefined {
   return undefined
 }
 
-// The entry a plugin names, else `init.js`, or the `init.ts` left for the refusal: the loader's defaults, so a
-// directory it refuses is refused here with the same message.
+// The entry a plugin names, else `init.js`, or `init.ts` when only it is there: the loader's defaults.
 async function entryOf(dir: string, manifest: string) {
   const named = manifestEntry(manifest)
   if (named) return named
@@ -153,15 +151,8 @@ async function entryOf(dir: string, manifest: string) {
 async function check(dir: string, manifest: string, tsc: string, config: string, globals: string) {
   const name = await entryOf(dir, manifest)
   const entry = path.join(dir, name)
-  if (!name.endsWith(".js")) {
-    const renamed = name.replace(/\.ts$/, ".js")
-    console.error(
-      `${path.relative(root, dir)}: script plugins are JavaScript: rename ${name} to ${renamed} and remove its types`,
-    )
-    return 1
-  }
   if (!(await Bun.file(entry).exists())) {
-    console.error(`${path.relative(root, dir)}: the plugin has no ${name}; script plugins are JavaScript`)
+    console.error(`${path.relative(root, dir)}: the plugin has no ${name}`)
     return 1
   }
   const result = await runTsc(tsc, config, [globals, stub, entry])
@@ -170,8 +161,8 @@ async function check(dir: string, manifest: string, tsc: string, config: string,
   return result.exitCode === 0 ? count : Math.max(count, 1)
 }
 
-async function runTsc(tsc: string, config: string, files: string[], options = compilerOptions) {
-  await Bun.write(config, JSON.stringify({ compilerOptions: options, files }, null, 2))
+async function runTsc(tsc: string, config: string, files: string[]) {
+  await Bun.write(config, JSON.stringify({ compilerOptions, files }, null, 2))
   const proc = Bun.spawnSync([tsc, "-p", config], { stdout: "pipe", stderr: "pipe" })
   return { exitCode: proc.exitCode, output: proc.stdout.toString() + proc.stderr.toString() }
 }

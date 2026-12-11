@@ -92,7 +92,8 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Screens, links and compiles all `.js` files in `sources` from `entry` against `prelude`, as plain JavaScript.
+    /// Screens, links and compiles all `.js` and `.ts` files in `sources` from `entry` against `prelude`; psychoscript
+    /// erases a `.ts` file's types.
     pub(crate) fn new(
         sources: &crate::source::Sources,
         id: &str,
@@ -114,7 +115,7 @@ impl Compiled {
     ) -> Result<Self, String> {
         let mut files = Vec::new();
         for (path, _) in sources.files() {
-            if path.ends_with(".js") {
+            if path.ends_with(".js") || path.ends_with(".ts") {
                 let text = sources.text(path)?;
                 files.push((path.to_owned(), screened(path, text).map_err(|why| crate::report::format(id, &why, []))?));
             }
@@ -151,7 +152,7 @@ impl Compiled {
     }
 }
 
-/// Answers a plugin's imports while it is built: its own `.js` files by their path, and `opencode:plugin`.
+/// Answers a plugin's imports while it is built: its own `.js` and `.ts` files by their path, and `opencode:plugin`.
 struct PluginLoader {
     open: Mutex<Option<Open>>,
     modules: Arc<Mutex<Vec<CompiledModule>>>,
@@ -180,9 +181,9 @@ impl ModuleLoader for PluginLoader {
             .and_then(|rest| join(from, rest));
         let found = path.and_then(|path| open.files.iter().find(|(file, _)| *file == path));
         let Some((id, code)) = found else {
-            return Err(format!("{specifier} is not one of the plugin's .js files or opencode:plugin"));
+            return Err(format!("{specifier} is not one of the plugin's .js or .ts files or opencode:plugin"));
         };
-        Ok(Some(LoadedModule::Source { id: id.clone(), code: code.clone(), typescript: false }))
+        Ok(Some(LoadedModule::Source { id: id.clone(), code: code.clone(), typescript: id.ends_with(".ts") }))
     }
 
     fn on_compiled(&self, id: &str, module: &CompiledModule, _: bool) {
@@ -207,9 +208,6 @@ fn join(dir: &str, rest: &str) -> Option<String> {
 
 fn module_error(id: &str, error: ModuleError) -> String {
     match error {
-        ModuleError::Load { specifier, .. } if specifier.ends_with(".ts") && !specifier.ends_with(".d.ts") => {
-            crate::source::javascript_only(&specifier)
-        }
         ModuleError::Load { referrer, message, .. } => {
             crate::report::format(id, &format!("{}: {message}", referrer.as_deref().unwrap_or(ENTRY_MODULE)), [])
         }
@@ -226,7 +224,8 @@ fn screened(path: &str, code: &str) -> Result<String, String> {
     regex::bounded(path, code)?;
     let allocator = Allocator::default();
     let options = ParseOptions { allow_return_outside_function: true, ..ParseOptions::default() };
-    let parsed = oxc_parser::Parser::new(&allocator, code, SourceType::mjs()).with_options(options).parse();
+    let source = if path.ends_with(".ts") { SourceType::ts().with_module(true) } else { SourceType::mjs() };
+    let parsed = oxc_parser::Parser::new(&allocator, code, source).with_options(options).parse();
     if parsed.fatal_error || parsed.diagnostics.errors().next().is_some() {
         return Ok(code.to_owned());
     }
@@ -673,7 +672,7 @@ fn parse_stack_frames(stack: &str) -> Vec<(String, String)> {
 /// Whether `loc` is in the host's code: `opencode:*`, psychoscript-std's module runtime, or the entry program, which
 /// alone has no name.
 fn is_host_location(loc: &str) -> bool {
-    loc.starts_with("opencode:") || loc.starts_with("std:") || !loc.contains(".js:")
+    loc.starts_with("opencode:") || loc.starts_with("std:") || !(loc.contains(".js:") || loc.contains(".ts:"))
 }
 
 fn strip_location_suffix(msg: &str, location: Option<(u32, u32)>) -> &str {

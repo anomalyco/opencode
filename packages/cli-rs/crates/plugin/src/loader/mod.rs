@@ -221,7 +221,8 @@ impl Loader {
         Self { off: true, ..self }
     }
 
-    /// Runs the directories with a `plugin.toml` targeting script (`.js`) and no native build as script plugins.
+    /// Runs the directories with a `plugin.toml` targeting script (`.js` or `.ts`) and no native build as script
+    /// plugins.
     #[cfg(script)]
     pub fn with_script(self, walked: impl Fn() + Send + Sync + 'static) -> Self {
         let walked: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(walked);

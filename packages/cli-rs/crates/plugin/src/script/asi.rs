@@ -55,8 +55,8 @@ struct Guard<'s> {
 impl Guard<'_> {
     /// Whether `it`, read from its first token, calls or tags an imported name.
     fn calls_import(&self, it: &Expression) -> bool {
-        let named = |callee: &Expression| matches!(callee, Expression::Identifier(name) if self.imported.contains(name.name.as_str()));
-        match it {
+        let named = |callee: &Expression| matches!(erased(callee), Expression::Identifier(name) if self.imported.contains(name.name.as_str()));
+        match erased(it) {
             Expression::CallExpression(call) => named(&call.callee) || self.calls_import(&call.callee),
             Expression::TaggedTemplateExpression(tagged) => named(&tagged.tag) || self.calls_import(&tagged.tag),
             Expression::ChainExpression(chain) => match &chain.expression {
@@ -76,8 +76,21 @@ impl Guard<'_> {
                 !update.prefix
                     && update.argument.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
             }
-            _ => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
+            it => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
         }
+    }
+}
+
+/// `it` out of the TypeScript it starts with and the lowering sees through: `f!`, `f<T>`, `f as T`, `f satisfies T`.
+fn erased<'e, 'a>(mut it: &'e Expression<'a>) -> &'e Expression<'a> {
+    loop {
+        it = match it {
+            Expression::TSAsExpression(ts) => &ts.expression,
+            Expression::TSSatisfiesExpression(ts) => &ts.expression,
+            Expression::TSNonNullExpression(ts) => &ts.expression,
+            Expression::TSInstantiationExpression(ts) => &ts.expression,
+            _ => return it,
+        };
     }
 }
 

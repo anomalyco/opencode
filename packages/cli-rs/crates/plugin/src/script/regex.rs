@@ -61,7 +61,8 @@ pub(crate) fn screen(path: &str, code: &str, program: &Program) -> Result<(), St
 
 /// How deep `code` may nest, read without parsing: its brackets outside strings, templates' text, comments and
 /// regular expressions, and in each line's item the run of what the parsers recurse through without a bracket:
-/// prefix operators, assignments, arrows, conditionals and keywords such as `if` and `typeof`.
+/// prefix operators, assignments, arrows, conditionals, TypeScript's `<` and keywords such as `if`, `typeof` and
+/// `keyof`.
 fn code_nesting(code: &str) -> usize {
     let bytes = code.as_bytes();
     let (mut at, mut depth, mut run, mut deepest) = (0, 0usize, 0usize, 0usize);
@@ -132,6 +133,8 @@ fn code_nesting(code: &str) -> usize {
                 });
                 value = true;
             }
+            // TypeScript's non-null `x!` ends a value as `x` does.
+            b'!' if value && next(at) != b'=' => {}
             b'!' | b'~' => (run, value) = (run + 1, false),
             b'+' | b'-' if next(at) == byte => {
                 at += 1;
@@ -146,13 +149,13 @@ fn code_nesting(code: &str) -> usize {
             }
             b'=' => (at, run, value) = (at + usize::from(next(at) == b'>'), run + 1, false),
             b'?' if matches!(next(at), b'.' | b'?') => (at, value) = (at + 1, false),
-            b'?' => (run, value) = (run + 1, false),
+            b'?' | b'<' => (run, value) = (run + 1, false),
             byte if word(byte) => {
                 let end = bytes[at..].iter().position(|&b| !word(b)).map_or(bytes.len(), |len| at + len);
                 let nests = matches!(
                     &bytes[at..end],
                     b"if" | b"else" | b"typeof" | b"void" | b"delete" | b"await" | b"new" | b"yield"
-                );
+                ) || matches!(&bytes[at..end], b"keyof" | b"readonly" | b"unique" | b"infer");
                 run += usize::from(nests);
                 condition = matches!(&bytes[at..end], b"if" | b"while" | b"for" | b"with" | b"catch");
                 value = !nests
@@ -551,5 +554,7 @@ mod tests {
         let nesting = super::code_nesting;
         assert_eq!(nesting("if (a) /(((/.test(b)"), nesting("if (a) b.test(c)"));
         assert_eq!(nesting("/**/ a([[0]]) / 2"), nesting("a([[0]]) / 2"));
+        // After TypeScript's `a!`, a `/` divides.
+        assert_eq!(nesting("f(a! / 2) / 3\nb"), nesting("f(a / 2) / 3\nb"));
     }
 }

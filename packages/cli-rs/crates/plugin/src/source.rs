@@ -26,7 +26,7 @@ pub enum Carrier {
 
 /// Picks the carrier for a directory holding `plugin.toml`:
 /// - An explicit `entry = "..."` ending in `.luau` selects [`Carrier::Luau`]; anything else selects [`Carrier::Script`].
-/// - Without `entry`, `init.js` or `init.ts` wins over `init.luau`; [`Manifest::parse`] then refuses a `.ts` one.
+/// - Without `entry`, `init.js` or `init.ts` wins over `init.luau`.
 pub fn carrier(dir: &Path) -> Option<Carrier> {
     let manifest = dir.join(MANIFEST);
     if !manifest.is_file() {
@@ -61,8 +61,7 @@ fn manifest_entry(text: &str) -> Option<&str> {
     None
 }
 
-/// A script plugin's files, read once: `plugin.toml`, its `.js` sources, and any `.ts` left so the refusal can name
-/// it, by path with `/`.
+/// A script plugin's files, read once: `plugin.toml` and its `.js` and `.ts` sources, by path with `/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub(crate) files: BTreeMap<String, Vec<u8>>,
@@ -139,13 +138,6 @@ fn read_dir(
     Ok(())
 }
 
-/// What a script plugin is refused with when it names TypeScript: script plugins are JavaScript, so `path` is
-/// renamed to the `.js` module the carrier compiles.
-pub(crate) fn javascript_only(path: &str) -> String {
-    let js = path.strip_suffix(".ts").unwrap_or(path);
-    format!("script plugins are JavaScript: rename {path} to {js}.js and remove its types")
-}
-
 /// Flat `key = "string"` manifest parsed from `plugin.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -157,8 +149,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Parses `plugin.toml` from `sources`, defaulting `entry` to `init.js`. Script plugins are JavaScript: a `.ts` entry
-    /// is refused, naming the `.js` to rename it to.
+    /// Parses `plugin.toml` from `sources`, defaulting `entry` to `init.js`, or to `init.ts` when only it is there.
     pub fn parse(sources: &Sources) -> Result<Self, String> {
         let mut fields = BTreeMap::new();
         for (number, line) in sources.text(MANIFEST)?.lines().enumerate() {
@@ -178,7 +169,6 @@ impl Manifest {
         if let Some(contract) = fields.get("contract").filter(|c| c.split('.').next() != Some("2")) {
             return Err(format!("plugin.toml asks for contract {contract}; this opencode-native serves 2.x"));
         }
-        // `init.js` is the entry; `init.ts` is only selected so the refusal below can name it.
         let default =
             if sources.text("init.js").is_ok() || sources.text("init.ts").is_err() { "init.js" } else { "init.ts" };
         let entry = fields.remove("entry").unwrap_or_else(|| default.to_owned());
@@ -188,10 +178,7 @@ impl Manifest {
         if entry.split('/').any(|part| part.is_empty() || part == "..")
             || !(entry.ends_with(".js") || entry.ends_with(".ts"))
         {
-            return Err(format!("plugin.toml's entry {entry:?} is not a .js file of the plugin"));
-        }
-        if entry.ends_with(".ts") {
-            return Err(javascript_only(&entry));
+            return Err(format!("plugin.toml's entry {entry:?} is not a .js or .ts file of the plugin"));
         }
         Ok(Self {
             id,

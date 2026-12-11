@@ -27,10 +27,9 @@ activation. Script plugins replaced the former Luau carrier.
 - **The API is the contract, not the TS plugin API.** The plugin imports `opencode:plugin`, registers data in
   `setup`, returns trees of nodes and asks for effects. It has no JSX, no components and no `context`.
 - **The language is psychoscript, not Bun's JavaScript.** There are no npm packages, and no `fetch`, timers, file
-  system, process, `eval`, `Intl`, `Proxy` or `WeakRef`. It is JavaScript only: a `.ts` entry, or an import of a `.ts`
-  module, is refused (`script plugins are JavaScript: rename init.ts to init.js and remove its types`), and types are
-  JSDoc comments checked with `tsc` against the generated declarations. `import` reaches the plugin's own files and
-  `opencode:plugin` only.
+  system, process, `eval`, `Intl`, `Proxy` or `WeakRef`. A `.ts` file has its types erased; TypeScript that does not
+  erase (`enum`, decorators, parameter properties) and JSX are refused at load, and types are checked with `tsc`
+  against the generated declarations. `import` reaches the plugin's own files and `opencode:plugin` only.
 - **It is bounded.** A stretch of it between two waits may use 100 ms of CPU time, a VM may hold 32 MiB of live
   values, a value that crosses to the host holds at most 320,000 keys and values, and its sources are 1 MiB. Past one
   of the first three the plugin fails, and `try` does not keep it alive (`F16-plugin-budget-and-restart`,
