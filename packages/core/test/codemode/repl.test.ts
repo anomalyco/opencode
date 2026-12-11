@@ -1194,6 +1194,30 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.live("keeps the other persisted bindings when a blob is missing or unreadable", () =>
+    Effect.gen(function* () {
+      for (const damage of ["missing", "unreadable"] as const) {
+        const fx = yield* setupFaultDb
+        const sid = Session.ID.make(`ses_repl_bad_blob_${damage}`)
+        yield* fx.insertSession(sid)
+        yield* fx.prog(sid, "seed", `const big = "x".repeat(${BIG}); const keep = 99; keep`).run()
+        yield* fx.prog(sid, "idle", "keep").run()
+        fx.repl.forget(sid)
+
+        if (damage === "missing") yield* fx.db.delete(CodeModeReplBlobTable).run().pipe(Effect.orDie)
+        else
+          yield* fx.db
+            .update(CodeModeReplBlobTable)
+            .set({ data: Buffer.from("not a compressed blob") })
+            .run()
+            .pipe(Effect.orDie)
+        expect(yield* fx.prog(sid, "fault_fail", "big.length").run()).toMatchObject({ ok: false })
+        expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(1)
+        expect(yield* fx.prog(sid, "keep", "keep").run()).toMatchObject({ ok: true, value: 99 })
+      }
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("keeps dirty state on save failure and batches >100 SQLite params", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb

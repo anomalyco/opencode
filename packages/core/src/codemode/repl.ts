@@ -297,20 +297,20 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
               .where(eq(CodeModeReplBlobTable.hash, hash))
               .get(),
           ).pipe(Effect.orDie),
-        ).then(
-          (row) => {
+        )
+          .then((row) => {
             if (row === undefined) throw new CodeMode.SnapshotError(`Missing REPL blob ${hash}.`)
             try {
               return decompress(row.data)
             } catch {
               throw new CodeMode.SnapshotError(`Unreadable REPL blob ${hash}.`)
             }
-          },
-          (error) => {
+          })
+          .catch((error) => {
+            // A missing or unreadable blob only breaks its own binding; keep the persisted rows like a failed read.
             tracked.readError = error
             throw error
-          },
-        )
+          })
       },
     },
   }
