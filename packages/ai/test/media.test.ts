@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Ref, Schema } from "effect"
 import { FileSystem } from "effect"
-import { HttpClientRequest } from "effect/http"
+import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
@@ -236,6 +236,22 @@ describe("Media", () => {
       ])
       expect(seen[2].headers["x-goog-api-key"]).toBeUndefined()
       expect(seen[2].headers["x-api-key"]).toBeUndefined()
+    }),
+  )
+
+  it.effect("fails a url download that gets a browser's opaque redirect response", () =>
+    Effect.gen(function* () {
+      // A browser answers `redirect: "manual"` with status 0 and no `Location`; `Response.error()` has the same shape.
+      const error = yield* ai
+        .bytes(Media.url("https://api.example.test/files/1:download"))
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) => Effect.succeed(HttpClientResponse.fromWeb(input.request, Response.error()))),
+          ),
+          Effect.flip,
+        )
+      expect(error).toBeInstanceOf(AIError)
+      expect(error.message).toContain("redirect")
     }),
   )
 

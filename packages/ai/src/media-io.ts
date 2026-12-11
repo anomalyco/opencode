@@ -99,6 +99,21 @@ const MAX_REDIRECTS = 20
 const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : undefined)
 
 /**
+ * Browsers answer `redirect: "manual"` with an opaque response (status 0, no `Location`) that can't be followed. Fail it
+ * here, where the raw response arrives, rather than let it pass as an empty download.
+ */
+const rejectOpaqueRedirect: RequestExecutor.HttpMiddleware = (request, next) =>
+  next(request).pipe(
+    Effect.flatMap((response) =>
+      response.status === 0
+        ? Effect.fail(
+            invalid("Media asset download was redirected, and the redirect can't be followed in this runtime"),
+          )
+        : Effect.succeed(response),
+    ),
+  )
+
+/**
  * Follows redirects itself rather than letting `fetch` do it: `fetch` drops only `Authorization` on a cross-origin hop,
  * so a key header such as `x-goog-api-key` would reach whatever host the redirect names. The asset's headers and
  * middleware go only to hops on the origin of its own URL; any other hop is sent without them.
@@ -111,7 +126,10 @@ const download = Effect.fn("Media.download")(function* (url: string, state: Asse
   for (let redirects = 0; ; redirects++) {
     const trusted = origin !== undefined && originOf(current) === origin
     const response = yield* executor
-      .execute(HttpClientRequest.get(current).pipe(HttpClientRequest.setHeaders(trusted ? (state.headers ?? {}) : {})))
+      .execute(
+        HttpClientRequest.get(current).pipe(HttpClientRequest.setHeaders(trusted ? (state.headers ?? {}) : {})),
+        rejectOpaqueRedirect,
+      )
       .pipe(
         Effect.provideService(RequestExecutor.CurrentMiddleware, trusted ? state.middleware : undefined),
         Effect.provideService(FetchHttpClient.RequestInit, { ...init, redirect: "manual" }),
