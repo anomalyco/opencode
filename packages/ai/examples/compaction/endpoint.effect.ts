@@ -15,7 +15,8 @@ const request = ai.request({
 
 export const program = Effect.gen(function* () {
   const compacted = yield* ai.compact(request)
-  const answer = yield* ai.text({ ...request, messages: [...compacted.replacement, Message.user("What is my name?")] })
+  const next = { ...request, messages: [...compacted.replacement, Message.user("What is my name?")] }
+  const answer = Message.text((yield* ai.generate(next)).message)
   return { kept: compacted.replacement.length, answer }
 })
 // #endregion

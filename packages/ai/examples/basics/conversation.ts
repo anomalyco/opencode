@@ -15,7 +15,8 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
   // A request is plain data: spread it to add the reply and the next turn.
   const second = { ...first, messages: [...first.messages, reply.message, Message.user("What is my favorite color?")] }
-  const answer = await ai.text(second)
+  // `ai.text` takes plain input; a built request goes to `ai.generate`.
+  const answer = Message.text((await ai.generate(second)).message)
   // #endregion
   return answer
 }

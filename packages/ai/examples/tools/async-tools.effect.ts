@@ -29,7 +29,7 @@ export const program = Effect.gen(function* () {
     second.message,
     Message.tool({ id: call.id, name: call.name, result: "22°C and clear", resultType: "text" }),
   )
-  return yield* ai.text(request(messages))
+  return Message.text((yield* ai.generate(request(messages))).message)
 })
 // #endregion
 

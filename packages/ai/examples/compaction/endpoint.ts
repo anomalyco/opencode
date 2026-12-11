@@ -18,7 +18,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
   if (!ai.canCompact(request)) throw new Error("This model's API has no compact endpoint")
   const compacted = await ai.compact(request)
   const next = { ...request, messages: [...compacted.replacement, Message.user("What is my name?")] }
-  const answer = await ai.text(next)
+  const answer = Message.text((await ai.generate(next)).message)
   // #endregion
   return { kept: compacted.replacement.length, answer }
 }

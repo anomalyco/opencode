@@ -34,7 +34,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
     second.message,
     Message.tool({ id: call.id, name: call.name, result: "22°C and clear", resultType: "text" }),
   )
-  const answer = await ai.text(request(messages))
+  const answer = Message.text((await ai.generate(request(messages))).message)
   // #endregion
   return answer
 }

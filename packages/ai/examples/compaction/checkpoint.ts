@@ -17,7 +17,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
     ...request,
     messages: [Message.assistant([result.checkpoint]), messages[2], Message.user("What is my name?")],
   }
-  const answer = await ai.text(next)
+  const answer = Message.text((await ai.generate(next)).message)
   // #endregion
   return { responseID: result.responseID, answer }
 }

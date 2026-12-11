@@ -13,10 +13,11 @@ const request = ai.request({ model: openai().model("gpt-5.4-mini"), messages, na
 export const program = Effect.gen(function* () {
   if (!ai.canCompact(request, { mechanism: "trigger" })) return yield* Effect.die("No trigger compaction")
   const result = yield* ai.compact(request, { mechanism: "trigger" })
-  const answer = yield* ai.text({
+  const next = {
     ...request,
     messages: [Message.assistant([result.checkpoint]), messages[2], Message.user("What is my name?")],
-  })
+  }
+  const answer = Message.text((yield* ai.generate(next)).message)
   return { responseID: result.responseID, answer }
 })
 // #endregion

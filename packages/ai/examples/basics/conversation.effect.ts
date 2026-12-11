@@ -14,7 +14,7 @@ export const program = Effect.gen(function* () {
   })
   const reply = yield* ai.generate(first)
   const second = { ...first, messages: [...first.messages, reply.message, Message.user("What is my favorite color?")] }
-  return yield* ai.text(second)
+  return Message.text((yield* ai.generate(second)).message)
 })
 // #endregion
 
