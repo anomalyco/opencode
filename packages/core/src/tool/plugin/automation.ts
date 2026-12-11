@@ -106,8 +106,7 @@ export const Plugin = {
         })
         editor.add({
           name: "update",
-          description:
-            "Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused); runs in progress finish with the old settings. Code, shell, subagent, and event-watch updates must be called from the owning session; prompt-to-session automations can be updated from any session.",
+          description: "Update an automation in place; omitted fields stay unchanged.",
           input: UpdateInput,
           output: View,
           options: { namespace: "automation", codemode: true },

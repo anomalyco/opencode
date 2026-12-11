@@ -1043,8 +1043,9 @@ const layer = Layer.effect(
         if (current.run_count !== row.run_count || isDeepStrictEqual(current.trigger, trigger)) return
         yield* db
           .update(AutomationTable)
+          // An edit isn't a failure, so it neither backs off nor counts toward failures.
           .set({
-            last_outcome: "failed",
+            last_outcome: "skipped",
             last_output: "Interrupted by trigger update",
             time_updated: yield* Clock.currentTimeMillis,
           })

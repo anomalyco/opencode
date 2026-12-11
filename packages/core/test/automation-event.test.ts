@@ -570,9 +570,16 @@ it.effect("pause or a trigger update cancels a prompt still preparing; only the 
       yield* f.cancelled.pipe(Effect.timeout("5 seconds"), TestClock.withLive, Effect.ensuring(again.release.open)),
     ).toBe(next.id)
     yield* Fiber.join(updating)
-    expect(yield* f.settled(a.id, (row) => row.lastOutcome === "failed")).toMatchObject({
+    expect(yield* f.settled(a.id, (row) => row.lastOutcome === "skipped")).toMatchObject({
+      status: "active",
       runCount: 1,
       lastOutput: "Interrupted by trigger update",
+    })
+    // No backoff or failure count.
+    const { db } = yield* Database.Service
+    expect(yield* db.select().from(AutomationTable).where(eq(AutomationTable.id, a.id)).get()).toMatchObject({
+      failures: 0,
+      retry_at: null,
     })
     yield* held.dispose
   }),
