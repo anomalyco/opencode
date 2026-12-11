@@ -26,7 +26,7 @@ export function connectionURLs(value: string, requestedHostname?: string) {
   return [
     ...new Set([
       loopback.toString().replace(/\/$/, ""),
-      ...Object.values(networkInterfaces())
+      ...Object.values(interfaces())
         .flatMap((entries) => entries ?? [])
         .filter((entry) => !entry.internal && entry.family === family)
         .map((entry) => {
@@ -36,6 +36,17 @@ export function connectionURLs(value: string, requestedHostname?: string) {
         }),
     ]),
   ]
+}
+
+// Listing interfaces is best-effort display data (loopback is always
+// included). Some runtimes throw instead of returning empty results —
+// glibc's getifaddrs fails on Android — so degrade to no interfaces.
+function interfaces(): ReturnType<typeof networkInterfaces> {
+  try {
+    return networkInterfaces()
+  } catch {
+    return {}
+  }
 }
 
 export * as ServerInfo from "./server-info"
