@@ -13,7 +13,7 @@ optional). Its CLI has no `plugin types`, and its `plugin check` checks installe
 
 ## Rust
 
-A directory with a `plugin.toml` whose entry is a `.js` file is a script plugin (`docs/plugins.md`, "Script
+A directory with a `plugin.toml` whose entry is a `.js` or `.ts` file is a script plugin (`docs/plugins.md`, "Script
 plugins"; `crates/plugin/src/script`). It runs inside the client, on the UI thread, in a VM of its own for each
 activation. Script plugins replaced the former Luau carrier.
 

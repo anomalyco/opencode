@@ -301,9 +301,10 @@ export default function shout(_read, fence) {
   runs once, before the modules that import it. Modules may import each other, as ES modules do: one that reads the
   other's binding before it is set fails the activation where it reads it (`ReferenceError: Cannot access 'a' before
   initialization`).
-- **A file nested more than 256 levels deep is refused** before it is parsed. The depth is read without parsing: its
-  brackets outside strings, comments and regular expressions, and in each line the run of prefix operators,
-  assignments, arrows, conditionals and `if`s.
+- **An imported file nested more than 256 levels deep is refused** before it is parsed; a file no module imports is
+  not screened. The depth is read without parsing: its brackets outside strings, comments and regular expressions, in
+  each item the run of prefix operators, assignments, arrows, conditionals and `if`s, and in a `.ts` file each `<`
+  until its `>` and type operators such as `keyof`.
 - **Nothing loads after the build:** an `import()` of a module the build did not load fails, and so does
   psychoscript-std's `__ps_mod_host.lookup` of one. Its `__ps_mod_host.value` is gone.
 

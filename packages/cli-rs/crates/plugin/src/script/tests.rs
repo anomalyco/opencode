@@ -1255,6 +1255,9 @@ const label: Label<Named> = (item) => item.name + suffix
 let count = 0
 bump<number>(2)
 state()!.ready = true
+state()!.count! += 1
+bump?.(1)!
+state()!.count!++
 count = (state() satisfies State | undefined)!.count
 export default define((setup) => {
   const shown = { text: label({ name: "n" }) + count + state()!.ready } as const satisfies Shown
@@ -1268,10 +1271,12 @@ export default define((setup) => {
                  export function bump<T extends number>(by: T): void { s.count += by }\n";
     srcs.files.insert("lib/state.ts".into(), state.as_bytes().to_vec());
     srcs.files.insert("lib/suffix.js".into(), b"export const suffix = '!'".to_vec());
+    // A file no module imports, such as a TUI module beside the plugin, is not screened.
+    srcs.files.insert("tui.ts".into(), b"export const re = /(a+)+$/".to_vec());
     let h = host();
     let reg = running(&h, define(&srcs, None).unwrap().0);
     run_cmd(&h, "show", None);
-    assert_eq!((failure(&reg, "test.script"), said(&h)), (None, vec!["n!2true".into()]));
+    assert_eq!((failure(&reg, "test.script"), said(&h)), (None, vec!["n!5true".into()]));
 
     run_cmd(&h, "boom", None);
     let error = failure(&reg, "test.script").unwrap();
@@ -1290,6 +1295,20 @@ fn typescript_that_does_not_erase_and_a_runaway_pattern_are_refused_where_they_a
         // Types the parser recurses through without a bracket overflowed its stack and aborted the client.
         (&*format!("type A = {}x{}", "B<".repeat(300), ">".repeat(300)), "test.script: init.ts: nested more than 256"),
         (&*format!("type K = {}x", "keyof ".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (
+            &*format!("type A = {}x{}", "B<0, ".repeat(300), ">".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+        (
+            &*format!("type A = {}x{}", "B<\n".repeat(300), ">".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+        // After a line break `!` is a prefix; after `f<T>` a `/` divides.
+        (&*format!("const a = 1\n{}true", "!".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (
+            &*format!("const x = f<T> / {}1{} / 1", "(".repeat(300), ")".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
     ] {
         let err = built(code).err().unwrap_or_else(|| panic!("{code} loaded"));
         assert!(err.starts_with(expected), "{code}: {err}");

@@ -12,7 +12,7 @@
 //! ([`value::Crossing`]), so a shared DAG or a sparse array is refused before the host builds it.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -92,8 +92,8 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Screens, links and compiles all `.js` and `.ts` files in `sources` from `entry` against `prelude`; psychoscript
-    /// erases a `.ts` file's types.
+    /// Links, screens and compiles the `.js` and `.ts` files in `sources` that `entry` imports, against `prelude`;
+    /// psychoscript erases a `.ts` file's types.
     pub(crate) fn new(
         sources: &crate::source::Sources,
         id: &str,
@@ -113,19 +113,13 @@ impl Compiled {
         prelude: &str,
         bindings: HostBindings,
     ) -> Result<Self, String> {
-        let mut files = Vec::new();
-        for (path, _) in sources.files() {
-            if path.ends_with(".js") || path.ends_with(".ts") {
-                let text = sources.text(path)?;
-                files.push((path.to_owned(), screened(path, text).map_err(|why| crate::report::format(id, &why, []))?));
-            }
-        }
         let modules = Arc::default();
         let host = pump(id, &modules).into_iter().chain(bindings.internal).map(|(k, v)| (k.into(), v)).collect();
         let mut globals = bindings.globals;
         globals.push((HOST_GLOBAL.to_owned(), HostValue::Object(host)));
-        let loader =
-            Arc::new(PluginLoader { open: Mutex::new(Some(Open { files, prelude: prelude.to_owned() })), modules });
+        let open =
+            Open { sources: sources.clone(), screened: HashMap::new(), refused: None, prelude: prelude.to_owned() };
+        let loader = Arc::new(PluginLoader { open: Mutex::new(Some(open)), modules });
         let system = Modules::from_arc(loader.clone());
         let runtime = Runtime::make()
             .offload(false)
@@ -137,7 +131,10 @@ impl Compiled {
             });
         let compiled = system
             .prepare_entry_with(&runtime, entry, ENTRY_MODULE, false)
-            .map_err(|error| module_error(id, error))
+            .map_err(|error| match lock(&loader.open).as_mut().and_then(|open| open.refused.take()) {
+                Some(why) => crate::report::format(id, &why, []),
+                None => module_error(id, error),
+            })
             .and_then(|prepared| prepared.compile(&runtime).map_err(|d| format_diagnostic(id, &d, None)));
         // The build loaded every module the plugin has: a load after it (`__ps_mod_host.lookup`, `import()`) would
         // compile on the UI thread, and is refused. Its compiled modules keep the code `rawLocate` searches.
@@ -160,14 +157,19 @@ struct PluginLoader {
 
 /// What a build loads from, dropped once it is done.
 struct Open {
-    files: Vec<(String, String)>,
+    sources: crate::source::Sources,
+    /// Each file imported so far, screened ([`screened`]) once: a file no module imports, such as a TUI module beside
+    /// the plugin, is not.
+    screened: HashMap<String, String>,
+    /// Why the screen refused a file, which the build reports as it is rather than as a failed import.
+    refused: Option<String>,
     prelude: String,
 }
 
 impl ModuleLoader for PluginLoader {
     fn load(&self, referrer: Option<&str>, specifier: &str) -> Result<Option<LoadedModule>, String> {
-        let open = lock(&self.open);
-        let Some(open) = open.as_ref() else {
+        let mut open = lock(&self.open);
+        let Some(open) = open.as_mut() else {
             return Err(format!("{specifier} cannot load after the plugin is built"));
         };
         if specifier == PLUGIN_MODULE {
@@ -178,12 +180,22 @@ impl ModuleLoader for PluginLoader {
         let path = specifier
             .strip_prefix("./")
             .or_else(|| specifier.starts_with("../").then_some(specifier))
-            .and_then(|rest| join(from, rest));
-        let found = path.and_then(|path| open.files.iter().find(|(file, _)| *file == path));
-        let Some((id, code)) = found else {
+            .and_then(|rest| join(from, rest))
+            .filter(|path| (path.ends_with(".js") || path.ends_with(".ts")) && open.sources.files.contains_key(path));
+        let Some(path) = path else {
             return Err(format!("{specifier} is not one of the plugin's .js or .ts files or opencode:plugin"));
         };
-        Ok(Some(LoadedModule::Source { id: id.clone(), code: code.clone(), typescript: id.ends_with(".ts") }))
+        let code = match open.screened.get(&path) {
+            Some(code) => code.clone(),
+            None => match open.sources.text(&path).and_then(|text| screened(&path, text)) {
+                Ok(code) => open.screened.entry(path.clone()).or_insert(code).clone(),
+                Err(why) => {
+                    open.refused.get_or_insert_with(|| why.clone());
+                    return Err(why);
+                }
+            },
+        };
+        Ok(Some(LoadedModule::Source { typescript: path.ends_with(".ts"), id: path, code }))
     }
 
     fn on_compiled(&self, id: &str, module: &CompiledModule, _: bool) {

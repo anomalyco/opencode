@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use oxc_allocator::Vec as ArenaVec;
-use oxc_ast::ast::{ChainElement, Expression, Program, Statement};
+use oxc_ast::ast::{ChainElement, Expression, Program, SimpleAssignmentTarget, Statement};
 use oxc_ast_visit::{Visit, walk};
 
 /// `code`, parsed as `program`, with `;` before each statement that starts with a call of what it imports.
@@ -61,6 +61,7 @@ impl Guard<'_> {
             Expression::TaggedTemplateExpression(tagged) => named(&tagged.tag) || self.calls_import(&tagged.tag),
             Expression::ChainExpression(chain) => match &chain.expression {
                 ChainElement::CallExpression(call) => named(&call.callee) || self.calls_import(&call.callee),
+                ChainElement::TSNonNullExpression(ts) => self.calls_import(&ts.expression),
                 element => element.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
             },
             Expression::BinaryExpression(binary) => self.calls_import(&binary.left),
@@ -70,12 +71,19 @@ impl Guard<'_> {
                 sequence.expressions.first().is_some_and(|first| self.calls_import(first))
             }
             Expression::AssignmentExpression(assignment) => {
-                assignment.left.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
+                assignment.left.as_simple_assignment_target().is_some_and(|target| self.assigns_import(target))
             }
-            Expression::UpdateExpression(update) => {
-                !update.prefix
-                    && update.argument.as_member_expression().is_some_and(|member| self.calls_import(member.object()))
-            }
+            Expression::UpdateExpression(update) => !update.prefix && self.assigns_import(&update.argument),
+            it => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
+        }
+    }
+
+    /// [`Guard::calls_import`] for an assignment's target: `f().a = 1`, `f().a! += 1`, `f().a!++`.
+    fn assigns_import(&self, it: &SimpleAssignmentTarget) -> bool {
+        match it {
+            SimpleAssignmentTarget::TSNonNullExpression(ts) => self.calls_import(&ts.expression),
+            SimpleAssignmentTarget::TSAsExpression(ts) => self.calls_import(&ts.expression),
+            SimpleAssignmentTarget::TSSatisfiesExpression(ts) => self.calls_import(&ts.expression),
             it => it.as_member_expression().is_some_and(|member| self.calls_import(member.object())),
         }
     }

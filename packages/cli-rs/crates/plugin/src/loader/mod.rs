@@ -145,7 +145,7 @@ pub struct Loader {
     /// Cache the resolved entry while the spec remains configured. Installing a newer generation must not move a
     /// running plugin.
     packages: RefCell<HashMap<String, npm::Package>>,
-    /// A directory with a `plugin.toml` whose entry is `.js` runs as a script plugin ([`crate::script`]).
+    /// A directory with a `plugin.toml` whose entry is `.js` or `.ts` runs as a script plugin ([`crate::script`]).
     #[cfg(script)]
     script: Option<crate::pipe::tree::Trees>,
     /// A script plugin's sources, read and compiled on threads of their own.
