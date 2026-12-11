@@ -1408,7 +1408,13 @@ describe("Code Mode scripts across a graceful restart", () => {
       const { tool, session, calls, store } = yield* bootScript(built, gate)
       const runID = calls[0]!.runID
       const saved = Option.getOrThrow(yield* store.read(runID))
-      yield* store.write(runID, { ...saved.header, fingerprint: `2:${CodeModeRepl.currentBuildId()}` }, saved.bytes)
+      // Only the cancellation records are still readable by this server.
+      const state = Schema.decodeUnknownSync(Schema.Struct({ durable: Schema.Json }))(saved.header.state)
+      yield* store.write(
+        runID,
+        { ...saved.header, fingerprint: `2:${CodeModeRepl.currentBuildId()}`, state },
+        saved.bytes,
+      )
       const { app, sessions } = yield* bootNext(built, session, tool)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 

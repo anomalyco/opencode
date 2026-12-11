@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import { CodeMode } from "@opencode/codemode"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Job } from "@opencode/core/job"
+import { effectiveName } from "@opencode/core/tool/runtime"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -58,7 +60,7 @@ const executeTool = (
 ) => {
   const tools = Array.isArray(tool) ? tool : [tool]
   const created = CodeModeTool.create({
-    inventory: { tools: new Map(tools.map((item) => [item.name, item])) },
+    inventory: { tools: new Map(tools.map((item) => [effectiveName(item), item])) },
     mode: full ? { full: true, agents: false } : CodeModeTool.plain,
     executeTool: (name, _tool, input, call) =>
       runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
@@ -363,6 +365,49 @@ describe("execute as a durable tool", () => {
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
+  test.each(["plain", "durable"])("does not replay an idempotent call as a %s tool", async (kind) => {
+    const store = CodeModeSnapshots.memory()
+    const first = slow()
+    const original = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    const data = startData(
+      await run(original.phases.start({ code: "return await tools.slow({ value: 1 })" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+
+    const dispatched: string[] = []
+    const replacement = executeTool(registration("slow", kind === "plain" ? unreached : durableTool), {
+      executeTool: () => Effect.sync(() => ({ output: dispatched.push("execute") })),
+      durable: {
+        start: () => Effect.sync(() => dispatched.push("start")),
+        wait: () => Effect.succeed({ output: 1 }),
+        cancel: () => Effect.void,
+      },
+    })
+    const exit = await runExit(replacement.phases.wait(data, context), store)
+    expect(dispatched).toEqual([])
+    expect(Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a durable replacement with the same flattened ID cannot receive the original work", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = { ...registration("slow", durableTool), options: { namespace: "jobs" } }
+    const original = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(original.phases.start({ code: "return await tools.jobs.slow({ value: 1 })" }, context), store),
+    )
+    await shell.waited()
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+
+    const replacement = executeTool(registration("jobs_slow", durableTool), { durable: shell.durable })
+    const resumed = await run(replacement.created.resume({ store, runID: data.runID, context }), store)
+    expect(Option.isNone(resumed)).toBe(true)
+    expect(shell.cancelled).toEqual([])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
   test("a snapshot from another engine build is discarded and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
@@ -375,9 +420,15 @@ describe("execute as a durable tool", () => {
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store)
     const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    await run(store.write(data.runID, { ...saved.header, fingerprint: "1:other-build" }, saved.bytes), store)
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    const build = CodeModeRepl.currentBuildId()
+    expect(saved.header.fingerprint).toBe(`1:${build}`)
+    const object = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+    const snapshot = object(CodeMode.fromBytes(saved.bytes))
+    const header = { ...object(snapshot.header), build: "other-build" }
+    const bytes = new TextEncoder().encode(JSON.stringify({ ...snapshot, header }))
+    await run(store.write(data.runID, { ...saved.header, fingerprint: "1:other-build" }, bytes), store)
+    const next = executeTool(tool, { durable: shell.durable })
+    expect(Option.isNone(await run(next.created.resume({ store, runID: data.runID, context }), store))).toBe(true)
     expect(shell.cancelled).toEqual([{ id: 12 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
@@ -677,7 +728,7 @@ describe("execute as a durable tool", () => {
           Schema.Struct({ state: Schema.Struct({ durable: Schema.Record(Schema.String, Schema.Unknown) }) }),
         )(saved.header).state.durable,
       ),
-    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", data: { id: 2 } }])
+    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", path: "sh", data: { id: 2 } }])
   })
 
   test("a suspend saves an edit's change whose result left optional fields undefined", async () => {
@@ -804,7 +855,9 @@ describe("execute as a durable tool", () => {
     }
     expect(state.diffs.files).toEqual([])
     expect(state.files).toEqual([])
-    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 1 }, name: "edit", data: {} }])
+    expect(Object.values(state.durable)).toEqual([
+      { index: 0, input: { value: 1 }, name: "edit", path: "edit", data: {} },
+    ])
 
     work = Promise.withResolvers<void>()
     waited = Promise.withResolvers<void>()
