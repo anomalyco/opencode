@@ -2,6 +2,13 @@ export type SearchListMove = "next" | "previous" | "nextSection" | "previousSect
 
 /** The move a key asks of a search list, or nothing when the key belongs to the input. */
 export function searchListMove(event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey">) {
+  // Ctrl+N and Ctrl+P step like the arrows, as in `List` and the composer's suggestions.
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (event.key === "n") return "next"
+
+    if (event.key === "p") return "previous"
+  }
+
   if (event.shiftKey || event.ctrlKey) return
 
   const section = event.metaKey || event.altKey
