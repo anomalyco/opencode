@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 48
+revision 49
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -17,7 +17,7 @@ dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_br
 66f0cdf225ca7df1e963d38d64ce2654adc56993 apps/browser-engine/src/cdp_ledger/observer/events.rs
 5c39ae641d5d8b675fbc7ddb620090f79514f12d apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
-247a8f15f0574837f6c7d1ed0d460bdfd11ad9af apps/browser-engine/src/cef_runtime.rs
+e3b669815abaae92de45436acb4958b26ec81da1 apps/browser-engine/src/cef_runtime.rs
 b58a42fb56a761fc9fc7b64343c3be78f7831b8f apps/browser-engine/src/clear_storage.rs
 57f513e3d938531467b08feb03a1743b5ff389dc apps/browser-engine/src/clipboard_gate.rs
 9f119bbc0589b67d6382ccbd0c19a1e017e393a3 apps/browser-engine/src/context/extensions.rs

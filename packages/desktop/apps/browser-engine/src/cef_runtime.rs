@@ -434,6 +434,20 @@ wrap_app! {
                     features.push(feat);
                 }
             }
+            // CEF on Linux compiles out `ChromeMainDelegate::{PreSandboxStartup,ZygoteForked}`'s
+            // Crashpad + `SetFirstChanceExceptionHandler(v8::TryHandleWebAssemblyTrapPosix)` wiring
+            // (`patch/patches/chrome_runtime.patch`), while `ChromeContentRendererClientCef` still
+            // inherits `ContentRendererClient::SetUpWebAssemblyTrapHandler()`, which passes
+            // `use_v8_signal_handler = false` to `v8::V8::EnableWebAssemblyTrapHandler`. V8 then
+            // emits trap-based Wasm bounds checks without any `SIGSEGV` handler installed, so any
+            // out-of-bounds Wasm linear memory access (such as Rune's Wasm warm-up workers) kills
+            // `opencode-browser-engine-helper` with `SIGSEGV` instead of throwing a catchable trap
+            // (#3590). Disabling `WebAssemblyTrapHandler` on Linux falls back to V8's spec-compliant
+            // software bounds checks (Windows and macOS install V8's own trap handler directly).
+            #[cfg(target_os = "linux")]
+            if !features.contains(&"WebAssemblyTrapHandler") {
+                features.push("WebAssemblyTrapHandler");
+            }
             let merged = features.join(",");
             cmd.append_switch_with_value(Some(&"disable-features".into()), Some(&merged.as_str().into()));
             cmd.append_switch_with_value(
