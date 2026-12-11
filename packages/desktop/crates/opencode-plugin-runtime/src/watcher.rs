@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::sync::{OnceLock, atomic::AtomicUsize};
 
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Data, JsError, JsFn, JsResult, JsVal};
@@ -348,7 +350,7 @@ struct WatchEntry {
     phase: Arc<Mutex<WatchPhase>>,
     changed: JsVal,
     #[cfg(not(target_arch = "wasm32"))]
-    watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
+    watcher: Arc<Mutex<Option<InstalledWatcher>>>,
 }
 
 impl WatchEntry {
@@ -505,7 +507,7 @@ impl Watchers {
 
             let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
             let phase = Arc::new(Mutex::new(WatchPhase::Watching));
-            let watcher_slot: Arc<Mutex<Option<notify::RecommendedWatcher>>> = Arc::new(Mutex::new(None));
+            let watcher_slot: Arc<Mutex<Option<InstalledWatcher>>> = Arc::new(Mutex::new(None));
             let sig_fn = script_signal.val(ctx);
             let changed_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
             let changed = JsVal::pin(ctx, changed_val)
@@ -548,6 +550,56 @@ impl Watchers {
 #[cfg(not(target_arch = "wasm32"))]
 static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
 
+/// Half of `fs.inotify.max_user_watches`, clamped to a safe range shared by every watch root.
+#[cfg(target_os = "linux")]
+fn linux_inotify_budget() -> usize {
+    static BUDGET: OnceLock<usize> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let raw = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches").ok();
+        let limit = raw.and_then(|s| s.trim().parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(8192);
+        (limit / 2).clamp(512, 8192)
+    })
+}
+#[cfg(target_os = "linux")]
+static LINUX_WATCH_SLOTS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_os = "linux")]
+fn try_reserve_linux_slot(budget: usize) -> bool {
+    let mut current = LINUX_WATCH_SLOTS.load(Ordering::Acquire);
+    while current < budget {
+        let next = current + 1;
+        match LINUX_WATCH_SLOTS.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+    false
+}
+#[cfg(target_os = "linux")]
+fn release_linux_slots(count: usize) {
+    if count > 0 { LINUX_WATCH_SLOTS.fetch_sub(count, Ordering::AcqRel); }
+}
+/// RAII inotify reservation: dropping the watcher frees its slots for other roots.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LinuxSlots {
+    count: usize,
+}
+#[cfg(target_os = "linux")]
+impl LinuxSlots {
+    fn mark_watched(&mut self) { self.count += 1; }
+}
+#[cfg(target_os = "linux")]
+impl Drop for LinuxSlots {
+    fn drop(&mut self) { release_linux_slots(self.count); }
+}
+/// A live watcher plus the inotify slots it holds; both die together when it is replaced.
+#[cfg(not(target_arch = "wasm32"))]
+struct InstalledWatcher {
+    _watcher: notify::RecommendedWatcher,
+    #[cfg(target_os = "linux")]
+    _slots: LinuxSlots,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn has_ignored_component(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).ok().is_some_and(|rel| {
@@ -584,7 +636,7 @@ fn install_watcher(
     skip_ignored: bool,
     target_file: Option<PathBuf>,
     phase: Arc<Mutex<WatchPhase>>,
-    watcher_slot: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
+    watcher_slot: Arc<Mutex<Option<InstalledWatcher>>>,
     inbox: Arc<Mutex<WatchInbox>>,
     has_pending: Arc<AtomicBool>,
     waker: Option<rune::Waker>,
@@ -592,6 +644,8 @@ fn install_watcher(
     if phase.lock().is_ok_and(|p| *p == WatchPhase::Closed) {
         return;
     }
+    #[cfg(target_os = "linux")]
+    let mut slots = LinuxSlots::default();
     let phase_cb = phase.clone();
     let root_cb = canon_root.clone();
     let Ok(mut rec) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -630,22 +684,63 @@ fn install_watcher(
     };
     use notify::Watcher as _;
     if !is_dir {
+        #[cfg(target_os = "linux")]
+        {
+            let budget = linux_inotify_budget();
+            if !try_reserve_linux_slot(budget) {
+                eprintln!("WatchPath: inotify budget {budget} exhausted at {}", watch_dir.display());
+                return;
+            }
+            if let Err(err) = rec.watch(&watch_dir, notify::RecursiveMode::NonRecursive) {
+                release_linux_slots(1);
+                eprintln!("WatchPath: cannot watch {}: {err}", watch_dir.display());
+                return;
+            }
+            slots.mark_watched();
+        }
+        #[cfg(not(target_os = "linux"))]
         if rec.watch(&watch_dir, notify::RecursiveMode::NonRecursive).is_err() {
             return;
         }
     } else {
         #[cfg(target_os = "linux")]
         {
-            // Walk non-ignored directories on Linux so inotify does not burn handles on `.git`/`node_modules`.
+            // Walk non-ignored dirs so inotify does not burn handles on `.git`/`node_modules`.
             const MAX_LINUX_DIRS: usize = 4096;
+            let budget = linux_inotify_budget();
             let mut stack = vec![watch_dir];
             let mut count = 0usize;
+            let mut reported_error = false;
             while let Some(dir) = stack.pop() {
-                if count >= MAX_LINUX_DIRS || phase.lock().is_ok_and(|p| *p == WatchPhase::Closed) {
+                if phase.lock().is_ok_and(|p| *p == WatchPhase::Closed) {
                     break;
                 }
-                if rec.watch(&dir, notify::RecursiveMode::NonRecursive).is_ok() {
-                    count += 1;
+                if count >= MAX_LINUX_DIRS {
+                    eprintln!("WatchPath: inotify dir cap {MAX_LINUX_DIRS} at {}", dir.display());
+                    break;
+                }
+                if !try_reserve_linux_slot(budget) {
+                    eprintln!("WatchPath: inotify budget {budget} exhausted at {}", dir.display());
+                    break;
+                }
+                match rec.watch(&dir, notify::RecursiveMode::NonRecursive) {
+                    Ok(()) => {
+                        slots.mark_watched();
+                        count += 1;
+                    }
+                    Err(err) => {
+                        release_linux_slots(1);
+                        let limit = matches!(&err.kind, notify::ErrorKind::MaxFilesWatch)
+                            || matches!(&err.kind, notify::ErrorKind::Io(io) if io.raw_os_error() == Some(28));
+                        if limit {
+                            eprintln!("WatchPath: inotify watch limit reached at {}", dir.display());
+                            break;
+                        }
+                        if !reported_error {
+                            eprintln!("WatchPath: cannot watch {}: {err}", dir.display());
+                            reported_error = true;
+                        }
+                    }
                 }
                 let Ok(entries) = std::fs::read_dir(&dir) else { continue };
                 for entry in entries.flatten() {
@@ -668,7 +763,11 @@ fn install_watcher(
     // Re-check Close() race before installing the watcher.
     let still_open = phase.lock().is_ok_and(|p| *p == WatchPhase::Watching);
     if still_open {
-        let prev = watcher_slot.lock().ok().and_then(|mut slot| slot.replace(rec));
+        #[cfg(target_os = "linux")]
+        let installed = InstalledWatcher { _watcher: rec, _slots: slots };
+        #[cfg(not(target_os = "linux"))]
+        let installed = InstalledWatcher { _watcher: rec };
+        let prev = watcher_slot.lock().ok().and_then(|mut slot| slot.replace(installed));
         drop(prev);
     }
 }
