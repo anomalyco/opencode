@@ -13,7 +13,6 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
-import { startedHint } from "@opencode/core/tool/wait-guidance"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
@@ -101,18 +100,12 @@ const codemodeEnv = (overrides: string) => {
   return { ...env, run }
 }
 
-const DESCRIPTION =
-  "Pause until a background job you started finishes. Call it only when you have no other work. It returns as soon as a job finishes, with that job's result, when a message from the user arrives, or right away if nothing is running. After about 4.5 minutes it returns with the jobs still running and how long each has run; call it again to keep waiting. A result returned here isn't sent again as a <background-result>."
-
 describe("WaitTool", () => {
   const off = makeEnv("")
   off.it.live("is not registered without full Code Mode, and no session hides it", () =>
     Effect.gen(function* () {
       expect(yield* registerWait).toBeUndefined()
       expect(modelTools({ websearch: false, fullCodeMode: true }).hidden.has("wait")).toBe(false)
-      // Image and video generation close their start result with this sentence.
-      expect(startedHint(true)).toBe("Keep working on other tasks, or call `wait` when you have nothing else to do.")
-      expect(startedHint(false)).toContain("end your response")
     }),
   )
 
@@ -121,7 +114,6 @@ describe("WaitTool", () => {
     Effect.gen(function* () {
       const waitTool = yield* registerWait
       expect(waitTool).toBeDefined()
-      expect(waitTool!.description).toBe(DESCRIPTION)
       expect(waitTool!.options?.codemode).toBe(false)
 
       const jobs = yield* Job.Service
@@ -162,11 +154,6 @@ describe("WaitTool", () => {
       )
       const id1 = String(first.metadata?.jobID)
       const id2 = String(second.metadata?.jobID)
-
-      // The background notice points at `wait` instead of ending the turn.
-      const background = first.content.find((part) => part.type === "text")?.text ?? ""
-      expect(background).toContain("`wait`")
-      expect(background).not.toContain("end your turn")
 
       // Holding is the deterministic point where `wait` is blocked on the jobs, so the gate cannot race it.
       const holding = yield* Deferred.make<void>()

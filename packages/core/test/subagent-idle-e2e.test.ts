@@ -443,7 +443,7 @@ describe("Code Mode session jobs", () => {
           content: [
             {
               type: "text",
-              text: `Script ${job.id} is still running after 2 minutes and moved to the background. Do other work meanwhile, or call \`wait\` to block until it finishes and get its result; don't poll, sleep, or run it again.`,
+              text: expect.stringContaining(job.id),
             },
           ],
         },

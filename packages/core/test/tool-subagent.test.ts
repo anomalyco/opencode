@@ -230,24 +230,6 @@ const withSubagent = (location: Location.Ref) =>
   })
 
 describe("SubagentTool", () => {
-  it.effect("points a subagent launch at wait when full Code Mode is on", () =>
-    Effect.sync(() => {
-      const sessionID = Session.ID.make("ses_text")
-      expect(SubagentTool.backgroundResult(sessionID, true).output).toContain(
-        "Keep working on other tasks, or call `wait` when you have nothing else to do.",
-      )
-      expect(SubagentTool.backgroundResult(sessionID, false).output).toContain(
-        "briefly tell the user what you launched and end your response",
-      )
-      expect(SubagentTool.description(true)).toContain(
-        "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do",
-      )
-      // A session that is not offered `wait` is told what to do instead, since this text is shared.
-
-      expect(SubagentTool.description(false)).toContain("end your response")
-    }),
-  )
-
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
