@@ -7,7 +7,7 @@ const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
-// lazy math/syntax/themes/about assets, diagnostic check (`check.js`), and offline Wasm.
+// lazy math/syntax/themes/about assets, diagnostic check (`check.js`), and Wasm.
 const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|check\.js$|highlights\.wasm$|app_bg\.wasm$)/;
 const scope = new URL(self.registration.scope);
 // Percent-encode the scope pathname so `:` can never appear inside it and `/` can never collide
@@ -22,18 +22,20 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     // `no-cache` revalidates with the server, so what the page just downloaded comes from the
-    // browser's cache (a 304) instead of the network a second time.
-    await Promise.all(SHELL.map(async path => {
+    // browser's cache (a 304) instead of the network a second time. Cache `app_bg.wasm` alongside
+    // `SHELL` under this worker's `BUILD` so an active worker never pairs its cached `app.js`
+    // with a newer build's `app_bg.wasm` from the network while an upgrade waits.
+    await Promise.all([...new Set([...SHELL, 'app_bg.wasm'])].map(async path => {
       const url = new URL(path, scope);
       if (await cache.match(url)) return;
       const response = await fetch(url, { cache: 'no-cache' });
-      if (response.ok) await cache.put(url, response);
+      if (!response.ok) throw new Error(`install fetch failed (${response.status}): ${path}`);
+      await cache.put(url, response);
     }));
-    // Seed `app_bg.wasm` and the eager WOFF2 faces for offline opens from the browser's HTTP cache
+    // Seed the eager WOFF2 faces for offline opens from the browser's HTTP cache
     // (`only-if-cached` never touches the network, so it avoids duplicate wire downloads after Frame 1).
     // Each entry catches independently so a single miss never blocks the others.
     await Promise.all([
-      'app_bg.wasm',
       'fonts/InterVariable.woff2',
       'fonts/OpenMono-Regular.woff2',
       'fonts/OpenMono-Bold.woff2',
@@ -43,8 +45,19 @@ self.addEventListener('install', event => {
       const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
       if (cached?.ok) await cache.put(url, cached).catch(() => {});
     }));
-    await self.skipWaiting();
+    // Activate immediately only on first install (no active worker controlling open tabs);
+    // upgrades stay waiting until the user approves reload via `SKIP_WAITING` so an active
+    // session never mixes an older Wasm module with newer lazy assets.
+    if (!self.registration.active) {
+      await self.skipWaiting();
+    }
   })());
+});
+
+self.addEventListener('message', event => {
+  if (event.data?.type !== 'SKIP_WAITING') return;
+  const wait = self.skipWaiting();
+  if (typeof event.waitUntil === 'function') event.waitUntil(wait);
 });
 
 self.addEventListener('activate', event => {
@@ -67,10 +80,6 @@ self.addEventListener('fetch', event => {
   // The page itself, whatever its query (`?server=…&session=…`): the folder's index.
   const page = request.mode === 'navigate' && (path === '' || path === 'index.html');
   if (!page && !SHELL.includes(path) && !LATER.test(path)) return;
-  // The module goes to the browser's own fetch while there's a network: browsers keep compiled
-  // Wasm code beside the HTTP cache's copy, and skipping SW precache avoids re-downloading the
-  // full Wasm binary right after Frame 1. Offline, fall through to the runtime cache.
-  if (path === 'app_bg.wasm' && self.navigator.onLine) return;
   const key = page ? new URL('./', scope) : new URL(path, scope);
   const cachePromise = caches.open(CACHE);
   let writePromise = Promise.resolve();
@@ -78,7 +87,10 @@ self.addEventListener('fetch', event => {
     const cache = await cachePromise;
     const kept = await cache.match(key);
     if (kept) return kept;
-    const response = await fetch(page ? key : request);
+    // Revalidate `app_bg.wasm` on miss so a cache miss never pulls an older HTTP-cache binary.
+    const response = await (path === 'app_bg.wasm'
+      ? fetch(key, { cache: 'no-cache' })
+      : fetch(page ? key : request));
     if (response.ok) {
       const copy = response.clone();
       writePromise = cache.put(key, copy).catch(() => {});

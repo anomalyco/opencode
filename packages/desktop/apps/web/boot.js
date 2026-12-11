@@ -58,15 +58,131 @@ function readStoredObject(key) {
   }
 }
 
+const THEME_COLORS = { light: '#fafafa', dark: '#080808' };
+const THEME_STORAGE_KEYS = new Set([
+  'opencode.global.dat:rune.settings',
+  'opencode.global.dat:theme',
+  'opencode.global.dat:settings.v3',
+  'opencode-color-scheme',
+]);
+
+function normalizeScheme(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return v === 'light' || v === 'dark' || v === 'system' ? v : null;
+}
+
+function readStoredSchemeFromKey(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return null;
+    const direct = normalizeScheme(raw);
+    if (direct) return direct;
+    const parsed = JSON.parse(raw);
+    if (typeof parsed === 'string') return normalizeScheme(parsed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    // `features/settings/src/lib.rs` saves `scheme` under `rune.settings.appearance`
+    // (`"light" | "dark" | "system"`); also check `theme`, `settings.v3`, and flat fallbacks.
+    return normalizeScheme(parsed.appearance)
+      ?? normalizeScheme(parsed.colorScheme)
+      ?? normalizeScheme(parsed.scheme)
+      ?? normalizeScheme(parsed.mode)
+      ?? normalizeScheme(parsed.appearance?.colorScheme)
+      ?? normalizeScheme(parsed.appearance?.scheme);
+  } catch {
+    return null;
+  }
+}
+
+function readStoredScheme() {
+  for (const key of THEME_STORAGE_KEYS) {
+    const scheme = readStoredSchemeFromKey(key);
+    if (scheme) return scheme;
+  }
+  return null;
+}
+
+function syncThemeColorMeta(mode, effective) {
+  const metas = document.querySelectorAll('meta[name="theme-color"]');
+  const fallbackColor = THEME_COLORS[effective] ?? THEME_COLORS.light;
+  if (metas.length === 0) {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = fallbackColor;
+    document.head?.append(meta);
+    return;
+  }
+  for (const meta of metas) {
+    let color = fallbackColor;
+    if (mode === 'system') {
+      const media = meta.getAttribute('media') ?? '';
+      if (media.includes('dark')) color = THEME_COLORS.dark;
+      else if (media.includes('light')) color = THEME_COLORS.light;
+    }
+    if (meta.getAttribute('content') !== color) {
+      meta.setAttribute('content', color);
+    }
+  }
+}
+
+// Canonical scheme precedence (identical at boot and on live storage updates):
+// `?theme=light|dark` URL parameter > stored keys in `THEME_STORAGE_KEYS` order > `'system'`.
+const resolveThemeMode = (queryTheme, storedScheme) => queryTheme ?? storedScheme ?? 'system';
+const resolveScheme = (mode, systemDark) => (mode === 'system' ? (systemDark ? 'dark' : 'light') : mode);
+
+// Explicit runtime theme / status-bar sync state:
+// `{ mode: 'system' | 'light' | 'dark', effective: 'light' | 'dark', lastStored: string | null }`.
+let themeState = { mode: 'system', effective: 'light', lastStored: null };
+
+function stepTheme(state, event) {
+  if (event.type === 'init') {
+    const mode = resolveThemeMode(event.query, event.stored);
+    const effective = resolveScheme(mode, event.systemDark);
+    return { state: { mode, effective, lastStored: event.stored }, writeAttr: true, writeMeta: true };
+  }
+  if (event.type === 'storage') {
+    if (event.stored === state.lastStored) {
+      return { state, writeAttr: false, writeMeta: false };
+    }
+    const mode = resolveThemeMode(event.query, event.stored);
+    const effective = resolveScheme(mode, event.systemDark);
+    const changed = mode !== state.mode || effective !== state.effective;
+    return {
+      state: { mode, effective, lastStored: event.stored },
+      writeAttr: changed,
+      writeMeta: changed,
+    };
+  }
+  if (event.type === 'media') {
+    if (state.mode !== 'system') return { state, writeAttr: false, writeMeta: false };
+    const effective = event.systemDark ? 'dark' : 'light';
+    return { state: { ...state, effective }, writeAttr: true, writeMeta: true };
+  }
+  if (event.type === 'attr') {
+    const explicit = event.value === 'light' || event.value === 'dark' ? event.value : null;
+    if (explicit) {
+      if (explicit === state.effective && (state.mode === explicit || state.mode === 'system')) {
+        return { state, writeAttr: false, writeMeta: true };
+      }
+      return { state: { ...state, mode: explicit, effective: explicit }, writeAttr: false, writeMeta: true };
+    }
+    const effective = event.systemDark ? 'dark' : 'light';
+    return { state: { ...state, mode: 'system', effective }, writeAttr: true, writeMeta: true };
+  }
+  return { state, writeAttr: false, writeMeta: false };
+}
+
 // Stamp saved scheme, sidebar state, and mobile titlebar placement synchronously before first
 // paint so saved dark mode never flashes `#fafafa` and `#shell-skeleton` matches Frame 0 geometry.
+// Keep scheme listeners alive after Frame 1 so iOS/Android PWA status bars track live toggles.
 function applyInitialAppearance() {
   const root = document.documentElement;
-  const queryTheme = params.get('theme');
-  let explicitScheme = queryTheme === 'light' || queryTheme === 'dark' ? queryTheme : null;
+  const queryThemeArg = params.get('theme');
+  const queryTheme = queryThemeArg === 'light' || queryThemeArg === 'dark' ? queryThemeArg : null;
   let sidebarOpen = false;
   let sidebarWidth = null;
   let mobileTitlebar = 'top';
+  let storedScheme = null;
 
   const sidebarClosedArg = params.get('sidebar-closed');
   const sidebarForcedClosed = sidebarClosedArg !== null && sidebarClosedArg !== '0' && sidebarClosedArg !== 'false';
@@ -79,18 +195,7 @@ function applyInitialAppearance() {
     const runeSettings = readStoredObject('opencode.global.dat:rune.settings');
     const settingsV3 = readStoredObject('opencode.global.dat:settings.v3');
     const layout = readStoredObject('opencode.global.dat:layout');
-
-    if (!explicitScheme) {
-      // `features/settings/src/lib.rs` saves `scheme` under `rune.settings.appearance`
-      // (`"light" | "dark" | "system"`); fall back to `scheme` / `settings.v3` if present.
-      const savedScheme = runeSettings?.appearance
-        ?? runeSettings?.scheme
-        ?? settingsV3?.appearance?.colorScheme
-        ?? settingsV3?.appearance?.scheme;
-      if (savedScheme === 'light' || savedScheme === 'dark') {
-        explicitScheme = savedScheme;
-      }
-    }
+    storedScheme = readStoredScheme();
 
     // Match `Settings::effective_tab_layout` (`features/settings/src/lib.rs:496`), excluding
     // `Organize::Consolidated` which is disabled on `wasm32` (`features/settings/src/prefs.rs:227`).
@@ -125,27 +230,84 @@ function applyInitialAppearance() {
   }
 
   const darkMedia = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : null;
-  const applyScheme = (scheme, overrideMeta) => {
-    root.dataset.scheme = scheme;
-    if (overrideMeta) {
-      const color = scheme === 'dark' ? '#080808' : '#fafafa';
-      for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
-        meta.setAttribute('content', color);
-      }
+  const dispatchTheme = (event) => {
+    const { state, writeAttr, writeMeta } = stepTheme(themeState, event);
+    themeState = state;
+    if (writeAttr && root.dataset.scheme !== state.effective) {
+      root.dataset.scheme = state.effective;
+    }
+    if (writeMeta) {
+      syncThemeColorMeta(state.mode, state.effective);
     }
   };
 
-  if (explicitScheme) {
-    applyScheme(explicitScheme, true);
-  } else {
-    applyScheme(darkMedia?.matches ? 'dark' : 'light', false);
-    if (darkMedia?.addEventListener) {
-      const onChange = e => applyScheme(e.matches ? 'dark' : 'light', false);
-      darkMedia.addEventListener('change', onChange);
-      stopSchemeWatch = () => {
-        darkMedia.removeEventListener('change', onChange);
-        stopSchemeWatch = null;
-      };
+  dispatchTheme({
+    type: 'init',
+    query: queryTheme,
+    stored: storedScheme,
+    systemDark: !!darkMedia?.matches,
+  });
+
+  if (darkMedia?.addEventListener) {
+    darkMedia.addEventListener('change', e => dispatchTheme({ type: 'media', systemDark: e.matches }));
+  }
+
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(() => {
+      dispatchTheme({ type: 'attr', value: root.dataset.scheme, systemDark: !!darkMedia?.matches });
+    }).observe(root, { attributes: true, attributeFilter: ['data-scheme'] });
+  }
+
+  if (!isPlayground) {
+    let ls = null;
+    try { ls = window.localStorage; } catch {}
+    const onThemeStorage = () => {
+      dispatchTheme({
+        type: 'storage',
+        stored: readStoredScheme(),
+        query: queryTheme,
+        systemDark: !!darkMedia?.matches,
+      });
+    };
+    window.addEventListener('storage', event => {
+      if (ls && event.storageArea && event.storageArea !== ls) return;
+      if (event.key !== null && !THEME_STORAGE_KEYS.has(event.key)) return;
+      onThemeStorage();
+    });
+    if (ls) {
+      try {
+        const proto = Storage.prototype;
+        const origSetItem = proto.setItem;
+        const origRemoveItem = proto.removeItem;
+        const origClear = proto.clear;
+        if (typeof origSetItem === 'function') {
+          proto.setItem = function setItem() {
+            const result = origSetItem.apply(this, arguments);
+            if (this === ls && typeof arguments[0] === 'string' && THEME_STORAGE_KEYS.has(arguments[0])) {
+              try { onThemeStorage(); } catch {}
+            }
+            return result;
+          };
+        }
+        if (typeof origRemoveItem === 'function') {
+          proto.removeItem = function removeItem() {
+            const result = origRemoveItem.apply(this, arguments);
+            if (this === ls && typeof arguments[0] === 'string' && THEME_STORAGE_KEYS.has(arguments[0])) {
+              try { onThemeStorage(); } catch {}
+            }
+            return result;
+          };
+        }
+        if (typeof origClear === 'function') {
+          proto.clear = function clear() {
+            const result = origClear.apply(this, arguments);
+            if (this === ls) {
+              try { onThemeStorage(); } catch {}
+            }
+            return result;
+          };
+        }
+      } catch {}
     }
   }
 
@@ -153,7 +315,6 @@ function applyInitialAppearance() {
   if (sidebarOpen && sidebarWidth !== null) root.style.setProperty('--sk-side-w', `${sidebarWidth}px`);
   root.dataset.mobileTitlebar = mobileTitlebar;
 }
-let stopSchemeWatch = null;
 if (!needsSlash) applyInitialAppearance();
 
 // Check JSPI before fetching `app_bg.wasm` so unsupported browsers never waste bandwidth on a
@@ -187,13 +348,13 @@ const initialLocale = needsSlash ? 'en' : localeId();
 // Gate localized `#status` text until the chosen locale is ready so English users see "Loading…"
 // immediately from `#page` while non-English users never get an English flash before `i18n` lands.
 let localeReady = initialLocale === 'en';
+let localeLoaded = initialLocale === 'en';
 // Explicit `#status` + `#shell-skeleton` display state:
-// `{ kind: 'idle' } | { kind: 'loading' } | { kind: 'error', key?: string, text: string } | { kind: 'done' }`.
+// `{ kind: 'idle' } | { kind: 'loading' } | { kind: 'offline' } | { kind: 'error', key?: string, text: string } | { kind: 'done' }`.
 let statusView = { kind: 'idle' };
 function setStatus(next) {
   statusView = next;
   if (next.kind === 'done') {
-    stopSchemeWatch?.();
     skeleton?.remove();
     status?.remove();
     return;
@@ -201,7 +362,7 @@ function setStatus(next) {
   if (skeleton) skeleton.hidden = next.kind !== 'loading';
   if (!status) return;
   status.dataset.kind = next.kind;
-  if (next.kind === 'idle') { status.textContent = ''; return; }
+  if (next.kind === 'idle' || next.kind === 'offline') { status.textContent = ''; return; }
   if (next.kind === 'loading') { status.textContent = localeReady ? say('rune.web.loading') : ''; return; }
   if (next.key) { status.textContent = localeReady ? say(next.key) : ''; return; }
   status.textContent = next.text;
@@ -209,26 +370,35 @@ function setStatus(next) {
 if (!needsSlash) {
   setStatus(hasJspi ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsJspi', text: say('rune.web.needsJspi') });
 }
+async function fetchLocaleCatalog(id) {
+  try {
+    const response = await fetch(`i18n/${id}.json`);
+    if (response.ok) {
+      const raw = await response.text();
+      window.opencodeInitialLocale = [id, raw];
+      messages = JSON.parse(raw);
+      localeLoaded = true;
+    }
+  } catch {}
+}
 const messagesReady = (async () => {
   if (needsSlash) return;
   const id = initialLocale;
   const meta = (PAGE.locales ?? []).find(([k]) => k === id);
   document.documentElement.lang = meta?.[1] ?? id;
   document.documentElement.dir = meta?.[2] ? 'rtl' : 'ltr';
-  if (id !== 'en') {
-    try {
-      const response = await fetch(`i18n/${id}.json`);
-      if (response.ok) {
-        const raw = await response.text();
-        window.opencodeInitialLocale = [id, raw];
-        messages = JSON.parse(raw);
-      }
-    } catch {}
-  }
+  if (id !== 'en') await fetchLocaleCatalog(id);
   localeReady = true;
   for (const el of document.querySelectorAll('[data-say]')) el.textContent = say(el.dataset.say);
   if (statusView.kind === 'loading' || (statusView.kind === 'error' && statusView.key)) setStatus(statusView);
 })();
+let localeLoadPromise = messagesReady;
+function retryLocaleIfNeeded() {
+  if (localeLoaded || initialLocale === 'en') return;
+  localeLoadPromise = fetchLocaleCatalog(initialLocale).then(() => {
+    for (const el of document.querySelectorAll('[data-say]')) el.textContent = say(el.dataset.say);
+  });
+}
 // How far the page got, for the phone check (`check.js`), which may load after the first ones:
 // the sign-in form shown (and why), signed in (and how), the module compiled, an error. Kinds and
 // counts only, never an address or a password.
@@ -277,9 +447,89 @@ if (!needsSlash && (rawPassword !== null || rawAuthToken !== null)) {
 // reads or clones the fetch response (a clone kept ~58 MB alive until the next GC).
 const wasmUrl = new URL('app_bg.wasm', import.meta.url);
 const download = url => fetch(url);
-const fetched = !needsSlash && hasJspi ? download(wasmUrl) : null;
-const appModule = !needsSlash && hasJspi ? import('./app.js') : null;
-appModule?.catch(() => {});
+const OFFLINE_RELOAD_KEY = 'opencode-rune.offline-module-reload';
+let loadedAppModule = null;
+let modulePoisoned = false;
+let autoRetriedOffline = false;
+let noFrameTimer = null;
+
+function reloadOnceForPoisonedModule() {
+  if (!modulePoisoned || !navigator.onLine) return false;
+  try {
+    if (sessionStorage.getItem(OFFLINE_RELOAD_KEY)) return false;
+    sessionStorage.setItem(OFFLINE_RELOAD_KEY, '1');
+  } catch {
+    return false;
+  }
+  if (noFrameTimer !== null) {
+    clearTimeout(noFrameTimer);
+    noFrameTimer = null;
+  }
+  location.reload();
+  return true;
+}
+
+function clearOfflineReloadGuard() {
+  try { sessionStorage.removeItem(OFFLINE_RELOAD_KEY); } catch {}
+}
+
+// Enable `WebAssembly.compileStreaming` on all browsers (not only Chromium's warming path);
+// if streaming compilation fails online (e.g. an old server's MIME type), fall back to a fresh
+// `Response` for `wasm-bindgen`'s own loader. Overlap `WebAssembly.instantiate` (`app.default`)
+// with `/api/info` (`knockAny`) and `i18n` loading; track failure metadata so `boot()` replaces
+// rejected loads (reusing a fulfilled `app.js` or reloading once if HTML's moduleMap cached a failure).
+function startWasmLoad() {
+  const load = {
+    compiled: null,
+    ready: null,
+    failed: false,
+    offlineFailure: false,
+    moduleFailed: false,
+  };
+  const fetched = download(wasmUrl);
+  const appModule = loadedAppModule
+    ? Promise.resolve(loadedAppModule)
+    : import('./app.js').then(mod => {
+        loadedAppModule = mod;
+        return mod;
+      }, err => {
+        load.moduleFailed = true;
+        if (!navigator.onLine) {
+          load.offlineFailure = true;
+          modulePoisoned = true;
+        }
+        throw err;
+      });
+  appModule.catch(() => {});
+  const compiled = typeof WebAssembly.compileStreaming === 'function'
+    ? WebAssembly.compileStreaming(fetched).catch(err => {
+        if (!navigator.onLine) {
+          load.offlineFailure = true;
+          throw err;
+        }
+        return download(wasmUrl);
+      })
+    : fetched;
+  compiled.catch(() => {
+    if (!navigator.onLine) load.offlineFailure = true;
+  });
+  const ready = Promise.all([appModule, compiled]).then(async ([app, mod]) => {
+    const wasm = await app.default({ module_or_path: mod });
+    globalThis.__runeWasm = wasm;
+    return { app, wasm };
+  });
+  // Attach a rejection handler now so early failures (e.g. while `#connect` is open) never raise
+  // `unhandledrejection`; record failure metadata so `boot()` starts a fresh load when back online.
+  ready.catch(() => {
+    load.failed = true;
+    if (!navigator.onLine) load.offlineFailure = true;
+    if (load.moduleFailed && load.offlineFailure) modulePoisoned = true;
+  });
+  load.compiled = compiled;
+  load.ready = ready;
+  return load;
+}
+let wasmLoad = !needsSlash && hasJspi ? startWasmLoad() : null;
 // Chromium compiles each function of the module the first time it runs, on the thread that runs
 // it: about 7,000 before the first frame (180 ms of this page's thread) and 700 more under the
 // first click and key. Workers given the same compiled module share its code with the page, so
@@ -323,31 +573,9 @@ function stopWarming() {
   }
   workers.clear();
 }
-// Enable `WebAssembly.compileStreaming` on all browsers (not only Chromium's warming path);
-// if streaming compilation fails (e.g. an old server's MIME type), fall back to a fresh
-// `Response` for `wasm-bindgen`'s own loader.
-const module = !fetched
-  ? null
-  : typeof WebAssembly.compileStreaming === 'function'
-    ? WebAssembly.compileStreaming(fetched).catch(() => download(wasmUrl))
-    : fetched;
-module?.catch(() => {});
-// Overlap `WebAssembly.instantiate` (`app.default`) with `/api/info` (`knockAny`) and `i18n`
-// loading as soon as `app.js` and `module` resolve. `app.start(...)` still runs only inside
-// `boot()` after `knockAny()` succeeds with valid auth.
-const wasmReady = appModule && module
-  ? Promise.all([appModule, module]).then(async ([app, compiled]) => {
-      const wasm = await app.default({ module_or_path: compiled });
-      globalThis.__runeWasm = wasm;
-      return { app, wasm };
-    })
-  : null;
-// Attach a rejection handler now so early failures (e.g. while `#connect` is open) never raise
-// `unhandledrejection`; `boot()` still awaits `wasmReady` and reports any error cleanly.
-wasmReady?.catch(() => {});
-if (warmState.kind === 'active' && module) {
+if (warmState.kind === 'active' && wasmLoad) {
   const laneCount = initialLanes.length;
-  module.then((compiled) => {
+  wasmLoad.compiled.then((compiled) => {
     if (warmState.kind !== 'active') return;
     if (!(compiled instanceof WebAssembly.Module) || !WebAssembly.Module.customSections(compiled, 'rune.warm').length) {
       stopWarming();
@@ -502,13 +730,197 @@ function postDiag(payload) {
   }).catch(() => false);
 }
 const unstarted = (stage, words) => postDiag({ stage, source: String(words ?? '').slice(0, 300), ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true });
+// Explicit service-worker update prompt state:
+// `{ kind: 'idle' } | { kind: 'ready', worker: ServiceWorker } | { kind: 'dismissed', worker: ServiceWorker } | { kind: 'applying', worker: ServiceWorker } | { kind: 'reloading' }`.
+let swUpdate = { kind: 'idle' };
+let swControlWired = false;
+const expectedSwScope = new URL('./', location.href).href;
+const watchedRegistrations = new WeakSet();
+const trackedWorkers = new WeakSet();
+const updateBar = document.querySelector('#update');
+const updateReloadBtn = document.querySelector('#update-reload');
+const updateDismissBtn = document.querySelector('#update-dismiss');
+
+function stepSwUpdate(state, event) {
+  switch (event.type) {
+    case 'waiting':
+      if (!event.worker || state.kind === 'reloading' || state.kind === 'applying') {
+        return { state, effect: 'none' };
+      }
+      if ((state.kind === 'ready' || state.kind === 'dismissed') && state.worker === event.worker) {
+        return { state, effect: 'none' };
+      }
+      return { state: { kind: 'ready', worker: event.worker }, effect: 'show' };
+    case 'dismiss':
+      if (state.kind !== 'ready') return { state, effect: 'none' };
+      return { state: { kind: 'dismissed', worker: state.worker }, effect: 'hide' };
+    case 'reload':
+      if (state.kind !== 'ready') return { state, effect: 'none' };
+      if (state.worker.state === 'activated' || event.controller === state.worker) {
+        return { state: { kind: 'reloading' }, effect: 'reload' };
+      }
+      return { state: { kind: 'applying', worker: state.worker }, effect: 'skipWaiting', worker: state.worker };
+    case 'controllerchange':
+      if (state.kind !== 'applying') return { state, effect: 'none' };
+      return { state: { kind: 'reloading' }, effect: 'reload' };
+    case 'redundant':
+      if ((state.kind === 'ready' || state.kind === 'dismissed' || state.kind === 'applying') && state.worker === event.worker) {
+        return { state: { kind: 'idle' }, effect: 'hide' };
+      }
+      return { state, effect: 'none' };
+    default:
+      return { state, effect: 'none' };
+  }
+}
+
+function dispatchSwUpdate(event) {
+  const { state, effect, worker } = stepSwUpdate(swUpdate, event);
+  swUpdate = state;
+  if (effect === 'show') {
+    if (updateReloadBtn) updateReloadBtn.disabled = false;
+    if (updateBar) updateBar.hidden = false;
+  } else if (effect === 'hide') {
+    if (updateBar) updateBar.hidden = true;
+    if (updateReloadBtn) updateReloadBtn.disabled = false;
+  } else if (effect === 'skipWaiting') {
+    if (updateReloadBtn) updateReloadBtn.disabled = true;
+    try {
+      worker.postMessage({ type: 'SKIP_WAITING' });
+    } catch {
+      swUpdate = { kind: 'reloading' };
+      location.reload();
+    }
+  } else if (effect === 'reload') {
+    location.reload();
+  }
+}
+
+function watchServiceWorkerRegistration(reg) {
+  const sw = navigator.serviceWorker;
+  if (!reg || !sw || reg.scope !== expectedSwScope) return;
+  if (!swControlWired) {
+    swControlWired = true;
+    sw.addEventListener('controllerchange', () => dispatchSwUpdate({ type: 'controllerchange' }));
+    if (updateReloadBtn) updateReloadBtn.onclick = () => dispatchSwUpdate({ type: 'reload', controller: sw.controller ?? null });
+    if (updateDismissBtn) updateDismissBtn.onclick = () => dispatchSwUpdate({ type: 'dismiss' });
+  }
+  const trackWorker = (worker) => {
+    if (!worker || trackedWorkers.has(worker)) return;
+    trackedWorkers.add(worker);
+    const check = () => {
+      if (worker.state === 'installed' && sw.controller) {
+        dispatchSwUpdate({ type: 'waiting', worker });
+      } else if (worker.state === 'activated' && sw.controller === worker) {
+        dispatchSwUpdate({ type: 'controllerchange' });
+      } else if (worker.state === 'redundant') {
+        dispatchSwUpdate({ type: 'redundant', worker });
+      }
+    };
+    worker.addEventListener('statechange', check);
+    check();
+  };
+  if (reg.waiting && sw.controller) {
+    trackWorker(reg.waiting);
+    dispatchSwUpdate({ type: 'waiting', worker: reg.waiting });
+  }
+  if (reg.installing) trackWorker(reg.installing);
+  if (!watchedRegistrations.has(reg)) {
+    watchedRegistrations.add(reg);
+    reg.addEventListener('updatefound', () => trackWorker(reg.installing));
+    let lastCheck = Date.now();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastCheck < 60000) return;
+      lastCheck = now;
+      reg.update().catch(() => {});
+    });
+  }
+}
+if (!needsSlash && !isPlayground) {
+  // Check any already-parked waiting worker for this exact mount scope on load without
+  // triggering an extra network fetch or touching a parent `/` service worker.
+  navigator.serviceWorker?.getRegistration?.('./')
+    .then(reg => { if (reg && reg.scope === expectedSwScope) watchServiceWorkerRegistration(reg); })
+    .catch(() => {});
+}
+
+// Explicit cold-offline recovery state:
+// `{ kind: 'idle' } | { kind: 'waiting', onOnline: () => void } | { kind: 'retrying' }`.
+let offlineState = { kind: 'idle' };
+const offlineBox = document.querySelector('#offline');
+const offlineRetryBtn = document.querySelector('#offline-retry');
+
+function stepOffline(state, event) {
+  switch (event.type) {
+    case 'fail':
+      return {
+        state: { kind: 'waiting', onOnline: event.onOnline },
+        removeListener: state.kind === 'waiting' ? state.onOnline : null,
+        addListener: event.onOnline,
+        show: true,
+        runBoot: false,
+      };
+    case 'retry':
+      if (state.kind !== 'waiting') {
+        return { state, removeListener: null, addListener: null, show: null, runBoot: false };
+      }
+      return {
+        state: { kind: 'retrying' },
+        removeListener: state.onOnline,
+        addListener: null,
+        show: false,
+        runBoot: true,
+      };
+    case 'clear':
+      return {
+        state: { kind: 'idle' },
+        removeListener: state.kind === 'waiting' ? state.onOnline : null,
+        addListener: null,
+        show: false,
+        runBoot: false,
+      };
+    default:
+      return { state, removeListener: null, addListener: null, show: null, runBoot: false };
+  }
+}
+
+function dispatchOffline(event) {
+  const { state, removeListener, addListener, show, runBoot } = stepOffline(offlineState, event);
+  offlineState = state;
+  if (removeListener) window.removeEventListener('online', removeListener);
+  if (addListener) window.addEventListener('online', addListener, { once: true });
+  if (show === true) {
+    if (offlineBox) offlineBox.hidden = false;
+    setStatus({ kind: 'offline' });
+  } else if (show === false) {
+    if (offlineBox) offlineBox.hidden = true;
+  }
+  if (runBoot) {
+    wasmLoad = null;
+    if (reloadOnceForPoisonedModule()) return;
+    retryLocaleIfNeeded();
+    boot();
+  }
+}
+if (offlineRetryBtn) {
+  offlineRetryBtn.onclick = () => dispatchOffline({ type: 'retry' });
+}
+
 async function boot() {
   stage(isPlayground ? 'playground' : 'signedin', isPlayground ? 'preview' : signIn);
   setStatus({ kind: 'loading' });
   let drawn = false;
-  document.addEventListener('runepresent', () => { drawn = true; }, { once: true });
+  let compiled = false;
+  let currentLoad = null;
+  const onDrawn = () => { drawn = true; };
+  document.addEventListener('runepresent', onDrawn, { once: true });
+  if (noFrameTimer !== null) {
+    clearTimeout(noFrameTimer);
+    noFrameTimer = null;
+  }
   if (!isPlayground) {
-    setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status?.textContent ?? ''); }, 45000);
+    noFrameTimer = setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status?.textContent ?? ''); }, 45000);
     // Only a head start: reuses an in-flight speculative batch for the same `(server, auth)` or
     // starts one now before messages finish loading.
     try { startFirstReads(); } catch {}
@@ -520,16 +932,26 @@ async function boot() {
       throw new Error(say('rune.web.needsJspi'));
     }
     // Await the already-running `app.js` + `WebAssembly.instantiate` promise (started at top of
-    // module in parallel with `/api/info`), then await `messagesReady` right before `app.start()`
-    // reads `window.opencodeInitialLocale` and localized prompts render.
-    const { app } = await (wasmReady ?? (async () => {
-      const loaded = await (appModule ?? import('./app.js'));
-      const wasm = await loaded.default({ module_or_path: module });
-      globalThis.__runeWasm = wasm;
-      return { app: loaded, wasm };
-    })());
+    // module in parallel with `/api/info`), replacing any previously rejected load when back online,
+    // then await `localeLoadPromise` right before `app.start()` reads `window.opencodeInitialLocale`.
+    if (wasmLoad?.failed) {
+      if (wasmLoad.moduleFailed && wasmLoad.offlineFailure) modulePoisoned = true;
+      if (navigator.onLine) {
+        if (reloadOnceForPoisonedModule()) return;
+        wasmLoad = startWasmLoad();
+      }
+    } else if (!wasmLoad) {
+      if (reloadOnceForPoisonedModule()) return;
+      wasmLoad = startWasmLoad();
+    }
+    currentLoad = wasmLoad;
+    const { app } = await currentLoad.ready;
+    compiled = true;
+    autoRetriedOffline = false;
+    modulePoisoned = false;
+    clearOfflineReloadGuard();
     stage('compiled');
-    await messagesReady;
+    await localeLoadPromise;
     // Terminate any remaining warming workers before Frame 0 begins so background V8 workers
     // never compete with `app.start()` for CPU or linear memory.
     stopWarming();
@@ -539,12 +961,19 @@ async function boot() {
     // an OpenCode server).
     const offer = !isPlayground && signIn === 'offer' && !readJson(DECLINED_KEY, []).includes(server) ? { server, password } : null;
     document.addEventListener('runepresent', () => {
+      if (noFrameTimer !== null) {
+        clearTimeout(noFrameTimer);
+        noFrameTimer = null;
+      }
       stopWarming();
+      dispatchOffline({ type: 'clear' });
+      offlineBox?.remove();
       setStatus({ kind: 'done' });
       if (isPlayground) {
         document.querySelector('#connect')?.remove();
         document.querySelector('#stay')?.remove();
         document.querySelector('#notice')?.remove();
+        updateBar?.remove();
         return;
       }
       const notice = () => {
@@ -559,7 +988,9 @@ async function boot() {
         };
       };
       // The page's files on the device, once the first frame is up (`sw.js`).
-      navigator.serviceWorker?.register('sw.js', { scope: './' }).catch(() => {});
+      navigator.serviceWorker?.register('sw.js', { scope: './' })
+        .then(watchServiceWorkerRegistration)
+        .catch(() => {});
       if (!offer) { notice(); return; }
       const box = document.querySelector('#stay');
       document.querySelector('#stay-body').textContent = say('rune.web.stay.body', { server: offer.server });
@@ -579,9 +1010,38 @@ async function boot() {
     releaseFirstReads();
     password = null;
   } catch (error) {
+    document.removeEventListener('runepresent', onDrawn);
+    if (noFrameTimer !== null) {
+      clearTimeout(noFrameTimer);
+      noFrameTimer = null;
+    }
     stopWarming();
     clearFirstReads();
+    const failedLoad = currentLoad;
+    if (!compiled && wasmLoad === failedLoad) wasmLoad = null;
+    if (failedLoad?.moduleFailed && (failedLoad.offlineFailure || !navigator.onLine)) {
+      modulePoisoned = true;
+    }
     const text = error instanceof Error ? error.message : String(error);
+    const offlineFailed = !navigator.onLine || !!failedLoad?.offlineFailure;
+    if (!compiled && hasJspi && offlineFailed) {
+      if (navigator.onLine) {
+        if (reloadOnceForPoisonedModule()) return;
+        if (!autoRetriedOffline) {
+          autoRetriedOffline = true;
+          retryLocaleIfNeeded();
+          boot();
+          return;
+        }
+      } else {
+        autoRetriedOffline = false;
+        const onOnline = () => dispatchOffline({ type: 'retry' });
+        dispatchOffline({ type: 'fail', onOnline });
+        stage('offline', text);
+        return;
+      }
+    }
+    dispatchOffline({ type: 'clear' });
     setStatus({ kind: 'error', text });
     if (!isPlayground) unstarted('start-error', text);
     stage('error', text);

@@ -38,7 +38,9 @@
     --border: #e5e5e5;
     --sk-ink: rgba(23, 23, 23, 0.065);
     --sk-ink-soft: rgba(23, 23, 23, 0.035);
+    --fg: #171717;
     --fg-muted: #6f6f6f;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-scheme="light"]) {
@@ -48,7 +50,9 @@
       --border: #262626;
       --sk-ink: rgba(237, 237, 237, 0.075);
       --sk-ink-soft: rgba(237, 237, 237, 0.04);
+      --fg: #ededed;
       --fg-muted: #a0a0a0;
+      --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     }
   }
   :root[data-scheme="dark"] {
@@ -58,7 +62,9 @@
     --border: #262626;
     --sk-ink: rgba(237, 237, 237, 0.075);
     --sk-ink-soft: rgba(237, 237, 237, 0.04);
+    --fg: #ededed;
     --fg-muted: #a0a0a0;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   }
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; }
   html { background: var(--bg-deep); }
@@ -203,6 +209,66 @@
   #stay p { margin: 0 0 8px; color: color-mix(in srgb, CanvasText 70%, transparent); }
   #stay .actions { display: flex; gap: 8px; }
   button.quiet { border-color: color-mix(in srgb, CanvasText 20%, transparent); background: var(--bg-deep); color: CanvasText; }
+  #update {
+    position: fixed;
+    right: max(12px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    z-index: 12;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(360px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    padding: 8px 8px 8px 12px;
+    border-radius: 8px;
+    color: var(--fg);
+    box-shadow: var(--shadow);
+    touch-action: manipulation;
+  }
+  #update[hidden] { display: none; }
+  #update-label { font-size: 13px; font-weight: 500; white-space: nowrap; }
+  #update .actions { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+  #update-reload { height: 26px; padding: 0 10px; border-radius: 5px; font-size: 12px; font-weight: 500; }
+  #update-reload:disabled { opacity: 0.6; cursor: default; }
+  #update-dismiss {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-color: transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--fg-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    line-height: 1;
+  }
+  #update-dismiss:hover { background: var(--sk-ink); color: var(--fg); }
+  #offline {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+    background: var(--bg-deep);
+    touch-action: manipulation;
+  }
+  #offline[hidden] { display: none; }
+  #offline .card {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 360px;
+    padding: 18px 18px 16px;
+    border-radius: 10px;
+    color: var(--fg);
+    box-shadow: var(--shadow);
+  }
+  #offline p { margin: 0 0 14px; font-size: 13px; line-height: 19px; color: var(--fg); }
+  #offline .actions { display: flex; justify-content: flex-end; }
+  #offline-retry { border-radius: 6px; font-weight: 500; }
 
   @media (max-width: 767px) {
     #shell-skeleton { padding: 0; }
@@ -245,6 +311,21 @@
     #notice, #stay { top: calc(env(safe-area-inset-top) + 52px); bottom: auto; left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right)); max-width: none; padding: 12px; }
     #notice button, #stay button { height: 44px; padding: 0 20px; font-size: 16px; }
     #stay .actions button { flex: 1; }
+    #update {
+      top: calc(env(safe-area-inset-top) + 52px);
+      bottom: auto;
+      left: max(12px, env(safe-area-inset-left));
+      right: max(12px, env(safe-area-inset-right));
+      max-width: none;
+      padding: 8px 8px 8px 14px;
+    }
+    #update-label { font-size: 15px; }
+    #update-reload { height: 44px; padding: 0 18px; font-size: 15px; }
+    #update-dismiss { width: 44px; height: 44px; font-size: 20px; }
+    #offline .card { max-width: none; padding: 20px; }
+    #offline p { font-size: 15px; line-height: 22px; margin-bottom: 16px; }
+    #offline .actions { display: block; }
+    #offline-retry { width: 100%; height: 44px; font-size: 16px; }
   }
 </style>
 <div id="shell-skeleton" aria-hidden="true">
@@ -290,6 +371,8 @@
   <div class="actions"><button type="button" id="stay-yes" data-say="rune.web.stay.yes"></button><button type="button" id="stay-no" class="quiet" data-say="rune.web.stay.no"></button></div>
 </div>
 <div id="notice" class="box" role="status"><span data-say="rune.web.limits"></span><br><button type="button" data-say="common.ok"></button></div>
+<div id="update" class="box" role="status" aria-live="polite" hidden><span id="update-label">Update ready</span><div class="actions"><button type="button" id="update-reload">Reload</button><button type="button" id="update-dismiss" class="quiet" aria-label="Dismiss">&times;</button></div></div>
+<div id="offline" role="alert" aria-live="polite" hidden><div class="card box"><p id="offline-body">You're offline — OpenCode will retry automatically when back online.</p><div class="actions"><button type="button" id="offline-retry">Retry</button></div></div></div>
 <div id="status" role="status" aria-live="polite"></div>
 <script id="page" type="application/json">{}</script>
 </html>
