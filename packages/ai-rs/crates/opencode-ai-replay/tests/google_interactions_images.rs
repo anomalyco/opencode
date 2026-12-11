@@ -98,7 +98,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
         .base_url("https://google.test/v1beta")
         .image_with(
             "paper-volcano-eap",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     let started = json!({ "id": "v1_img_1", "status": "in_progress", "object": "interaction", "model": "paper-volcano-eap" });
@@ -293,7 +293,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         .base_url("https://google.test/v1beta")
         .image_with(
             "paper-volcano-eap",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     let started = json!({ "id": "v1_img_1", "status": "in_progress", "object": "interaction", "model": "paper-volcano-eap" });
@@ -454,7 +454,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         .build()
         .image_with(
             "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     assert_eq!(
@@ -483,7 +483,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         .build()
         .image_with(
             "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     assert_eq!(
@@ -497,7 +497,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         .build()
         .image_with(
             "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     assert_eq!(
@@ -517,12 +517,12 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         google_provider
             .image_with(
                 "paper-volcano-eap",
-                ModelDefinition::api("google-interactions-images")
+                ModelDefinition::api("interactions-images")
             )
             .unwrap()
             .api()
             .name(),
-        "google-interactions-images"
+        "interactions-images"
     );
     let catalog_provider = Provider::builder("custom")
         .base_url("https://custom.test/v1")

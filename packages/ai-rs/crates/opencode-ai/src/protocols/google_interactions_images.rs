@@ -160,7 +160,7 @@ pub struct GoogleInteractionsImagesProtocol;
 
 pub fn api() -> Api {
     Api::image(
-        "google-interactions-images",
+        "interactions-images",
         Arc::new(GoogleInteractionsImagesProtocol),
     )
 }
