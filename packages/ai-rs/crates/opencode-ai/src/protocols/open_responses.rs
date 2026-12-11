@@ -40,23 +40,6 @@ const ADAPTER: &str = "open-responses";
 const NAME: &str = "Open Responses";
 pub const PATH: &str = "/responses";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-];
-
 static ITEM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
@@ -262,10 +245,6 @@ impl LanguageProtocol for OpenResponsesProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn supports_effort_updates(&self, request: &Request) -> bool {

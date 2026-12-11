@@ -312,14 +312,6 @@ impl LanguageProtocol for BedrockConverseProtocol {
         format!("/model/{}/converse-stream", encode_uri_component(model_id))
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("additionalModelRequestFields")
-    }
-
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         encode_converse_request(request)
     }

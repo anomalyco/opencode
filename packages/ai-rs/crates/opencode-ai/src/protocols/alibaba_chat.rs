@@ -22,35 +22,6 @@ use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "alibaba-chat";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    // Inherited OpenAI Chat keys
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "safetyIdentifier",
-    "include",
-    "previousResponseId",
-    "promptCacheRetention",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Alibaba Chat dialect keys
-    "enableThinking",
-    "thinkingBudget",
-    "preserveThinking",
-    "clearThinking",
-    "thinking",
-    "toolStream",
-    "repetitionPenalty",
-    "responseFormat",
-    "enableSearch",
-    "searchOptions",
-];
-
 struct AlibabaThinking<'a> {
     kind: &'a str,
 }
@@ -162,10 +133,6 @@ impl LanguageProtocol for AlibabaChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

@@ -37,16 +37,6 @@ const ADAPTER: &str = "mistral-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
 pub const PATH: &str = "/chat/completions";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "safePrompt",
-    "documentImageLimit",
-    "documentPageLimit",
-    "parallelToolCalls",
-    "reasoningEffort",
-    "promptMode",
-    "promptCacheKey",
-];
-
 /// Mistral Chat Completions protocol implementation.
 pub struct MistralChatProtocol;
 
@@ -62,10 +52,6 @@ impl LanguageProtocol for MistralChatProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

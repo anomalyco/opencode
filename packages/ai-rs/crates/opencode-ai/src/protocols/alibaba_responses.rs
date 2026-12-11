@@ -20,28 +20,6 @@ use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "alibaba-responses";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    // Inherited Open Responses keys
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    // Alibaba Responses keys
-    "enableThinking",
-    "previousResponseId",
-    "conversation",
-];
-
 enum AlibabaHostedTool {
     WebSearch,
     WebExtractor,
@@ -212,10 +190,6 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
 
     fn path(&self) -> &'static str {
         open_responses::PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn supports_effort_updates(&self, request: &Request) -> bool {

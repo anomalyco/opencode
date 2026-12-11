@@ -71,14 +71,6 @@ pub use crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOpti
 pub use crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions;
 const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
 
-const VERTEX_GEMINI_NATIVE_KEYS: &[&str] = &[
-    "cachedContent",
-    "safetySettings",
-    "serviceTier",
-    "thinkingConfig",
-    "labels",
-];
-
 /// Compute the Vertex AI API hostname for `location`.
 pub(crate) fn vertex_host(location: &str) -> String {
     if location == "global" {
@@ -729,14 +721,6 @@ impl LanguageProtocol for VertexGeminiProtocol {
         }
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_GEMINI_NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("generationConfig")
-    }
-
     fn extra_headers(
         &self,
         request: &Request,
@@ -799,10 +783,6 @@ impl LanguageProtocol for VertexInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        google_interactions::NATIVE_KEYS
     }
 
     fn extra_headers(
@@ -875,10 +855,6 @@ impl LanguageProtocol for VertexMessagesProtocol {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        anthropic_messages::AnthropicMessagesProtocol.native_keys()
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         anthropic_messages::AnthropicMessagesProtocol.fixed_headers()
     }
@@ -922,18 +898,6 @@ impl LanguageProtocol for VertexMessagesProtocol {
 // 4. Vertex OpenAI Responses Protocol (`/responses`, stateless `store: false`)
 // =============================================================================
 
-const VERTEX_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "include",
-    "previousResponseId",
-];
-
 struct VertexResponsesProtocol;
 
 impl LanguageProtocol for VertexResponsesProtocol {
@@ -943,10 +907,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
 
     fn path(&self) -> &'static str {
         "/responses"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_RESPONSES_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -1421,16 +1381,6 @@ impl LanguageProtocol for VertexResponsesProtocol {
 // 5. Vertex Mistral Chat Protocol (`:streamRawPredict`, omits `prompt_cache_key`)
 // =============================================================================
 
-const VERTEX_MISTRAL_NATIVE_KEYS: &[&str] = &[
-    "safePrompt",
-    "documentImageLimit",
-    "documentPageLimit",
-    "parallelToolCalls",
-    "reasoningEffort",
-    "promptMode",
-    "promptCacheKey",
-];
-
 fn normalize_mistral_tool_id(id: &str) -> String {
     let mut cleaned: String = id
         .chars()
@@ -1456,10 +1406,6 @@ impl LanguageProtocol for VertexMistralProtocol {
 
     fn path_for(&self, request: &Request) -> Cow<'static, str> {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        VERTEX_MISTRAL_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

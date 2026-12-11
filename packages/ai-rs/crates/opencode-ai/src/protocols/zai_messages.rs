@@ -55,10 +55,6 @@ impl LanguageProtocol for ZaiMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        anthropic_messages::NATIVE_KEYS
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         &[("anthropic-version", "2023-06-01")]
     }

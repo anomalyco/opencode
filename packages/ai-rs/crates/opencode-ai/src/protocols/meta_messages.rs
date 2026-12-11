@@ -38,10 +38,6 @@ impl LanguageProtocol for MetaMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        anthropic_messages::NATIVE_KEYS
-    }
-
     fn supports_effort_updates(&self, request: &Request) -> bool {
         anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
     }

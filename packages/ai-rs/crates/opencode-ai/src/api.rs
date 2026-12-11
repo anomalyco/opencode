@@ -146,14 +146,6 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         self.path_for(request).into_owned()
     }
 
-    /// Internal keys this protocol maps or consumes when lowering typed `ProviderOptions`.
-    fn native_keys(&self) -> &'static [&'static str];
-
-    #[allow(dead_code)]
-    fn native_field(&self) -> Option<&'static str> {
-        None
-    }
-
     /// Fixed headers every host on this protocol requires (e.g. `anthropic-version`).
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         &[]
@@ -588,15 +580,6 @@ impl Api {
     /// Wire-compatibility flags for this item.
     pub fn compatibility(&self) -> &Compatibility {
         &self.overrides.compatibility
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn native_keys(&self) -> &'static [&'static str] {
-        match &self.implementation {
-            ApiImpl::Language(protocol) => protocol.native_keys(),
-
-            _ => &[],
-        }
     }
 
     /// Whether this API supports the given compaction mechanism.

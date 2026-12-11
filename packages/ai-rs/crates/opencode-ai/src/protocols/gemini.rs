@@ -46,13 +46,6 @@ pub const SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_valid
 // Gemini 2.5 rejects a budget under the model's minimum: 512 on Flash-Lite, the highest, and 128 on Pro.
 const MIN_THINKING_BUDGET: i64 = 512;
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "cachedContent",
-    "safetySettings",
-    "serviceTier",
-    "thinkingConfig",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolCallIdMode {
     Keep,
@@ -233,14 +226,6 @@ impl LanguageProtocol for GeminiProtocol {
             "/models/{}:streamGenerateContent?alt=sse",
             request.model.id()
         ))
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("generationConfig")
     }
 
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {

@@ -27,42 +27,6 @@ use crate::transport::sse::{SseOptions, SseStream};
 const ADAPTER: &str = "venice-chat";
 const MARKER: &str = "__ENCRYPTED_REASONING__";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    // OpenAI Chat native keys
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Venice-specific native keys
-    "reasoning",
-    "veniceParameters",
-    "promptCacheKey",
-    "promptCacheRetention",
-    "maxCompletionTokens",
-    "maxTokens",
-    "minP",
-    "repetitionPenalty",
-    "stopTokenIds",
-    "logprobs",
-    "maxTemp",
-    "minTemp",
-    "responseFormat",
-    "user",
-];
-
 pub fn default_compatibility() -> Compatibility {
     Compatibility {
         max_tokens_field: Some(MaxTokensField::MaxCompletionTokens),
@@ -94,10 +58,6 @@ impl LanguageProtocol for VeniceChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
