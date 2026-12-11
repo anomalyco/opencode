@@ -432,6 +432,7 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
     }
     let major: u32 = after_family[..major_end].parse().ok()?;
     let tail = &after_family[major_end..];
+    let is_valid_end = |s: &str| s.is_empty() || matches!(s.as_bytes()[0], b'-' | b':' | b'@');
     let (minor, after_minor) = match tail.as_bytes().first() {
         Some(b'.' | b'-') => {
             let digits = &tail[1..];
@@ -440,18 +441,17 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
                 .iter()
                 .position(|b| !b.is_ascii_digit())
                 .unwrap_or(digits.len());
-            if (1..=2).contains(&digit_end) {
+            let rest_after_minor = &digits[digit_end..];
+            if (1..=2).contains(&digit_end) && is_valid_end(rest_after_minor) {
                 let minor: u32 = digits[..digit_end].parse().ok()?;
-                (minor, &digits[digit_end..])
+                (minor, rest_after_minor)
             } else {
                 (0, tail)
             }
         }
         _ => (0, tail),
     };
-    let valid_end =
-        after_minor.is_empty() || matches!(after_minor.as_bytes()[0], b'-' | b':' | b'@');
-    if !valid_end {
+    if !is_valid_end(after_minor) {
         return None;
     }
     Some(ClaudeVersion {
@@ -3490,6 +3490,22 @@ mod tests {
         );
         assert_eq!(
             claude_version("claude-opus-4-20250514"),
+            Some(ClaudeVersion {
+                family: "opus".into(),
+                major: 4,
+                minor: 0,
+            })
+        );
+        assert_eq!(
+            claude_version("claude-opus-4-1m"),
+            Some(ClaudeVersion {
+                family: "opus".into(),
+                major: 4,
+                minor: 0,
+            })
+        );
+        assert_eq!(
+            claude_version("claude-opus-4-5x"),
             Some(ClaudeVersion {
                 family: "opus".into(),
                 major: 4,

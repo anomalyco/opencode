@@ -66,6 +66,8 @@ pub struct SseDecoder {
     line_ending: LineEnding,
     /// Only populated when a line spans multiple incoming chunks.
     partial_line: Vec<u8>,
+    /// Byte prefix of `partial_line` already validated as UTF-8 so long split lines stay O(n).
+    partial_valid_up_to: usize,
     event_name: Option<String>,
     data_buf: String,
     data_state: DataState,
@@ -136,18 +138,25 @@ impl SseDecoder {
 
         self.scan_bytes(chunk, &mut emit)?;
 
-        // Reject invalid (non-incomplete) UTF-8 promptly even before a line break arrives.
-        if !self.partial_line.is_empty()
-            && let Err(err) = std::str::from_utf8(&self.partial_line)
-            && err.error_len().is_some()
-        {
-            let preview = String::from_utf8_lossy(&self.partial_line).into_owned();
-            self.partial_line.clear();
-            return Err(AiError::invalid_output(
-                "sse",
-                format!("Invalid UTF-8 in SSE stream: {err}"),
-                Some(preview),
-            ));
+        // Incrementally validate only the unchecked tail of `partial_line` so long split lines
+        // stay O(n) while still rejecting invalid UTF-8 promptly before a line break arrives.
+        if self.partial_valid_up_to < self.partial_line.len() {
+            match std::str::from_utf8(&self.partial_line[self.partial_valid_up_to..]) {
+                Ok(_) => self.partial_valid_up_to = self.partial_line.len(),
+                Err(err) if err.error_len().is_none() => {
+                    self.partial_valid_up_to += err.valid_up_to();
+                }
+                Err(err) => {
+                    let preview = String::from_utf8_lossy(&self.partial_line).into_owned();
+                    self.partial_line.clear();
+                    self.partial_valid_up_to = 0;
+                    return Err(AiError::invalid_output(
+                        "sse",
+                        format!("Invalid UTF-8 in SSE stream: {err}"),
+                        Some(preview),
+                    ));
+                }
+            }
         }
 
         Ok(())
@@ -162,6 +171,7 @@ impl SseDecoder {
         }
 
         if !self.partial_line.is_empty() {
+            self.partial_valid_up_to = 0;
             let line_bytes = std::mem::take(&mut self.partial_line);
             let line = match std::str::from_utf8(&line_bytes) {
                 Ok(s) => s,
@@ -218,6 +228,7 @@ impl SseDecoder {
                 self.handle_line(line, emit);
             } else {
                 self.partial_line.extend_from_slice(slice);
+                self.partial_valid_up_to = 0;
                 let mut line_bytes = std::mem::take(&mut self.partial_line);
                 let result = decode_line_utf8(&line_bytes).map(|line| {
                     self.handle_line(line, emit);
@@ -443,5 +454,19 @@ mod tests {
                 .is_empty()
         );
         assert!(truncated.finish().is_err());
+    }
+
+    #[test]
+    fn decodes_long_split_line_in_linear_time() {
+        let payload = "a🌍".repeat(16_384);
+        let raw = format!("data: {payload}\n\n");
+        let mut decoder = SseDecoder::new(SseOptions::default());
+        let mut events = Vec::new();
+        for chunk in raw.as_bytes().chunks(257) {
+            events.extend(decoder.push(chunk).unwrap());
+        }
+        events.extend(decoder.finish().unwrap());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, payload);
     }
 }
