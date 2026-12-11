@@ -9,4 +9,5 @@ cd packages/ai-rs
 cargo fmt --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features --no-fail-fast
+cargo test --locked --workspace --all-features --examples --no-fail-fast
 ```

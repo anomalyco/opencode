@@ -6,7 +6,7 @@
 
 - **Ship changes together.** Any change to public API, behavior, wire format, defaults, error reasons, options, providers, or models ships with the matching change in `packages/ai`: in the same PR, or in a linked follow-up PR opened at the same time when the change is large. Never let them drift.
 - **Idiomatic per language, same behavior.** Use idiomatic Rust (async and builders) where TypeScript uses Promise/Effect, while keeping the same capabilities, names where sensible, and behavior.
-- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/crates/opencode-ai/examples/<topic>/<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes. Because `packages/ai-rs` is a virtual workspace and Cargo only auto-discovers top-level `examples/<name>.rs`, register each nested `<topic>/<name>.rs` file with an `[[example]]` entry in `packages/ai-rs/crates/opencode-ai/Cargo.toml` so CI builds it.
+- **Mirrored examples.** Examples mirror each other (`packages/ai-rs/crates/opencode-ai/examples/<topic>_<name>.rs` ↔ `packages/ai/examples/<topic>/<name>.ts`) with the same `#region` ids and the same cassettes. Because `packages/ai-rs` is a virtual workspace, examples live flat inside `crates/opencode-ai/examples/` so Cargo auto-discovers them with no `[[example]]` entries and parallel PRs do not conflict on `Cargo.toml`. Each example file carries its own `#[cfg(test)]` cassette test, run in CI by `cargo test --examples` against the same cassette as the TS example.
 
 ## Shared principles
 
@@ -21,4 +21,4 @@
 
 - **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them exactly and in place; never copy, edit, or re-record a cassette for one side only.
 - **Never loosen matching.** If a cassette fails to match in Rust, fix the Rust code rather than loosening the matcher. Any cassette change means both libraries' tests must pass.
-- **Run both test suites.** Before finishing a change in either library, run `cargo test` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` clean in `packages/ai-rs`.
+- **Run both test suites.** Before finishing a change in either library, run `cargo test` and `cargo test --examples` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` clean in `packages/ai-rs`.
