@@ -265,11 +265,19 @@ const afterUpdate = (row: Row, current: Row, values: Partial<Row>, now: number) 
     ...(moved && { next_due_at: undefined, event_position: undefined }),
     ...(!isDeepStrictEqual(current.state, row.state) && { state: undefined }),
   }
-  if (values.status !== "done" || (!moved && current.expires_at === row.expires_at)) return write
-  if (moved || current.trigger.type === "event") return { ...write, status: undefined }
+  const reexpired = current.expires_at !== row.expires_at
+  if (moved || current.trigger.type === "event")
+    return values.status === "done" && (moved || reexpired) ? { ...write, status: undefined } : write
+  if (!reexpired) return write
   // Only the expiry changed: the run used its slot, and the new expiry decides whether another follows.
-  const next = following(current, now)
-  return finished(current, next) ? write : { ...write, status: undefined, next_due_at: next }
+  if (values.status === "done") {
+    const next = following(current, now)
+    return finished(current, next) ? write : { ...write, status: undefined, next_due_at: next }
+  }
+  const next = values.next_due_at ?? undefined
+  return next !== undefined && finished(current, next)
+    ? { ...write, status: "done" as const, next_due_at: null }
+    : write
 }
 
 /** What create and update validate: create's input, where an update may also pass false to remove an expiry or timeout. */

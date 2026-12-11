@@ -1101,6 +1101,15 @@ describe("Automation", () => {
       const extended = yield* automations.get(last.id)
       expect(extended).toMatchObject({ status: "active", runCount: 1 })
       expect(iso(extended.nextDueAt)).toBe("2026-10-26T12:40:00.000Z")
+
+      // An expiry shortened during a run ends the automation when its next slot comes after it.
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: last.id, expires: "in 5 minutes" }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      yield* TestClock.adjust("10 minutes")
+      yield* automations.tick
+      expect(yield* automations.get(last.id)).toMatchObject({ status: "done", runCount: 2, nextDueAt: undefined })
     }),
   )
 
