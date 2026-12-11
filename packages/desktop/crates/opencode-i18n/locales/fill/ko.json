@@ -194,7 +194,6 @@
   "dialog.provider.accounts.remove": "제거",
   "dialog.provider.accounts.removeConfirm": "{{account}}을(를) 제거할까요?",
   "dialog.provider.accounts.signOutIdentity": "모든 기기에서 {{identity}} 로그아웃하시겠습니까?",
-  "dialog.provider.claudeAgent.note": "Claude 요금제 또는 다른 Claude Code 로그인 사용",
   "dialog.provider.connected": "연결됨",
   "dialog.provider.connections.count.other": "연결 {{count}}개",
   "dialog.provider.description": "OpenCode가 사용할 수 있도록 서비스를 연결하세요.",

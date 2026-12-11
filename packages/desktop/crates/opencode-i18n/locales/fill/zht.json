@@ -194,7 +194,6 @@
   "dialog.provider.accounts.remove": "移除",
   "dialog.provider.accounts.removeConfirm": "要移除 {{account}} 嗎？",
   "dialog.provider.accounts.signOutIdentity": "確定要在所有位置登出 {{identity}} 嗎？",
-  "dialog.provider.claudeAgent.note": "使用你的 Claude 方案或其他 Claude Code 登入",
   "dialog.provider.connected": "已連線",
   "dialog.provider.connections.count.other": "{{count}} 個連線",
   "dialog.provider.description": "連線服務，讓 OpenCode 可以使用它們。",

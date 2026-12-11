@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Удалить",
   "dialog.provider.accounts.removeConfirm": "Удалить {{account}}?",
   "dialog.provider.anthropic.note": "Прямой доступ к моделям Claude по API-ключу",
-  "dialog.provider.claudeAgent.note": "Используйте свой план Claude или другой вход в Claude Code",
   "dialog.provider.connected": "Подключено",
   "dialog.provider.connections.count.few": "{{count}} подключения",
   "dialog.provider.connections.count.many": "{{count}} подключений",

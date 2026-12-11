@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "ہٹاؤ",
   "dialog.provider.accounts.removeConfirm": "⁨{{account}}⁩ ہٹا دئیے؟",
   "dialog.provider.anthropic.note": "API کُنجی راہیں Claude ماڈلاں تک سیدھی رسائی",
-  "dialog.provider.claudeAgent.note": "اپنا Claude پلان یا کوئی ہور Claude Code لاگ ان ورتو",
   "dialog.provider.connected": "جڑیا ہویا",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ کنکشن",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ کنکشن",

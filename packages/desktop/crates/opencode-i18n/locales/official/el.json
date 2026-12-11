@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Αφαίρεση",
   "dialog.provider.accounts.removeConfirm": "Αφαίρεση του {{account}};",
   "dialog.provider.anthropic.note": "Άμεση πρόσβαση στα μοντέλα Claude μέσω κλειδιού API",
-  "dialog.provider.claudeAgent.note": "Χρησιμοποιήστε το πρόγραμμα Claude σας ή άλλη σύνδεση Claude Code",
   "dialog.provider.connected": "Συνδεδεμένο",
   "dialog.provider.connections.count.one": "{{count}} σύνδεση",
   "dialog.provider.connections.count.other": "{{count}} συνδέσεις",

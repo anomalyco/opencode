@@ -502,8 +502,31 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
     catalog::sync_catalogs(host, dir);
     if let Some(id) = provider {
         let accounts = accounts_of(host, id);
+        // A provider that isn't connected yet opens at its group, as picking it from the list does
+        // (`controller.ts` `initial`, `opencode#70138`).
+        if accounts.count == 0 && grouped(host, id) {
+            return connect_event(host, Event::GroupSelected(id.to_owned()), tx);
+        }
         connect_event(host, Event::Selected { provider: id.to_owned(), from_picker: accounts_step, accounts }, tx);
     }
+}
+
+/// A provider with others listed under it shows them, beside its own sign-in, before it connects
+/// (`controller.ts` `grouped`, `opencode#70138`).
+fn grouped(host: &dyn ConnectHost, id: &str) -> bool {
+    let standalone = host.connect().dialog().is_some_and(|o| o.dialog.standalone);
+    let list = catalog::integrations(host, connect_dir(host)).unwrap_or_default();
+    !standalone && list.iter().any(|i| view::listed_under(&i.id) == Some(id))
+}
+
+/// Picks `id` from the list: a grouped provider opens its group first (`controller.ts` `select`).
+pub(crate) fn select(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
+    let in_group = host.connect().dialog().is_some_and(|o| o.dialog.group.as_deref() == Some(id));
+    if !in_group && grouped(host, id) {
+        return connect_event(host, Event::GroupSelected(id.to_owned()), tx);
+    }
+    let accounts = accounts_of(host, id);
+    connect_event(host, Event::Selected { provider: id.to_owned(), from_picker: true, accounts }, tx);
 }
 
 /// Activates a stored credential directly from outside the Connect dialog (for example, the
@@ -579,10 +602,11 @@ pub fn connect_event(host: &mut dyn ConnectHost, event: Event, tx: &mut Tx) {
     };
     if moved {
         fresh_inputs(host);
+        view::enter_group(host);
         let in_models = host.connect().dialog().and_then(|o| o.dialog.provider.as_ref()).is_some_and(|p| matches!(p.step, Step::Models));
         if in_models {
             tx.focus("connect-models-search", false);
-        } else if host.connect().dialog().is_some_and(|o| o.dialog.provider.is_some()) {
+        } else if host.connect().dialog().is_some_and(|o| o.dialog.provider.is_some() || o.dialog.group.is_some()) {
             tx.focus("connect-focus-host", false);
         }
     }
@@ -602,7 +626,7 @@ fn fresh_inputs(host: &mut dyn ConnectHost) {
         open.search = focused("");
         open.active = None;
     } else {
-        open.search.focused = open.dialog.provider.is_none();
+        open.search.focused = open.dialog.provider.is_none() && open.dialog.group.is_none();
     }
     open.menu = None;
 }

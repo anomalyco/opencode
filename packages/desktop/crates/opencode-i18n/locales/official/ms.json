@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Alih keluar",
   "dialog.provider.accounts.removeConfirm": "Alih keluar {{account}}?",
   "dialog.provider.anthropic.note": "Akses terus kepada model Claude melalui kunci API",
-  "dialog.provider.claudeAgent.note": "Gunakan pelan Claude anda atau log masuk Claude Code yang lain",
   "dialog.provider.connected": "Disambungkan",
   "dialog.provider.connections.count.one": "{{count}} sambungan",
   "dialog.provider.connections.count.other": "{{count}} sambungan",

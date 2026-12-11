@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Tak burtur",
   "dialog.provider.accounts.removeConfirm": "Tak {{account}} burtur?",
   "dialog.provider.anthropic.note": "Beinleiðis atgongd til Claude-modellar við API-lykli",
-  "dialog.provider.claudeAgent.note": "Brúka Claude-ætlanina ella eina aðra Claude Code innritan",
   "dialog.provider.connected": "Tengt",
   "dialog.provider.connections.count.one": "{{count}} samband",
   "dialog.provider.connections.count.other": "{{count}} sambond",

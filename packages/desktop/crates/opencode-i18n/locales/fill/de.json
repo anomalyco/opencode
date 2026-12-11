@@ -194,7 +194,6 @@
   "dialog.provider.accounts.remove": "Entfernen",
   "dialog.provider.accounts.removeConfirm": "{{account}} entfernen?",
   "dialog.provider.accounts.signOutIdentity": "Von {{identity}} überall abmelden?",
-  "dialog.provider.claudeAgent.note": "Ihr Claude-Abo oder eine andere Claude-Code-Anmeldung verwenden",
   "dialog.provider.connected": "Verbunden",
   "dialog.provider.connections.count.one": "{{count}} Verbindung",
   "dialog.provider.connections.count.other": "{{count}} Verbindungen",

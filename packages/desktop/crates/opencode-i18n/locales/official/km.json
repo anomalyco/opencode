@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "ដកចេញ",
   "dialog.provider.accounts.removeConfirm": "ដកចេញ {{account}}?",
   "dialog.provider.anthropic.note": "ចូលប្រើម៉ូដែល Claude ដោយផ្ទាល់តាមរយៈសោ API",
-  "dialog.provider.claudeAgent.note": "ប្រើគម្រោង Claude របស់អ្នក ឬការចូល Claude Code ផ្សេងទៀត",
   "dialog.provider.connected": "បានភ្ជាប់",
   "dialog.provider.connections.count.one": "ការតភ្ជាប់ {{count}}",
   "dialog.provider.connections.count.other": "ការតភ្ជាប់ {{count}}",

@@ -292,7 +292,6 @@
   "dialog.provider.accounts.remove": "Eltávolítás",
   "dialog.provider.accounts.removeConfirm": "Eltávolítja a(z) {{account}} fiókot?",
   "dialog.provider.anthropic.note": "Közvetlen hozzáférés a Claude-modellekhez API-kulccsal",
-  "dialog.provider.claudeAgent.note": "Claude-előfizetés vagy más Claude Code-bejelentkezés használata",
   "dialog.provider.connected": "Csatlakoztatva",
   "dialog.provider.connections.count.one": "{{count}} kapcsolat",
   "dialog.provider.connections.count.other": "{{count}} kapcsolat",

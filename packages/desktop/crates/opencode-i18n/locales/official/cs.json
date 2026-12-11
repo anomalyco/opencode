@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Odebrat",
   "dialog.provider.accounts.removeConfirm": "Odebrat {{account}}?",
   "dialog.provider.anthropic.note": "Přímý přístup k modelům Claude pomocí klíče API",
-  "dialog.provider.claudeAgent.note": "Použijte svůj plán Claude nebo jiné přihlášení do Claude Code",
   "dialog.provider.connected": "Připojeno",
   "dialog.provider.connections.count.few": "{{count}} připojení",
   "dialog.provider.connections.count.many": "{{count}} připojení",

@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Fjern",
   "dialog.provider.accounts.removeConfirm": "Fjerne {{account}}?",
   "dialog.provider.anthropic.note": "Direkte tilgang til Claude-modeller via API-nøkkel",
-  "dialog.provider.claudeAgent.note": "Bruk Claude-abonnementet ditt eller en annen Claude Code-pålogging",
   "dialog.provider.connected": "Tilkoblet",
   "dialog.provider.connections.count.one": "{{count}} tilkobling",
   "dialog.provider.connections.count.other": "{{count}} tilkoblinger",

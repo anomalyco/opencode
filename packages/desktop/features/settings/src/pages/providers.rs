@@ -269,6 +269,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .map(|(seq, i)| (seq, i.id.clone(), i.name.clone()))
         .collect();
     popular.sort_unstable_by_key(|(seq, id, _)| (POPULAR.iter().position(|p| p == id), *seq));
+    // Claude Agent connects from Anthropic's row while both are still to connect (`providers.tsx`
+    // `popular`, `providers/catalog/order.ts` `listedUnder`, `opencode#70138`).
+    if popular.iter().any(|(_, id, _)| id == "anthropic") {
+        popular.retain(|(_, id, _)| id != "claude-agent");
+    }
     let more_words = t!("dialog.provider.viewAll");
     let more = text(more_words)
         .key("settings-providers-view-all")

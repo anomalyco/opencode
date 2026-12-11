@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "הסר",
   "dialog.provider.accounts.removeConfirm": "להסיר את {{account}}?",
   "dialog.provider.anthropic.note": "גישה ישירה לדגמי Claude באמצעות מפתח API",
-  "dialog.provider.claudeAgent.note": "השתמש בתוכנית Claude שלך או בהתחברות אחרת של Claude Code",
   "dialog.provider.connected": "מחובר",
   "dialog.provider.connections.count.one": "{{count}} חיבור",
   "dialog.provider.connections.count.other": "{{count}} חיבורים",

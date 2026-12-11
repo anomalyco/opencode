@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Kaldır",
   "dialog.provider.accounts.removeConfirm": "{{account}} kaldırılsın mı?",
   "dialog.provider.anthropic.note": "API anahtarıyla Claude modellerine doğrudan erişim",
-  "dialog.provider.claudeAgent.note": "Claude planınızı veya başka bir Claude Code oturumunu kullanın",
   "dialog.provider.connected": "Bağlı",
   "dialog.provider.connections.count.one": "{{count}} bağlantı",
   "dialog.provider.connections.count.other": "{{count}} bağlantı",

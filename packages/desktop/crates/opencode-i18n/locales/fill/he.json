@@ -194,7 +194,6 @@
   "dialog.provider.accounts.remove": "הסרה",
   "dialog.provider.accounts.removeConfirm": "להסיר את ⁨{{account}}⁩?",
   "dialog.provider.accounts.signOutIdentity": "להתנתק מ-{{identity}} בכל המקומות?",
-  "dialog.provider.claudeAgent.note": "שימוש בתוכנית Claude שלך או בכניסה אחרת ל-Claude Code",
   "dialog.provider.connected": "מחובר",
   "dialog.provider.connections.count.one": "חיבור אחד",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ חיבורים",

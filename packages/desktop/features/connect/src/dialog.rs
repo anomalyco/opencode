@@ -115,12 +115,16 @@ pub struct Dialog {
     pub completed: bool,
     /// OpenAI connected through ChatGPT token sharing, so the plan's welcome follows the close.
     pub chatgpt_welcome: bool,
+    /// The list narrowed to this provider's own sign-in and the providers listed under it; a
+    /// provider picked from it goes back to it (`dialog-machine.ts` `group`, `opencode#70138`).
+    pub group: Option<String>,
     pub provider: Option<Provider>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Selected { provider: String, from_picker: bool, accounts: Accounts },
+    GroupSelected(String),
     Input(ConnEvent),
     Result { session: u32, provider: String, event: ConnEvent, catalog: Option<Snapshot> },
     AccountsSynced(Accounts),
@@ -211,13 +215,22 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
         let leaving = d.provider.as_ref().map(|p| leave(d.session, p)).unwrap_or_default();
         let step = entry(provider, *from_picker, accounts, start);
         let p = Provider { id: provider.clone(), accounts: accounts.clone(), step, closed: false };
-        return (Dialog { session, provider: Some(p), ..d.clone() }, [leaving, wrap(session, provider, effects)].concat());
+        let group = if d.provider.is_none() { d.group.clone() } else { None };
+        return (Dialog { session, group, provider: Some(p), ..d.clone() }, [leaving, wrap(session, provider, effects)].concat());
     }
-    let Some(p) = &d.provider else { return same(vec![]) };
+    let Some(p) = &d.provider else {
+        return match event {
+            Event::GroupSelected(group) => (Dialog { group: Some(group), ..d.clone() }, vec![]),
+            // The header's root leads from a group back to every provider.
+            Event::Navigate(BackTarget::Picker) => (Dialog { group: None, ..d.clone() }, vec![]),
+            _ => same(vec![]),
+        };
+    };
     match event {
         // A breadcrumb targets a specific step. The root may skip the intermediate methods or
         // accounts step; a stale provider crumb must not choose a different destination.
-        Event::Navigate(BackTarget::Picker) => to_picker(d, p),
+        Event::Navigate(BackTarget::Picker) => to_picker(d, p, None),
+        Event::Navigate(BackTarget::Group) => to_picker(d, p, d.group.clone()),
         Event::Navigate(target) if Some(target) == back_target(d) => back(d, p),
         Event::Navigate(_) => same(vec![]),
         Event::AccountsSynced(accounts) => synced(d, p, accounts),
@@ -285,13 +298,14 @@ fn fresh(provider: &str, back: ReturnTo, connect: Conn) -> Step {
 pub enum BackTarget {
     Accounts,
     Methods,
+    Group,
     Picker,
 }
 
 /// Where Back goes from the step; none when there's nowhere to go.
 pub fn back_target(d: &Dialog) -> Option<BackTarget> {
     let p = d.provider.as_ref()?;
-    let picker = (!d.standalone).then_some(BackTarget::Picker);
+    let picker = (!d.standalone).then_some(if d.group.is_some() { BackTarget::Group } else { BackTarget::Picker });
     match &p.step {
         Step::Models => None,
         Step::Accounts { .. } => picker,
@@ -320,7 +334,7 @@ fn back(d: &Dialog, p: &Provider) -> Transition {
     let Some(target) = back_target(d) else { return (d.clone(), vec![]) };
     let Some(c) = p.step.connect() else { return (d.clone(), vec![]) };
     if target == BackTarget::Picker {
-        return to_picker(d, p);
+        return to_picker(d, p, None);
     }
     let (next, effects) = conn::transition(c, ConnEvent::Back);
     let effects = wrap(d.session, &p.id, effects);
@@ -335,11 +349,11 @@ fn back(d: &Dialog, p: &Provider) -> Transition {
     (with_step(d, p, step), effects)
 }
 
-fn to_picker(d: &Dialog, p: &Provider) -> Transition {
+fn to_picker(d: &Dialog, p: &Provider, group: Option<String>) -> Transition {
     if d.standalone {
         return (d.clone(), vec![]);
     }
-    (Dialog { session: d.session + 1, provider: None, ..d.clone() }, leave(d.session, p))
+    (Dialog { session: d.session + 1, group, provider: None, ..d.clone() }, leave(d.session, p))
 }
 
 /// Stops the sign-in the provider's step left running. Claude's check timer lands stale.

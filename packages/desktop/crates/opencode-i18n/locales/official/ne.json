@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "हटाउनुहोस्",
   "dialog.provider.accounts.removeConfirm": "{{account}} हटाउने हो?",
   "dialog.provider.anthropic.note": "API कुञ्जीमार्फत Claude मोडेलहरूमा प्रत्यक्ष पहुँच",
-  "dialog.provider.claudeAgent.note": "आफ्नो Claude योजना वा अर्को Claude Code लगइन प्रयोग गर्नुहोस्",
   "dialog.provider.connected": "जडान भएको",
   "dialog.provider.connections.count.one": "{{count}} जडान",
   "dialog.provider.connections.count.other": "{{count}} जडानहरू",

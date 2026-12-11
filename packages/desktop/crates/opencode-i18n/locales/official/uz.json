@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Olib tashlash",
   "dialog.provider.accounts.removeConfirm": "{{account}} olib tashlansinmi?",
   "dialog.provider.anthropic.note": "API kaliti orqali Claude modellariga bevosita kirish",
-  "dialog.provider.claudeAgent.note": "Claude tarifingiz yoki boshqa Claude Code hisobidan foydalaning",
   "dialog.provider.connected": "Ulangan",
   "dialog.provider.connections.count.one": "{{count}} ta ulanish",
   "dialog.provider.connections.count.other": "{{count}} ta ulanish",

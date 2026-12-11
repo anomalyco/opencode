@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Noņemt",
   "dialog.provider.accounts.removeConfirm": "Noņemt {{account}}?",
   "dialog.provider.anthropic.note": "Tieša piekļuve Claude modeļiem, izmantojot API atslēgu",
-  "dialog.provider.claudeAgent.note": "Izmantojiet savu Claude plānu vai citu Claude Code pierakstīšanos",
   "dialog.provider.connected": "Savienots",
   "dialog.provider.connections.count.one": "{{count}} savienojums",
   "dialog.provider.connections.count.other": "{{count}} savienojumi",

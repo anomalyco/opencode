@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Hiq",
   "dialog.provider.accounts.removeConfirm": "Të hiqet {{account}}?",
   "dialog.provider.anthropic.note": "Qasje e drejtpërdrejtë te modelet Claude përmes çelësit API",
-  "dialog.provider.claudeAgent.note": "Përdorni planin tuaj Claude ose një hyrje tjetër në Claude Code",
   "dialog.provider.connected": "I lidhur",
   "dialog.provider.connections.count.one": "{{count}} lidhje",
   "dialog.provider.connections.count.other": "{{count}} lidhje",

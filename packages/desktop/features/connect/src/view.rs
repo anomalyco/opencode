@@ -11,6 +11,8 @@ use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, el, ico
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
 
+use opencode_kit::integration::{Connection, Integration};
+
 use crate::catalog;
 use crate::dialog::{self, BackTarget, Event, Frame};
 use crate::ui::{self, BODY, BODY_MED, Fit};
@@ -27,13 +29,27 @@ const DESCRIPTION: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
 const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
 
+/// Claude Agent is its own provider, but people look for a Claude plan under Anthropic, so the
+/// lists of providers to connect show it there (`providers/catalog/order.ts` `listedUnder`,
+/// `opencode#70138`).
+const LISTED_UNDER: [(&str, &str); 1] = [("claude-agent", "anthropic")];
+
+pub(crate) fn listed_under(id: &str) -> Option<&'static str> {
+    LISTED_UNDER.iter().find(|(child, _)| *child == id).map(|(_, parent)| *parent)
+}
+
 fn popular_rank(id: &str) -> usize {
     POPULAR.iter().position(|&p| p == id).unwrap_or(POPULAR.len())
 }
 
-/// Muted note beside OpenCode Go while unconnected (`providerNote`, `#65466`).
+/// Muted note beside an unconnected row: OpenCode Go's tagline (`#65466`) and, in Anthropic's
+/// group, what Claude Agent signs in with (`providerNote`, `opencode#70138`).
 fn provider_note(id: &str) -> Option<&'static str> {
-    (id == "opencode-go").then(|| opencode_i18n::t!("dialog.provider.opencodeGo.tagline"))
+    match id {
+        "opencode-go" => Some(opencode_i18n::t!("dialog.provider.opencodeGo.tagline")),
+        "claude-agent" => Some(opencode_i18n::t!("dialog.provider.claudeAgent.note")),
+        _ => None,
+    }
 }
 
 pub struct Row {
@@ -45,26 +61,54 @@ pub struct Row {
     pub disabled: bool,
 }
 
+fn row_of(i: &Integration, name: String, connections: &[&Connection]) -> Row {
+    Row {
+        id: i.id.clone(),
+        name,
+        account: connections.first().map(|c| c.label.clone()),
+        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()),
+        disabled: i.connect_methods().is_empty() && i.accounts().is_empty(),
+    }
+}
+
 pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
     let open = host.connect().dialog();
     let query = open.map_or(String::new(), |o| o.search.text.trim().to_owned());
     let fold = ui::search_fold();
     let list = catalog::integrations(host, crate::connect_dir(host)).unwrap_or_default();
-    let rows: Vec<Row> = list
+    let listed: Vec<&Integration> = list
         .iter()
+        .map(|i| &**i)
         .filter(|i| i.source.as_deref() != Some("mcp"))
         // OpenCode Go connects through OpenCode: listed only for someone who saved a Go key (`#65466`).
         .filter(|i| i.id != "opencode-go" || i.connections.iter().any(|c| c.credential))
-        .filter(|i| fold.contains(&format!("{} {}", i.id, i.name), &query))
-        .map(|i| Row {
-            id: i.id.clone(),
-            name: i.name.clone(),
-            account: i.connections.first().map(|c| c.label.clone()),
-            needs_sign_in: i.connections.first().is_some_and(|c| c.status.is_some()),
-            disabled: i.connect_methods().is_empty() && i.accounts().is_empty(),
-        })
         .collect();
-    let connected = |r: &Row| r.account.is_some();
+    // A provider's row stands for the providers listed under it too, which come first once the
+    // row is opened (`ProviderPicker` `members`, `opencode#70138`).
+    let members = |id: &str| -> Vec<&Integration> {
+        let under = listed.iter().filter(|i| listed_under(&i.id) == Some(id));
+        under.chain(listed.iter().filter(|i| i.id == id)).copied().collect()
+    };
+    if let Some(group) = open.and_then(|o| o.dialog.group.as_deref()) {
+        let rows = members(group)
+            .into_iter()
+            .map(|i| {
+                // Inside its group a provider's own row is named for how it signs in: the header carries its name.
+                let name = if i.id == group { i.connect_methods().iter().map(|m| m.title()).collect::<Vec<_>>().join(", ") } else { i.name.clone() };
+                row_of(i, name, &i.connections.iter().collect::<Vec<_>>())
+            })
+            .collect();
+        return vec![("", rows)];
+    }
+    let rows: Vec<Row> = listed
+        .iter()
+        .filter(|i| !listed_under(&i.id).is_some_and(|parent| listed.iter().any(|l| l.id == parent)))
+        .filter_map(|i| {
+            let of = members(&i.id);
+            let found = of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), &query));
+            found.then(|| row_of(i, i.name.clone(), &of.iter().flat_map(|m| m.connections.iter()).collect::<Vec<_>>()))
+        })
+        .collect();    let connected = |r: &Row| r.account.is_some();
     let (mut connected_rows, rest): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(connected);
     // Popular providers keep their Popular order; the rest are alphabetical after them (opencode#66897).
     connected_rows.sort_by(|a, b| {
@@ -88,6 +132,16 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
 /// The rows the arrows move through: every one but those connected from the environment only.
 fn rows(host: &dyn ConnectHost) -> Vec<String> {
     groups(host).into_iter().flat_map(|(_, r)| r).filter(|r| !r.disabled).map(|r| r.id).collect()
+}
+
+/// The highlight starts over with the list: a group opens on its first row, which Enter picks, and
+/// every provider on none (`ProviderPicker`'s effect, `opencode#70138`).
+pub(crate) fn enter_group(host: &mut dyn ConnectHost) {
+    let Some(grouped) = host.connect().dialog().filter(|o| o.dialog.provider.is_none()).map(|o| o.dialog.group.is_some()) else { return };
+    let first = if grouped { rows(host).into_iter().next() } else { None };
+    if let Some(open) = host.connect_mut().dialog_mut() {
+        open.active = first;
+    }
 }
 
 /// ↑ ↓ and ↵ in the list.
@@ -121,7 +175,12 @@ pub fn picker_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
 /// The dialog's name: the list's, or the step's title.
 pub fn title(host: &dyn ConnectHost) -> String {
     let Some(open) = host.connect().dialog() else { return String::new() };
-    let Some(p) = &open.dialog.provider else { return opencode_i18n::t!("dialog.provider.title").into() };
+    let Some(p) = &open.dialog.provider else {
+        return match open.dialog.group.as_deref() {
+            Some(group) => opencode_i18n::t!("provider.connect.title", provider = step_name(host, group)),
+            None => opencode_i18n::t!("dialog.provider.title").into(),
+        };
+    };
     let name = step_name(host, &p.id);
     match dialog::body(&open.dialog) {
         dialog::Body::Models => opencode_i18n::t!("provider.connect.models.title", provider = name),
@@ -131,8 +190,7 @@ pub fn title(host: &dyn ConnectHost) -> String {
 
 fn pick(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
     tx.instant();
-    let accounts = crate::accounts_of(host, id);
-    crate::connect_event(host, Event::Selected { provider: id.to_owned(), from_picker: true, accounts }, tx);
+    crate::select(host, id, tx);
 }
 
 fn close_on_backdrop(host: &mut dyn ConnectHost, authorizing: bool, tx: &mut Tx) {
@@ -255,38 +313,39 @@ fn crumb<H: ConnectHost + 'static>(content: El, key: &'static str, name: String,
 
 fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -> El {
     let close = close_button::<H>(p);
+    let root = opencode_i18n::t!("provider.connect.breadcrumb.root");
+    let root_crumb = |target| crumb::<H>(text(root).font(TITLE).color(p.faint), "connect-crumb-root", root.into(), target);
+    // The last crumb is where the dialog is; the ones before it lead back (`dialog.tsx` crumbs).
+    let named = |id: &str, key: &'static str, last: bool, target| {
+        let name = step_name(s, id);
+        let label = if last { text(name.clone()).font(BODY_MED).color(p.text) } else { text(name.clone()).font(TITLE).color(p.faint) };
+        crumb::<H>(row().shrink().min_w(0.0).gap(6.0).center_y().child(ui::provider_mark(id, p.icon)).child(label.truncate()), key, name, target)
+    };
+    let group = open.dialog.group.as_deref();
     match frame {
-        // `.search-dialog`: 10 pt above and at the end, 14 before, 6 below.
-        Frame::Picker => build_picker_header(p, close),
         Frame::Models => el(),
+        // `.search-dialog`: 10 pt above and at the end, 14 before, 6 below.
+        Frame::Picker => match group {
+            // A group's header is the path to it (`crumbs`, `opencode#70138`).
+            Some(id) => build_provider_header(p, vec![root_crumb(Some(BackTarget::Picker)), named(id, "connect-crumb-group", true, None)], None, close),
+            None => build_picker_header(p, close),
+        },
         Frame::Provider | Frame::Accounts => {
             let Some(provider) = open.dialog.provider.as_ref() else { return row() };
-            let root = opencode_i18n::t!("provider.connect.breadcrumb.root");
-            let name = step_name(s, &provider.id);
-            let target = dialog::back_target(&open.dialog).filter(|t| *t != BackTarget::Picker);
-            let root_crumb = crumb::<H>(
-                text(root).font(TITLE).color(p.faint),
-                "connect-crumb-root",
-                root.into(),
-                (!open.dialog.standalone).then_some(BackTarget::Picker),
-            );
-            let provider_crumb = crumb::<H>(
-                row()
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(6.0)
-                    .center_y()
-                    .child(ui::provider_mark(&provider.id, p.icon))
-                    .child(text(name.clone()).font(BODY_MED).color(p.text).truncate()),
-                "connect-crumb-provider",
-                name,
-                target,
-            );
-            build_provider_header(p, root_crumb, provider_crumb, remote_label(s, p, &provider.id), close)
+            // The provider's own sign-in is picked from its group, so its crumb names the group and leads back to it.
+            let own = group.is_some_and(|id| *id == provider.id);
+            let target = dialog::back_target(&open.dialog).filter(|t| match t {
+                BackTarget::Picker => false,
+                BackTarget::Group => own,
+                _ => true,
+            });
+            let mut crumbs = vec![root_crumb((!open.dialog.standalone).then_some(BackTarget::Picker))];
+            crumbs.extend(group.filter(|_| !own).map(|id| named(id, "connect-crumb-group", false, Some(BackTarget::Group))));
+            crumbs.push(named(&provider.id, "connect-crumb-provider", true, target));
+            build_provider_header(p, crumbs, remote_label(s, p, &provider.id), close)
         }
     }
 }
-
 fn build_header_row(lead: El, remote: Option<El>, close: El) -> El {
     // `.search-dialog` (`#64882`): 14 pt above, 16 at the sides, 8 below.
     row().key("connect-header").w_full().pt(14.0).px(16.0).pb(8.0).child(lead).children(remote).child(close.mr(-2.0))
@@ -299,16 +358,18 @@ fn build_picker_header(p: &Pal, close: El) -> El {
     build_header_row(copy, None, close)
 }
 
-fn build_provider_header(p: &Pal, root_crumb: El, provider_crumb: El, remote: Option<El>, close: El) -> El {
-    let nav = row()
+fn build_provider_header(p: &Pal, crumbs: Vec<El>, remote: Option<El>, close: El) -> El {
+    let mut nav = row()
         .role("navigation").label_static(opencode_i18n::t!("provider.connect.breadcrumb.label"))
-        .grow(1.0).shrink().min_w(0.0).gap(4.0).center_y()
-        .child(root_crumb)
-        .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted))
-        .child(provider_crumb);
+        .grow(1.0).shrink().min_w(0.0).gap(4.0).center_y();
+    for (at, crumb) in crumbs.into_iter().enumerate() {
+        if at > 0 {
+            nav = nav.child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted));
+        }
+        nav = nav.child(crumb);
+    }
     build_header_row(nav, remote, close)
 }
-
 /// The searchable list (`ProviderPicker`).
 fn picker<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal) -> El {
     let field = TextInput::new(&open.search)
@@ -335,7 +396,11 @@ fn picker<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal) -> El {
             build_group_section(p, title, row_els)
         })
         .collect();
-    build_picker_frame(p, field, sections)
+    // A group has no search field, so the list itself takes the keys (`ProviderPicker`, `opencode#70138`).
+    if open.dialog.group.is_some() {
+        return build_focus_host(title(s), build_picker_frame(p, None, sections));
+    }
+    build_picker_frame(p, Some(field), sections)
 }
 
 fn build_group_section(p: &Pal, title: &'static str, rows: Vec<El>) -> El {
@@ -343,18 +408,20 @@ fn build_group_section(p: &Pal, title: &'static str, rows: Vec<El>) -> El {
         .key(format!("connect-group-{title}"))
         .w_full()
         .gap(2.0)
-        .child(el().px(8.0).pt(10.0).pb(2.0).child(text(title).font(ui_dialog::COMPACT_SECTION_STYLE).color(p.faint)))
+        .children((!title.is_empty()).then(|| el().px(8.0).pt(10.0).pb(2.0).child(text(title).font(ui_dialog::COMPACT_SECTION_STYLE).color(p.faint))))
         .children(rows)
 }
 
-fn build_picker_frame(p: &Pal, field: El, sections: Vec<El>) -> El {
+fn build_picker_frame(p: &Pal, field: Option<El>, sections: Vec<El>) -> El {
     // The hairline reaches across the body's 8 pt padding (`dialog.tsx:266,328`: `px-2 pb-2`, `after:!-mx-2`).
-    let search = col()
-        .key("connect-search-row")
-        .w_full()
-        .gap(6.0)
-        .child(field)
-        .child(rune::hairline(p.border).key("connect-search-rule").mx(-8.0));
+    let search = field.map(|field| {
+        col()
+            .key("connect-search-row")
+            .w_full()
+            .gap(6.0)
+            .child(field)
+            .child(rune::hairline(p.border).key("connect-search-rule").mx(-8.0))
+    });
     let mut list = col().key("connect-groups").w_full().gap(2.0).pb(32.0);
     if sections.is_empty() {
         list = list.child(row().key("connect-empty").w_full().h(96.0).center().child(text(opencode_i18n::t!("dialog.provider.empty")).font(BODY).color(p.muted)));
@@ -370,7 +437,7 @@ fn build_picker_frame(p: &Pal, field: El, sections: Vec<El>) -> El {
         .px(8.0)
         .pb(8.0)
         .gap(2.0)
-        .child(search)
+        .children(search)
         // No bar, as Desktop hides it (`[scrollbar-width:none]`, `providers/connect/dialog.tsx:338`).
         .child(opencode_ui::scroller::scroller("connect-list").hidden(col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 40.0), list))
 }

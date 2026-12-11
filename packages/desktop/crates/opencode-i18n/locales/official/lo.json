@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "ເອົາອອກ",
   "dialog.provider.accounts.removeConfirm": "ເອົາ {{account}} ອອກບໍ?",
   "dialog.provider.anthropic.note": "ເຂົ້າເຖິງໂມເດວ Claude ໂດຍກົງຜ່ານລະຫັດ API",
-  "dialog.provider.claudeAgent.note": "ໃຊ້ແພັກເກດ Claude ຂອງທ່ານ ຫຼືການເຂົ້າສູ່ລະບົບ Claude Code ອື່ນ",
   "dialog.provider.connected": "ເຊື່ອມຕໍ່ແລ້ວ",
   "dialog.provider.connections.count.one": "{{count}} ການເຊື່ອມຕໍ່",
   "dialog.provider.connections.count.other": "{{count}} ການເຊື່ອມຕໍ່",

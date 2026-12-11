@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Aýyr",
   "dialog.provider.accounts.removeConfirm": "{{account}} aýrylsynmy?",
   "dialog.provider.anthropic.note": "API açary bilen Claude modellerine göni giriş",
-  "dialog.provider.claudeAgent.note": "Claude meýilnamaňyzy ýa-da başga Claude Code girişini ulanyň",
   "dialog.provider.connected": "Birikdirildi",
   "dialog.provider.connections.count.one": "{{count}} birikme",
   "dialog.provider.connections.count.other": "{{count}} birikme",

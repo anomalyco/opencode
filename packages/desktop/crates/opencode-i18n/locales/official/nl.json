@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Verwijderen",
   "dialog.provider.accounts.removeConfirm": "{{account}} verwijderen?",
   "dialog.provider.anthropic.note": "Directe toegang tot Claude-modellen via een API-sleutel",
-  "dialog.provider.claudeAgent.note": "Gebruik je Claude-abonnement of een andere Claude Code-aanmelding",
   "dialog.provider.connected": "Verbonden",
   "dialog.provider.connections.count.one": "{{count}} verbinding",
   "dialog.provider.connections.count.other": "{{count}} verbindingen",

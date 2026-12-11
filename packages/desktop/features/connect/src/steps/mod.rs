@@ -32,7 +32,7 @@ pub(super) const CONSOLE_URL: &str = "https://opencode.ai/console";
 
 /// Which step the inputs belong to: a new one starts them empty.
 pub fn inputs_id(d: &Dialog) -> String {
-    let Some(p) = &d.provider else { return "picker".into() };
+    let Some(p) = &d.provider else { return d.group.as_ref().map_or("picker".into(), |group| format!("group:{group}")) };
     let step = match &p.step {
         Step::Models => "models".to_owned(),
         Step::Accounts { .. } => "accounts".to_owned(),

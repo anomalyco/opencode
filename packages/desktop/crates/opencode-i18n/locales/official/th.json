@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "ลบ",
   "dialog.provider.accounts.removeConfirm": "ลบ {{account}} หรือไม่?",
   "dialog.provider.anthropic.note": "เข้าถึงโมเดล Claude โดยตรงผ่านคีย์ API",
-  "dialog.provider.claudeAgent.note": "ใช้แพ็กเกจ Claude ของคุณหรือการเข้าสู่ระบบ Claude Code อื่น",
   "dialog.provider.connected": "เชื่อมต่อแล้ว",
   "dialog.provider.connections.count.one": "{{count}} การเชื่อมต่อ",
   "dialog.provider.connections.count.other": "{{count}} การเชื่อมต่อ",

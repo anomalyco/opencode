@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Хориҷ кардан",
   "dialog.provider.accounts.removeConfirm": "{{account}} хориҷ карда шавад?",
   "dialog.provider.anthropic.note": "Дастрасии мустақим ба моделҳои Claude тавассути калиди API",
-  "dialog.provider.claudeAgent.note": "Нақшаи Claude ё воридшавии дигари Claude Code-ро истифода баред",
   "dialog.provider.connected": "Пайваст",
   "dialog.provider.connections.count.one": "{{count}} пайваст",
   "dialog.provider.connections.count.other": "{{count}} пайваст",

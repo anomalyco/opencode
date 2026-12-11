@@ -194,7 +194,6 @@
   "dialog.provider.accounts.remove": "削除",
   "dialog.provider.accounts.removeConfirm": "{{account}} を削除しますか？",
   "dialog.provider.accounts.signOutIdentity": "すべての場所から {{identity}} をサインアウトしますか？",
-  "dialog.provider.claudeAgent.note": "Claude プランまたは別の Claude Code のログインを使用します",
   "dialog.provider.connected": "接続済み",
   "dialog.provider.connections.count.other": "{{count}} 件の接続",
   "dialog.provider.description": "OpenCode が使用できるようにサービスを接続します。",

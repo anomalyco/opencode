@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "제거",
   "dialog.provider.accounts.removeConfirm": "{{account}} 계정을 삭제하시겠습니까?",
   "dialog.provider.anthropic.note": "API 키로 Claude 모델에 직접 액세스",
-  "dialog.provider.claudeAgent.note": "Claude 플랜 또는 다른 Claude Code 로그인 사용",
   "dialog.provider.connected": "연결됨",
   "dialog.provider.connections.count.one": "연결 {{count}}개",
   "dialog.provider.connections.count.other": "연결 {{count}}개",

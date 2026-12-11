@@ -455,7 +455,24 @@ mod scenes {
         super::preview_step(s, "opencode", Step::Models);
     }
 
+    /// Anthropic and Claude Agent, both still to connect: the list shows one row for the two.
+    fn anthropic_and_claude(s: &mut App) {
+        use opencode_feature_connect::seed_catalogs;
+        use opencode_kit::integration::Integration;
+        let claude = Method { kind: MethodKind::External, id: Some("claude-login".into()), label: Some("Claude Agent".into()), form: vec![] };
+        let integration = |id: &str, name: &str, method| Integration { id: id.into(), name: name.into(), methods: vec![method], ..Default::default() };
+        seed_catalogs(s, vec![integration("anthropic", "Anthropic", api_key_method()), integration("claude-agent", "Claude Agent", claude)], vec![]);
+    }
+
     rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+        ("connect-list-grouped", |s| {
+            anthropic_and_claude(s);
+            super::open(s, None, false, &mut rune::Tx::default());
+        }),
+        ("connect-group", |s| {
+            anthropic_and_claude(s);
+            super::open(s, Some("anthropic"), false, &mut rune::Tx::default());
+        }),
         ("connect-models", single_models),
         ("connect-models-multi", multi_models),
         ("connect-models-long", long_models),

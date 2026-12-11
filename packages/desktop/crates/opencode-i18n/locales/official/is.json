@@ -292,7 +292,6 @@
   "dialog.provider.accounts.remove": "Fjarlægja",
   "dialog.provider.accounts.removeConfirm": "Fjarlægja {{account}}?",
   "dialog.provider.anthropic.note": "Beinn aðgangur að Claude-líkönum með API-lykli",
-  "dialog.provider.claudeAgent.note": "Notaðu Claude-áskriftina þína eða aðra Claude Code-innskráningu",
   "dialog.provider.connected": "Tengt",
   "dialog.provider.connections.count.one": "{{count}} tenging",
   "dialog.provider.connections.count.other": "{{count}} tengingar",

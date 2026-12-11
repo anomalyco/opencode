@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "সরান",
   "dialog.provider.accounts.removeConfirm": "{{account}} সরাবেন?",
   "dialog.provider.anthropic.note": "API কী-এর মাধ্যমে Claude মডেলে সরাসরি অ্যাক্সেস",
-  "dialog.provider.claudeAgent.note": "আপনার Claude প্ল্যান বা অন্য কোনো Claude Code লগইন ব্যবহার করুন",
   "dialog.provider.connected": "সংযুক্ত",
   "dialog.provider.connections.count.one": "{{count}}টি সংযোগ",
   "dialog.provider.connections.count.other": "{{count}}টি সংযোগ",

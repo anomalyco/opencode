@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Премахване",
   "dialog.provider.accounts.removeConfirm": "Премахване на {{account}}?",
   "dialog.provider.anthropic.note": "Директен достъп до моделите Claude чрез API ключ",
-  "dialog.provider.claudeAgent.note": "Използвайте своя план за Claude или друг вход в Claude Code",
   "dialog.provider.connected": "Свързан",
   "dialog.provider.connections.count.one": "{{count}} връзка",
   "dialog.provider.connections.count.other": "{{count}} връзки",

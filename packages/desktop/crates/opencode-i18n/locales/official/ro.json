@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Elimină",
   "dialog.provider.accounts.removeConfirm": "Elimini {{account}}?",
   "dialog.provider.anthropic.note": "Acces direct la modelele Claude prin cheia API",
-  "dialog.provider.claudeAgent.note": "Folosește abonamentul Claude sau altă autentificare Claude Code",
   "dialog.provider.connected": "Conectat",
   "dialog.provider.connections.count.few": "{{count}} conexiuni",
   "dialog.provider.connections.count.one": "{{count}} conexiune",

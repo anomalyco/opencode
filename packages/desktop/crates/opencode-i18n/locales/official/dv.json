@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "ނައްތާލާ",
   "dialog.provider.accounts.removeConfirm": "⁨{{account}}⁩ ނައްތާލަންތަ؟",
   "dialog.provider.anthropic.note": "API ކީއަކުން Claude މޮޑެލްތަކަށް ސީދާ އެކްސެސް",
-  "dialog.provider.claudeAgent.note": "ތިބާގެ Claude ޕްލޭން ނުވަތަ އެހެން Claude Code ލޮގިނެއް ބޭނުންކުރާ",
   "dialog.provider.connected": "ގުޅިފައި",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ ކަނެކްޝަން",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ ކަނެކްޝަންތައް",

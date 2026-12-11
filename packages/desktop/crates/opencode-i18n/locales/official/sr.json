@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Уклони",
   "dialog.provider.accounts.removeConfirm": "Уклонити {{account}}?",
   "dialog.provider.anthropic.note": "Директан приступ Claude моделима путем API кључа",
-  "dialog.provider.claudeAgent.note": "Користите свој Claude план или другу Claude Code пријаву",
   "dialog.provider.connected": "Повезано",
   "dialog.provider.connections.count.few": "{{count}} везе",
   "dialog.provider.connections.count.one": "{{count}} веза",

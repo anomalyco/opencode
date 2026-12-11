@@ -194,7 +194,6 @@
   "dialog.provider.accounts.remove": "إزالة",
   "dialog.provider.accounts.removeConfirm": "هل تريد إزالة ⁨{{account}}⁩؟",
   "dialog.provider.accounts.signOutIdentity": "هل تريد تسجيل الخروج من {{identity}} في كل مكان؟",
-  "dialog.provider.claudeAgent.note": "استخدم خطة Claude أو تسجيل دخول آخر إلى Claude Code",
   "dialog.provider.connected": "متصل",
   "dialog.provider.connections.count.few": "⁨{{count}}⁩ اتصالات",
   "dialog.provider.connections.count.many": "⁨{{count}}⁩ اتصالًا",

@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "წაშლა",
   "dialog.provider.accounts.removeConfirm": "წაიშალოს {{account}}?",
   "dialog.provider.anthropic.note": "Claude-ის მოდელებზე პირდაპირი წვდომა API გასაღებით",
-  "dialog.provider.claudeAgent.note": "გამოიყენეთ თქვენი Claude-ის გეგმა ან სხვა Claude Code ანგარიში",
   "dialog.provider.connected": "დაკავშირებულია",
   "dialog.provider.connections.count.one": "{{count}} კავშირი",
   "dialog.provider.connections.count.other": "{{count}} კავშირი",

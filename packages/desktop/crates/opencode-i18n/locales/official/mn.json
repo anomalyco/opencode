@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Хасах",
   "dialog.provider.accounts.removeConfirm": "{{account}}-ийг хасах уу?",
   "dialog.provider.anthropic.note": "API түлхүүрээр Claude загваруудад шууд хандах",
-  "dialog.provider.claudeAgent.note": "Өөрийн Claude багц эсвэл өөр Claude Code нэвтрэлтийг ашиглах",
   "dialog.provider.connected": "Холбогдсон",
   "dialog.provider.connections.count.one": "{{count}} холболт",
   "dialog.provider.connections.count.other": "{{count}} холболт",

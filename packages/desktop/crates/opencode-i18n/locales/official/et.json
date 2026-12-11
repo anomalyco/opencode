@@ -291,7 +291,6 @@
   "dialog.provider.accounts.remove": "Eemalda",
   "dialog.provider.accounts.removeConfirm": "Kas eemaldada {{account}}?",
   "dialog.provider.anthropic.note": "Otsejuurdepääs Claude’i mudelitele API-võtmega",
-  "dialog.provider.claudeAgent.note": "Kasuta oma Claude'i paketti või muud Claude Code'i sisselogimist",
   "dialog.provider.connected": "Ühendatud",
   "dialog.provider.connections.count.one": "{{count}} ühendus",
   "dialog.provider.connections.count.other": "{{count}} ühendust",
