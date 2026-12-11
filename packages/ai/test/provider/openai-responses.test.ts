@@ -5065,6 +5065,28 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("fails with AIError instead of dying on a malformed image_generation_call result", () =>
+    Effect.gen(function* () {
+      const error = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "response.output_item.done",
+                item: { type: "image_generation_call", id: "ig_bad", status: "completed", result: { b64_json: "aGk=" } },
+              },
+              { type: "response.completed", response: {} },
+            ),
+          ),
+        ),
+        Effect.flip,
+      )
+
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.message).toContain("malformed image_generation_call")
+    }),
+  )
+
   it.effect("decodes code_interpreter_call as provider-executed events with code input", () =>
     Effect.gen(function* () {
       const item = {

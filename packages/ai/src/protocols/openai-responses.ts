@@ -329,9 +329,25 @@ const checkpointBody = {
   }),
 }
 
-const hostedToolResult = Effect.fnUntraced(function* (item: ResponsesHostedTools.Item) {
+const ImageGenerationCallItem = Schema.Struct({
+  result: optionalNull(Schema.String),
+  output_format: optionalNull(Schema.String),
+  error: Schema.optional(Schema.Unknown),
+})
+
+const hostedToolResult = Effect.fnUntraced(function* (raw: ResponsesHostedTools.Item) {
+  const item = yield* Schema.decodeUnknownEffect(ImageGenerationCallItem)(raw).pipe(
+    Effect.mapError((cause) =>
+      ProviderShared.eventError(
+        ADAPTER,
+        "OpenAI Responses returned a malformed image_generation_call item",
+        ProviderShared.encodeJson(raw),
+        cause,
+      ),
+    ),
+  )
   const isError = item.error !== undefined && item.error !== null
-  if (item.type === "image_generation_call" && item.result) {
+  if (item.result) {
     yield* Effect.fromResult(Base64.decode(item.result)).pipe(
       Effect.mapError((cause) =>
         ProviderShared.eventError(ADAPTER, "OpenAI Responses returned invalid image base64", undefined, cause),
@@ -349,7 +365,7 @@ const hostedToolResult = Effect.fnUntraced(function* (item: ResponsesHostedTools
       ],
     }
   }
-  return isError ? { type: "error" as const, value: item.error } : { type: "json" as const, value: item }
+  return isError ? { type: "error" as const, value: item.error } : { type: "json" as const, value: raw }
 })
 
 const HOSTED_TOOLS = {
