@@ -2,6 +2,7 @@
 
 pub use opencode_feature_review::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;
 
 use opencode_code_view::ExpandMode;

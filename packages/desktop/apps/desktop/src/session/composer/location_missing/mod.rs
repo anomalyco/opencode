@@ -638,6 +638,7 @@ impl Feature<App> for LocationMissingFeature {
 }
 
 /// What a scene shows the card doing.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub(crate) enum Shown {
     Idle,
@@ -648,6 +649,7 @@ pub(crate) enum Shown {
 }
 
 /// A scene's session with its folder gone, in a Git project with three other worktrees.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn scene(s: &mut App, shown: Shown) {
     crate::scenes::open_scene(s);
     let Route::Session { id, server } = (*s.route).clone() else { return };
@@ -679,6 +681,7 @@ pub(crate) fn scene(s: &mut App, shown: Shown) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("location-missing", |s| scene(s, Shown::Idle)),
     ("location-missing-moving", |s| scene(s, Shown::Moving)),

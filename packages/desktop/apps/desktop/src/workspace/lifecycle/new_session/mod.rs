@@ -9,6 +9,7 @@
 //! with the prompt restored in the composer.
 
 mod machine;
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;
 
 pub use machine::{FAILED, Starts};

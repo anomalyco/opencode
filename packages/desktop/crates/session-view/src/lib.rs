@@ -22,6 +22,7 @@ pub mod diagram;
 pub mod disclosure;
 pub mod experiments;
 pub mod dock;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fixture;
 pub mod fold;
 pub mod follow;
@@ -40,6 +41,7 @@ pub mod returning;
 pub mod run_state;
 pub mod session_chips;
 pub mod sources_chip;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod story;
 pub mod style;
 pub mod subagent_card;

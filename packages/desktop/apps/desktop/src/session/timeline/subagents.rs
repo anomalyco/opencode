@@ -521,6 +521,7 @@ impl Feature<App> for SubagentsFeature {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod stories {
     //! A finished subagent's page: its timeline, and the composer that answers it.
 

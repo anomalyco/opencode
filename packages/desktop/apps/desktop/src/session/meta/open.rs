@@ -524,6 +524,7 @@ impl App {
     }
 
     /// Applies the fixture's streaming turn at once (the finished session).
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn finish_stream(&mut self) {
         let events = self.fixture_run.fixture["stream"]["events"].as_array().cloned().unwrap_or_default();
         for e in events {

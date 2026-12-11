@@ -2,6 +2,7 @@
 
 pub use opencode_feature_inbox::queue::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod story;
 
 use std::collections::HashMap;
@@ -9,7 +10,9 @@ use std::collections::HashMap;
 use opencode_feature_inbox::send_failed::SendFailedHost;
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{PathAttachment, Prompt, Write};
-use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, PromptComment, Transcript};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::model::InboxItem;
+use opencode_kit::model::{Attachment, Delivery, Inbox, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::{KeyEvent, TextEdit, Tx};
 
@@ -495,6 +498,7 @@ impl Feature<App> for InboxFeature {
 
 /// The `queue*` scenes: the open session busy with `n` prompts queued, over the question dock
 /// when `ask`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn scene(s: &mut App, n: usize, ask: bool) {
     crate::scenes::busy_scene(s);
     let Route::Session { id, .. } = (*s.route).clone() else { return };
@@ -509,6 +513,7 @@ pub fn scene(s: &mut App, n: usize, ask: bool) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // Busy with prompts queued above the composer or above the question dock;
     // `queue-question-morph` answers the question at 1.5 s and asks again at 2.5 s.
@@ -530,6 +535,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
 
 /// Timeline › Sends behind waiting steers: two steers wait, the run stops, and two more sends
 /// join them under Working, in the order the server delivers them all.
+#[cfg(not(target_arch = "wasm32"))]
 mod behind_story {
     use rune::Play;
     use serde_json::json;

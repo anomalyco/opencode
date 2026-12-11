@@ -23,6 +23,7 @@ mod panel;
 mod pose;
 pub mod process;
 mod residency;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod scenes;
 pub mod snapshot;
 pub mod spans;
@@ -46,7 +47,12 @@ pub(crate) use self::panel::{PluginLiveChart, live_chart_source};
 pub use self::panel::{dep_version, perf_theme, pub_version, render_edge, snapshot_for_window};
 pub(crate) use self::pose::on_frame_drawn;
 use self::process::AllocatorStats;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::scenes::seed_view_data;
+#[cfg(target_arch = "wasm32")]
+pub fn seed_view_data(_app: &App) -> crate::plugin_host::services::Data {
+    crate::plugin_host::services::Data::Nil
+}
 use crate::App;
 use crate::shell::tick_cadence::{
     PERF_POLL_WAKE_KEY, PerfPollClock, PerfPollEffect, PerfPollEvent, WakeEffect, apply_wake,
@@ -66,6 +72,7 @@ enum PanelMode {
     /// Toggled open by the user; survives OS window minimize/hide while capture stays paused.
     Open,
     /// Deterministic headless `--snap` fixture scene (`scenes.rs`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Seeded,
 }
 

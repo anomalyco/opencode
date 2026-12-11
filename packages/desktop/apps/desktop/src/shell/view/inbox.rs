@@ -7,6 +7,7 @@ use crate::restore::{InboxUi, WorkingPlacement};
 use crate::tabs::pins::{self, PinRef};
 use opencode_i18n::t;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod archived_peek_scene;
 mod drafts;
 mod menu;

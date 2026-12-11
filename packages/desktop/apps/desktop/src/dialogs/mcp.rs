@@ -152,6 +152,7 @@ impl Feature<App> for McpFeature {
 
 // `--scene mcp-sign-in-long`: a sign-in that failed with an error longer than the dialog, which
 // scrolls in it.
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("mcp-sign-in-long", |s| {
         use std::fmt::Write as _;

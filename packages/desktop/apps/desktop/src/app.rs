@@ -20,12 +20,15 @@ use crate::{
     Route, appearance, background, commands, context_window, demo, dictation, dirs, events, files,
     find, history, inbox_model, jobs, keymap, knobs, launch, layout_state, model_prefs,
     plugin_host, popup, projects, prompt_history, recent_page, restore, send_failed, servers,
-    session_catalog, session_pages, session_status, settings, shortcuts, slash, start_location, status_toast, stop,
+    session_catalog, session_pages, session_status, settings, shortcuts, start_location, status_toast, stop,
     switcher, tabs, telemetry, turn_diffs, view, wall_ms, windows,
 };
 
 // A static, not a const: a const's bytes are copied into every codegen unit that names it.
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) static FIXTURE: &str = include_str!("../assets/fixture.json");
+#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+pub(crate) static FIXTURE: &str = "";
 
 pub use opencode_runtime::TabStatus;
 
@@ -289,11 +292,11 @@ impl App {
         let deferred = fixture_path.is_none() && launch::deferred();
         let want_live = fixture_path.is_none() && !demo::requested() && (deferred || flag("--live") || (!headless()));
         if want_live && app.load_live(server, false) { return app; }
-        let src = match &fixture_path {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+        app.load_fixture(&match &fixture_path {
             Some(p) => std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")),
             None => FIXTURE.to_owned(),
-        };
-        app.load_fixture(&src);
+        });
         // The demo plays on Kit's own zoom; a fixture run never saves it.
         if demo::requested() && arg("--zoom").is_none() && !headless() && let Some(z) = tabs::load_zoom() {
             *app.zoom = clamp_zoom(z);
@@ -355,11 +358,12 @@ impl App {
         app
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn load_fixture(&mut self, src: &str) {
         let (v, transcripts) = opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}"));
         self.composer_ext.pickers.load(&v);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).load(&v);
-        self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.load_fixture(slash::commands(&v["commands"]));
+        self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.load_fixture(crate::slash::commands(&v["commands"]));
         *self.fixture_run.base_ms = v["now"].as_i64().unwrap_or(0);
         *self.now_ms = *self.fixture_run.base_ms;
         *self.projects = opencode_kit::model::parse_projects(&v["projects"]);
@@ -395,6 +399,8 @@ impl App {
         }
     }
 
+    #[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+    pub(crate) fn load_fixture(&mut self, _src: &str) {}
     pub(crate) fn load_live(&mut self, server: Server, fallback_fixture: bool) -> bool {
         *self.settings = settings::load();
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);

@@ -68,6 +68,7 @@ pub(super) fn view(p: &Pal, day: &str, f: &Fold<'_>, open: bool, rows: Vec<El>, 
 
 /// `n` sessions Flow made among the fixture's, a minute or so apart through today, the first
 /// `running` of them still working: Home on a day Flow runs.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn add_flow(s: &mut App, n: usize, running: usize) {
     let Some(base) = s.sessions.iter().find(|x| x.parent.is_none()).cloned() else { return };
     let tasks = ["r1-blood-b6-islands", "r1-rust-b1-logagg", "r1-blood-b5-ranges", "r1-blood-b7-tsvjoin", "envcheck-rust", "envcheck-blood-shipped"];
@@ -85,6 +86,7 @@ pub(crate) fn add_flow(s: &mut App, n: usize, running: usize) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod story {
     use rune::{El, Play, col};
 

@@ -558,6 +558,7 @@ fn open_group_menu(s: &mut App, group_id: &str, at: rune::PopupAnchor, align: ru
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn seed_consolidated_scene(s: &mut App, side: bool) {
     crate::scenes::open_scene(s);
     s.finish_stream();
@@ -572,6 +573,7 @@ fn seed_consolidated_scene(s: &mut App, side: bool) {
     if let Some(third) = ids.get(2) { pins::update(s, |d| d.move_to_group(PinRef::new(server.clone(), third), "g1")); }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // Consolidated Tabs: one loose pinned session + one colored pin group (2 sessions), side tabs.
     ("sidebar-consolidated", |s| seed_consolidated_scene(s, true)),

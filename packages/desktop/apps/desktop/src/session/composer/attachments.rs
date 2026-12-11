@@ -103,6 +103,7 @@ pub(crate) fn remove_button(p: &Pal, name: &str, w: f32, on: impl Fn(&mut App) +
     session_view::composer::attachments::remove_button(p, name, w, on)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("reply-image", |s| {
         crate::open_scene(s);

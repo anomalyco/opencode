@@ -658,6 +658,7 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn seed_tab_groups_scene(s: &mut App) {
     crate::scenes::open_scene(s);
     s.finish_stream();
@@ -666,6 +667,7 @@ fn seed_tab_groups_scene(s: &mut App) {
     s.settings.tab_groups = Some(true);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     // Experimental Tab groups: side tabs grouped by project.
     ("sidebar-tab-groups-project", |s| {

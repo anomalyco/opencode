@@ -9,6 +9,7 @@
 
 pub mod actions;
 pub mod auto_groups;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod badges;
 pub mod groups;
 pub mod hints;

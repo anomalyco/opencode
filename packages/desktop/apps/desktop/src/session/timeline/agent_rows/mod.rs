@@ -65,5 +65,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     opencode_feature_timeline_extras::agent_rows::poll(s, tx)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod steered_stories;
+#[cfg(not(target_arch = "wasm32"))]
 mod event_marks_stories;

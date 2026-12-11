@@ -9,6 +9,7 @@
 //! State lives in an explicit per-window state machine (`State::Hidden` | `State::Shown`) stored in
 //! `App::kernel.slots`.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod scenes;
 mod view;
 
@@ -27,6 +28,7 @@ use crate::jobs::Apply;
 use crate::pickers::PickerHost as _;
 use crate::{App, Route};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use scenes::{go_access_error, go_limit_error};
 pub(crate) use view::tray;
 

@@ -35,7 +35,10 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
         find: slot_is(sl, &crate::find::FIND, |f| f.is_open()),
         model_picker: s.composer_ext.pickers.open() == Some(crate::pickers::Kind::Model),
         dictation: crate::dictation::needs_poll(s),
+        #[cfg(not(target_arch = "wasm32"))]
         egg: slot_is(sl, &crate::egg::EGG, |e| e.live.is_some()) || crate::egg::sound::capturing(),
+        #[cfg(target_arch = "wasm32")]
+        egg: false,
         hover_prefetch: slot_is(sl, &crate::session::pages::HOVER_PREFETCH, |hp| hp.is_pending()),
     }
 }

@@ -75,12 +75,14 @@ impl Feature<App> for TipsFeature {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn force_scene(s: &mut App, tip: Tip) {
     crate::scenes::open_scene(s);
     s.finish_stream();
     let _ = opencode_feature_tips::force(s, tip);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("tip-browse", |s| force_scene(s, Tip::Browse)),
     ("tip-hex", |s| force_scene(s, Tip::Hex)),

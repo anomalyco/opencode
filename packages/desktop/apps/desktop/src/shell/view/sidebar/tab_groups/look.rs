@@ -328,11 +328,14 @@ pub(super) fn rule(l: &Label, joins: bool) -> Option<El> {
 }
 
 /// A red drop on a dark tile and a blue chosen colour, so `Icon tint` has hues to take.
+#[cfg(not(target_arch = "wasm32"))]
 const DROP: &str = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='%23201a1c'/><path d='M32 11C32 11 17 29 17 39.5a15 15 0 0 0 30 0C47 29 32 11 32 11Z' fill='%23e5484d'/></svg>";
+#[cfg(not(target_arch = "wasm32"))]
 const LEAF: &str = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='%23153a2a'/><path d='M16 44C16 24 30 14 50 14C50 34 38 48 18 48Z' fill='%2346a758'/></svg>";
 
 /// Project-grouped side tabs long enough to scroll: every root session open, two projects with
 /// image icons and one with a chosen colour (`Side tabs` knobs, edge fades).
+#[cfg(not(target_arch = "wasm32"))]
 fn many(s: &mut App) {
     crate::scenes::open_scene(s);
     s.finish_stream();
@@ -357,6 +360,7 @@ fn many(s: &mut App) {
     tg::set_mode(s, Mode::Project);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("sidebar-tab-groups-many", many),
     // The same, filtering for "toolchain" with the field focused (an open `On demand` field).

@@ -541,6 +541,7 @@ impl Feature<App> for ProjectsFeature {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("remote-folders", |s| remote_picker::open_preview(s)),
 ]);

@@ -10,6 +10,7 @@ pub(crate) mod look;
 mod menu;
 pub(crate) mod preview;
 mod row;
+#[cfg(not(target_arch = "wasm32"))]
 mod story;
 
 /// A status's mark in a side row's slot, shared by every sidebar row.

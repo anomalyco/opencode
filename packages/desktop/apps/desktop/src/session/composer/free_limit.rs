@@ -61,6 +61,7 @@ pub enum Event {
     LimitHit { created_ms: i64, retry_after_ms: Option<i64> },
     Tick { now_ms: i64 },
     /// Used by scenes/stories to force a specific panel state without persisting.
+    #[cfg(not(target_arch = "wasm32"))]
     Seed(State),
 }
 
@@ -100,6 +101,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
             Effects::one(Effect::Persist(None))
         }
         (_, Event::Tick { .. }) => Effects::none(),
+        #[cfg(not(target_arch = "wasm32"))]
         (_, Event::Seed(next)) => {
             *state = next;
             Effects::none()
@@ -294,6 +296,7 @@ impl Feature<App> for FreeLimitFeature {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn scene(s: &mut App, reset_at: Option<i64>) {
     crate::scenes::open_scene(s);
     // Keep only a free OpenCode model so `has_paid_provider()` stays false in the scene.
@@ -306,6 +309,7 @@ fn scene(s: &mut App, reset_at: Option<i64>) {
     dispatch(s, Event::Seed(State::Active { reset_at }));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("free-limit", |s| {
         let at = *s.now_ms + 3 * 3_600_000;

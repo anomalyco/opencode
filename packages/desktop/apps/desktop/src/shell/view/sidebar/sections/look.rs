@@ -294,6 +294,7 @@ pub(super) fn tick(s: &App, p: &Pal, picked: bool) -> Option<El> {
 
 /// Two adjacent sections over loose tabs (`Section end`), and with `picks`, four of the loose
 /// tabs picked: a run of three and one apart (`Selection fill`, `Selection shape`, `Group bar`).
+#[cfg(not(target_arch = "wasm32"))]
 fn sections_scene(s: &mut App, picks: bool) {
     crate::scenes::open_scene(s);
     s.finish_stream();
@@ -322,6 +323,7 @@ fn sections_scene(s: &mut App, picks: bool) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("sidebar-sections-ends", |s| sections_scene(s, false)),
     ("sidebar-sections-picked", |s| sections_scene(s, true)),

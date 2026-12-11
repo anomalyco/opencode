@@ -47,7 +47,6 @@ opencode-code-view = { path = "../../crates/opencode-code-view" }
 opencode-feature-annotations = { path = "../../features/annotations" }
 opencode-feature-composer-input = { path = "../../features/composer-input" }
 opencode-feature-connect = { path = "../../features/connect" }
-opencode-feature-egg = { path = "../../features/egg" }
 opencode-feature-files = { path = "../../features/files" }
 opencode-feature-find = { path = "../../features/find" }
 opencode-feature-history = { path = "../../features/history" }
@@ -72,8 +71,6 @@ opencode-feature-workspace-tools = { path = "../../features/workspace-tools" }
 opencode-kernel = { path = "../../crates/opencode-kernel" }
 opencode-platform = { path = "../../crates/opencode-platform" }
 opencode-servers = { path = "../../crates/opencode-servers" }
-crc32fast = "1"
-flate2 = "1"
 opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-runtime = { path = "../../crates/opencode-runtime" }
@@ -106,11 +103,14 @@ terminal = { path = "../../crates/terminal" }
 rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
+crc32fast = "1"
+flate2 = "1"
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.3"
 hex-client = { path = "../../crates/hex-client" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
+opencode-feature-egg = { path = "../../features/egg" }
 opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }

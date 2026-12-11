@@ -2,7 +2,9 @@
 
 pub use opencode_feature_annotations::quote::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod card_stories;
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;
 
 use opencode_kit::client::Server;

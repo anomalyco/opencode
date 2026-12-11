@@ -383,4 +383,5 @@ impl App {
 }
 
 pub(crate) mod saved;
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;

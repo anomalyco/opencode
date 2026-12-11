@@ -283,6 +283,7 @@ pub(crate) fn save_first_screen(s: &mut App) {
 
 /// A story's window whose server didn't answer; `checking` while a Retry the person pressed is
 /// on its way (its answer never comes).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn story_offline(s: &mut App, checking: bool) {
     let Some(server) = window_server(s) else { return };
     let phase = if checking {

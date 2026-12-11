@@ -283,6 +283,7 @@ impl Feature<App> for BackgroundNoticeFeature {
 }
 
 /// Shows the notice directly for --scene background-notice visual and interactive verification.
+#[cfg(not(target_arch = "wasm32"))]
 fn preview_notice(s: &mut App) {
     crate::open_scene(s);
     s.finish_stream();
@@ -292,6 +293,7 @@ fn preview_notice(s: &mut App) {
     let _ = dispatch(s, Event::QuitRequested { keep_running: true }, &mut Tx::default());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("background-notice", preview_notice),
 ]);

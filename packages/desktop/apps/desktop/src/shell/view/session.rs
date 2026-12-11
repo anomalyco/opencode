@@ -12,6 +12,7 @@ pub(crate) use session_view::timeline::{
     timeline_row_builds,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, color: Color, width: f32) -> El {
     session_view::style::markdown_tinted::<App>(p, src, fade, streaming, color, width)
 }
@@ -456,16 +457,19 @@ const PILL_WAIT: f32 = 0.3;
 
 /// The storybook's stages (`stories.rs`): the open session's timeline and what sits under it,
 /// its header, and its composer with the subagent capsule over it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn story_session(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     session_body(s, p, id, "session", true, false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn story_header(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     header(s, p, s.session(id), s.transcripts.get(id), crate::panels::view::toggle_in_strip(s))
 }
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) fn story_composer(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return composer_dock(s, p) };
     let pills = if s.session(id).is_some_and(|i| i.parent.is_some()) { Vec::new() } else { pills(s, p, id) };

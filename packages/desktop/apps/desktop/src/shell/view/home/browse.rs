@@ -401,6 +401,7 @@ pub(super) fn landing(s: &App, p: &Pal) -> El {
         .children((!home_main.is_empty()).then(|| col().key("plugin-home-main").w_full().max_w(super::SESSIONS_MAX).px(24.0).pt(12.0).gap(8.0).children(home_main)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("sidebar-customize-landing", |s| {
         crate::scenes::side_tabs(s);

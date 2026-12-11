@@ -359,6 +359,7 @@ impl Feature<App> for MentionsFeature {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod chip_stories {
     //! Timeline › Session chips (scene `session-chips`): a reply naming its subagent's session id
     //! as plain text and in inline code, one the server doesn't have, and the same id in a code

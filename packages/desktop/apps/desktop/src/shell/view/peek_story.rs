@@ -1,6 +1,8 @@
 //! Sidebar › Peek: the closed sidebar peeking over a session from the window's start edge, then
 //! sliding back. R replays it; P and L peek and leave by hand, and D docks from the peek.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use super::*;
 use crate::layout_state::PeekEvent;
 use crate::stories::{Story, Trigger, replay, stage};

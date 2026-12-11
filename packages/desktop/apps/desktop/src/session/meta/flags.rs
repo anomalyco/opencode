@@ -549,6 +549,7 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
     let server = crate::servers::runtime::active(s).clone();
     let store = s.kernel.slots.get_mut(&FLAGS);

@@ -383,6 +383,7 @@ fn type_prompt(s: &mut App) -> bool {
     true
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod scenes {
     use super::{DeepLink, DeepLinkEvent, Queued};
     use crate::App;

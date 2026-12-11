@@ -288,6 +288,7 @@ impl App {
     }
 
     /// Puts a scene's integrations and providers in the server's default slot, as a sync would.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn seed_catalogs(&mut self, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) { seed_catalogs(self, integrations, providers); }
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }
@@ -358,6 +359,7 @@ impl Feature<App> for ConnectFeature {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod scenes {
     //! The connect dialog's steps that only a write reaches, as scenes (`--scene connect-models`):
     //! a run that can't write still shows them. Each sets the step as the simulated server leaves

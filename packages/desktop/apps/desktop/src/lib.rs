@@ -260,6 +260,7 @@ pub use shell::nav::route::Route;
 pub use shell::panels;
 pub use surfaces::automations;
 pub use surfaces::code_view;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use stories::scenes::open_scene;
 pub(crate) use tick::{poll, setup, visibility};
 #[allow(unused_imports)]

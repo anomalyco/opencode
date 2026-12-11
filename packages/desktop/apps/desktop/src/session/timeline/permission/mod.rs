@@ -120,6 +120,7 @@ pub fn failed(s: &mut App, e: &WireError) -> bool {
 }
 
 // The fixture session at rest; a bash permission arrives 0.6 s in (`--at 1.5` for a still).
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("permission", |s| {
         crate::open_scene(s);
@@ -131,4 +132,5 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     }),
 ]);
 
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;

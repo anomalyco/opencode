@@ -335,6 +335,7 @@ pub fn picker(s: &App, p: &Pal) -> Option<[El; 2]> {
     opencode_feature_workspace_tools::new_worktree::picker::<App>(s, p)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("worktree-draft", |s| {
         let Some(project) = opencode_kit::model::parse_project(&serde_json::json!({

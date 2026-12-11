@@ -18,7 +18,7 @@ pub(crate) use crate::shell::{
     nav::{history, layout_state, pinch, route},
     overlays,
     tabs,
-    tabs::{actions as tab_actions, badges as tab_badges, hints as tab_hints, recently_closed},
+    tabs::{actions as tab_actions, hints as tab_hints, recently_closed},
     view,
 };
 
@@ -43,7 +43,7 @@ pub(crate) use crate::session::{
     pages as session_pages,
     timeline::{
         agent_rows, auto_accept, diagram, find, fork, genui, message_nav, permission, question,
-        rewind, shell_fold, short_group, subagents, todos, tool_open,
+        rewind, subagents, todos, tool_open,
     },
 };
 
@@ -76,4 +76,16 @@ pub(crate) use crate::surfaces::office;
 pub(crate) use crate::dialogs::{connect, mcp, model_picker, model_prefs, settings};
 
 #[allow(unused_imports)]
-pub(crate) use crate::stories::{demo, demo_script, fixture_ids, open as open_story, scenes};
+pub(crate) use crate::stories::{demo, scenes};
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[allow(unused_imports)]
+pub(crate) use crate::stories::fixture_ids;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unused_imports)]
+pub(crate) use crate::session::timeline::{shell_fold, short_group};
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unused_imports)]
+pub(crate) use crate::shell::tabs::badges as tab_badges;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unused_imports)]
+pub(crate) use crate::stories::{demo_script, open as open_story};

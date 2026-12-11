@@ -9,8 +9,11 @@ pub(crate) mod reply;
 pub(crate) use self::pose::{
     code_pose_stamp, html_pose_doc_stamp, pane_pose_bottom_corners, pose_chrome_stamp,
 };
+#[cfg(not(target_arch = "wasm32"))]
 mod link_tip_stories;
+#[cfg(not(target_arch = "wasm32"))]
 mod markdown_stories;
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;
 mod workspace;
 

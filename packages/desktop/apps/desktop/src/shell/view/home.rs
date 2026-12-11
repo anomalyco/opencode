@@ -678,6 +678,7 @@ fn no_servers_connected_home(p: &Pal) -> El {
     session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod no_server_story {
     use rune::{El, Play, col};
 

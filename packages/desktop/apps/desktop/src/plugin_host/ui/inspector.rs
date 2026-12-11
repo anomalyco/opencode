@@ -41,6 +41,7 @@ pub(crate) static PLUGIN_INSPECTOR: opencode_kernel::Slot<InspectorSlot> = openc
 pub enum SceneEval {
     #[default]
     Idle,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Pending { vm_logs: Vec<String>, repl: Vec<String> },
 }
 
@@ -657,6 +658,7 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
 
 // `--scene plugin-inspector`: opens Settings › Extensions › Plugins with the Plugin Inspector modal
 // live on the `browser` plugin, real console output, and a live evaluated REPL expression.
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("plugin-inspector", |s| {
         crate::open_scene(s);

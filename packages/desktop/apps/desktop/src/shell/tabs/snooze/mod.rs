@@ -10,6 +10,7 @@
 //! A snoozed session opened again by hand is no longer snoozed, and turning the Lab off brings
 //! every snoozed tab back.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod story;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};

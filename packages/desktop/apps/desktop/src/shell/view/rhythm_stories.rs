@@ -2,6 +2,8 @@
 //! timeline's vertical rhythm spaces (`session_view::timeline::rhythm`): paragraphs around a code
 //! block, background work coming back, a thought, subagent capsules, and the next prompt.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use opencode_kit::model::parse_messages;
 use rune::Play;
 use serde_json::{Value, json};

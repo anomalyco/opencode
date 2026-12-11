@@ -517,6 +517,7 @@ pub(super) fn is_worktree(project: Option<&Project>, dir: &str) -> bool {
 /// The layout's test scene: Home with the fixture's sessions in the Inbox, one in each state. The
 /// fixture already has a permission waiting, two runs and two unread; this adds a question
 /// waiting, a failed run and when the runs started.
+#[cfg(not(target_arch = "wasm32"))]
 fn scene(s: &mut App) {
     *s.layout = crate::layout_state::Shell::at_rest(TabLayout::Inbox);
     s.settings.tab_layout = TabLayout::Inbox;
@@ -528,4 +529,5 @@ fn scene(s: &mut App) {
     if let Some(info) = s.sessions.iter_mut().find(|i| i.id == "ses_fx0007aaaaaaaaaaaaaaaaaa") { info.set_outcome(Some("failed")); }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [("layout-inbox", scene)]);

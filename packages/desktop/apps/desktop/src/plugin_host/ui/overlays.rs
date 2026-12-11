@@ -7,8 +7,8 @@ use session_view::palette::Elevate as _;
 use super::surfaces::render;
 use crate::App;
 use crate::palette::Pal;
-use crate::plugin_host::services::{self, map};
-use crate::plugin_host::{Flyout, FlyoutEvent, OpenDialog, Overlay, requests};
+use crate::plugin_host::services::map;
+use crate::plugin_host::{Flyout, FlyoutEvent, Overlay, requests};
 
 /// The open plugin popover and the scrim under it that closes it.
 pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
@@ -217,10 +217,11 @@ pub fn dialog_view_in(app: &App, p: &Pal, cx: &rune::Cx<App>, target: opencode_p
 
 // `--scene plugin-dialog`: the updater's beta notes dialog with 30 notes, as its `Dialog:Open`
 // leaves it; past the normal height its content scrolls.
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("plugin-dialog", |s| {
         let note = |i: usize| serde_json::json!({ "sha": format!("{i:07}"), "type": "feat", "summary": format!("Change number {i} to the app, described in a sentence long enough to wrap") });
         let notes = serde_json::json!({ "notes": { "added": (1..=20).map(note).collect::<Vec<_>>(), "fixed": (21..=30).map(note).collect::<Vec<_>>(), "total": 30, "more": false }, "previous": "1.0.0" });
-        s.plugins.dialog = Some(OpenDialog { plugin: "updater".into(), id: "beta".into(), data: services::json_to_data(&notes) });
+        s.plugins.dialog = Some(crate::plugin_host::OpenDialog { plugin: "updater".into(), id: "beta".into(), data: crate::plugin_host::services::json_to_data(&notes) });
     }),
 ]);

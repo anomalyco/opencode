@@ -1,7 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::model::Message;
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 use crate::{App, Route};
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) fn open_scene(s: &mut App) {
     opencode_ui::readability::reset_table_look();
     let id = s.fixture_run.fixture["open"].as_str().map(str::to_owned).or_else(|| s.sessions.first().map(|x| x.id.to_string()));
@@ -10,11 +13,13 @@ pub(crate) fn open_scene(s: &mut App) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_settled(s: &mut App) {
     open_scene(s);
     s.finish_stream();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn busy_scene(s: &mut App) {
     open_settled(s);
     if let Route::Session { id, .. } = (*s.route).clone() {
@@ -26,16 +31,19 @@ pub(crate) fn busy_scene(s: &mut App) {
 }
 
 /// Shows the scene in side tabs rather than Desktop's default top tabs.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn side_tabs(s: &mut App) {
     s.settings.tab_layout = crate::layout_state::TabLayout::Vertical;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.tab_layout);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_side_tabs(s: &mut App) {
     open_settled(s);
     side_tabs(s);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_consolidated_list(s: &mut App) {
     open_settled(s);
     s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
@@ -45,6 +53,7 @@ fn open_consolidated_list(s: &mut App) {
 
 /// Ensures each `(id, title, created, updated)` child session exists under `parent` (inheriting
 /// its project and directory, falling back to `default_dir`) and marks it running when `running`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn seed_subagents(
     s: &mut App,
     parent: &str,
@@ -78,11 +87,12 @@ pub(crate) fn seed_subagents(
 }
 
 /// A named scene: `--snap SCENE` and `--list-scenes`.
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) type Scene = (&'static str, fn(&mut App));
 
 /// The app's scenes in the order `--list-scenes` shows them. One not named here goes after these, by
 /// module path.
-#[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+#[cfg(not(target_arch = "wasm32"))]
 const ORDER: &[&str] = &[
     "home",
     "no-server",
@@ -114,6 +124,7 @@ const ORDER: &[&str] = &[
 ];
 
 /// Opens the built-in fixture session and queues its live streaming turn for playback.
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) fn streaming_scene(s: &mut App) {
     open_scene(s);
     // Playback starts on the first poll.
@@ -122,19 +133,22 @@ pub(crate) fn streaming_scene(s: &mut App) {
     }
 }
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(crate) fn all() -> Vec<Scene> {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     {
         vec![("streaming", streaming_scene)]
     }
-    #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+    #[cfg(not(target_arch = "wasm32"))]
     {
         crate::stories::ordered(rune_register::collect(&SCENE_LIST), ORDER, |s| s.0)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::slice!(pub(crate) SCENE_LIST: Scene);
 
+#[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(SCENE_LIST: Scene = [
     ("home", |_| {}),
     ("session", open_settled),

@@ -2,6 +2,8 @@
 //! narrowest panel a window can leave up to a roomy one, so what drops and folds shows side by
 //! side (p263). S gives the header the closed sidebar's room; A shows the agent's picker.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use super::*;
 use crate::stories::{Story, Trigger, replay, stage};
 

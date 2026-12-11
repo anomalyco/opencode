@@ -9,6 +9,7 @@ use rune_knobs::{Group, Knob};
 use crate::App;
 use crate::palette::Pal;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod stories;
 
 /// How project icons catch the light (`project_icon::Finish`). Soft candy dome by default;
