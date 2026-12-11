@@ -10,11 +10,11 @@
 #   OPENCODE_RUNE_VERSION        (stamped into apps/desktop/Cargo.toml first)
 #   OPENCODE_RUNE_BUILD_CHANNEL  (compiled in; `opencode-desktop --version` prints both)
 #   OPENCODE_RUNE_APP_NAME       (default: "OpenCode (Rune)"; "OpenCode" on the stable channel)
-#   OPENCODE_RUNE_BUNDLE_ID      (default: "anomaly.opencode-rune")
+#   OPENCODE_RUNE_BUNDLE_ID      (default: "anomaly.opencode-rune"; "ai.opencode.desktop" on stable)
 #   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon.icns"; the stable channel's is
 #                                 "$ROOT/apps/desktop/assets/icon-prod/icon.icns", plus its Liquid Glass
 #                                 icon.icon compiled to Assets.car when actool is there)
-#   OPENCODE_RUNE_URL_SCHEME     (default: "opencode-rune")
+#   OPENCODE_RUNE_URL_SCHEME     (default: "opencode-rune"; "opencode" on stable)
 #   OPENCODE_RUNE_TARGET         (optional Cargo target triple, e.g. x86_64-apple-darwin)
 #   OPENCODE_RUNE_PROFILE        (default: "release"; e.g. "release-thin" for faster dev CI; a pull request
 #                                 from a branch with "thin-build" in its name builds release-thin)
@@ -50,20 +50,24 @@ OUT=${1:?usage: build-app.sh OUT}
 : "${OPENCODE_RUNE_VERSION:?Set OPENCODE_RUNE_VERSION}"
 : "${OPENCODE_RUNE_BUILD_CHANNEL:?Set OPENCODE_RUNE_BUILD_CHANNEL}"
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-# The stable channel is the production OpenCode: its name and icons, not the Rune build's.
+# The stable channel uses the production OpenCode identity and icons.
 if [ "$OPENCODE_RUNE_BUILD_CHANNEL" = stable ]; then
   PRODUCT_NAME=OpenCode
+  DEFAULT_BUNDLE_ID=ai.opencode.desktop
+  DEFAULT_URL_SCHEME=opencode
   ICON_DIR=$ROOT/apps/desktop/assets/icon-prod
   DEFAULT_ICON=$ICON_DIR/icon.icns
 else
   PRODUCT_NAME="OpenCode (Rune)"
+  DEFAULT_BUNDLE_ID=anomaly.opencode-rune
+  DEFAULT_URL_SCHEME=opencode-rune
   ICON_DIR=
   DEFAULT_ICON=$ROOT/apps/desktop/assets/icon.icns
 fi
 APP_NAME=${OPENCODE_RUNE_APP_NAME:-$PRODUCT_NAME}
-BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-anomaly.opencode-rune}
+BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}
 ICON_PATH=${OPENCODE_RUNE_ICON:-$DEFAULT_ICON}
-URL_SCHEME=${OPENCODE_RUNE_URL_SCHEME:-opencode-rune}
+URL_SCHEME=${OPENCODE_RUNE_URL_SCHEME:-$DEFAULT_URL_SCHEME}
 PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
 # (release-thin), so a change can be sized and timed as that channel ships it.

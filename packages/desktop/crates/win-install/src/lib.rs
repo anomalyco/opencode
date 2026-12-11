@@ -9,7 +9,7 @@
 //! Start menu\Programs\OpenCode (Rune).lnk              AppUserModelID set, so a pin and the
 //! Desktop\OpenCode (Rune).lnk (optional)               window share one taskbar button
 //! HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\<app id>    Apps & features
-//! HKCU\Software\Classes\<app scheme>                   the app's links and toast clicks (never `opencode`)
+//! HKCU\Software\Classes\<app scheme>                   the app's links and toast clicks (`opencode` on stable)
 //! HKCU\Software\Classes\AppUserModelId\<app id>       the toasts' name and icon
 //! ```
 //!
@@ -24,7 +24,7 @@ pub mod resources;
 #[cfg(target_os = "windows")]
 mod win;
 
-pub use product::{EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, default_name, side_by_side};
+pub use product::{EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID, default_name, side_by_side};
 #[cfg(target_os = "windows")]
 pub use win::{Identity, RECEIPT, close_running, has_receipt, installed_by_setup, write_receipt, default_root, installed_root, other_installs, refresh, register, remove_dir, repair_scheme, running_under, settle_identity, unregister};
 #[cfg(target_os = "windows")]

@@ -8,7 +8,7 @@
 //! Only a live window with a person at it posts (`NotificationsHost::persists`), through
 //! `rune_notify`: Notification Center on macOS, toasts on Windows (`identify` gives the app its
 //! name and icon there), and `org.freedesktop.Notifications` on Linux (`identify` registers the
-//! display name and `opencode-rune` desktop entry). Where `rune_notify::available()` is `false`,
+//! display name and the build's desktop entry). Where `rune_notify::available()` is `false`,
 //! platform calls are safe no-ops.
 
 #![forbid(unsafe_code)]
@@ -382,8 +382,8 @@ pub fn clicked(click: &rune_notify::Click) {
 
 /// Gives a windowed run the app's identity before its window opens, writing nothing: on Windows
 /// the `AppUserModelID` its taskbar button groups under (the Start menu shortcut carries it too)
-/// and its toasts carry; on Linux the display name and `desktop-entry` hint (`opencode-rune`,
-/// matching `opencode-rune.desktop` and `rune::set_app_id`) so the notification daemon resolves
+/// and its toasts carry; on Linux the display name and `desktop-entry` hint matching the
+/// installed `.desktop` file and `rune::set_app_id` so the notification daemon resolves
 /// the app's name and icon. On Windows, the setup registered the toasts' name and icon and the
 /// app's URL scheme for the install (`win_install::register`), and [`settle_identity`] finds out
 /// after the first frame whether this is that install. macOS takes all of it from the bundle.
@@ -396,8 +396,11 @@ pub fn identify(product: &win_install::Product, headless: bool) {
         eprintln!("notifications: {e}");
     }
     #[cfg(target_os = "linux")]
-    if let Err(e) = rune_notify::register(&rune_notify::Identity::new("opencode-rune", product.name())) {
-        eprintln!("notifications: {e}");
+    {
+        let entry = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) { win_install::STABLE_ID } else { "opencode-rune" };
+        if let Err(e) = rune_notify::register(&rune_notify::Identity::new(entry, product.name())) {
+            eprintln!("notifications: {e}");
+        }
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = product;

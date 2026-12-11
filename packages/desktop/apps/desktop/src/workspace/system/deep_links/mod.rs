@@ -1,6 +1,5 @@
-//! Links opened with the app (`App::on_open_url`), on the app's own scheme (`opencode-rune://`,
-//! see `launch::product`). OpenCode Desktop's `opencode://` stays OpenCode Desktop's: Rune never
-//! registers it, so such a link opens OpenCode Desktop, or nothing when only Rune is installed.
+//! Links opened with the app (`App::on_open_url`) use `launch::product`'s scheme:
+//! `opencode://` on stable and `opencode-rune://` on dev.
 //!
 //! - `open-project?directory=<folder>` (and the older `open?project=<folder>`) asks the user to
 //!   confirm opening `<folder>` before adding it as a project (`opencode#65803`,

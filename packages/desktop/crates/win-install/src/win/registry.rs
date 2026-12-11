@@ -6,22 +6,23 @@ use std::path::{Path, PathBuf};
 use windows_registry::CURRENT_USER;
 
 use crate::product::FAMILY;
-use crate::{EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product};
+use crate::{EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID};
+use super::scheme::same_path;
 
 /// The toast icon the install folder ships (the release zip carries it beside the app).
 pub const NOTIFICATION_ICON: &str = "notification-icon.png";
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
-fn entry_key(p: &Product) -> String {
-    format!(r"{UNINSTALL}\{}", p.id())
+fn entry_key(id: &str) -> String {
+    format!(r"{UNINSTALL}\{id}")
 }
 
 /// Apps & features' entry: the name, version, publisher, icon and size, and the app itself as
 /// the uninstaller (`--uninstall`; `--quiet` for a silent one). The entry has no Modify or
 /// Repair: the setup installs over an install.
 pub fn write_entry(p: &Product, root: &Path, size_kb: u32) -> Result<(), String> {
-    let key = CURRENT_USER.create(entry_key(p)).map_err(|e| format!("uninstall entry: {e}"))?;
+    let key = CURRENT_USER.create(entry_key(p.id())).map_err(|e| format!("uninstall entry: {e}"))?;
     let exe = root.join(EXE);
     let exe = exe.to_string_lossy();
     let strings = [
@@ -43,18 +44,16 @@ pub fn write_entry(p: &Product, root: &Path, size_kb: u32) -> Result<(), String>
     Ok(())
 }
 
-/// Whether `name` is `family` itself or one of its channel builds (`<family>.<suffix>`).
-fn in_family(name: &str, family: &str) -> bool {
-    name.strip_prefix(family).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+/// The production ID, the Rune dev ID, or a suffixed Rune build (including older stable builds).
+fn in_family(name: &str) -> bool {
+    name == STABLE_ID || name.strip_prefix(FAMILY).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// The other builds of the app installed for the user (another channel, a pull request's build):
-/// their uninstall entries' keys, which share the product's id up to its first channel suffix.
+/// The uninstall entry keys for other builds installed for the user.
 pub fn other_entries(p: &Product) -> Vec<String> {
-    let family = p.family();
     let Ok(key) = CURRENT_USER.open(UNINSTALL) else { return Vec::new() };
     let Ok(names) = key.keys() else { return Vec::new() };
-    names.filter(|name| name != p.id() && in_family(name, family)).collect()
+    names.filter(|name| name != p.id() && in_family(name)).collect()
 }
 
 /// Whether an uninstall entry of any build of the app names `root` as its install location.
@@ -62,17 +61,17 @@ pub fn entry_at(root: &Path) -> bool {
     let Ok(key) = CURRENT_USER.open(UNINSTALL) else { return false };
     let Ok(names) = key.keys() else { return false };
     names
-        .filter(|name| in_family(name, FAMILY))
-        .any(|name| key.open(&name).and_then(|entry| entry.get_string("InstallLocation")).is_ok_and(|location| super::scheme::same_path(Path::new(&location), root)))
+        .filter(|name| in_family(name))
+        .any(|name| key.open(&name).and_then(|entry| entry.get_string("InstallLocation")).is_ok_and(|location| same_path(Path::new(&location), root)))
 }
 
-pub fn entry_root(p: &Product) -> Option<PathBuf> {
-    let location = CURRENT_USER.open(entry_key(p)).ok()?.get_string("InstallLocation").ok()?;
+pub fn entry_root(id: &str) -> Option<PathBuf> {
+    let location = CURRENT_USER.open(entry_key(id)).ok()?.get_string("InstallLocation").ok()?;
     (!location.is_empty()).then(|| PathBuf::from(location))
 }
 
 pub fn remove_entry(p: &Product) -> Option<String> {
-    let key = entry_key(p);
+    let key = entry_key(p.id());
     CURRENT_USER.open(&key).ok()?;
     CURRENT_USER.remove_tree(&key).ok().map(|()| format!("removed HKCU\\{key}"))
 }
@@ -130,7 +129,7 @@ fn identity_key(p: &Product) -> String {
 }
 
 /// Gives `opencode://` back to OpenCode Desktop when an earlier Rune build took it: the scheme
-/// still starts an `opencode-desktop.exe` (any Rune build, in any folder) or a program that's
+/// still starts an `opencode-desktop.exe` outside the registered stable install or a program that's
 /// gone. It points at OpenCode Desktop's executable when OpenCode Desktop is installed (found from
 /// its own Apps & features entry: OpenCode, then Beta, then Dev), as OpenCode Desktop registers it
 /// (`app.setAsDefaultProtocolClient`), and is removed otherwise. Any other program's stays.
@@ -139,8 +138,15 @@ pub fn hand_back_opencode() -> Option<String> {
     let command = CURRENT_USER.open(format!(r"{path}\shell\open\command")).ok()?.get_string("").ok()?;
     let program = PathBuf::from(command.trim_start().trim_start_matches('"').split('"').next().unwrap_or_default().trim());
     let ours = program.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(EXE));
-    if !ours && program.is_file() {
-        return None;
+    if program.is_file() {
+        if !ours {
+            return None;
+        }
+        if let Some(root) = entry_root(STABLE_ID)
+            && program.parent().is_some_and(|parent| same_path(parent, &root))
+        {
+            return None;
+        }
     }
     CURRENT_USER.remove_tree(&path).ok()?;
     let Some(official) = opencode_desktop() else { return Some(format!("removed HKCU\\{path} (it started {})", program.display())) };

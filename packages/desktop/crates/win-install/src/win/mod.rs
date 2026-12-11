@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::{EXE, Product};
+use crate::{EXE, OPENCODE_SCHEME, Product};
 
 pub(crate) mod folders;
 mod process;
@@ -29,7 +29,15 @@ pub fn other_installs(p: &Product) -> Vec<String> {
 
 /// The root `p`'s uninstall entry names, when it's installed.
 pub fn installed_root(p: &Product) -> Option<PathBuf> {
-    registry::entry_root(p)
+    registry::entry_root(p.id())
+}
+
+/// Only builds with a separate scheme give up a legacy claim to `opencode://`.
+fn hand_back_legacy_scheme(p: &Product) -> Option<String> {
+    if p.scheme().eq_ignore_ascii_case(OPENCODE_SCHEME) {
+        return None;
+    }
+    registry::hand_back_opencode()
 }
 
 /// Registers the install at `root`: the Start menu shortcut (and, when asked, the desktop
@@ -52,7 +60,7 @@ pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<
     registry::write_entry(p, root, size_kb(root))?;
     registry::write_scheme(p.scheme(), p.name(), &exe)?;
     registry::write_identity(p, root)?;
-    let done = registry::hand_back_opencode().into_iter().collect();
+    let done = hand_back_legacy_scheme(p).into_iter().collect();
     folders::associations_changed();
     Ok(done)
 }
@@ -61,12 +69,12 @@ pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<
 /// notification identity, and `opencode://` handed back if an earlier build took it. Does nothing
 /// when `root` isn't `p`'s registered install (a portable copy, a development build).
 pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
-    if !registry::entry_root(p).is_some_and(|r| same_path(&r, root)) {
+    if !installed_root(p).is_some_and(|r| same_path(&r, root)) {
         return Ok(Vec::new());
     }
     registry::write_entry(p, root, size_kb(root))?;
     registry::write_identity(p, root)?;
-    let done: Vec<String> = registry::hand_back_opencode().into_iter().collect();
+    let done: Vec<String> = hand_back_legacy_scheme(p).into_iter().collect();
     if !done.is_empty() {
         folders::associations_changed();
     }
@@ -78,7 +86,7 @@ pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
 /// launch writes no registration, so a copy's toasts show under whatever the setup (or, for a
 /// proof, its script) registered for its id. Call it off the UI thread, after the first frame.
 pub fn settle_identity(p: &Product, root: &Path) -> Identity {
-    if registry::entry_root(p).is_some_and(|r| same_path(&r, root)) {
+    if installed_root(p).is_some_and(|r| same_path(&r, root)) {
         return Identity::Installed;
     }
     Identity::Copy
@@ -94,7 +102,7 @@ pub fn repair_scheme(p: &Product, root: &Path) -> Option<String> {
     let exe = root.join(EXE);
     let running = std::env::current_exe().ok();
     let dirs_root = std::env::var_os("RUNE_DIRS_ROOT");
-    let entry_root = registry::entry_root(p);
+    let entry_root = installed_root(p);
     let command = registry::scheme_command(p.scheme());
     let write = SchemeWrite {
         exe_name: running.as_deref().and_then(Path::file_name),
@@ -137,7 +145,7 @@ pub fn unregister(p: &Product, root: &Path) -> Vec<String> {
     }
     done.extend(registry::remove_entry(p));
     done.extend(registry::remove_scheme_if_ours(p.scheme(), root));
-    done.extend(registry::hand_back_opencode());
+    done.extend(hand_back_legacy_scheme(p));
     done.extend(registry::remove_identity(p));
     if clear_notifications(p) {
         done.push(format!("cleared {}'s notifications from the notification center", p.id()));

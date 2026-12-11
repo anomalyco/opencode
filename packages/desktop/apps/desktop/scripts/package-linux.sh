@@ -40,8 +40,9 @@ doc=share/doc/opencode-rune
 scheme=${OPENCODE_RUNE_URL_SCHEME:-}
 if [[ -z $scheme ]]; then
   case $OPENCODE_RUNE_BUILD_CHANNEL in
+    stable) scheme=opencode ;;
+    beta) scheme=opencode-rune-beta ;;
     local) scheme=opencode-rune-dev ;;
-    stable | beta) scheme=opencode-rune-$OPENCODE_RUNE_BUILD_CHANNEL ;;
     *) scheme=opencode-rune ;;
   esac
 fi
