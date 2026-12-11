@@ -21,7 +21,7 @@ Body:
 - `trigger: Automation.Trigger`
 - `action: Automation.ActionInput`
 - `expires?: string` When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".
-- `timeout?: string` Code and shell actions only: max run duration (e.g. "10 minutes") or "none" for no limit. Default: 30s for code, no limit for shell.
+- `timeout?: string | false` Code and shell actions only: max run duration (e.g. "10 minutes") or false for no limit. Default: 30s for code, no limit for shell.
 
 Returns: `{ data: Automation.Info }`
 
