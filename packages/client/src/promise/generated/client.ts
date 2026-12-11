@@ -1790,6 +1790,7 @@ export function make(options: ClientOptions) {
                 trigger: input["trigger"],
                 action: input["action"],
                 expires: input["expires"],
+                timeout: input["timeout"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404],

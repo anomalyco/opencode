@@ -22,6 +22,7 @@ export const View = Schema.Struct({
   status: Automation.Status,
   nextDueAt: Schema.String.pipe(optional),
   expires: Schema.String.pipe(optional),
+  timeout: Schema.String.pipe(optional),
   runCount: Schema.Number,
   lastRunAt: Schema.String.pipe(optional),
   lastOutcome: Automation.Outcome.pipe(optional),
@@ -197,6 +198,7 @@ function summary(view: View) {
     view.status,
     view.nextDueAt && `next ${view.nextDueAt}`,
     view.expires && `expires ${view.expires}`,
+    view.timeout && `timeout ${view.timeout}`,
     action,
     view.lastOutput && `output: ${JSON.stringify(clip(view.lastOutput))}`,
   ]
@@ -264,6 +266,7 @@ function toView(info: Automation.Info): View {
     status: info.status,
     nextDueAt: local(info.nextDueAt),
     expires: local(info.expires),
+    timeout: info.timeout,
     runCount: info.runCount,
     lastRunAt: local(info.lastRunAt),
     lastOutcome: info.lastOutcome,

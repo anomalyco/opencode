@@ -222,6 +222,27 @@ const finished = (row: Pick<Row, "expires_at">, next: number | undefined) =>
 
 const expired = (row: Pick<Row, "expires_at">, now: number) => row.expires_at !== null && now > row.expires_at
 
+const timedOut = (timeout: string) => `Timed out after ${timeout}`
+
+/** Runs `effect`, switching to `orElse` once the row's timeout has passed since the run started at `now`. */
+const limited = <A, E, R, A2, E2, R2>(
+  row: Pick<Row, "timeout">,
+  now: number,
+  effect: Effect.Effect<A, E, R>,
+  orElse: (timeout: string) => Effect.Effect<A2, E2, R2>,
+) => {
+  const timeout = row.timeout
+  if (timeout === null) return effect
+  return Clock.currentTimeMillis.pipe(
+    Effect.flatMap((at) =>
+      Effect.timeoutOrElse(effect, {
+        duration: Math.max(0, now + millis(timeout) - at),
+        orElse: () => orElse(timeout),
+      }),
+    ),
+  )
+}
+
 const optionalTime = (value: number | null) => (value === null ? undefined : DateTime.makeUnsafe(value))
 
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
@@ -243,6 +264,7 @@ const toInfo = (row: Row, running: boolean): Info => ({
   lastRunAt: optionalTime(row.last_run_at),
   lastOutcome: row.last_outcome ?? undefined,
   lastOutput: row.last_output ?? undefined,
+  timeout: row.timeout ?? undefined,
   ...(running && { running }),
   state: row.state ?? undefined,
   time: { created: DateTime.makeUnsafe(row.time_created), updated: DateTime.makeUnsafe(row.time_updated) },
@@ -523,7 +545,11 @@ const layer = Layer.effect(
 
       const admitted = yield* Deferred.make<void, FileSystem.DirectoryNotFoundError>()
       yield* Effect.gen(function* () {
-        const started = yield* AutomationShell.start(owner, action, row.directory).pipe(Effect.result)
+        // The timeout counts from the run's start, launch included, and stops the command.
+        const fail = (timeout: string) => Effect.fail(new Error(timedOut(timeout)))
+        const started = yield* limited(row, now, AutomationShell.start(owner, action, row.directory), fail).pipe(
+          Effect.result,
+        )
 
         // Advance on launch, so the next timer slot or event can start before this command exits.
         yield* settle(
@@ -539,11 +565,14 @@ const layer = Layer.effect(
         )
         yield* Deferred.succeed(admitted, undefined)
 
-        const captured = Result.isSuccess(started) ? ShellResult.output(yield* started.success) : undefined
+        const ended = yield* (
+          Result.isSuccess(started) ? limited(row, now, started.success, fail) : Effect.fail(started.failure)
+        ).pipe(Effect.result)
+        const captured = Result.isSuccess(ended) ? ShellResult.output(ended.success) : undefined
         const output = captured
           ? `Exit code: ${captured.exit ?? "unknown"}\n${captured.output}`
-          : Result.isFailure(started)
-            ? started.failure.message
+          : Result.isFailure(ended)
+            ? ended.failure.message
             : ""
         // A late completion must not replace a newer run's result or the reason the automation paused.
         yield* db
@@ -675,6 +704,7 @@ const layer = Layer.effect(
                 state: row.state,
                 now,
                 runs: row.run_count,
+                ...(row.timeout !== null && { timeout: row.timeout }),
                 ...(event && { event: AutomationEvent.input(event) }),
               }).pipe(inDirectory(row.directory)),
             )
@@ -1300,6 +1330,17 @@ const layer = Layer.effect(
           return yield* new InvalidError({
             reason: "The automation expires before it first runs",
           })
+        if (input.timeout !== undefined) {
+          if (input.action.type === "prompt")
+            return yield* new InvalidError({
+              reason: "timeout is only allowed for code and shell actions",
+            })
+          const timeout = input.timeout
+          if (Option.isNone(Option.filter(durationMillis(timeout), (value) => value > 0)))
+            return yield* new InvalidError({
+              reason: `Invalid timeout: ${timeout}. Use a positive duration like "10 minutes", or omit for no limit.`,
+            })
+        }
         const projectID = owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
         const action = yield* resolveAction(input, owner, first.trigger, directory, projectID, invocation).pipe(
           Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
@@ -1319,6 +1360,7 @@ const layer = Layer.effect(
             action,
             next_due_at: first.due,
             expires_at: expiresAt,
+            timeout: input.timeout ?? null,
             time_created: now,
             time_updated: now,
           })

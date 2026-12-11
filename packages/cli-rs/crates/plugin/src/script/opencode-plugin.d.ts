@@ -1168,6 +1168,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    timeout?: AutomationDuration
     running?: boolean
     state?: unknown
     time: {
@@ -4352,7 +4353,7 @@ declare module "opencode:plugin" {
   }>
 
   export type TuiSessionSelect = _Event1<"tui.session.select", {
-    sessionID: SessionID & unknown
+    sessionID: SessionID
   }>
 
   export type TuiToastShow = _Event1<"tui.toast.show", {
@@ -4931,6 +4932,7 @@ declare module "opencode:plugin" {
           trigger: AutomationTrigger
           action: AutomationActionInput
           expires?: string
+          timeout?: string
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string
@@ -5114,7 +5116,7 @@ declare module "opencode:plugin" {
           call: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             name: unknown
             arguments?: Record<string, unknown> | null
           }) => Promise<{
@@ -5124,7 +5126,7 @@ declare module "opencode:plugin" {
           resource: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             uri: string
           }) => Promise<{
             location: LocationPublicRef
