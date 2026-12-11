@@ -2685,7 +2685,7 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
         }
     }
 }
-fn decode_ws_frame(frame: WebSocketFrame, url: &str) -> Result<String> {
+pub(crate) fn decode_ws_frame(frame: WebSocketFrame, url: &str) -> Result<String> {
     match frame {
         WebSocketFrame::Text(text) => {
             if text.len() > MAX_FRAME_BYTES {

@@ -243,7 +243,7 @@ pub fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn decode_typed_frame(
+pub(crate) fn decode_typed_frame(
     frame: &Bytes,
 ) -> std::result::Result<(Vec<(String, HeaderValue)>, Bytes), EventStreamError> {
     if frame.len() < MIN_FRAME_LEN {
@@ -312,18 +312,19 @@ fn decode_typed_headers(
     let bytes = &frame[start..end];
     let mut pos = 0usize;
     let mut headers = Vec::with_capacity(4);
-    while pos < bytes.len() {
-        let name_len = bytes[pos] as usize;
+    while let Some(&name_len_byte) = bytes.get(pos) {
+        let name_len = name_len_byte as usize;
         pos += 1;
-        if pos + name_len + 1 > bytes.len() {
+        let Some(name_and_type) = bytes.get(pos..).and_then(|rest| rest.get(..name_len + 1)) else {
             return Err(EventStreamError::TruncatedHeaderName);
-        }
-        let name = std::str::from_utf8(&bytes[pos..pos + name_len])
+        };
+        let (&value_type, name_bytes) = name_and_type
+            .split_last()
+            .ok_or(EventStreamError::TruncatedHeaderName)?;
+        let name = std::str::from_utf8(name_bytes)
             .map_err(|e| EventStreamError::InvalidHeaderNameUtf8(e.to_string()))?
             .to_owned();
-        pos += name_len;
-        let value_type = bytes[pos];
-        pos += 1;
+        pos += name_len + 1;
 
         let value = match value_type {
             0 => HeaderValue::Boolean(true),
@@ -386,10 +387,10 @@ fn take_bytes<'a>(
     pos: &mut usize,
     len: usize,
 ) -> std::result::Result<&'a [u8], EventStreamError> {
-    if *pos + len > bytes.len() {
-        return Err(EventStreamError::TruncatedHeaderValue);
-    }
-    let slice = &bytes[*pos..*pos + len];
+    let slice = bytes
+        .get(*pos..)
+        .and_then(|rest| rest.get(..len))
+        .ok_or(EventStreamError::TruncatedHeaderValue)?;
     *pos += len;
     Ok(slice)
 }

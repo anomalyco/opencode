@@ -490,18 +490,14 @@ impl MediaAsset {
     ///
     /// Mirrors `Media.parseDataUrl` in `@opencode/ai`.
     pub fn parse_data_url(value: &str) -> Option<Self> {
-        let rest = if value.len() >= 5 && value[..5].eq_ignore_ascii_case("data:") {
-            &value[5..]
-        } else {
-            return None;
-        };
+        let rest = strip_ascii_prefix(value, b"data:")?;
         let (meta, payload) = rest.split_once(',')?;
         let lower_meta = meta.to_ascii_lowercase();
         let base64_pos = lower_meta.rfind(";base64")?;
         if base64_pos + 7 != lower_meta.len() {
             return None;
         }
-        let mime_part = &meta[..base64_pos];
+        let mime_part = meta.get(..base64_pos)?;
         let media_type = mime_part.split(';').next().unwrap_or("").trim();
         if media_type.is_empty() {
             return None;
@@ -536,16 +532,15 @@ impl MediaAsset {
                 Ok(Self::bytes(data, mt))
             }
             MediaAssetInput::Str(value) => {
-                if value.len() >= 5 && value[..5].eq_ignore_ascii_case("data:") {
+                if strip_ascii_prefix(&value, b"data:").is_some() {
                     let mut asset = Self::from_data_url(&value)?;
                     if let Some(mt) = media_type {
                         asset.media_type = mt.to_owned();
                     }
                     return Ok(asset);
                 }
-                if value.len() >= 7
-                    && (value[..7].eq_ignore_ascii_case("http://")
-                        || (value.len() >= 8 && value[..8].eq_ignore_ascii_case("https://")))
+                if strip_ascii_prefix(&value, b"http://").is_some()
+                    || strip_ascii_prefix(&value, b"https://").is_some()
                 {
                     return Ok(Self::url_opt(value, media_type, None));
                 }
@@ -696,6 +691,15 @@ impl MediaAsset {
         }
         Some(Self::base64(uri, mime))
     }
+}
+
+fn strip_ascii_prefix<'a>(value: &'a str, prefix: &[u8]) -> Option<&'a str> {
+    debug_assert!(prefix.is_ascii());
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .and_then(|_| value.get(prefix.len()..))
 }
 
 pub(crate) fn decode_base64_str(raw: &str) -> std::result::Result<Vec<u8>, base64::DecodeError> {
@@ -947,6 +951,23 @@ mod tests {
                 matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
                 "expected InvalidRequest for {invalid}, got {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn parse_data_url_and_make_handle_multibyte_utf8_prefix_boundaries() {
+        // Multi-byte UTF-8 sequences crossing byte offsets 5 ("data:"), 7 ("http://"), and 8 ("https://").
+        for input in [
+            "ééé",
+            "éééé",
+            "🎉🎉",
+            "http://é",
+            "https:/é",
+            "dataé,base64",
+        ] {
+            assert!(MediaAsset::parse_data_url(input).is_none());
+            assert!(MediaAsset::from_data_url(input).is_err());
+            let _ = MediaAsset::make(input, None);
         }
     }
 }

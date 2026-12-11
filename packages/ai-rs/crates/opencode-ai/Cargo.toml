@@ -151,3 +151,4 @@ url.workspace = true
 
 [dev-dependencies]
 opencode-ai-replay = { path = "../opencode-ai-replay", default-features = false }
+proptest.workspace = true

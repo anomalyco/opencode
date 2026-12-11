@@ -3699,7 +3699,7 @@ fn decode_sse_stream(
     EventStream::new(stream)
 }
 
-fn decode_ws_frame_stream(
+pub(crate) fn decode_ws_frame_stream(
     request: &Request,
     execution: WebSocketChannelExecution,
     is_openai: bool,
