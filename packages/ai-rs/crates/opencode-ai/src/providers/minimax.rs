@@ -16,8 +16,13 @@ use crate::schema::options::{Capabilities, Compatibility, ExplicitCacheCapabilit
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.minimax.io/v1";
-pub const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.minimax.io/anthropic/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.minimax.io/v1";
+pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.minimax.io/anthropic/v1";
+
+#[cfg(feature = "image")]
+pub use crate::protocols::minimax_images::MiniMaxImageOptions;
+#[cfg(feature = "video")]
+pub use crate::protocols::minimax_video::MiniMaxVideoOptions;
 
 const CHAT_NATIVE_KEYS: &[&str] = &[
     // Inherited OpenAI Chat keys
@@ -102,7 +107,7 @@ impl LanguageProtocol for MiniMaxChatProtocol {
 ///
 /// Serves `messages` (default), `chat-completions`, and `responses`.
 pub fn provider() -> Provider {
-    Provider::builder("minimax")
+    let mut pb = Provider::builder("minimax")
         .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
         .api(
             anthropic_messages::api_plain(anthropic_messages::VersionHeader::Send).with(|o| {
@@ -128,8 +133,20 @@ pub fn provider() -> Provider {
         )
         .api(open_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::minimax_images::api().with(|o| {
+            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+        }));
+    }
+    #[cfg(feature = "video")]
+    {
+        pb = pb.api(crate::protocols::minimax_video::api().with(|o| {
+            o.base_url = Some(crate::protocols::minimax_video::DEFAULT_BASE_URL.to_owned());
+        }));
+    }
+    pb.build_builtin()
 }
 
 /// Build a Messages model on a MiniMax [`Provider`].

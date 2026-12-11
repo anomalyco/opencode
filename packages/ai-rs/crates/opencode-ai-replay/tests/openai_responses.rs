@@ -10,12 +10,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt;
-use opencode_ai::LanguageProtocol;
 use opencode_ai::providers::openai::{self, ImageGenerationOptions};
 use opencode_ai::providers::opencode;
-use opencode_ai::transport::websocket::{
-    ChannelCheckpoint, ChannelMode, ChannelObservation, WebSocketChannelExecution,
-};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, CachePolicy, Client, FinishReason, MediaAsset, MediaPart,
     Message, ModelDefinition, NetworkDelivery, NetworkRecovery, Request, RunOptions, StreamEvent,
@@ -147,11 +143,12 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
         "expected encrypted content string"
     );
 
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    for ev in events {
-        fold.push(ev);
-    }
-    let first = fold.complete().unwrap();
+    let first = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(Ok),
+    )))
+    .collect_response()
+    .await
+    .unwrap();
     assert_eq!(first.finish.reason, FinishReason::Stop);
     assert!(first.message.text().trim().starts_with("Hello"));
 
@@ -792,68 +789,119 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
 
 #[tokio::test]
 async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_rejection() {
+    use opencode_ai::transport::{WebSocketChannel, WsBoxFuture};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SwapChannel {
+        ws: CassetteWebSocketConnector,
+        handshake: WebSocketHandshake,
+        inner: Option<Box<dyn WebSocketChannel>>,
+        swap_next: Arc<AtomicBool>,
+        parked: Arc<std::sync::Mutex<Option<Box<dyn WebSocketChannel>>>>,
+        park_on_close: bool,
+    }
+
+    impl WebSocketChannel for SwapChannel {
+        fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            Box::pin(async move {
+                if self.swap_next.swap(false, Ordering::SeqCst) {
+                    if let Some(mut old) = self.inner.take() {
+                        let _ = old.close().await;
+                    }
+                    self.inner = Some(self.ws.connect("ws-3", self.handshake.clone()).await?);
+                    self.park_on_close = true;
+                }
+                self.inner.as_mut().unwrap().send(frame).await
+            })
+        }
+
+        fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+            self.inner.as_mut().unwrap().recv()
+        }
+
+        fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            Box::pin(async move {
+                if self.park_on_close {
+                    *self.parked.lock().unwrap() = self.inner.take();
+                    return Ok(());
+                }
+                if let Some(mut ch) = self.inner.take() {
+                    ch.close().await?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    struct SwapConnector {
+        ws: CassetteWebSocketConnector,
+        swap_next: Arc<AtomicBool>,
+        parked: Arc<std::sync::Mutex<Option<Box<dyn WebSocketChannel>>>>,
+    }
+
+    impl WebSocketConnector for SwapConnector {
+        fn connect(
+            &self,
+            session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+            let ws = self.ws.clone();
+            let swap_next = self.swap_next.clone();
+            let parked = self.parked.clone();
+            let session = session.to_owned();
+            Box::pin(async move {
+                let existing = parked.lock().unwrap().take();
+                let inner = match existing {
+                    Some(ch) => ch,
+                    None => ws.connect(&session, handshake.clone()).await?,
+                };
+                Ok(Box::new(SwapChannel {
+                    ws,
+                    handshake,
+                    inner: Some(inner),
+                    swap_next,
+                    parked,
+                    park_on_close: false,
+                }) as Box<dyn WebSocketChannel>)
+            })
+        }
+    }
+
     let ws = CassetteWebSocketConnector::load(
         "openai-responses-websocket/recovers-from-explicit-continuation-rejection",
         RedactOptions::default(),
     )
     .unwrap();
-    let client = Client::builder().build().unwrap();
+    let swap_next = Arc::new(AtomicBool::new(false));
+    let parked = Arc::new(std::sync::Mutex::new(None));
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(Arc::new(SwapConnector {
+                ws: ws.clone(),
+                swap_next: swap_next.clone(),
+                parked,
+            }))
+            .fallback(WebSocketFallback::Never),
+    )
+    .unwrap();
+    let client = Client::builder()
+        .websocket_pool_arc(pool.clone())
+        .build()
+        .unwrap();
     let model = openai::provider().api_key("fixture").model("gpt-5.5");
     let system = "Follow the user's exact reply instruction.";
-    let ws_support = opencode_ai::protocols::openai_responses::OpenAiResponsesProtocol
-        .websocket_support()
-        .unwrap();
+    let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-3"));
 
-    // Connection 0: full send -> "Ready." + checkpoint.
     let req1 = Request::prompt(model.clone(), "Reply exactly: Ready.")
         .system(system)
         .max_tokens(30)
         .cache(CachePolicy::None);
-    let compiled1 = client.compile_request(&req1).unwrap();
-    let mut driver1 = (ws_support.make_driver)(&compiled1.body).unwrap();
-    let create1 = driver1.create(None).unwrap();
-    assert_eq!(create1.mode, ChannelMode::Full);
-
-    let mut ch0 = ws
-        .connect(
-            "ws-3",
-            WebSocketHandshake::new("wss://api.openai.com/v1/responses"),
-        )
-        .await
-        .unwrap();
-    ch0.send(WebSocketFrame::Text(create1.message.clone()))
-        .await
-        .unwrap();
-    let mut frames1 = Vec::new();
-    let mut checkpoint: Option<ChannelCheckpoint> = None;
-    while let Some(WebSocketFrame::Text(frame)) = ch0.recv().await.unwrap() {
-        match driver1.observe(&create1, &frame).unwrap() {
-            ChannelObservation::Frame { frame } => frames1.push(frame),
-            ChannelObservation::Completed {
-                frame,
-                checkpoint: cp,
-            } => {
-                frames1.push(frame);
-                checkpoint = cp;
-                break;
-            }
-            other => panic!("unexpected observation: {other:?}"),
-        }
-    }
-    ch0.close().await.unwrap();
-    assert!(checkpoint.is_some());
-
-    let exec1 = WebSocketChannelExecution::from_frames(
-        Box::pin(futures_util::stream::iter(frames1.into_iter().map(Ok))),
-        None,
-    );
-    let first = (ws_support.decode_ws_stream)(&req1, exec1)
-        .collect_response()
-        .await
-        .unwrap();
+    let first = client.generate_with(req1, ws_opts.clone()).await.unwrap();
     assert_eq!(first.message.text(), "Ready.");
 
-    // Connection 1: send incremental with stale checkpoint -> rejected with RetryFull -> retry full.
+    // Simulate a server-side reconnect with a stale continuation checkpoint (same as TS `channel.reconnect(true)`).
+    swap_next.store(true, Ordering::SeqCst);
+
     let req2 = Request::messages(
         model,
         [
@@ -865,67 +913,22 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
     .system(system)
     .max_tokens(30)
     .cache(CachePolicy::None);
-    let compiled2 = client.compile_request(&req2).unwrap();
-    let mut driver2 = (ws_support.make_driver)(&compiled2.body).unwrap();
-    let create2_inc = driver2.create(checkpoint.as_ref()).unwrap();
-    assert_eq!(create2_inc.mode, ChannelMode::Incremental);
-
-    let mut ch1 = ws
-        .connect(
-            "ws-3",
-            WebSocketHandshake::new("wss://api.openai.com/v1/responses"),
-        )
+    let rejected = client
+        .generate_with(req2.clone(), ws_opts.clone())
         .await
-        .unwrap();
-    ch1.send(WebSocketFrame::Text(create2_inc.message.clone()))
-        .await
-        .unwrap();
-    let Some(WebSocketFrame::Text(err_frame)) = ch1.recv().await.unwrap() else {
-        panic!("expected rejection frame");
-    };
-    match driver2.observe(&create2_inc, &err_frame).unwrap() {
-        ChannelObservation::Rejected { error, recovery } => {
-            assert_eq!(recovery, NetworkRecovery::RetryFull);
-            assert!(matches!(
-                error.reason(),
-                AiErrorReason::Network {
-                    delivery: Some(NetworkDelivery::Rejected),
-                    recovery: Some(NetworkRecovery::RetryFull),
-                    ..
-                }
-            ));
+        .unwrap_err();
+    assert!(matches!(
+        rejected.reason(),
+        AiErrorReason::Network {
+            delivery: Some(NetworkDelivery::Rejected),
+            recovery: Some(NetworkRecovery::RetryFull),
+            ..
         }
-        other => panic!("expected Rejected, got {other:?}"),
-    }
+    ));
 
-    let mut driver2_full = (ws_support.make_driver)(&compiled2.body).unwrap();
-    let create2_full = driver2_full.create(None).unwrap();
-    assert_eq!(create2_full.mode, ChannelMode::Full);
-    ch1.send(WebSocketFrame::Text(create2_full.message.clone()))
-        .await
-        .unwrap();
-    let mut frames2 = Vec::new();
-    while let Some(WebSocketFrame::Text(frame)) = ch1.recv().await.unwrap() {
-        match driver2_full.observe(&create2_full, &frame).unwrap() {
-            ChannelObservation::Frame { frame } => frames2.push(frame),
-            ChannelObservation::Completed { frame, .. } => {
-                frames2.push(frame);
-                break;
-            }
-            other => panic!("unexpected observation: {other:?}"),
-        }
-    }
-    ch1.close().await.unwrap();
-
-    let exec2 = WebSocketChannelExecution::from_frames(
-        Box::pin(futures_util::stream::iter(frames2.into_iter().map(Ok))),
-        None,
-    );
-    let res2 = (ws_support.decode_ws_stream)(&req2, exec2)
-        .collect_response()
-        .await
-        .unwrap();
+    let res2 = client.generate_with(req2, ws_opts).await.unwrap();
     assert_eq!(res2.message.text(), "Recovered.");
+    pool.close_all().await;
     ws.assert_exhausted();
 }
 

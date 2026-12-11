@@ -19,7 +19,6 @@ use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.minimax.io/v1";
 pub const PATH: &str = "/image_generation";
 const OUTPUT_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 

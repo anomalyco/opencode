@@ -535,7 +535,7 @@ fn validate_compact_request_body(body: &Map<String, Value>) -> Result<()> {
 }
 
 fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
-    if let Some(asset) = MediaAsset::from_data_url(value) {
+    if let Some(asset) = MediaAsset::parse_data_url(value) {
         return asset;
     }
     if value.starts_with("http://") || value.starts_with("https://") {

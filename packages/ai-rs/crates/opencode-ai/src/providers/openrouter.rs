@@ -27,7 +27,10 @@ use crate::schema::options::Capabilities;
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+#[cfg(feature = "video")]
+pub use crate::protocols::openrouter_video::OpenRouterVideoOptions;
 
 const OPENROUTER_CHAT_NATIVE_KEYS: &[&str] = &[
     // OpenAI Chat native keys
@@ -231,12 +234,55 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Api::language("responses", Arc::new(OpenRouterResponsesProtocol)).with(|o| {
             o.native_defaults = open_responses::stateless_responses();
         });
-    Provider::builder("openrouter")
+    let mut pb = Provider::builder("openrouter")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["OPENROUTER_API_KEY"]))
         .api(chat_api)
-        .api(responses_api)
-        .build_builtin()
+        .api(responses_api);
+    #[cfg(feature = "image")]
+    {
+        const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
+        let sizing = Arc::new(
+            |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
+                let mut map = Map::new();
+                if let Some(aspect) = &request.aspect {
+                    map.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                }
+                if let Some(res) = &request.resolution {
+                    let upper = res.to_ascii_uppercase();
+                    let mapped = match upper.as_str() {
+                        "0.5K" => "512",
+                        "0.75K" => "768",
+                        other => other,
+                    };
+                    if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
+                        map.insert("resolution".into(), Value::String(mapped.to_owned()));
+                    }
+                }
+                (!map.is_empty()).then_some(map)
+            },
+        );
+        pb = pb.api(crate::protocols::openai_images::variant(
+            Some(sizing),
+            crate::protocols::openai_images::OpenAiImageInput::References,
+            crate::protocols::openai_images::OpenAiImageField::ImageArray,
+        ));
+    }
+    #[cfg(feature = "video")]
+    {
+        pb = pb.api(crate::protocols::openrouter_video::api());
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api());
+    }
+    #[cfg(feature = "decision")]
+    {
+        pb = pb.api(crate::protocols::system_one::api().with(|o| {
+            o.compatibility.media_input = Some(crate::schema::options::MediaInput::State);
+        }));
+    }
+    pb.build_builtin()
 });
 
 pub fn provider() -> Provider {

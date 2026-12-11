@@ -18,7 +18,7 @@ use crate::schema::options::{Capabilities, ExplicitCacheCapability};
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://inference.do-ai.run/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.do-ai.run/v1";
 
 struct DigitalOceanChatProtocol;
 
@@ -64,7 +64,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     let responses_api = open_responses::api().with(|o| {
         o.native_defaults = open_responses::stateless_responses();
     });
-    Provider::builder("digitalocean")
+    let mut pb = Provider::builder("digitalocean")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env([
             "DIGITALOCEAN_ACCESS_TOKEN",
@@ -72,8 +72,23 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             "DO_INFERENCE_API_KEY",
         ]))
         .api(chat_api)
-        .api(responses_api)
-        .build_builtin()
+        .api(responses_api);
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::openai_images::api());
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api());
+    }
+    #[cfg(feature = "decision")]
+    {
+        pb = pb.api(crate::protocols::system_one::api().with(|o| {
+            o.headers
+                .insert("typesafe-danger-zone-images".into(), "true".into());
+        }));
+    }
+    pb.build_builtin()
 });
 
 pub fn provider() -> Provider {

@@ -48,9 +48,27 @@ use crate::secret::Secret;
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
-pub const PROVIDER_ID: &str = "google-vertex";
-pub const METADATA_KEY: &str = "vertex";
-pub const EXPRESS_BASE_URL: &str = "https://aiplatform.googleapis.com/v1/publishers/google";
+pub(crate) const PROVIDER_ID: &str = "google-vertex";
+pub(crate) const METADATA_KEY: &str = "vertex";
+pub(crate) const EXPRESS_BASE_URL: &str = "https://aiplatform.googleapis.com/v1/publishers/google";
+
+pub use crate::protocols::gemini::{GeminiOptions, GeminiThinkingConfig, SafetySetting};
+#[cfg(feature = "image")]
+pub use crate::protocols::google_images::GoogleImageOptions;
+pub use crate::protocols::google_interactions::GoogleInteractionsOptions;
+#[cfg(feature = "image")]
+pub use crate::protocols::google_interactions_images::{
+    GoogleInteractionsImageAnnotation, GoogleInteractionsImageOptions,
+    GoogleInteractionsImageResponseFormat,
+};
+#[cfg(feature = "speech")]
+pub use crate::protocols::google_speech::GoogleSpeechOptions;
+#[cfg(feature = "transcription")]
+pub use crate::protocols::google_transcription::GoogleTranscriptionOptions;
+#[cfg(feature = "embedding")]
+pub use crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions;
+#[cfg(feature = "embedding")]
+pub use crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions;
 const VERTEX_ANTHROPIC_VERSION: &str = "vertex-2023-10-16";
 
 const VERTEX_GEMINI_NATIVE_KEYS: &[&str] = &[
@@ -371,7 +389,7 @@ impl VertexProviderBuilder {
 
         let interactions_api = Api::language("interactions", Arc::new(VertexInteractionsProtocol))
             .with(|o| {
-                o.base_url_fn = Some(interactions_url);
+                o.base_url_fn = Some(interactions_url.clone());
                 o.auth = Some(express_or_oauth_auth.clone());
                 o.query.insert("alt".into(), "sse".into());
             });
@@ -410,6 +428,53 @@ impl VertexProviderBuilder {
             .http(self.http)
             .native_defaults(self.native_defaults);
 
+        #[cfg(feature = "image")]
+        {
+            let google_img_api = crate::protocols::google_images::api().with(|o| {
+                o.base_url_fn = Some(publisher_url.clone());
+                o.auth = Some(express_or_oauth_auth.clone());
+            });
+            let interactions_img_api =
+                crate::protocols::google_interactions_images::api().with(|o| {
+                    o.base_url_fn = Some(interactions_url.clone());
+                    o.auth = Some(express_or_oauth_auth.clone());
+                });
+            builder = builder.api(google_img_api).api(interactions_img_api);
+        }
+        #[cfg(feature = "embedding")]
+        {
+            let is_express = express_key.is_some();
+            let has_explicit_base = base_url_opt.is_some();
+            let publisher_for_embed = publisher_url.clone();
+            let embed_content_url: BaseUrlFn = Arc::new(move |model_id: &str| {
+                if let Some(msg) = invalid {
+                    return Err(config_error(msg));
+                }
+                if is_express && !has_explicit_base && !is_tuned_model(model_id) {
+                    return Err(config_error(
+                        "Google Vertex embedContent does not support Express Mode API keys; use project credentials",
+                    ));
+                }
+                publisher_for_embed(model_id)
+            });
+            let predict_api = crate::protocols::google_vertex_predict_embeddings::api().with(|o| {
+                o.base_url_fn = Some(publisher_url.clone());
+                o.auth = Some(express_or_oauth_auth.clone());
+                o.max_values = Some(Arc::new(|model_id| {
+                    Some(if model_id.starts_with("gemini-embedding-001") {
+                        1
+                    } else {
+                        crate::protocols::google_vertex_predict_embeddings::MAX_INSTANCES
+                    })
+                }));
+            });
+            let embed_content_api =
+                crate::protocols::google_vertex_embed_content::api().with(|o| {
+                    o.base_url_fn = Some(embed_content_url);
+                    o.auth = Some(express_or_oauth_auth.clone());
+                });
+            builder = builder.api(predict_api).api(embed_content_api);
+        }
         #[cfg(feature = "speech")]
         {
             let speech_api = crate::protocols::google_speech::api().with(|o| {
@@ -446,6 +511,24 @@ impl VertexProviderBuilder {
         def: ModelDefinition,
     ) -> Result<Model> {
         self.build().model_with(model_id, def)
+    }
+
+    /// Convenience mirroring `packages/ai/src/providers/google-vertex/embeddings.ts`:
+    /// selects `google-vertex-embed-content` for `gemini-embedding-2*` and
+    /// `google-vertex-predict-embeddings` for all other models.
+    #[cfg(feature = "embedding")]
+    pub fn embedding_model(
+        self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> Result<Model> {
+        let id = model_id.into();
+        let api_name = if id.as_str().starts_with("gemini-embedding-2") {
+            "google-vertex-embed-content"
+        } else {
+            "google-vertex-predict-embeddings"
+        };
+        self.build()
+            .embedding_with(id, ModelDefinition::api(api_name))
     }
 }
 

@@ -5,7 +5,7 @@ use crate::provider::{AuthSource, Provider};
 
 pub use crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions;
 
-pub const DEFAULT_BASE_URL: &str = assemblyai_transcription::DEFAULT_BASE_URL;
+pub(crate) const DEFAULT_BASE_URL: &str = assemblyai_transcription::DEFAULT_BASE_URL;
 
 /// Build the AssemblyAI provider reading `ASSEMBLYAI_API_KEY` lazily as the bare `authorization` header.
 ///

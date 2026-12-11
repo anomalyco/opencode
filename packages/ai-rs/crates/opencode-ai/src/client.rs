@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -39,44 +40,93 @@ use crate::transport::{
     WebSocketHandshake, WebSocketOptions,
 };
 
-/// Per-call execution options (`middleware`, `websocket`, `continuation`).
+/// Per-call execution options (`middlewares`, `websocket`).
 #[derive(Clone, Default)]
 pub struct RunOptions {
+    /// Per-call HTTP middlewares applied inside any client-wide middlewares.
     pub middlewares: Vec<Arc<dyn HttpMiddleware>>,
+    /// Optional WebSocket session routing options.
     pub websocket: Option<WebSocketOptions>,
-    pub continuation: Option<Arc<dyn Continuation>>,
+    pub(crate) continuation: Option<Arc<dyn Continuation>>,
 }
 
 impl RunOptions {
+    /// Create empty per-call run options.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Append a per-call HTTP middleware.
     pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
         self.middlewares.push(middleware);
         self
     }
 
+    /// Route this call over a WebSocket session.
     pub fn websocket(mut self, options: WebSocketOptions) -> Self {
         self.websocket = Some(options);
         self
     }
 
-    pub fn continuation(mut self, continuation: Arc<dyn Continuation>) -> Self {
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "anthropic"), allow(dead_code))]
+    pub(crate) fn continuation(mut self, continuation: Arc<dyn Continuation>) -> Self {
         self.continuation = Some(continuation);
+        self
+    }
+
+    pub(crate) fn merge(mut self, other: RunOptions) -> Self {
+        self.middlewares.extend(other.middlewares);
+        if other.websocket.is_some() {
+            self.websocket = other.websocket;
+        }
+        if other.continuation.is_some() {
+            self.continuation = other.continuation;
+        }
         self
     }
 }
 
-/// Configured inference client holding an HTTP executor, middleware chain, injectable clock, and optional WebSocket source.
+enum ClientBackend {
+    Live {
+        executor: RequestExecutor,
+        websocket: Option<WebSocketSource>,
+        owned_websocket_pool: Option<Arc<WebSocketPool>>,
+    },
+    Test(Arc<crate::testing::TestBackend>),
+}
+
+struct ClientInner {
+    backend: ClientBackend,
+    clock: Arc<dyn Clock>,
+    disposed: AtomicBool,
+}
+
+impl Drop for ClientInner {
+    fn drop(&mut self) {
+        if !self.disposed.swap(true, Ordering::SeqCst)
+            && let ClientBackend::Live {
+                owned_websocket_pool: Some(pool),
+                ..
+            } = &self.backend
+        {
+            pool.close_all_sync();
+        }
+    }
+}
+
+/// Configured inference client holding an HTTP executor, middleware chain, injectable clock, and
+/// optional WebSocket source.
+///
+/// Close an owned WebSocket pool explicitly with [`Client::dispose`]; dropping the last clone of
+/// a client also closes any owned pool automatically (mirroring TypeScript `await using`).
 #[derive(Clone)]
 pub struct Client {
-    executor: RequestExecutor,
-    websocket: Option<WebSocketSource>,
-    clock: Arc<dyn Clock>,
+    inner: Arc<ClientInner>,
 }
 
 impl Client {
+    /// Start configuring a [`Client`].
     pub fn builder() -> ClientBuilder {
         ClientBuilder::default()
     }
@@ -92,15 +142,60 @@ impl Client {
             .expect("default HTTP client builds")
     }
 
-    pub fn websocket_connector(&self) -> Option<&Arc<dyn WebSocketConnector>> {
-        match &self.websocket {
-            Some(WebSocketSource::Connector(c)) => Some(c),
+    pub(crate) fn from_test_backend(backend: Arc<crate::testing::TestBackend>) -> Self {
+        Self {
+            inner: Arc::new(ClientInner {
+                backend: ClientBackend::Test(backend),
+                clock: Arc::new(SystemClock),
+                disposed: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// Dispose this client and close any WebSocket pool it owns.
+    ///
+    /// Idempotent: calling `dispose` multiple times is a no-op after the first call. Subsequent
+    /// requests on this client fail with [`AiErrorReason::InvalidRequest`] (`"client is disposed"`).
+    /// Shared pools passed via [`ClientBuilder::websocket_pool_arc`] are left open for their owner.
+    pub async fn dispose(&self) {
+        self.inner.disposed.store(true, Ordering::SeqCst);
+        if let ClientBackend::Live {
+            owned_websocket_pool: Some(pool),
+            ..
+        } = &self.inner.backend
+        {
+            pool.close_all().await;
+        }
+    }
+
+    pub(crate) fn ensure_not_disposed(&self) -> Result<()> {
+        if self.inner.disposed.load(Ordering::SeqCst) {
+            return Err(AiError::invalid_request("client is disposed"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn test_backend(&self) -> Option<&Arc<crate::testing::TestBackend>> {
+        match &self.inner.backend {
+            ClientBackend::Test(backend) => Some(backend),
+            ClientBackend::Live { .. } => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn websocket_connector(&self) -> Option<&Arc<dyn WebSocketConnector>> {
+        match &self.inner.backend {
+            ClientBackend::Live {
+                websocket: Some(WebSocketSource::Connector(c)),
+                ..
+            } => Some(c),
             _ => None,
         }
     }
 
-    pub fn clock(&self) -> &Arc<dyn Clock> {
-        &self.clock
+    #[cfg_attr(not(any(feature = "image", feature = "video")), allow(dead_code))]
+    pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
+        &self.inner.clock
     }
 
     /// Access image generation and editing verbs on this client.
@@ -117,67 +212,49 @@ impl Client {
 
     /// Read an asset's decoded bytes (downloads `Url` sources once and caches them).
     pub async fn bytes(&self, asset: &MediaAsset) -> Result<Bytes> {
+        self.ensure_not_disposed()?;
         crate::media::io::bytes(self, asset).await
     }
 
     /// Read an asset's base64 payload.
     pub async fn base64(&self, asset: &MediaAsset) -> Result<String> {
+        self.ensure_not_disposed()?;
         crate::media::io::base64(self, asset).await
     }
 
     /// Read an asset as a `data:<mediaType>;base64,...` URL.
     pub async fn data_url(&self, asset: &MediaAsset) -> Result<String> {
+        self.ensure_not_disposed()?;
         crate::media::io::data_url(self, asset).await
     }
 
     /// Stream an asset's bytes without buffering uncached `Url` downloads.
     pub async fn chunks(&self, asset: &MediaAsset) -> Result<TimedBodyStream> {
+        self.ensure_not_disposed()?;
         crate::media::io::chunks(self, asset).await
     }
 
     /// Materialize a `Url` asset into owned bytes before it expires; inline assets return as-is.
     pub async fn materialize(&self, asset: &MediaAsset) -> Result<MediaAsset> {
+        self.ensure_not_disposed()?;
         crate::media::io::materialize(self, asset).await
     }
 
     /// Read a local file into an owned `Bytes` [`MediaAsset`].
     pub async fn file(&self, path: impl AsRef<Path>) -> Result<MediaAsset> {
+        self.ensure_not_disposed()?;
         crate::media::io::file(path).await
     }
 
     /// Stream an asset's bytes into a file atomically via a temporary sibling file.
     pub async fn write(&self, asset: &MediaAsset, path: impl AsRef<Path>) -> Result<()> {
+        self.ensure_not_disposed()?;
         crate::media::io::write(self, asset, path).await
     }
 
     /// Compile a language [`Request`] into its exact wire [`HttpRequest`] and JSON body without sending it.
     pub fn compile_request(&self, request: &Request) -> Result<CompiledRequest> {
-        let protocol = match &request.model.api().implementation {
-            ApiImpl::Language(protocol) => protocol.as_ref(),
-            ApiImpl::CustomLanguage(_) => {
-                return Err(AiError::unsupported(
-                    "compile_request",
-                    "Custom language APIs do not expose a compiled HTTP request",
-                ));
-            }
-            #[cfg(any(
-                feature = "embedding",
-                feature = "decision",
-                feature = "experimental",
-                feature = "image",
-                feature = "speech",
-                feature = "transcription",
-                feature = "video"
-            ))]
-            _ => {
-                return Err(AiError::unsupported(
-                    "compile_request",
-                    "Non-language APIs do not expose a language CompiledRequest",
-                ));
-            }
-        };
-        let (_, compiled) = compile_language_request(request, protocol, AuthResolution::Sync)?;
-        Ok(compiled)
+        compile_request_standalone(request)
     }
 
     /// Execute one raw model call without wrapping `finish.message` (used internally by `stream` and `loop_stream`).
@@ -186,6 +263,21 @@ impl Client {
         request: &Request,
         options: RunOptions,
     ) -> Result<EventStream> {
+        self.ensure_not_disposed()?;
+        if let ClientBackend::Test(test) = &self.inner.backend {
+            let Some(handler) = &test.stream else {
+                return Err(crate::testing::TestBackend::not_implemented("stream"));
+            };
+            return handler(request.clone()).await;
+        }
+        let ClientBackend::Live {
+            executor,
+            websocket,
+            ..
+        } = &self.inner.backend
+        else {
+            unreachable!("handled Test backend above");
+        };
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
@@ -199,7 +291,7 @@ impl Client {
                 let timeouts = merged_http.timeout.unwrap_or_default();
 
                 if let Some(ws_options) = options.websocket.as_ref() {
-                    let Some(ws_source) = self.websocket.as_ref() else {
+                    let Some(ws_source) = websocket.as_ref() else {
                         return Err(AiError::invalid_request(
                             "webSocket: { session } needs a WebSocket pool: Client::builder().websocket_pool() or .websocket_pool_with(...)",
                         ));
@@ -219,7 +311,7 @@ impl Client {
                                 .or_insert_with(|| v.clone());
                         }
                         let driver = (ws_support.make_driver)(&compiled.body)?;
-                        let executor = self.executor.clone();
+                        let executor = executor.clone();
                         let http_request = compiled.http_request.clone();
                         let middlewares = options.middlewares.clone();
                         let fallback = Box::new(move || {
@@ -250,7 +342,7 @@ impl Client {
                 }
 
                 protocol
-                    .execute_stream(&resolved, compiled, &self.executor, timeouts, &options)
+                    .execute_stream(&resolved, compiled, executor, timeouts, &options)
                     .await
             }
             #[cfg(any(
@@ -274,12 +366,12 @@ impl Client {
         }
     }
 
-    /// Stream provider-neutral [`StreamEvent`]s for a single model call.
+    /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for a single model call.
     pub async fn stream(&self, request: Request) -> Result<EventStream> {
         self.stream_with(request, RunOptions::default()).await
     }
 
-    /// Stream provider-neutral [`StreamEvent`]s with per-call [`RunOptions`].
+    /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s with per-call [`RunOptions`].
     pub async fn stream_with(&self, request: Request, options: RunOptions) -> Result<EventStream> {
         let raw = self.raw_stream_with(&request, options).await?;
         Ok(single_step_stream(raw))
@@ -296,6 +388,16 @@ impl Client {
         request: Request,
         options: RunOptions,
     ) -> Result<TextResponse> {
+        self.ensure_not_disposed()?;
+        if let ClientBackend::Test(test) = &self.inner.backend {
+            if let Some(handler) = &test.generate {
+                return handler(request).await;
+            }
+            if let Some(stream_handler) = &test.stream {
+                return stream_handler(request).await?.collect_response().await;
+            }
+            return Err(crate::testing::TestBackend::not_implemented("generate"));
+        }
         self.raw_stream_with(&request, options)
             .await?
             .collect_response()
@@ -322,13 +424,26 @@ impl Client {
     /// Run an agent tool loop: stream model calls, execute client tool calls concurrently between
     /// steps, and end when no client calls remain, `FinishReason::Length` is hit, or `until` returns `true`.
     pub async fn loop_stream(&self, request: Request, options: LoopOptions) -> Result<EventStream> {
+        self.ensure_not_disposed()?;
         validate_request(&request)?;
         Ok(drive_loop(self.clone(), request, options))
+    }
+
+    /// Run [`Client::loop_stream`] with additional per-call [`RunOptions`] merged into `options`.
+    pub async fn loop_stream_with(
+        &self,
+        request: Request,
+        mut options: LoopOptions,
+        run_options: RunOptions,
+    ) -> Result<EventStream> {
+        options.run_options = options.run_options.merge(run_options);
+        self.loop_stream(request, options).await
     }
 
     /// Fold an [`EventStream`] from `stream` or `loop_stream` into a [`Collected`] summary of
     /// every step, message, tool result, and total usage.
     pub async fn collect(&self, stream: EventStream) -> Result<Collected> {
+        self.ensure_not_disposed()?;
         collect_stream(stream).await
     }
 
@@ -349,6 +464,14 @@ impl Client {
         request: Request,
         options: RunOptions,
     ) -> Result<CompactionResponse> {
+        self.ensure_not_disposed()?;
+        if let ClientBackend::Test(test) = &self.inner.backend {
+            let Some(handler) = &test.compact else {
+                return Err(crate::testing::TestBackend::not_implemented("compact"));
+            };
+            return handler(request).await;
+        }
+        let executor = self.executor()?;
         let protocol = match request.model.api().implementation.clone() {
             ApiImpl::Language(p) => p,
             _ => {
@@ -366,7 +489,7 @@ impl Client {
         };
         let prepared = prepare_request(&request, protocol.as_ref());
         compaction
-            .compact_endpoint(&prepared, &self.executor, &options.middlewares)
+            .compact_endpoint(&prepared, executor, &options.middlewares)
             .await
     }
 
@@ -385,6 +508,21 @@ impl Client {
         request: Request,
         options: RunOptions,
     ) -> Result<CompactionCheckpointResponse> {
+        self.ensure_not_disposed()?;
+        if let ClientBackend::Test(test) = &self.inner.backend {
+            let Some(handler) = &test.compact_checkpoint else {
+                return Err(crate::testing::TestBackend::not_implemented("compact"));
+            };
+            return handler(request).await;
+        }
+        let ClientBackend::Live {
+            executor,
+            websocket,
+            ..
+        } = &self.inner.backend
+        else {
+            unreachable!("handled Test backend above");
+        };
         let protocol = match request.model.api().implementation.clone() {
             ApiImpl::Language(p) => p,
             _ => {
@@ -402,7 +540,7 @@ impl Client {
         };
         let ws = match options.websocket.as_ref() {
             Some(ws_opts) => {
-                let Some(ws_source) = self.websocket.as_ref() else {
+                let Some(ws_source) = websocket.as_ref() else {
                     return Err(AiError::invalid_request(
                         "webSocket: { session } needs a WebSocket pool: Client::builder().websocket_pool() or .websocket_pool_with(...)",
                     ));
@@ -413,7 +551,7 @@ impl Client {
         };
         let prepared = prepare_request(&request, protocol.as_ref());
         compaction
-            .compact_trigger(&prepared, &self.executor, &options.middlewares, ws)
+            .compact_trigger(&prepared, executor, &options.middlewares, ws)
             .await
     }
 
@@ -433,7 +571,16 @@ impl Client {
         request: crate::media::embedding::EmbeddingRequest,
         options: RunOptions,
     ) -> Result<crate::media::embedding::EmbeddingResponse> {
-        crate::media::embedding::execute_embedding(&self.executor, request, options).await
+        self.ensure_not_disposed()?;
+        if let ClientBackend::Test(test) = &self.inner.backend {
+            let Some(handler) = &test.embedding else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "embedding.generate",
+                ));
+            };
+            return handler(request).await;
+        }
+        crate::media::embedding::execute_embedding(self.executor()?, request, options).await
     }
 
     /// Answer typed predicate, choice, and score questions with a decision model.
@@ -452,7 +599,16 @@ impl Client {
         request: crate::media::decision::DecisionRequest,
         options: RunOptions,
     ) -> Result<crate::media::decision::DecisionResponse> {
-        crate::media::decision::execute_decision(&self.executor, request, options).await
+        self.ensure_not_disposed()?;
+        if let ClientBackend::Test(test) = &self.inner.backend {
+            let Some(handler) = &test.decision else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "decision.generate",
+                ));
+            };
+            return handler(request).await;
+        }
+        crate::media::decision::execute_decision(self.executor()?, request, options).await
     }
 
     /// Speech generation operations (`generate`, `stream`).
@@ -467,9 +623,45 @@ impl Client {
         crate::media::transcription::TranscriptionClient::new(self)
     }
 
-    pub(crate) fn executor(&self) -> &RequestExecutor {
-        &self.executor
+    pub(crate) fn executor(&self) -> Result<&RequestExecutor> {
+        self.ensure_not_disposed()?;
+        match &self.inner.backend {
+            ClientBackend::Live { executor, .. } => Ok(executor),
+            ClientBackend::Test(_) => Err(AiError::unsupported(
+                "http",
+                "TestAI client does not have an HTTP transport",
+            )),
+        }
     }
+}
+
+pub(crate) fn compile_request_standalone(request: &Request) -> Result<CompiledRequest> {
+    let protocol = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.as_ref(),
+        ApiImpl::CustomLanguage(_) => {
+            return Err(AiError::unsupported(
+                "compile_request",
+                "Custom language APIs do not expose a compiled HTTP request",
+            ));
+        }
+        #[cfg(any(
+            feature = "embedding",
+            feature = "decision",
+            feature = "experimental",
+            feature = "image",
+            feature = "speech",
+            feature = "transcription",
+            feature = "video"
+        ))]
+        _ => {
+            return Err(AiError::unsupported(
+                "compile_request",
+                "Non-language APIs do not expose a language CompiledRequest",
+            ));
+        }
+    };
+    let (_, compiled) = compile_language_request(request, protocol, AuthResolution::Sync)?;
+    Ok(compiled)
 }
 
 fn unsupported_compaction(request: &Request, mechanism: CompactionMechanism) -> AiError {
@@ -566,15 +758,25 @@ impl ClientBuilder {
                 }
             }
         };
-        let websocket = match (self.websocket, self.websocket_pool_settings) {
-            (Some(src), _) => Some(src),
-            (None, Some(settings)) => Some(WebSocketSource::Pool(WebSocketPool::new(settings)?)),
-            (None, None) => None,
+        let (websocket, owned_websocket_pool) = match (self.websocket, self.websocket_pool_settings)
+        {
+            (Some(src), _) => (Some(src), None),
+            (None, Some(settings)) => {
+                let pool = WebSocketPool::new(settings)?;
+                (Some(WebSocketSource::Pool(pool.clone())), Some(pool))
+            }
+            (None, None) => (None, None),
         };
         Ok(Client {
-            executor: RequestExecutor::new(transport, self.middlewares),
-            websocket,
-            clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+            inner: Arc::new(ClientInner {
+                backend: ClientBackend::Live {
+                    executor: RequestExecutor::new(transport, self.middlewares),
+                    websocket,
+                    owned_websocket_pool,
+                },
+                clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+                disposed: AtomicBool::new(false),
+            }),
         })
     }
 }

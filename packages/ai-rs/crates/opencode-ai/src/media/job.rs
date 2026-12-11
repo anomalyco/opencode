@@ -28,27 +28,6 @@ const READ_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
 #[cfg(feature = "transcription")]
 const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
 
-/// Monotonic timestamp captured from a [`Clock`] for measuring poll deadlines.
-#[derive(Debug, Clone, Copy)]
-pub enum ClockInstant {
-    /// Monotonic Tokio runtime instant (immune to wall-clock jumps and compatible with `tokio::time::pause`).
-    Tokio(tokio::time::Instant),
-    /// Logical millisecond timestamp from a fake/injected clock.
-    Millis(u64),
-}
-
-impl ClockInstant {
-    fn elapsed_until(self, now: Self) -> Duration {
-        match (self, now) {
-            (Self::Tokio(start), Self::Tokio(end)) => end.saturating_duration_since(start),
-            (Self::Millis(start), Self::Millis(end)) => {
-                Duration::from_millis(end.saturating_sub(start))
-            }
-            _ => Duration::ZERO,
-        }
-    }
-}
-
 /// Injectable time source for polling, read-retry backoff, and expiring-URL timestamps.
 ///
 /// Production uses [`SystemClock`]; tests inject a deterministic fake or instant clock so
@@ -57,9 +36,9 @@ pub trait Clock: Send + Sync {
     /// Current wall-clock time in epoch milliseconds.
     fn now_ms(&self) -> u64;
 
-    /// Monotonic timestamp for deadline tracking; defaults to logical milliseconds from `now_ms`.
-    fn monotonic_now(&self) -> ClockInstant {
-        ClockInstant::Millis(self.now_ms())
+    /// Monotonic elapsed milliseconds for deadline tracking; defaults to `now_ms`.
+    fn monotonic_ms(&self) -> u64 {
+        self.now_ms()
     }
 
     /// Sleep for `duration` according to this clock.
@@ -84,8 +63,10 @@ impl Clock for SystemClock {
             .unwrap_or(0)
     }
 
-    fn monotonic_now(&self) -> ClockInstant {
-        ClockInstant::Tokio(tokio::time::Instant::now())
+    fn monotonic_ms(&self) -> u64 {
+        static ORIGIN: std::sync::LazyLock<tokio::time::Instant> =
+            std::sync::LazyLock::new(tokio::time::Instant::now);
+        ORIGIN.elapsed().as_millis().min(u64::MAX as u128) as u64
     }
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
@@ -163,7 +144,7 @@ impl JobStatus {
 
 /// Result of submitting a queued job (`start`).
 #[derive(Debug)]
-pub struct StartedJob {
+pub(crate) struct StartedJob {
     pub id: String,
     pub status: JobStatus,
 }
@@ -301,7 +282,7 @@ where
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// using the real system clock.
-pub async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
+pub(crate) async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
     read_status: StatusF,
@@ -319,7 +300,7 @@ where
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// bounded by an injectable [`Clock`].
-pub async fn poll_wait_with_clock<R, StatusF, StatusFut, ResultF, ResultFut>(
+pub(crate) async fn poll_wait_with_clock<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
     clock: &Arc<dyn Clock>,
@@ -332,7 +313,7 @@ where
     ResultF: FnOnce() -> ResultFut,
     ResultFut: Future<Output = Result<R>>,
 {
-    let started_at = clock.monotonic_now();
+    let started_at = clock.monotonic_ms();
     let mut phase = PollPhase::from_initial(&started.status);
 
     loop {
@@ -375,7 +356,7 @@ where
 
 /// Stream progress observations while polling a started generation, then emit expanded result events,
 /// using the real system clock.
-pub fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
+pub(crate) fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
     expand: Expand,
@@ -407,7 +388,7 @@ where
 /// Mirrors `resultEvents` in `packages/ai/src/generation.ts`: every status poll, every sleep
 /// between polls, and the final result fetch are bounded by `poll.timeout` with back-pressure
 /// and zero background tasks or channels.
-pub fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF>(
+pub(crate) fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF>(
     started: StartedJob,
     poll: PollConfig,
     clock: Arc<dyn Clock>,
@@ -424,7 +405,7 @@ where
     StatusF: FnMut() -> BoxFuture<'static, Result<JobStatus>> + Send + 'static,
     ResultF: FnOnce() -> BoxFuture<'static, Result<R>> + Send + 'static,
 {
-    let started_at = clock.monotonic_now();
+    let started_at = clock.monotonic_ms();
     let initial = match PollPhase::from_initial(&started.status) {
         PollPhase::PollStatus => PollStreamState::StartCheck,
         PollPhase::SleepUntilNextPoll => PollStreamState::StartSleep,
@@ -468,7 +449,7 @@ type BoxExpandFn<R, E> = Box<dyn FnOnce(R) -> Vec<E> + Send>;
 struct PollStream<R, E> {
     id: String,
     poll: PollConfig,
-    started_at: ClockInstant,
+    started_at: u64,
     clock: Arc<dyn Clock>,
     read_status: BoxStatusFn,
     read_result: Option<BoxResultFn<R>>,
@@ -482,7 +463,7 @@ impl<R, E> Unpin for PollStream<R, E> {}
 fn arm_deadline(
     id: &str,
     timeout: Duration,
-    started_at: ClockInstant,
+    started_at: u64,
     clock: &Arc<dyn Clock>,
 ) -> Result<Option<BoxFuture<'static, ()>>> {
     let remaining = remaining_timeout(id, timeout, started_at, clock)?;
@@ -592,7 +573,9 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                 PollStreamState::Sleeping(sleep) => match sleep.as_mut().poll(cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(()) => {
-                        let elapsed = this.started_at.elapsed_until(this.clock.monotonic_now());
+                        let elapsed = Duration::from_millis(
+                            this.clock.monotonic_ms().saturating_sub(this.started_at),
+                        );
                         if elapsed >= this.poll.timeout {
                             this.state = PollStreamState::Done;
                             return Poll::Ready(Some(Err(poll_timeout_error(
@@ -668,13 +651,13 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
 fn remaining_timeout(
     id: &str,
     timeout: Duration,
-    started_at: ClockInstant,
+    started_at: u64,
     clock: &Arc<dyn Clock>,
 ) -> Result<Duration> {
     if timeout.is_zero() {
         return Ok(Duration::ZERO);
     }
-    let elapsed = started_at.elapsed_until(clock.monotonic_now());
+    let elapsed = Duration::from_millis(clock.monotonic_ms().saturating_sub(started_at));
     if elapsed >= timeout {
         return Err(poll_timeout_error(id, timeout));
     }
@@ -685,7 +668,7 @@ async fn run_within_deadline<T>(
     fut: impl Future<Output = Result<T>>,
     id: &str,
     timeout: Duration,
-    started_at: ClockInstant,
+    started_at: u64,
     clock: &Arc<dyn Clock>,
 ) -> Result<T> {
     let remaining = remaining_timeout(id, timeout, started_at, clock)?;
@@ -705,7 +688,7 @@ async fn sleep_within_deadline(
     interval: Duration,
     id: &str,
     timeout: Duration,
-    started_at: ClockInstant,
+    started_at: u64,
     clock: &Arc<dyn Clock>,
 ) -> Result<()> {
     let remaining = remaining_timeout(id, timeout, started_at, clock)?;
@@ -716,7 +699,7 @@ async fn sleep_within_deadline(
     if !delay.is_zero() {
         clock.sleep(delay).await;
     }
-    let elapsed = started_at.elapsed_until(clock.monotonic_now());
+    let elapsed = Duration::from_millis(clock.monotonic_ms().saturating_sub(started_at));
     if elapsed >= timeout {
         return Err(poll_timeout_error(id, timeout));
     }
@@ -742,4 +725,276 @@ pub(crate) fn poll_timeout_error(id: &str, timeout: Duration) -> AiError {
         operation: None,
         url: None,
     })
+}
+
+#[cfg(all(test, feature = "transcription"))]
+mod poll_unit_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use futures_util::StreamExt;
+
+    use super::*;
+    use crate::media::transcription::TranscriptionEvent;
+
+    #[tokio::test(start_paused = true)]
+    async fn polling_running_to_completed_and_already_completed() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = polls.clone();
+        let res = poll_wait(
+            StartedJob {
+                id: "gen_1".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            move || {
+                let n = p.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    if n < 3 {
+                        Ok(JobStatus::Running {
+                            progress: Some(n as f64 / 3.0),
+                        })
+                    } else {
+                        Ok(JobStatus::Completed)
+                    }
+                }
+            },
+            || async { Ok::<_, AiError>("done") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(res, "done");
+        assert_eq!(polls.load(Ordering::SeqCst), 3);
+
+        // Already completed skips polling altogether.
+        let skipped = Arc::new(AtomicUsize::new(0));
+        let s = skipped.clone();
+        let res2 = poll_wait(
+            StartedJob {
+                id: "gen_2".into(),
+                status: JobStatus::Completed,
+            },
+            PollConfig::default(),
+            move || {
+                s.fetch_add(1, Ordering::SeqCst);
+                async { Ok(JobStatus::Completed) }
+            },
+            || async { Ok::<_, AiError>("instant") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(res2, "instant");
+        assert_eq!(skipped.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polling_timeout_and_sub_millisecond_timeout_non_retryable() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = polls.clone();
+        let err = poll_wait(
+            StartedJob {
+                id: "gen_1".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new()
+                .interval(Duration::from_secs(1))
+                .timeout(Duration::from_secs(5)),
+            move || {
+                p.fetch_add(1, Ordering::SeqCst);
+                async { Ok(JobStatus::Running { progress: None }) }
+            },
+            || async { Ok::<_, AiError>("never") },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Timeout {
+                scope: Some(TimeoutScope::Poll),
+                timeout_ms: Some(5000),
+                ..
+            }
+        ));
+        assert!(err.message().contains("gen_1"));
+        assert!(!err.is_retryable());
+        assert!(polls.load(Ordering::SeqCst) > 1);
+
+        // Sub-millisecond timeout rounds up to 1ms.
+        let sub_err = poll_wait(
+            StartedJob {
+                id: "gen_sub".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new()
+                .interval(Duration::from_secs(1))
+                .timeout(Duration::from_micros(500)),
+            || async { Ok(JobStatus::Running { progress: None }) },
+            || async { Ok::<_, AiError>("never") },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            sub_err.reason(),
+            AiErrorReason::Timeout {
+                scope: Some(TimeoutScope::Poll),
+                timeout_ms: Some(1),
+                ..
+            }
+        ));
+        assert!(!sub_err.is_retryable());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_stream_emits_progress_handles_hang_and_long_interval() {
+        // 1. Progress events followed by expanded result
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = polls.clone();
+        let mut s = poll_stream(
+            StartedJob {
+                id: "gen_1".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
+            move || {
+                let n = p.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    if n < 3 {
+                        Ok(JobStatus::Running {
+                            progress: Some(n as f64 / 3.0),
+                        })
+                    } else {
+                        Ok(JobStatus::Completed)
+                    }
+                }
+            },
+            || async { Ok::<_, AiError>("done".to_owned()) },
+        );
+        let mut collected = Vec::new();
+        while let Some(ev) = s.next().await {
+            collected.push(ev.unwrap());
+        }
+        assert_eq!(
+            collected,
+            vec![
+                TranscriptionEvent::GenerationProgress(ProgressEvent {
+                    id: "gen_1".into(),
+                    progress: Some(1.0 / 3.0),
+                }),
+                TranscriptionEvent::GenerationProgress(ProgressEvent {
+                    id: "gen_1".into(),
+                    progress: Some(2.0 / 3.0),
+                }),
+                TranscriptionEvent::TextDelta {
+                    text: "done".into(),
+                },
+            ]
+        );
+
+        // 2. Hanging status poll still fails at deadline
+        let mut s_hang = poll_stream(
+            StartedJob {
+                id: "gen_hang".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new()
+                .interval(Duration::from_secs(1))
+                .timeout(Duration::from_secs(5)),
+            |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
+            || async {
+                futures_util::future::pending::<()>().await;
+                Ok(JobStatus::Completed)
+            },
+            || async { Ok::<_, AiError>("never".to_owned()) },
+        );
+        let err = s_hang.next().await.unwrap().unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Timeout {
+                scope: Some(TimeoutScope::Poll),
+                ..
+            }
+        ));
+
+        // 3. Interval (30s) longer than timeout (10s) fails at deadline after 1 poll
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let mut s_long = poll_stream(
+            StartedJob {
+                id: "gen_long".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new()
+                .interval(Duration::from_secs(30))
+                .timeout(Duration::from_secs(10)),
+            |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
+            move || {
+                c.fetch_add(1, Ordering::SeqCst);
+                async { Ok(JobStatus::Running { progress: None }) }
+            },
+            || async { Ok::<_, AiError>("never".to_owned()) },
+        );
+        let _first_progress = s_long.next().await.unwrap().unwrap();
+        let err_long = s_long.next().await.unwrap().unwrap_err();
+        assert!(matches!(err_long.reason(), AiErrorReason::Timeout { .. }));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_wait_surfaces_route_failure_and_abort_drops_cleanly() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = polls.clone();
+        let err = poll_wait(
+            StartedJob {
+                id: "gen_fail".into(),
+                status: JobStatus::Running { progress: None },
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            move || {
+                let n = p.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    if n == 1 {
+                        Ok(JobStatus::Running {
+                            progress: Some(0.5),
+                        })
+                    } else {
+                        Ok(JobStatus::Failed {
+                            error: AiError::invalid_output("test", "Generation ended failed", None),
+                        })
+                    }
+                }
+            },
+            || async {
+                Err::<String, _>(AiError::invalid_output(
+                    "test",
+                    "Generation ended failed",
+                    None,
+                ))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+        assert!(err.message().contains("Generation ended failed"));
+
+        // Aborting a hung poll via `tokio::select!` / drop terminates cleanly without blocking.
+        let started = StartedJob {
+            id: "gen_abort".into(),
+            status: JobStatus::Running { progress: None },
+        };
+        let aborted = tokio::select! {
+            _ = poll_wait(
+                started,
+                PollConfig::new().interval(Duration::from_secs(10)),
+                || async {
+                    futures_util::future::pending::<()>().await;
+                    Ok(JobStatus::Completed)
+                },
+                || async { Ok::<_, AiError>("never") },
+            ) => false,
+            _ = tokio::time::sleep(Duration::from_millis(5)) => true,
+        };
+        assert!(aborted);
+    }
 }

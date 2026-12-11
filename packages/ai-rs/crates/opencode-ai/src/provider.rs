@@ -326,6 +326,12 @@ impl ModelDefinition {
         self
     }
 
+    /// Insert one default `native` option entry for models built with this definition.
+    pub fn native_default(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.native_defaults.insert(key.into(), value.into());
+        self
+    }
+
     pub fn limits(mut self, limits: ModelLimits) -> Self {
         self.limits = Some(limits);
         self
@@ -427,20 +433,7 @@ impl Model {
         self.api.supports_compaction(mechanism)
     }
 
-    /// Return a copy of this model with an updated `base_url`.
-    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = Some(base_url.into());
-        self
-    }
-
-    /// Return a copy of this model with updated `compatibility`.
-    pub fn with_compatibility(mut self, compatibility: Compatibility) -> Self {
-        self.compatibility = compatibility;
-        self
-    }
-
-    /// Return a copy of this model with updated `capabilities`.
-    pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+    pub(crate) fn with_capabilities_internal(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
         self
     }
@@ -466,26 +459,17 @@ impl Model {
             .as_ref()
             .and_then(|mv| mv(&self.id))
     }
-
-    /// Return a copy of this model with merged HTTP transport options.
-    pub fn with_http(mut self, http: HttpOptions) -> Self {
-        self.http = self.http.merge(&http);
-        self
-    }
-
-    /// Return a copy of this model with merged native defaults.
-    pub fn with_native_defaults(mut self, defaults: NativeOptions) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults);
-        self
-    }
 }
 
+type BaseUrlTransform = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 /// A configured AI provider serving one or more [`Api`]s by [`ApiKind`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Provider {
     id: ProviderId,
     default_base_url: Option<String>,
     base_url_override: Option<String>,
+    base_url_transform: Option<BaseUrlTransform>,
     auth: AuthSource,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
@@ -499,12 +483,28 @@ pub struct Provider {
     bundled_catalog: Option<Catalog>,
 }
 
+impl fmt::Debug for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Provider")
+            .field("id", &self.id)
+            .field("default_base_url", &self.default_base_url)
+            .field("base_url_override", &self.base_url_override)
+            .field("auth", &self.auth)
+            .field("metadata_key", &self.metadata_key)
+            .field("apis", &self.apis)
+            .field("headers", &self.headers)
+            .field("query", &self.query)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Provider {
     /// Start defining a new provider (`Provider.make` equivalent).
     pub fn builder(id: impl Into<ProviderId>) -> ProviderBuilder {
         ProviderBuilder {
             id: id.into(),
             base_url: None,
+            base_url_transform: None,
             auth: AuthSource::None,
             metadata_key: None,
             apis: BTreeMap::new(),
@@ -545,12 +545,6 @@ impl Provider {
         self
     }
 
-    /// Return a modified copy authenticating with an explicit `Authorization: Bearer <token>`.
-    pub fn auth_token(mut self, token: impl Into<Secret>) -> Self {
-        self.auth = AuthSource::bearer(token);
-        self
-    }
-
     /// Return a modified copy that sends no authentication header.
     pub fn no_auth(mut self) -> Self {
         self.auth = AuthSource::None;
@@ -563,25 +557,14 @@ impl Provider {
         self
     }
 
-    /// Return a modified copy merging provider-level default `native` options.
-    pub fn native_defaults(mut self, defaults: NativeOptions) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults);
-        self
-    }
-
-    /// Return a modified copy inserting one provider-level default `native` entry.
-    pub fn native_default(
-        mut self,
-        key: impl Into<String>,
-        value: impl Into<serde_json::Value>,
-    ) -> Self {
-        self.native_defaults.insert(key.into(), value.into());
-        self
-    }
-
     /// Return a modified copy overriding `base_url` across every API served by this provider.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url_override = Some(base_url.into());
+        let raw = base_url.into();
+        let resolved = match &self.base_url_transform {
+            Some(transform) => transform(&raw),
+            None => raw,
+        };
+        self.base_url_override = Some(resolved);
         self
     }
 
@@ -589,24 +572,6 @@ impl Provider {
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
-        self
-    }
-
-    /// Return a modified copy merging HTTP transport options.
-    pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = self.http.merge(&http);
-        self
-    }
-
-    /// Return a modified copy setting host-level capabilities.
-    pub fn capabilities(mut self, capabilities: Capabilities) -> Self {
-        self.capabilities = capabilities;
-        self
-    }
-
-    /// Return a modified copy setting host-level compatibility flags.
-    pub fn compatibility(mut self, compatibility: Compatibility) -> Self {
-        self.compatibility = compatibility;
         self
     }
 
@@ -783,7 +748,7 @@ impl Provider {
     }
 
     /// Build a [`Model`] for any [`ApiKind`] served by this provider.
-    pub fn model_for_kind(
+    pub(crate) fn model_for_kind(
         &self,
         kind: ApiKind,
         model_id: impl Into<ModelId>,
@@ -989,6 +954,7 @@ impl Provider {
 pub struct ProviderBuilder {
     id: ProviderId,
     base_url: Option<String>,
+    base_url_transform: Option<BaseUrlTransform>,
     auth: AuthSource,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
@@ -1005,6 +971,15 @@ pub struct ProviderBuilder {
 impl ProviderBuilder {
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
+        self
+    }
+
+    #[cfg_attr(not(feature = "deepinfra"), allow(dead_code))]
+    pub(crate) fn base_url_transform(
+        mut self,
+        transform: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.base_url_transform = Some(Arc::new(transform));
         self
     }
 
@@ -1098,6 +1073,7 @@ impl ProviderBuilder {
             id: self.id,
             default_base_url: self.base_url,
             base_url_override: None,
+            base_url_transform: self.base_url_transform,
             auth: self.auth,
             metadata_key: self.metadata_key,
             apis: self.apis,

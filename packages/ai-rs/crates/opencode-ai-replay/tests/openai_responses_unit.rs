@@ -12,20 +12,18 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::LanguageProtocol;
 use opencode_ai::providers::openai::{
     self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, ReasoningContext,
     ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
 };
 use opencode_ai::providers::openai_compatible;
-use opencode_ai::transport::websocket::{ChannelMode, ChannelObservation};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
     FinishReason, Freeform, HttpOptions, Message, MessagePhase, ModelDefinition, NativeMetadata,
-    NetworkRecovery, ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent,
-    TextPart, ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry,
-    ToolNamespace, ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent, TextPart,
+    ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace,
+    ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
 };
 use serde_json::{Map, Value, json};
 
@@ -284,11 +282,12 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         events.push(ev);
     }
     assert!(saw_tool_start && saw_tool_end);
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    for ev in events {
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let res = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(Ok),
+    )))
+    .collect_response()
+    .await
+    .unwrap();
     assert_eq!(res.message.reasoning(), "thought");
     assert_eq!(res.message.tool_calls().len(), 1);
     assert_eq!(res.finish.reason, FinishReason::ToolCalls);
@@ -645,116 +644,6 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         compiled_at.body["tool_choice"],
         json!({ "type": "allowed_tools", "mode": "required", "tools": [{ "type": "function", "name": "a" }] })
     );
-}
-
-#[test]
-fn websocket_continuation_driver_edge_cases() {
-    let ws_support = opencode_ai::protocols::openai_responses::OpenAiResponsesProtocol
-        .websocket_support()
-        .unwrap();
-
-    // 1. Out-of-order event before `response.created`, duplicate `response.created`, mismatched response ID,
-    //    keepalive before `response.created`, and `websocket_connection_limit_reached` -> RotateAndRetryFull.
-    let body = schema_obj(json!({
-        "model": "gpt-5.4",
-        "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }],
-        "max_output_tokens": 100
-    }));
-    let mut driver = (ws_support.make_driver)(&body).unwrap();
-    let create = driver.create(None).unwrap();
-    assert_eq!(create.mode, ChannelMode::Full);
-
-    // Keepalive before response.created is tolerated.
-    let obs = driver.observe(&create, r#"{"type":"keepalive"}"#).unwrap();
-    assert!(matches!(obs, ChannelObservation::Frame { .. }));
-
-    // Response event before response.created is rejected.
-    let err = driver
-        .observe(
-            &create,
-            r#"{"type":"response.output_text.delta","delta":"x"}"#,
-        )
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-
-    // Fresh driver: duplicate response.created rejected.
-    let mut driver2 = (ws_support.make_driver)(&body).unwrap();
-    let c2 = driver2.create(None).unwrap();
-    driver2
-        .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
-        .unwrap();
-    let err = driver2
-        .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-
-    // Mismatched response ID rejected.
-    let err = driver2
-        .observe(
-            &c2,
-            r#"{"type":"response.completed","response":{"id":"r2"}}"#,
-        )
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-
-    // Connection limit reached -> RotateAndRetryFull.
-    let mut driver3 = (ws_support.make_driver)(&body).unwrap();
-    let c3 = driver3.create(None).unwrap();
-    let obs = driver3
-        .observe(
-            &c3,
-            r#"{"type":"error","error":{"code":"websocket_connection_limit_reached","message":"60m limit"}}"#,
-        )
-        .unwrap();
-    assert!(matches!(
-        obs,
-        ChannelObservation::Rejected {
-            recovery: NetworkRecovery::RotateAndRetryFull,
-            ..
-        }
-    ));
-
-    // Continuation allows changing `max_output_tokens` value, but removing it forces Full.
-    let mut d4 = (ws_support.make_driver)(&body).unwrap();
-    let c4 = d4.create(None).unwrap();
-    d4.observe(
-        &c4,
-        r#"{"type":"response.created","response":{"id":"resp_a"}}"#,
-    )
-    .unwrap();
-    let cp = match d4
-        .observe(
-            &c4,
-            r#"{"type":"response.completed","response":{"id":"resp_a"}}"#,
-        )
-        .unwrap()
-    {
-        ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
-        other => panic!("expected Completed, got {other:?}"),
-    };
-
-    let body_bigger_budget = schema_obj(json!({
-        "model": "gpt-5.4",
-        "input": [
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
-        ],
-        "max_output_tokens": 200
-    }));
-    let mut d5 = (ws_support.make_driver)(&body_bigger_budget).unwrap();
-    let c5 = d5.create(Some(&cp)).unwrap();
-    assert_eq!(c5.mode, ChannelMode::Incremental);
-
-    let body_no_budget = schema_obj(json!({
-        "model": "gpt-5.4",
-        "input": [
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
-            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
-        ]
-    }));
-    let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
-    let c6 = d6.create(Some(&cp)).unwrap();
-    assert_eq!(c6.mode, ChannelMode::Full);
 }
 
 // =============================================================================

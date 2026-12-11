@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::google_vertex;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthResolver, AuthSource, Client,
@@ -223,18 +222,13 @@ async fn round_trips_vertex_gemini_metadata() {
         "usageMetadata": { "promptTokenCount": 5, "candidatesTokenCount": 2, "thoughtsTokenCount": 1 }
     })]);
     let client = client_with(CaptureTransport::fixed_sse(body));
-    let mut stream = client
+    let stream = client
         .stream(Request::prompt(model.clone(), "Check the weather."))
         .await
         .unwrap();
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let e = ev.unwrap();
-        events.push(e.clone());
-        fold.push(e);
-    }
-    let res = fold.complete().unwrap();
+    let (res, events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .unwrap();
 
     let reasoning_end = events
         .iter()
@@ -521,10 +515,15 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         normalized
     );
 
-    let opted_out = tuned.with_compatibility(Compatibility {
-        sanitizer: Some(ToolSchemaSanitizer::None),
-        ..Compatibility::default()
-    });
+    let opted_out = vertex
+        .model_with(
+            "endpoints/1234567890",
+            ModelDefinition::default().compatibility(Compatibility {
+                sanitizer: Some(ToolSchemaSanitizer::None),
+                ..Compatibility::default()
+            }),
+        )
+        .unwrap();
     assert_eq!(
         client
             .compile_request(&Request::prompt(opted_out, "Use tool.").tools([tool.clone()]))
@@ -614,7 +613,7 @@ async fn vertex_interactions_streams_global_oauth_with_service_tier() {
         .project("vertex-project")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
-    let mut stream = client_with(t.clone())
+    let stream = client_with(t.clone())
         .stream(
             Request::prompt(model, "Say hello.")
                 .system("Be concise.")
@@ -623,16 +622,13 @@ async fn vertex_interactions_streams_global_oauth_with_service_tier() {
         )
         .await
         .unwrap();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    let mut finish_native = None;
-    while let Some(ev) = stream.next().await {
-        let ev = ev.unwrap();
-        if let StreamEvent::Finish(ref f) = ev {
-            finish_native = f.native.clone();
-        }
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let (res, events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .unwrap();
+    let finish_native = events.iter().find_map(|ev| match ev {
+        StreamEvent::Finish(f) => f.native.clone(),
+        _ => None,
+    });
     assert_eq!(res.message.text(), "Hello.");
     assert_eq!(res.usage.as_ref().unwrap().cache_read_input_tokens, Some(4));
     assert_eq!(

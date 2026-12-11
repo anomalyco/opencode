@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use opencode_ai::providers::videos;
+use opencode_ai::providers::{google, minimax, openrouter, xai};
 use opencode_ai::{
-    Client, GenerationStatus, MediaSource, UsageCostSource, VideoRequest, detect_media_type,
+    Client, JobStatus, MediaSource, UsageCostSource, VideoRequest, detect_media_type,
 };
 use opencode_ai_replay::{CassetteTransport, InstantClock, ReplayOptions};
 
@@ -23,7 +23,7 @@ fn client_for(cassette: &str) -> (Client, CassetteTransport) {
 #[tokio::test]
 async fn replays_google_interactions_video_generates_a_video() {
     let (client, transport) = client_for("google-interactions-video/generates-a-video");
-    let model = videos::google()
+    let model = google::provider()
         .api_key("fixture")
         .video("gemini-omni-1.2-flash");
 
@@ -62,7 +62,7 @@ async fn replays_google_interactions_video_generates_a_video() {
 #[tokio::test]
 async fn replays_minimax_video_generates_an_h3_video() {
     let (client, transport) = client_for("minimax-video/generates-an-h3-video");
-    let model = videos::minimax()
+    let model = minimax::provider()
         .api_key("fixture")
         .video("MiniMax-H3-Lite");
 
@@ -117,7 +117,7 @@ async fn replays_minimax_video_generates_an_h3_video() {
 #[tokio::test]
 async fn replays_openrouter_video_generates_a_video() {
     let (client, transport) = client_for("openrouter-video/generates-a-video");
-    let model = videos::openrouter()
+    let model = openrouter::provider()
         .api_key("fixture")
         .video("x-ai/grok-imagine-video-1.5-lite");
 
@@ -168,7 +168,7 @@ async fn replays_openrouter_video_generates_a_video() {
 #[tokio::test]
 async fn replays_xai_video_generates_a_video() {
     let (client, transport) = client_for("xai-video/generates-a-video");
-    let model = videos::xai()
+    let model = xai::provider()
         .api_key("fixture")
         .video("grok-imagine-video-1.5");
 
@@ -190,7 +190,7 @@ async fn replays_xai_video_generates_a_video() {
     let last_completed;
     loop {
         let status = client.video().status(&model, &job.id).await.unwrap();
-        if let GenerationStatus::Running { progress: Some(p) } = status {
+        if let JobStatus::Running { progress: Some(p) } = status {
             progress.push(p);
         } else if status.is_terminal() {
             last_completed = status.is_completed();

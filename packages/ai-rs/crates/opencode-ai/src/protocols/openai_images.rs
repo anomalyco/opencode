@@ -29,7 +29,6 @@ use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, TimedBodyStream};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const PATH: &str = "/images/generations";
 pub const EDIT_PATH: &str = "/images/edits";
 
@@ -460,7 +459,19 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             return Ok(MediaBody::json(body));
         }
 
-        if self.image_input == OpenAiImageInput::Edits
+        let effective_input = if self.image_input == OpenAiImageInput::Edits
+            && request.model.provider() == "openai"
+            && request
+                .model
+                .base_url()
+                .is_some_and(|u| u.starts_with("https://chatgpt.com/"))
+        {
+            OpenAiImageInput::JsonEdits
+        } else {
+            self.image_input
+        };
+
+        if effective_input == OpenAiImageInput::Edits
             && !request.images.is_empty()
             && request.images.iter().all(is_inline)
             && mask.as_ref().is_none_or(is_inline)

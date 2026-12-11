@@ -1,7 +1,7 @@
 //! Anthropic-compatible Messages provider (`anthropic_compatible::provider(base_url)`).
 //!
 //! Authenticates with `x-api-key` when `.api_key(...)` is set, `Authorization: Bearer` when
-//! `.auth_token(...)` is set, or sends no auth header after `.no_auth()`.
+//! `.auth(AuthSource::bearer(...))` is set, or sends no auth header after `.no_auth()`.
 
 use crate::protocols::anthropic_messages;
 use crate::provider::{AuthSource, Provider};

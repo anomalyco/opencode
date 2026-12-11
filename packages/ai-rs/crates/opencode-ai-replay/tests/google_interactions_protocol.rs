@@ -8,9 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::protocols::gemini::SafetySetting;
-use opencode_ai::protocols::google_interactions::GoogleInteractionsOptions;
-use opencode_ai::providers::google;
+use opencode_ai::providers::google::{self, GoogleInteractionsOptions, SafetySetting};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Capabilities, Client, FinishDetails,
     FinishReason, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, Model,
@@ -889,20 +887,17 @@ async fn joins_two_hops_with_signatures_tool_calls_and_combined_usage() {
             })),
         ])),
     ]);
-    let mut stream = client_with(transport.clone())
+    let stream = client_with(transport.clone())
         .stream(continuation_request())
         .await
         .unwrap();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    let mut finish_native = None;
-    while let Some(ev) = stream.next().await {
-        let ev = ev.unwrap();
-        if let StreamEvent::Finish(ref f) = ev {
-            finish_native = f.native.clone();
-        }
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let (res, events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .unwrap();
+    let finish_native = events.iter().find_map(|ev| match ev {
+        StreamEvent::Finish(f) => f.native.clone(),
+        _ => None,
+    });
     assert_eq!(res.message.text(), "One, two, three.");
     assert_eq!(res.message.reasoning(), "Plan.");
     assert_eq!(

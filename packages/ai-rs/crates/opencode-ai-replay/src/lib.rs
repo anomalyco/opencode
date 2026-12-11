@@ -133,3 +133,36 @@ pub fn load_cassette(name: &str) -> Result<LoadedCassette, String> {
         sha256,
     })
 }
+
+/// Drain an [`opencode_ai::EventStream`] returned by [`opencode_ai::Client::stream`], returning
+/// both the folded [`opencode_ai::TextResponse`] from its terminal finish event and every observed
+/// [`opencode_ai::StreamEvent`].
+pub async fn collect_stream_events(
+    mut stream: opencode_ai::EventStream,
+) -> opencode_ai::Result<(opencode_ai::TextResponse, Vec<opencode_ai::StreamEvent>)> {
+    use futures_util::StreamExt;
+    let mut events = Vec::new();
+    let mut response = None;
+    while let Some(ev) = stream.next().await {
+        let ev = ev?;
+        if let opencode_ai::StreamEvent::Finish(ref fin) = ev {
+            response = Some(opencode_ai::TextResponse {
+                message: fin
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| opencode_ai::AssistantMessage::new(Vec::new())),
+                usage: fin.usage.clone(),
+                finish: fin.finish.clone(),
+            });
+        }
+        events.push(ev);
+    }
+    let response = response.ok_or_else(|| {
+        opencode_ai::AiError::invalid_output(
+            "replay",
+            "Stream ended without a terminal Finish event",
+            None,
+        )
+    })?;
+    Ok((response, events))
+}

@@ -5,11 +5,11 @@
 #[cfg(feature = "image")]
 mod example {
     use futures_util::StreamExt;
-    use opencode_ai::protocols::openai_images::OpenAiImageOptions;
-    use opencode_ai::{Client, ImageRequest, Result, providers::images};
+    use opencode_ai::providers::openai::{self, OpenAiImageOptions};
+    use opencode_ai::{Client, ImageRequest, Result};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<&'static str>> {
-        let mut provider = images::openai();
+        let mut provider = openai::provider();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

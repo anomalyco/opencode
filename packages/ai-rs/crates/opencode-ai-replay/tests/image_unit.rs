@@ -13,10 +13,16 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::providers::{images, openai_compatible};
+use opencode_ai::providers::{
+    alibaba, azure,
+    cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
+    deepinfra, digitalocean, google, google_vertex, meta, minimax, openai, openai_compatible,
+    openrouter, vercel_ai_gateway, xai, zai,
+};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, AuthSource, Client, HttpOptions, ImageRequest, MediaAsset, MediaSource, Provider,
+    AiErrorReason, AuthSource, Client, HttpOptions, ImageRequest, MediaAsset, MediaSource,
+    ModelDefinition,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Map, Value, json};
@@ -104,19 +110,19 @@ fn obj(value: Value) -> Map<String, Value> {
 #[tokio::test]
 async fn retains_response_body_http_and_decode_cause_across_image_providers() {
     let models = [
-        images::openai()
+        openai::provider()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
-        images::google()
+        google::provider()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
-        images::xai()
+        xai::provider()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
-        images::zai()
+        zai::provider()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
@@ -181,16 +187,19 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let model = images::openai()
+    let model = openai::provider()
         .api_key("test")
         .base_url("https://api.openai.test/v1")
         .header("x-default", "yes")
-        .http(
-            HttpOptions::default()
-                .query_param("api-version", "v1")
-                .body(obj(json!({ "deployment": "test" }))),
+        .image_with(
+            "gpt-image-2",
+            ModelDefinition::default().http(
+                HttpOptions::default()
+                    .query_param("api-version", "v1")
+                    .body(obj(json!({ "deployment": "test" }))),
+            ),
         )
-        .image("gpt-image-2");
+        .unwrap();
 
     let res = client
         .image()
@@ -280,7 +289,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
     let min_res = c_min
         .image()
         .generate(ImageRequest::new(
-            images::openai()
+            openai::provider()
                 .api_key("test")
                 .base_url("https://openai.test/v1")
                 .image("gpt-image-2"),
@@ -355,7 +364,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
     );
 
     // 4. OpenAI-style URL, data URL, b64_json+null url, and empty item
-    let dall_e = images::openai()
+    let dall_e = openai::provider()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .image("dall-e-3");
@@ -442,7 +451,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .transport(Arc::new(t_sse))
         .build()
         .unwrap();
-    let mini = images::openai()
+    let mini = openai::provider()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .image("gpt-image-1-mini");
@@ -476,7 +485,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_mp.clone()))
         .build()
         .unwrap();
-    let model = images::openai()
+    let model = openai::provider()
         .api_key("test")
         .base_url("https://api.openai.test/v1")
         .image("future-model");
@@ -484,7 +493,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .generate(
             ImageRequest::new(model.clone(), "Combine these images")
                 .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
-                .image(MediaAsset::parse_data_url("data:image/jpeg;base64,BAUG").unwrap())
+                .image(MediaAsset::from_data_url("data:image/jpeg;base64,BAUG").unwrap())
                 .native_entry(
                     "mask",
                     serde_json::to_value(MediaAsset::bytes(vec![7, 8, 9], "image/png")).unwrap(),
@@ -558,7 +567,9 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_cg.clone()))
         .build()
         .unwrap();
-    let cg_model = images::openai_with_base_url("https://chatgpt.com/backend-api/codex")
+    let cg_model = openai::builder()
+        .base_url("https://chatgpt.com/backend-api/codex")
+        .build()
         .api_key("test")
         .image("gpt-image-2");
     c_cg.image()
@@ -589,7 +600,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_or.clone()))
         .build()
         .unwrap();
-    let or = images::openrouter()
+    let or = openrouter::provider()
         .api_key("test")
         .base_url("https://openrouter.test/v1");
     c_or.image()
@@ -667,7 +678,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_v.clone()))
         .build()
         .unwrap();
-    let vg = images::vercel_ai_gateway()
+    let vg = vercel_ai_gateway::provider()
         .api_key("test")
         .base_url("https://gateway.test/v1");
     c_v.image()
@@ -770,12 +781,17 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let model = images::google()
+    let model = google::provider()
         .api_key("test")
         .base_url("https://generativelanguage.test/v1beta/")
         .header("x-default", "yes")
-        .http(HttpOptions::default().body(obj(json!({ "labels": { "deployment": "test" } }))))
-        .image("any-model-id");
+        .image_with(
+            "any-model-id",
+            ModelDefinition::default().http(
+                HttpOptions::default().body(obj(json!({ "labels": { "deployment": "test" } }))),
+            ),
+        )
+        .unwrap();
 
     let res = client
         .image()
@@ -852,7 +868,7 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
     );
 
     // 2. Safety stop, blocked prompt, text decline, URL input rejection, n > 1 rejection
-    let g_model = images::google()
+    let g_model = google::provider()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image("gemini-3.1-flash-image");
@@ -965,7 +981,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let model = images::xai()
+    let model = xai::provider()
         .api_key("test")
         .base_url("https://api.xai.test/v1")
         .image("future-model");
@@ -1037,7 +1053,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
     );
 
     // 5. Custom request-level auth hook using hostname
-    let custom_model = Provider::builder("xai")
+    let custom_model = xai::provider()
         .base_url("https://api.xai.test/v1")
         .auth(AuthSource::custom(|req, _| {
             let host = url::Url::parse(&req.url)
@@ -1048,9 +1064,6 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
             req.set_header("x-custom-auth", host);
             Ok(())
         }))
-        .api(opencode_ai::apis::xai_images())
-        .build()
-        .unwrap()
         .image("grok-imagine-image");
     client
         .image()
@@ -1104,7 +1117,7 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
         .build()
         .unwrap();
 
-    let ws_model = images::alibaba_for_workspace("cn-beijing", "llm-fixture")
+    let ws_model = alibaba::provider_workspace("cn-beijing", "llm-fixture")
         .api_key("test")
         .header("x-default", "yes")
         .image("wan2.7-image-pro");
@@ -1140,13 +1153,15 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
 
     // Regional hosts and explicit base_url
     for model in [
-        images::alibaba_for_region("ap-southeast-1")
+        alibaba::provider("ap-southeast-1")
+            .unwrap()
             .api_key("test")
             .image("qwen-image-2.0"),
-        images::alibaba_for_region("us-east-1")
+        alibaba::provider("us-east-1")
+            .unwrap()
             .api_key("test")
             .image("qwen-image-2.0"),
-        images::alibaba_with_base_url("https://token-plan.example/api/v1")
+        alibaba::provider_base_url("https://token-plan.example/api/v1")
             .api_key("test")
             .image("qwen-image-2.0"),
     ] {
@@ -1168,7 +1183,8 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
     );
 
     // 400 error message, empty choices InvalidOutput, provider ref rejected, 4K rejected
-    let qwen = images::alibaba_for_region("ap-southeast-1")
+    let qwen = alibaba::provider("ap-southeast-1")
+        .unwrap()
         .api_key("test")
         .image("qwen-image-2.0");
     let err400 = client
@@ -1225,16 +1241,16 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
 #[tokio::test]
 async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
     assert_eq!(
-        images::cloudflare_workers_ai_run_base_url(
-            None,
-            Some("https://proxy.test/client/v4/accounts/a/ai/v1")
-        )
-        .unwrap(),
-        "https://proxy.test/client/v4/accounts/a/ai/run"
+        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::base_url(
+            "https://proxy.test/client/v4/accounts/a/ai/v1"
+        ))
+        .image("@cf/leonardo/lucid-origin")
+        .base_url(),
+        Some("https://proxy.test/client/v4/accounts/a/ai/run")
     );
-    let bad_gw = images::cloudflare_workers_ai_with_base_url(
+    let bad_gw = cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::base_url(
         "https://gateway.ai.cloudflare.com/v1/a/g/workers-ai/v1",
-    )
+    ))
     .api_key("test");
     let cfg_err = bad_gw
         .image_with("@cf/black-forest-labs/flux-1-schnell", Default::default())
@@ -1262,7 +1278,9 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let workers = images::cloudflare_workers_ai_for_account("test-account").api_key("test");
+    let workers =
+        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("test-account"))
+            .api_key("test");
 
     // 1. JSON Run API + base64 envelope
     let res = client
@@ -1389,7 +1407,7 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
         .unwrap();
 
     // DeepInfra uses singular `image` upload field and rejects >1 image
-    let di = images::deepinfra()
+    let di = deepinfra::provider()
         .api_key("test")
         .image("PrunaAI/p-image-Edit");
     let generated = client
@@ -1431,7 +1449,9 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     assert!(multi_err.message().contains("take one input image"));
 
     // Azure resource + api-key header + api-version=v1
-    let az = images::azure_for_resource("my-res")
+    let az = azure::resource("my-res")
+        .build()
+        .unwrap()
         .api_key("az-key")
         .image("gpt-image-1");
     client
@@ -1450,7 +1470,7 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     );
 
     // DigitalOcean
-    let do_m = images::digitalocean().api_key("do-key").image("img-1");
+    let do_m = digitalocean::provider().api_key("do-key").image("img-1");
     client
         .image()
         .generate(ImageRequest::new(do_m, "x"))
@@ -1462,7 +1482,10 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     );
 
     // Google Vertex Express Mode
-    let gv = images::google_vertex_with_api_key("gv-key").image("gemini-3.1-flash-image");
+    let gv = google_vertex::provider()
+        .api_key("gv-key")
+        .build()
+        .image("gemini-3.1-flash-image");
     client
         .image()
         .generate(ImageRequest::new(gv, "x"))
@@ -1479,7 +1502,7 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     );
 
     // Meta conflict native.size + aspect rejected before sending
-    let meta_m = images::meta().api_key("m-key").image("muse-image-1.0");
+    let meta_m = meta::provider().api_key("m-key").image("muse-image-1.0");
     let meta_err = client
         .image()
         .generate(
@@ -1517,7 +1540,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
         .clock(Arc::new(ManualClock::new()))
         .build()
         .unwrap();
-    let model = images::minimax().api_key("test").image("image-01");
+    let model = minimax::provider().api_key("test").image("image-01");
 
     // 1. Full request + 24h expiry on URL
     let res = client
@@ -1558,7 +1581,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
     let b2: Value = serde_json::from_str(&t.calls()[1].body).unwrap();
     assert_eq!((&b2["width"], &b2["height"]), (&json!(2048), &json!(1152)));
 
-    let live = images::minimax().api_key("test").image("image-01-live");
+    let live = minimax::provider().api_key("test").image("image-01-live");
     let live_err = client
         .image()
         .generate(ImageRequest::new(live.clone(), "x").aspect("5:4"))
@@ -1678,15 +1701,18 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
         .build()
         .unwrap();
 
-    let model = images::zai()
+    let model = zai::provider()
         .api_key("test")
         .base_url("https://api.z.ai.test/api/paas/v4")
         .header("x-default", "yes")
-        .http(
-            HttpOptions::default()
-                .body(obj(json!({ "configured": true, "quality": "configured" }))),
+        .image_with(
+            "glm-image",
+            ModelDefinition::default().http(
+                HttpOptions::default()
+                    .body(obj(json!({ "configured": true, "quality": "configured" }))),
+            ),
         )
-        .image("glm-image");
+        .unwrap();
 
     let res = client
         .image()
@@ -1761,7 +1787,7 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
 
 #[tokio::test]
 async fn image_n_rejects_zero_as_invalid_request_before_sending() {
-    let model = images::openai().api_key("test").image("gpt-image-2");
+    let model = openai::provider().api_key("test").image("gpt-image-2");
     let err = ImageRequest::new(model, "A lighthouse")
         .try_n(0)
         .unwrap_err();

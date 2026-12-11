@@ -260,7 +260,7 @@ impl TranscriptionEvent {
 }
 
 /// Fold a finished transcription event list into a [`TranscriptionResponse`].
-pub fn collect_transcription_events(
+pub(crate) fn collect_transcription_events(
     events: Vec<TranscriptionEvent>,
 ) -> Result<TranscriptionResponse> {
     let finish = events.into_iter().find_map(|event| match event {
@@ -318,7 +318,7 @@ pub enum TranscriptionKind {
 }
 
 /// Pure wire protocol implemented by every built-in transcription API (inline, streamed, or queued).
-pub trait TranscriptionProtocol: Send + Sync {
+pub(crate) trait TranscriptionProtocol: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     fn kind(&self) -> TranscriptionKind;
@@ -451,6 +451,15 @@ impl<'a> TranscriptionClient<'a> {
         request: TranscriptionRequest,
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.generate else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.generate",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -459,7 +468,7 @@ impl<'a> TranscriptionClient<'a> {
                 let body = protocol.encode_request(&resolved, MediaMode::Generate)?;
                 let path = resolve_path(&resolved, protocol.as_ref(), MediaMode::Generate);
                 let response = execute_media_http(
-                    self.client.executor(),
+                    self.client.executor()?,
                     &resolved.model,
                     "POST",
                     &path,
@@ -487,7 +496,7 @@ impl<'a> TranscriptionClient<'a> {
                     .submit_queued(protocol.clone(), request, &options.run)
                     .await?;
                 let id = started.id.clone();
-                let exec = self.client.executor().clone();
+                let exec = self.client.executor()?.clone();
                 let p_status = protocol.clone();
                 let m_status = model.clone();
                 let h_status = http.clone();
@@ -554,6 +563,15 @@ impl<'a> TranscriptionClient<'a> {
         request: TranscriptionRequest,
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.stream else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.stream",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -576,7 +594,7 @@ impl<'a> TranscriptionClient<'a> {
                     .submit_queued(protocol.clone(), request, &options.run)
                     .await?;
                 let id = started.id.clone();
-                let exec = self.client.executor().clone();
+                let exec = self.client.executor()?.clone();
                 let p_status = protocol.clone();
                 let m_status = model.clone();
                 let h_status = http.clone();
@@ -644,6 +662,15 @@ impl<'a> TranscriptionClient<'a> {
         request: TranscriptionRequest,
         options: RunOptions,
     ) -> Result<Job> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.start else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.start",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = extract_protocol(&request.model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(&request.model, "start"));
@@ -662,12 +689,21 @@ impl<'a> TranscriptionClient<'a> {
         id: &str,
         options: JobOptions,
     ) -> Result<JobStatus> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.status else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.status",
+                ));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "status"));
         }
         read_queued_status(
-            self.client.executor(),
+            self.client.executor()?,
             protocol.as_ref(),
             model,
             id,
@@ -688,12 +724,21 @@ impl<'a> TranscriptionClient<'a> {
         id: &str,
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.result else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.result",
+                ));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "result"));
         }
         read_queued_result(
-            self.client.executor(),
+            self.client.executor()?,
             protocol.as_ref(),
             model,
             id,
@@ -709,6 +754,15 @@ impl<'a> TranscriptionClient<'a> {
     }
 
     pub async fn cancel_with(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.transcription.cancel else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "transcription.cancel",
+                ));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let protocol = extract_protocol(model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(model, "cancel"));
@@ -726,7 +780,7 @@ impl<'a> TranscriptionClient<'a> {
             ));
         };
         execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             model,
             method,
             &path,
@@ -753,7 +807,7 @@ impl<'a> TranscriptionClient<'a> {
         let meta = SentBodyMeta::from_body(&body);
         let path = resolve_path(&resolved, protocol.as_ref(), mode);
         let response = execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             &resolved.model,
             "POST",
             &path,
@@ -780,7 +834,7 @@ impl<'a> TranscriptionClient<'a> {
         let resolved = prepare_request(request);
         protocol.validate(&resolved, MediaMode::Generate)?;
         let sender = MediaSender {
-            executor: self.client.executor().clone(),
+            executor: self.client.executor()?.clone(),
             model: resolved.model.clone(),
             http: resolved.http.clone(),
             api_key: resolved.api_key.clone(),
@@ -795,7 +849,7 @@ impl<'a> TranscriptionClient<'a> {
         let body = protocol.encode_request(&prepared, MediaMode::Generate)?;
         let path = resolve_path(&prepared, protocol.as_ref(), MediaMode::Generate);
         let response = execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             &prepared.model,
             "POST",
             &path,

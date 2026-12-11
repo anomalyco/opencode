@@ -2,8 +2,8 @@
 
 use opencode_ai::providers::openai_compatible;
 use opencode_ai::{
-    Capabilities, Client, Freeform, FreeformFormat, JsonSchema, Model, Request, Result, Tool,
-    ToolCapabilities, ToolChoice,
+    Capabilities, Client, Freeform, FreeformFormat, JsonSchema, Model, ModelDefinition, Request,
+    Result, Tool, ToolCapabilities, ToolChoice,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -46,18 +46,20 @@ pub async fn run(client: &Client, model: Model) -> Result<Vec<Value>> {
 async fn main() -> Result<()> {
     let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
-        .capabilities(Capabilities {
-            tools: Some(ToolCapabilities {
-                freeform: Some(vec![
-                    FreeformFormat::Text,
-                    FreeformFormat::Lark,
-                    FreeformFormat::Regex,
-                ]),
+        .model_with(
+            "gpt-5.4-mini",
+            ModelDefinition::default().capabilities(Capabilities {
+                tools: Some(ToolCapabilities {
+                    freeform: Some(vec![
+                        FreeformFormat::Text,
+                        FreeformFormat::Lark,
+                        FreeformFormat::Regex,
+                    ]),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
-            ..Default::default()
-        })
-        .model("gpt-5.4-mini");
+        )?;
     let inputs = run(&Client::default_http(), model).await?;
     println!("{inputs:?}");
     Ok(())
@@ -71,7 +73,7 @@ mod tests {
     use bytes::Bytes;
     use opencode_ai::providers::openai_compatible;
     use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-    use opencode_ai::{Capabilities, Client, FreeformFormat, ToolCapabilities};
+    use opencode_ai::{Capabilities, Client, FreeformFormat, ModelDefinition, ToolCapabilities};
     use serde_json::{Value, json};
 
     use super::run;
@@ -121,18 +123,21 @@ mod tests {
             .unwrap();
         let model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
             .api_key("fixture")
-            .capabilities(Capabilities {
-                tools: Some(ToolCapabilities {
-                    freeform: Some(vec![
-                        FreeformFormat::Text,
-                        FreeformFormat::Lark,
-                        FreeformFormat::Regex,
-                    ]),
+            .model_with(
+                "gpt-5.4-mini",
+                ModelDefinition::default().capabilities(Capabilities {
+                    tools: Some(ToolCapabilities {
+                        freeform: Some(vec![
+                            FreeformFormat::Text,
+                            FreeformFormat::Lark,
+                            FreeformFormat::Regex,
+                        ]),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
-                ..Default::default()
-            })
-            .model("gpt-5.4-mini");
+            )
+            .unwrap();
 
         let inputs = run(&client, model).await.unwrap();
         assert_eq!(inputs, vec![json!({ "expression": "12*7" })]);

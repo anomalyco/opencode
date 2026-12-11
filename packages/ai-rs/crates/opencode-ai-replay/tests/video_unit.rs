@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::providers::{byteplus, videos, volcengine};
+use opencode_ai::providers::{byteplus, google, minimax, openrouter, volcengine, xai};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AwaitOptions, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource,
@@ -106,7 +106,7 @@ fn bytes_resp(status: u16, content_type: &str, data: &[u8]) -> HttpResponse {
 
 #[tokio::test]
 async fn xai_video_start_modes_validation_and_no_submit_retry() {
-    let model = videos::xai()
+    let model = xai::provider()
         .api_key("test")
         .base_url("https://xai.test/v1")
         .video("grok-imagine-video-1.5");
@@ -121,7 +121,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "Make the water crash down")
-                .start(MediaAsset::parse_data_url("data:image/png;base64,AQID").unwrap())
+                .start(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
                 .end(MediaAsset::url_only("https://example.test/last.png"))
                 .reference(MediaAsset::provider_ref_only("xai", "file_1"))
                 .reference(MediaAsset::url(
@@ -264,7 +264,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .start(MediaAsset::parse_data_url("data:video/mp4;base64,AAAA").unwrap()),
+                .start(MediaAsset::from_data_url("data:video/mp4;base64,AAAA").unwrap()),
         )
         .await
         .unwrap_err();
@@ -317,7 +317,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
 
 #[tokio::test]
 async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
-    let model = videos::xai()
+    let model = xai::provider()
         .api_key("test")
         .base_url("https://xai.test/v1")
         .video("grok-imagine-video-1.5");
@@ -668,7 +668,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
 
 #[tokio::test]
 async fn google_interactions_video_full_lifecycle_and_errors() {
-    let model = videos::google()
+    let model = google::provider()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .video("gemini-omni-1.2-flash");
@@ -735,7 +735,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
     assert_eq!(job2.id, "v1_abc");
 
     // Start + end frames pin task: image_to_video; references pin reference_to_video; both leaves task unset
-    let img = MediaAsset::parse_data_url("data:image/png;base64,AQID").unwrap();
+    let img = MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap();
     client
         .video()
         .start(
@@ -791,7 +791,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "x")
-                .end(MediaAsset::parse_data_url("data:image/png;base64,AQID").unwrap()),
+                .end(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap()),
         )
         .await
         .unwrap_err();
@@ -924,7 +924,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
 
 #[tokio::test]
 async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() {
-    let model = videos::minimax()
+    let model = minimax::provider()
         .api_key("test")
         .base_url("https://minimax.test/v1")
         .video("MiniMax-H3-Lite");
@@ -973,7 +973,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
         .video()
         .start(
             VideoRequest::new(model.clone(), "Make the water crash down")
-                .reference(MediaAsset::parse_data_url("data:image/png;base64,AQID").unwrap())
+                .reference(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
                 .reference(MediaAsset::url(
                     "https://example.test/motion.mp4",
                     "video/mp4",
@@ -1081,7 +1081,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
 
 #[tokio::test]
 async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware() {
-    let model = videos::openrouter()
+    let model = openrouter::provider()
         .api_key("test")
         .base_url("https://openrouter.test/api/v1")
         .video("x-ai/grok-imagine-video-1.5-lite");
@@ -1120,7 +1120,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
         .video()
         .start(
             VideoRequest::new(model.clone(), "A red balloon floats up")
-                .start(MediaAsset::parse_data_url("data:image/png;base64,AQID").unwrap())
+                .start(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
                 .end(MediaAsset::url_only("https://example.test/last.png"))
                 .duration(6.0)
                 .aspect("16:9")

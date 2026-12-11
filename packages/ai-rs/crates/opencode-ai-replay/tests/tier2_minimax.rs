@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use opencode_ai::providers::minimax;
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
@@ -54,16 +53,10 @@ fn paris_weather_tool() -> ToolDefinition {
 }
 
 async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
-    let mut stream = client.stream(req).await.expect("stream opens");
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let ev = ev.expect("stream event ok");
-        fold.push(ev.clone());
-        events.push(ev);
-    }
-    let response = fold.complete().expect("response finished");
-    (response, events)
+    let stream = client.stream(req).await.expect("stream opens");
+    opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .expect("response finished")
 }
 
 fn assert_usage(res: &TextResponse) {
@@ -252,13 +245,12 @@ async fn replays_all_minimax_text_cassettes() {
 
     for (slug, api, model_id, opt, expect_reasoning) in cases {
         let (client, transport) = client_for(slug);
-        let mut provider = minimax::provider().api_key("fixture");
+        let provider = minimax::provider().api_key("fixture");
+        let mut def = ModelDefinition::api(*api);
         if let Some((k, v)) = opt {
-            provider = provider.native_default(*k, v.clone());
+            def = def.native_default(*k, v.clone());
         }
-        let model = provider
-            .model_with(*model_id, ModelDefinition::api(*api))
-            .unwrap();
+        let model = provider.model_with(*model_id, def).unwrap();
         let (res, events) = collect_events(
             &client,
             Request::prompt(
@@ -351,13 +343,12 @@ async fn replays_all_minimax_tool_loop_cassettes() {
 
     for (slug, api, opt) in cases {
         let (client, transport) = client_for(slug);
-        let mut provider = minimax::provider().api_key("fixture");
+        let provider = minimax::provider().api_key("fixture");
+        let mut def = ModelDefinition::api(*api);
         if let Some((k, v)) = opt {
-            provider = provider.native_default(*k, v.clone());
+            def = def.native_default(*k, v.clone());
         }
-        let model = provider
-            .model_with("MiniMax-M3", ModelDefinition::api(*api))
-            .unwrap();
+        let model = provider.model_with("MiniMax-M3", def).unwrap();
 
         let (first, first_events) = collect_events(
             &client,

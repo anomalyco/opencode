@@ -207,11 +207,14 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
     let model =
         openai_compatible::provider_with_id("deepinfra", "https://api.deepinfra.com/v1/openai")
             .api_key("fixture")
-            .compatibility(Compatibility {
-                max_tokens_field: Some(MaxTokensField::MaxTokens),
-                ..Compatibility::default()
-            })
-            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+            .model_with(
+                "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+                    max_tokens_field: Some(MaxTokensField::MaxTokens),
+                    ..Compatibility::default()
+                }),
+            )
+            .unwrap();
     let res = client
         .generate(
             Request::prompt(model, "Reply exactly with: Hello!")

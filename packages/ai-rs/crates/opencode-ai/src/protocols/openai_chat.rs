@@ -145,7 +145,7 @@ pub fn encode_request_with_hooks(
         let mut with_cap = request.clone();
         let mut caps = with_cap.model.capabilities().clone();
         caps.explicit_cache = Some(explicit.clone());
-        with_cap.model = with_cap.model.with_capabilities(caps);
+        with_cap.model = with_cap.model.with_capabilities_internal(caps);
         owned_request = apply_cache_policy(with_cap);
         &owned_request
     } else {

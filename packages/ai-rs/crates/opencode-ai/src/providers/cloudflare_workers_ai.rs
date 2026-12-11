@@ -9,6 +9,9 @@ use crate::providers::cloudflare_shared::{
     WORKERS_AI_AUTH_ENV_VARS, ai_v1_base_url, workers_ai_compatibility,
 };
 
+#[cfg(feature = "image")]
+pub use crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions;
+
 /// Configuration for Cloudflare Workers AI.
 #[derive(Debug, Clone, Default)]
 pub struct CloudflareWorkersAiConfig {
@@ -41,7 +44,17 @@ impl CloudflareWorkersAiConfig {
 
 /// Build the Cloudflare Workers AI provider reading `CLOUDFLARE_API_KEY`,
 /// `CLOUDFLARE_WORKERS_AI_TOKEN`, or `CLOUDFLARE_API_TOKEN` lazily.
+///
+/// Serves `chat-completions` on `/ai/v1`, plus `cloudflare-workers-ai-images` (with feature
+/// `image`) and `cloudflare-run-decisions` (with feature `decision`) on `/ai/run`.
 pub fn provider(config: CloudflareWorkersAiConfig) -> Provider {
+    #[cfg(any(feature = "image", feature = "decision"))]
+    let run_base = crate::providers::cloudflare_shared::run_base_url(
+        config.account_id.as_deref(),
+        config.base_url.as_deref(),
+        "CloudflareWorkersAI",
+    );
+
     let mut builder = Provider::builder("cloudflare-workers-ai")
         .auth(AuthSource::bearer_env(
             WORKERS_AI_AUTH_ENV_VARS.iter().copied(),
@@ -51,6 +64,24 @@ pub fn provider(config: CloudflareWorkersAiConfig) -> Provider {
         }));
     if let Some(url) = ai_v1_base_url(config.account_id.as_deref(), config.base_url.as_deref()) {
         builder = builder.base_url(url);
+    }
+    #[cfg(feature = "image")]
+    {
+        let image_api =
+            crate::protocols::cloudflare_workers_ai_images::api().with(|o| match &run_base {
+                Ok(url) => o.base_url = Some(url.clone()),
+                Err(msg) => o.config_error = Some(msg.clone()),
+            });
+        builder = builder.api(image_api);
+    }
+    #[cfg(feature = "decision")]
+    {
+        let decision_api =
+            crate::protocols::cloudflare_run_decisions::api().with(|o| match &run_base {
+                Ok(url) => o.base_url = Some(url.clone()),
+                Err(msg) => o.config_error = Some(msg.clone()),
+            });
+        builder = builder.api(decision_api);
     }
     builder.build_builtin()
 }

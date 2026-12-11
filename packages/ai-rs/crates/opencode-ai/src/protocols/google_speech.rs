@@ -23,7 +23,6 @@ use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
 /// Typed provider-native `generationConfig` options for Google Speech; unknown keys pass through.

@@ -20,8 +20,6 @@ use crate::schema::media::MediaInfo;
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.meta.ai/v1";
-
 const ROUTE: MediaIdentity = MediaIdentity::new("meta-images", "Meta Images", "meta");
 
 /// Typed native options for Meta Images.

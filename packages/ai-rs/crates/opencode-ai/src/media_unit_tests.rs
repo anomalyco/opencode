@@ -6,30 +6,219 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::generation::{
+    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
+    result_events, wait,
+};
+use crate::media::image::collect_image_response;
+use crate::media::protocol::{
+    DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
+    PollContext, StartedToken, StatusState, encode_uri_component,
+};
+use crate::media::video::collect_video_response;
+use crate::protocols::image_sizing::{self, Limits, Shape, Size};
+use crate::providers::google;
+use crate::transport::{
+    BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
+};
+use crate::{
+    AiError, AiErrorReason, Api, AuthSource, AwaitOptions, Client, ImageRequest, ImageResponse,
+    JobIncompleteState, JobOptions, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource,
+    Message, Provider, ProviderProblem, TimeoutScope, detect_media_type,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::generation::{
-    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
-    result_events, wait,
-};
-use opencode_ai::media::protocol::{
-    DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
-    PollContext, StartedToken, StatusState, encode_uri_component,
-};
-use opencode_ai::protocols::image_sizing::{self, Limits, Shape, Size};
-use opencode_ai::providers::images;
-use opencode_ai::transport::{
-    BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
-};
-use opencode_ai::{
-    AiError, AiErrorReason, Api, AuthSource, AwaitOptions, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, JobOptions, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource,
-    Message, Provider, ProviderProblem, TimeoutScope, collect_image_response,
-    collect_video_response, detect_media_type,
-};
-use opencode_ai_replay::ManualClock;
+
+#[allow(dead_code)]
+mod local_clock {
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use tokio::sync::{Notify, oneshot};
+
+    use crate::generation::Clock;
+    use crate::transport::BoxFuture;
+
+    fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    struct PendingSleep {
+        wake_at_ns: u128,
+        tx: oneshot::Sender<()>,
+    }
+
+    struct ManualClockState {
+        now_ns: u128,
+        sleeps: Vec<Duration>,
+        waiters: Vec<PendingSleep>,
+    }
+
+    /// Deterministic manual clock modeled after Effect's `TestClock`.
+    ///
+    /// Time only moves when [`ManualClock::advance`] is called; every `sleep` and `deadline_sleep`
+    /// parks until logical time reaches its target wake timestamp. Uses a [`Notify`] so callers
+    /// wait deterministically for sleepers to park without fixed `yield_now` retry counts.
+    #[derive(Clone)]
+    pub struct ManualClock {
+        state: Arc<Mutex<ManualClockState>>,
+        sleeper_added: Arc<Notify>,
+    }
+
+    impl Default for ManualClock {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl ManualClock {
+        pub fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ManualClockState {
+                    now_ns: 0,
+                    sleeps: Vec::new(),
+                    waiters: Vec::new(),
+                })),
+                sleeper_added: Arc::new(Notify::new()),
+            }
+        }
+
+        fn has_waiters(&self) -> bool {
+            lock_unpoisoned(&self.state)
+                .waiters
+                .iter()
+                .any(|w| !w.tx.is_closed())
+        }
+
+        /// Wait until at least one active sleeper is parked on this clock, panicking after a bounded
+        /// safety timeout instead of hanging or silently continuing.
+        pub async fn wait_until_sleeping(&self) {
+            let wait = async {
+                loop {
+                    let notified = self.sleeper_added.notified();
+                    if self.has_waiters() {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_err()
+            {
+                panic!("ManualClock::wait_until_sleeping timed out waiting for a sleeper to park");
+            }
+        }
+
+        /// Wait until at least `count` sleeps have been registered on this clock, panicking after a
+        /// bounded safety timeout instead of hanging or continuing early.
+        pub async fn wait_for_sleep_count(&self, count: usize) {
+            let wait = async {
+                loop {
+                    let notified = self.sleeper_added.notified();
+                    if lock_unpoisoned(&self.state).sleeps.len() >= count {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            if tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .is_err()
+            {
+                panic!("ManualClock::wait_for_sleep_count({count}) timed out");
+            }
+        }
+
+        /// Drive `fut` to completion by advancing logical time by `step` whenever `fut` parks on a
+        /// clock sleep. Fails loudly if `fut` stalls without registering a sleeper or exceeds
+        /// `max_steps` advances.
+        pub async fn drive<F: std::future::Future>(
+            &self,
+            fut: F,
+            step: Duration,
+            max_steps: usize,
+        ) -> F::Output {
+            tokio::pin!(fut);
+            let mut steps = 0usize;
+            loop {
+                tokio::select! {
+                    biased;
+                    output = &mut fut => return output,
+                    () = self.wait_until_sleeping() => {
+                        assert!(
+                            steps < max_steps,
+                            "ManualClock::drive exceeded {max_steps} steps of {step:?} without completing"
+                        );
+                        self.advance(step).await;
+                        steps += 1;
+                    }
+                }
+            }
+        }
+
+        /// Advance logical time by `delta` and wake every sleeper whose wake time is `<= now`.
+        pub async fn advance(&self, delta: Duration) {
+            let ready = {
+                let mut st = lock_unpoisoned(&self.state);
+                st.now_ns = st.now_ns.saturating_add(delta.as_nanos());
+                let now = st.now_ns;
+                let mut ready = Vec::new();
+                let mut remaining = Vec::new();
+                for waiter in st.waiters.drain(..) {
+                    if waiter.tx.is_closed() {
+                        continue;
+                    }
+                    if waiter.wake_at_ns <= now {
+                        ready.push(waiter.tx);
+                    } else {
+                        remaining.push(waiter);
+                    }
+                }
+                st.waiters = remaining;
+                ready
+            };
+            for tx in ready {
+                let _ = tx.send(());
+            }
+            tokio::task::yield_now().await;
+        }
+
+        /// All sleep durations requested on this clock so far.
+        pub fn recorded_sleeps(&self) -> Vec<Duration> {
+            lock_unpoisoned(&self.state).sleeps.clone()
+        }
+    }
+
+    impl Clock for ManualClock {
+        fn now_ms(&self) -> u64 {
+            let ns = lock_unpoisoned(&self.state).now_ns;
+            (ns / 1_000_000).min(u64::MAX as u128) as u64
+        }
+
+        fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+            let rx = {
+                let mut st = lock_unpoisoned(&self.state);
+                st.sleeps.push(duration);
+                if duration.is_zero() {
+                    return Box::pin(async {});
+                }
+                let (tx, rx) = oneshot::channel();
+                let wake_at_ns = st.now_ns.saturating_add(duration.as_nanos());
+                st.waiters.push(PendingSleep { wake_at_ns, tx });
+                rx
+            };
+            self.sleeper_added.notify_waiters();
+            Box::pin(async move {
+                let _ = rx.await;
+            })
+        }
+    }
+}
+use local_clock::ManualClock;
+
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -689,11 +878,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         "/jobs".to_owned()
     }
 
-    fn encode_request(
-        &self,
-        request: &ImageRequest,
-        _mode: MediaMode,
-    ) -> opencode_ai::Result<MediaBody> {
+    fn encode_request(&self, request: &ImageRequest, _mode: MediaMode) -> crate::Result<MediaBody> {
         let mut body = Map::new();
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         Ok(MediaBody::json(body))
@@ -703,7 +888,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         &self,
         response: ExecutedResponse,
         _context: DecodeContext<ImageRequest>,
-    ) -> BoxFuture<'static, opencode_ai::Result<StartedToken>> {
+    ) -> BoxFuture<'static, crate::Result<StartedToken>> {
         Box::pin(async move {
             let (_, doc): (_, TestQueuedStart) = TEST_QUEUED_IMG.decode_json(response).await?;
             Ok(StartedToken {
@@ -721,14 +906,11 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         &self,
         response: ExecutedResponse,
         _context: PollContext,
-    ) -> BoxFuture<'static, opencode_ai::Result<GenerationStatus>> {
+    ) -> BoxFuture<'static, crate::Result<GenerationStatus>> {
         Box::pin(async move {
             let (out, doc): (_, TestQueuedDoc) = TEST_QUEUED_IMG.decode_json(response).await?;
             let status = out.map_status(TEST_QUEUED_STATUSES, &doc.status, || {
-                out.failed(
-                    "failed",
-                    opencode_ai::media::protocol::FailureKind::Provider,
-                )
+                out.failed("failed", crate::media::protocol::FailureKind::Provider)
             })?;
             Ok(match status {
                 GenerationStatus::Running { .. } => GenerationStatus::Running {
@@ -747,14 +929,11 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
         &self,
         response: ExecutedResponse,
         context: PollContext,
-    ) -> BoxFuture<'static, opencode_ai::Result<ImageResponse>> {
+    ) -> BoxFuture<'static, crate::Result<ImageResponse>> {
         Box::pin(async move {
             let (out, doc): (_, TestQueuedDoc) = TEST_QUEUED_IMG.decode_json(response).await?;
             let status = out.map_status(TEST_QUEUED_STATUSES, &doc.status, || {
-                out.failed(
-                    "failed",
-                    opencode_ai::media::protocol::FailureKind::Provider,
-                )
+                out.failed("failed", crate::media::protocol::FailureKind::Provider)
             })?;
             if !status.is_completed() {
                 return Err(out.unfinished(status, &context.token, None));
@@ -775,7 +954,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
     }
 }
 
-fn queued_image_model(cancellable: bool) -> opencode_ai::Model {
+fn queued_image_model(cancellable: bool) -> crate::Model {
     Provider::builder("queued")
         .base_url("https://queued.test")
         .auth(AuthSource::bearer("test"))
@@ -942,7 +1121,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     assert_eq!(t5.calls()[0].method, "POST");
 
     // 6. inline image route rejects start/status/result/cancel with Unsupported before sending
-    let inline = images::google()
+    let inline = google::provider()
         .api_key("test")
         .image("gemini-3.1-flash-image");
     let e_start = c_no_net
@@ -1124,13 +1303,15 @@ fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
         "image/png"
     );
     assert_eq!(
-        MediaAsset::parse_data_url("data:text/plain;charset=utf-8;base64,aGk=")
+        MediaAsset::from_data_url("data:text/plain;charset=utf-8;base64,aGk=")
             .unwrap()
             .media_type,
         "text/plain"
     );
-    assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_err());
-    assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_err());
+    assert!(MediaAsset::from_data_url("https://example.test/a.png").is_err());
+    assert!(MediaAsset::from_data_url("data:image/png,rawtext").is_err());
+    assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_none());
+    assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_none());
     assert_eq!(
         MediaAsset::make(png_b64.as_str(), None).unwrap().media_type,
         "image/png"
@@ -1364,7 +1545,7 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
     });
     let hooked = Arc::new(Mutex::new(Vec::<String>::new()));
     let h_ref = hooked.clone();
-    let mw = opencode_ai::middleware_fn(move |req, next| {
+    let mw = crate::middleware_fn(move |req, next| {
         h_ref.lock().unwrap().push(req.url.clone());
         async move { next.run(req).await }
     });

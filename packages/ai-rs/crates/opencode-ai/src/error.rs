@@ -100,28 +100,8 @@ pub enum JobIncompleteState {
     Expired,
 }
 
-/// Shared diagnostic fields carried by every error reason.
-#[derive(Debug, Clone, Default)]
-pub struct ErrorDetails {
-    pub message: String,
-    pub body: Option<String>,
-    pub http: Option<HttpContext>,
-    pub code: Option<String>,
-}
-
-impl ErrorDetails {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            body: None,
-            http: None,
-            code: None,
-        }
-    }
-}
-
 /// Tagged failure reason for [`AiError`].
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum AiErrorReason {
     /// Throttled; send again later, after `retry_after_ms` when supplied.
@@ -452,7 +432,8 @@ impl AiError {
     }
 
     /// Attach HTTP response context to this error if it does not already carry one.
-    pub fn with_http_context(mut self, context: HttpContext) -> Self {
+    #[cfg_attr(not(feature = "image"), allow(dead_code))]
+    pub(crate) fn with_http_context(mut self, context: HttpContext) -> Self {
         match &mut self.0.reason {
             AiErrorReason::RateLimit { http, .. }
             | AiErrorReason::QuotaExceeded { http, .. }

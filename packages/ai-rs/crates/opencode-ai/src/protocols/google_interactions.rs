@@ -48,7 +48,6 @@ use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecutor};
 
 pub const ADAPTER: &str = "google-interactions";
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const CONTINUATION: &str = "requires_continuation";
 // Matches Google's GenAI SDKs (Python, JS, and Go).
 const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;

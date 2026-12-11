@@ -1052,6 +1052,28 @@ impl WebSocketPool {
         }
     }
 
+    /// Synchronously mark all pooled sessions closed and spawn transport teardown when a Tokio
+    /// runtime is active (used by `Client`'s `Drop` impl to mirror TS `await using`).
+    pub(crate) fn close_all_sync(self: &Arc<Self>) {
+        let owners: Vec<Arc<SessionState>> = {
+            let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            map.drain().map(|(_, v)| v).collect()
+        };
+        for owner in owners {
+            let (idle, socket) = owner
+                .lifecycle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .transition_to_closed();
+            if let Some(handle) = idle {
+                handle.abort();
+            }
+            if let Some(sock) = socket {
+                self.spawn_retire(&owner, &sock, None);
+            }
+        }
+    }
+
     async fn close_owner(&self, owner: &Arc<SessionState>) {
         let (idle, socket) = owner
             .lifecycle

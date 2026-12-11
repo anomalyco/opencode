@@ -7,7 +7,7 @@ use crate::provider::{AuthSource, Provider};
 pub use crate::protocols::deepgram_speech::DeepgramSpeechOptions;
 pub use crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions;
 
-pub const DEFAULT_BASE_URL: &str = deepgram_speech::DEFAULT_BASE_URL;
+pub(crate) const DEFAULT_BASE_URL: &str = deepgram_speech::DEFAULT_BASE_URL;
 
 /// Build the Deepgram provider reading `DEEPGRAM_API_KEY` lazily via `Authorization: Token <key>`.
 pub fn provider() -> Provider {

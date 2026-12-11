@@ -7,7 +7,7 @@ use crate::provider::{AuthSource, Provider};
 pub use crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions;
 pub use crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions;
 
-pub const DEFAULT_BASE_URL: &str = elevenlabs_speech::DEFAULT_BASE_URL;
+pub(crate) const DEFAULT_BASE_URL: &str = elevenlabs_speech::DEFAULT_BASE_URL;
 
 /// Build the ElevenLabs provider reading `ELEVENLABS_API_KEY` lazily via `xi-api-key`.
 pub fn provider() -> Provider {

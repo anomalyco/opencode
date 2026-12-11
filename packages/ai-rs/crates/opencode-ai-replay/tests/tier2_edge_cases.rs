@@ -696,8 +696,11 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .unwrap();
         let model = minimax::provider()
             .api_key("fixture")
-            .native_default("thinking", json!({ "type": "disabled" }))
-            .model_with("MiniMax-M3", ModelDefinition::api("chat-completions"))
+            .model_with(
+                "MiniMax-M3",
+                ModelDefinition::api("chat-completions")
+                    .native_default("thinking", json!({ "type": "disabled" })),
+            )
             .unwrap();
         let res = client
             .generate(

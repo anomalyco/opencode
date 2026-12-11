@@ -21,8 +21,6 @@ use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-
 /// Typed provider-native `generationConfig` options for Google Transcription; unknown keys pass through.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleTranscriptionOptions {

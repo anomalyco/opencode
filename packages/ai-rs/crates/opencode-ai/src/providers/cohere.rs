@@ -10,12 +10,11 @@ use crate::protocols::{cohere_chat, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 
-pub const DEFAULT_BASE_URL: &str = cohere_chat::DEFAULT_BASE_URL;
-pub const COMPATIBILITY_BASE_URL: &str = "https://api.cohere.ai/compatibility/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = cohere_chat::DEFAULT_BASE_URL;
+pub(crate) const COMPATIBILITY_BASE_URL: &str = "https://api.cohere.ai/compatibility/v1";
 
-/// Build the Cohere provider reading `COHERE_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
-    Provider::builder("cohere")
+    let mut pb = Provider::builder("cohere")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["COHERE_API_KEY"]))
         .api(cohere_chat::api())
@@ -30,8 +29,14 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 strict_tools: Some(false),
                 ..Capabilities::default()
             };
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
+            o.base_url = Some(COMPATIBILITY_BASE_URL.to_owned());
+        }));
+    }
+    pb.build_builtin()
 });
 
 pub fn provider() -> Provider {

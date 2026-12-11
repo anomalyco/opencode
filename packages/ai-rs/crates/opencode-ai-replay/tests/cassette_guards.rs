@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use opencode_ai::providers::openai_compatible;
-use opencode_ai::transport::ws_trait::{WebSocketConnector, WebSocketFrame, WebSocketHandshake};
+use opencode_ai::transport::{WebSocketConnector, WebSocketFrame, WebSocketHandshake};
 use opencode_ai::{Client, Request};
 use opencode_ai_replay::{
     CassetteTransport, CassetteWebSocketConnector, Interaction, RedactOptions, ReplayOptions,

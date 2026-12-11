@@ -326,6 +326,7 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
 }
 
 /// Rewrite the tools each mid-conversation `Message::tools` marker adds.
+#[allow(dead_code)]
 pub fn map_tool_updates(
     mut request: Request,
     f: impl Fn(&[ToolEntry]) -> Vec<ToolEntry>,

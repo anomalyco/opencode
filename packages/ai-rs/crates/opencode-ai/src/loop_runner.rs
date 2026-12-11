@@ -82,7 +82,7 @@ impl LoopOptions {
     }
 }
 
-/// Folded result of [`collect_stream`] (`ai::collect` / `EventStream::collect_loop`): every step
+/// Folded result of [`Client::collect`] (`ai::collect` / `EventStream::collect_loop`): every step
 /// of a `stream` or `loop_stream` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collected {
@@ -421,7 +421,7 @@ enum CollectPhase {
 }
 
 /// Fold a stream from `stream` or `loop_stream` into [`Collected`].
-pub async fn collect_stream(mut stream: EventStream) -> Result<Collected> {
+pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<Collected> {
     let mut steps: Vec<TextResponse> = Vec::new();
     let mut messages: Vec<Message> = Vec::new();
     let mut phase = CollectPhase::InStep(Box::new(ResponseFold::new()));

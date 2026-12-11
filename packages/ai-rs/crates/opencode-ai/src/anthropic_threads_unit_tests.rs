@@ -3,16 +3,17 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use crate::apis;
+use crate::protocols::anthropic_threads;
+use crate::providers::anthropic;
+use crate::transport::MemoryContinuation;
+use crate::{
+    AssistantContentPart, AssistantMessage, AuthSource, Capabilities, Client, HttpRequest,
+    HttpResponse, Message, Model, Provider, Request, RunOptions, ToolChoice, ToolDefinition,
+    ToolResultPart, ToolResultValue, Transport, TransportError,
+};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::apis;
-use opencode_ai::protocols::anthropic_threads;
-use opencode_ai::providers::anthropic;
-use opencode_ai::{
-    AssistantContentPart, AssistantMessage, AuthSource, Capabilities, Client, HttpRequest,
-    HttpResponse, MemoryContinuation, Message, Model, Provider, Request, RunOptions, ToolChoice,
-    ToolDefinition, ToolResultPart, ToolResultValue, Transport, TransportError,
-};
 use serde_json::{Map, Value, json};
 
 const BETA: &str = anthropic_threads::BETA;
@@ -51,7 +52,7 @@ impl Transport for SequenceTransport {
     fn send(
         &self,
         request: HttpRequest,
-    ) -> opencode_ai::transport::BoxFuture<'_, Result<HttpResponse, TransportError>> {
+    ) -> crate::transport::BoxFuture<'_, Result<HttpResponse, TransportError>> {
         let sent = self.sent.clone();
         let responses = self.responses.clone();
         Box::pin(async move {

@@ -228,6 +228,16 @@ impl AzureBuilder {
             .api(chat_api)
             .api(messages_api);
 
+        #[cfg(feature = "image")]
+        {
+            let image_auth = azure_header_auth("api-key", self.api_key.clone());
+            let image_api = crate::protocols::openai_images::api().with(|o| {
+                routing.apply(o);
+                o.auth = Some(image_auth);
+            });
+            pb = pb.api(image_api);
+        }
+
         #[cfg(feature = "embedding")]
         {
             let embedding_auth = azure_header_auth("api-key", self.api_key);

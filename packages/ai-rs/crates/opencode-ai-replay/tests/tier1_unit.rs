@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::protocols::mistral_chat::{hash_mistral_tool_id, is_valid_mistral_tool_id};
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, deepseek,
     digitalocean, fireworks, groq, mistral, openai_compatible, openrouter, togetherai, venice,
@@ -27,10 +26,10 @@ use opencode_ai::providers::{
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheMessagesPolicy,
     CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
-    MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, NativeOptions,
-    ProviderProblem, ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig,
-    ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart,
-    ToolResultValue, Transport, TransportError, UserContentPart,
+    MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
+    ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig, ToolCallPart,
+    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue,
+    Transport, TransportError, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -189,16 +188,20 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
         .header("x-client", "test")
-        .http(HttpOptions::default().body(overlay))
-        .native_defaults(
-            groq::GroqOptions::default()
-                .reasoning_effort("default")
-                .parallel_tool_calls(true)
-                .service_tier("flex")
-                .user("test-user")
-                .into(),
+        .model_with(
+            "qwen/qwen3.6-27b",
+            ModelDefinition::default()
+                .http(HttpOptions::default().body(overlay))
+                .native_defaults(
+                    groq::GroqOptions::default()
+                        .reasoning_effort("default")
+                        .parallel_tool_calls(true)
+                        .service_tier("flex")
+                        .user("test-user")
+                        .into(),
+                ),
         )
-        .model("qwen/qwen3.6-27b");
+        .unwrap();
     let compiled = compiler()
         .compile_request(
             &Request::prompt(custom, "Hello")
@@ -1359,17 +1362,13 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
         })
     );
 
-    let mut effort_defs = NativeOptions::new();
-    effort_defs.insert("reasoningEffort".into(), json!("high"));
-    let gw_high = gw.clone().native_defaults(effort_defs);
     let m_eff = client
         .compile_request(&Request::prompt(
-            gw_high
-                .model_with(
-                    "anthropic/claude-sonnet-5.5",
-                    ModelDefinition::api("messages"),
-                )
-                .unwrap(),
+            gw.model_with(
+                "anthropic/claude-sonnet-5.5",
+                ModelDefinition::api("messages").native_default("reasoningEffort", "high"),
+            )
+            .unwrap(),
             "Hello",
         ))
         .unwrap();
@@ -1379,9 +1378,11 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
     let r_eff = client
         .compile_request(
             &Request::prompt(
-                gw_high
-                    .model_with("openai/gpt-6-luna", ModelDefinition::api("responses"))
-                    .unwrap(),
+                gw.model_with(
+                    "openai/gpt-6-luna",
+                    ModelDefinition::api("responses").native_default("reasoningEffort", "high"),
+                )
+                .unwrap(),
                 "Hello",
             )
             .affinity("opaque-session")
@@ -1429,12 +1430,11 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
 
     let c_eff = client
         .compile_request(&Request::prompt(
-            gw_high
-                .model_with(
-                    "google/gemini-3.8-flash",
-                    ModelDefinition::api("chat-completions"),
-                )
-                .unwrap(),
+            gw.model_with(
+                "google/gemini-3.8-flash",
+                ModelDefinition::api("chat-completions").native_default("reasoningEffort", "high"),
+            )
+            .unwrap(),
             "Hello",
         ))
         .unwrap();
@@ -1480,11 +1480,12 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
         _ => None,
     });
     assert_eq!(finish_gw.and_then(|g| g.get("cost")), Some(&json!("0.001")));
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    for ev in events {
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let res = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(Ok),
+    )))
+    .collect_response()
+    .await
+    .unwrap();
     assert_eq!(
         res.usage.as_ref().unwrap().cache_read_input_tokens,
         Some(20)
@@ -1548,8 +1549,12 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
     let custom = venice::provider()
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
-        .http(HttpOptions::default().query_param("deployment", "private"))
-        .model("qwen3-6-27b");
+        .model_with(
+            "qwen3-6-27b",
+            ModelDefinition::default()
+                .http(HttpOptions::default().query_param("deployment", "private")),
+        )
+        .unwrap();
     let comp = client
         .compile_request(&Request::prompt(custom, "Hello").affinity("session-123"))
         .unwrap();
@@ -1914,12 +1919,6 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
         .api_key("fixture")
         .model("mistral-small-latest");
 
-    assert!(is_valid_mistral_tool_id("abcDEF123"));
-    assert!(!is_valid_mistral_tool_id("call_123456"));
-    let hashed = hash_mistral_tool_id("call_123456");
-    assert!(is_valid_mistral_tool_id(&hashed));
-    assert_eq!(hashed, hash_mistral_tool_id("call_123456"));
-
     let pref = client
         .compile_request(&Request::messages(
             model.clone(),
@@ -1997,7 +1996,9 @@ async fn mistral_streams_indexed_tools_clamps_cache_and_rejects_bad_endings() {
         .await
         .unwrap();
     assert_eq!(res.finish.reason, FinishReason::ToolCalls);
-    assert!(is_valid_mistral_tool_id(&res.message.tool_calls()[0].id));
+    let tool_id = &res.message.tool_calls()[0].id;
+    assert_eq!(tool_id.len(), 9);
+    assert!(tool_id.bytes().all(|b| b.is_ascii_alphanumeric()));
     let u = res.usage.unwrap();
     assert_eq!(u.cache_read_input_tokens, Some(50));
     assert_eq!(u.non_cached_input_tokens, Some(0));
@@ -2199,7 +2200,8 @@ fn simple_tier1_providers_config_and_unknown_native_passthrough() {
             "max_tokens",
         ),
         (
-            deepinfra::provider_with_base_url(Some("https://proxy.deepinfra.test/v1"))
+            deepinfra::provider()
+                .base_url("https://proxy.deepinfra.test/v1")
                 .api_key("k")
                 .model("m"),
             "https://proxy.deepinfra.test/v1/openai/chat/completions",

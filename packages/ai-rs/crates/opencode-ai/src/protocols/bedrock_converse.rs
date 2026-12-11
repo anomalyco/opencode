@@ -1101,7 +1101,7 @@ fn lower_tool_result(
                         filename,
                     } => {
                         let asset = if let Some(u) = uri {
-                            MediaAsset::from_data_url(u)
+                            MediaAsset::parse_data_url(u)
                                 .unwrap_or_else(|| MediaAsset::url(u.clone(), mime.clone()))
                         } else if let Some(d) = data {
                             MediaAsset::base64(d.clone(), mime.clone())

@@ -19,7 +19,6 @@ use crate::schema::options::NativeOptions;
 
 const ID: &str = "google-decisions";
 const NAME: &str = "Google Decisions";
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const PATH: &str = "/decisions";
 
 /// Typed native options for Google `/decisions`; unknown keys pass through unchanged.

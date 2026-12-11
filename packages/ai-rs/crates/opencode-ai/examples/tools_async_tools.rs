@@ -2,8 +2,8 @@
 
 use opencode_ai::providers::openai_compatible;
 use opencode_ai::{
-    Capabilities, Client, JsonSchema, Message, Model, Request, Result, Tool, ToolCapabilities,
-    ToolResultPart, ToolResultValue,
+    Capabilities, Client, JsonSchema, Message, Model, ModelDefinition, Request, Result, Tool,
+    ToolCapabilities, ToolResultPart, ToolResultValue,
 };
 use serde::Deserialize;
 
@@ -60,14 +60,16 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 async fn main() -> Result<()> {
     let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
-        .capabilities(Capabilities {
-            tools: Some(ToolCapabilities {
-                async_tools: Some(true),
+        .model_with(
+            "gpt-6-luna",
+            ModelDefinition::default().capabilities(Capabilities {
+                tools: Some(ToolCapabilities {
+                    async_tools: Some(true),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
-            ..Default::default()
-        })
-        .model("gpt-6-luna");
+        )?;
     let answer = run(&Client::default_http(), model).await?;
     println!("{answer}");
     Ok(())

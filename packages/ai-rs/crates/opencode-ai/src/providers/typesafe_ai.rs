@@ -5,7 +5,7 @@
 use crate::protocols::system_one;
 use crate::provider::{AuthSource, Provider};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai/v1";
 
 /// Build the TypeSafeAI provider reading `TYPESAFE_API_KEY` lazily on each request.
 pub fn provider() -> Provider {

@@ -5,7 +5,7 @@ use crate::provider::{AuthSource, Provider};
 
 pub use crate::protocols::cartesia_speech::CartesiaSpeechOptions;
 
-pub const DEFAULT_BASE_URL: &str = cartesia_speech::DEFAULT_BASE_URL;
+pub(crate) const DEFAULT_BASE_URL: &str = cartesia_speech::DEFAULT_BASE_URL;
 
 /// Build the Cartesia provider reading `CARTESIA_API_KEY` lazily via `Authorization: Bearer`.
 pub fn provider() -> Provider {

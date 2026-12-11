@@ -107,8 +107,7 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
 async fn main() -> Result<()> {
     #[cfg(feature = "reqwest-transport")]
     {
-        let transport =
-            Arc::new(opencode_ai::transport::reqwest_transport::ReqwestTransport::default());
+        let transport = Arc::new(opencode_ai::ReqwestTransport::default());
         let answer = run(transport, None).await?;
         println!("{answer}");
     }

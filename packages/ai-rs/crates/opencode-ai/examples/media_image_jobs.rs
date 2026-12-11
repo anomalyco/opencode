@@ -4,10 +4,10 @@
 
 #[cfg(feature = "image")]
 mod example {
-    use opencode_ai::{AiErrorReason, Client, ImageRequest, Result, providers::images};
+    use opencode_ai::{AiErrorReason, Client, ImageRequest, Result, providers::openai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<String> {
-        let mut provider = images::openai();
+        let mut provider = openai::provider();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

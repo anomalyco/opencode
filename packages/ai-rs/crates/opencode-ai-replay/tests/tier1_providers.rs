@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, digitalocean, groq,
     mistral, openai_compatible, openrouter, venice, vercel_ai_gateway, xai,
@@ -154,16 +153,10 @@ async fn run_weather_tool_loop(
     Vec<StreamEvent>,
     Vec<StreamEvent>,
 ) {
-    let mut stream1 = client.stream(first_req.clone()).await.unwrap();
-    let mut events1 = Vec::new();
-    while let Some(ev) = stream1.next().await {
-        events1.push(ev.unwrap());
-    }
-    let mut fold1 = opencode_ai::response::ResponseFold::new();
-    for ev in &events1 {
-        fold1.push(ev.clone());
-    }
-    let first = fold1.complete().expect("step 1 finished");
+    let stream1 = client.stream(first_req.clone()).await.unwrap();
+    let (first, events1) = opencode_ai_replay::collect_stream_events(stream1)
+        .await
+        .expect("step 1 finished");
     assert_eq!(first.finish.reason, FinishReason::ToolCalls);
     let calls = first.message.tool_calls();
     assert_eq!(calls.len(), 1);
@@ -180,16 +173,10 @@ async fn run_weather_tool_loop(
         ToolResultValue::json(json!({ "temperature": 22, "condition": "sunny" })),
     )));
 
-    let mut stream2 = client.stream(follow_up).await.unwrap();
-    let mut events2 = Vec::new();
-    while let Some(ev) = stream2.next().await {
-        events2.push(ev.unwrap());
-    }
-    let mut fold2 = opencode_ai::response::ResponseFold::new();
-    for ev in &events2 {
-        fold2.push(ev.clone());
-    }
-    let second = fold2.complete().expect("step 2 finished");
+    let stream2 = client.stream(follow_up).await.unwrap();
+    let (second, events2) = opencode_ai_replay::collect_stream_events(stream2)
+        .await
+        .expect("step 2 finished");
     assert_eq!(second.finish.reason, FinishReason::Stop);
     assert!(second.message.text().contains("Paris"));
     (first, second, events1, events2)
@@ -613,15 +600,18 @@ async fn replays_groq_all_cassettes() {
         );
         let model = groq::provider()
             .api_key("fixture")
-            .native_defaults(
-                groq::GroqOptions::default()
-                    .include_reasoning(false)
-                    .reasoning_effort("low")
-                    .service_tier("on_demand")
-                    .user("recorded-test")
-                    .into(),
+            .model_with(
+                "openai/gpt-oss-20b",
+                ModelDefinition::default().native_defaults(
+                    groq::GroqOptions::default()
+                        .include_reasoning(false)
+                        .reasoning_effort("low")
+                        .service_tier("on_demand")
+                        .user("recorded-test")
+                        .into(),
+                ),
             )
-            .model("openai/gpt-oss-20b");
+            .unwrap();
         let req = Request::prompt(model, "Reply with exactly one word: hello").max_tokens(512);
         let res = client.generate(req).await.unwrap();
         assert_eq!(res.message.text().trim().to_ascii_lowercase(), "hello");
@@ -654,8 +644,11 @@ async fn replays_groq_all_cassettes() {
         let (client, transport) = client_for(cassette, ReplayOptions::default());
         let model = groq::provider()
             .api_key("fixture")
-            .native_defaults(opts.into())
-            .model(model_id);
+            .model_with(
+                model_id,
+                ModelDefinition::default().native_defaults(opts.into()),
+            )
+            .unwrap();
         let prompt = format!(
             "Look up the current weather in {}. Call lookup_weather once for each city in the same response before answering. After receiving all results, report each city's weather in one short sentence.",
             cities.join(" and ")
@@ -702,12 +695,15 @@ async fn replays_groq_all_cassettes() {
         );
         let model = groq::provider()
             .api_key("fixture")
-            .native_defaults(
-                groq::GroqOptions::default()
-                    .reasoning_effort("default")
-                    .into(),
+            .model_with(
+                "qwen/qwen3.6-27b",
+                ModelDefinition::default().native_defaults(
+                    groq::GroqOptions::default()
+                        .reasoning_effort("default")
+                        .into(),
+                ),
             )
-            .model("qwen/qwen3.6-27b");
+            .unwrap();
         let req = Request::prompt(
             model,
             "What is 173 multiplied by 219? Think through the arithmetic, then reply with only the final integer.",
@@ -743,8 +739,11 @@ async fn replays_mistral_all_cassettes() {
         defaults.insert("reasoningEffort".into(), Value::String("none".into()));
         let model = mistral::provider()
             .api_key("fixture")
-            .native_defaults(defaults)
-            .model("mistral-small-latest");
+            .model_with(
+                "mistral-small-latest",
+                ModelDefinition::default().native_defaults(defaults),
+            )
+            .unwrap();
         let req = Request::prompt(model, "Reply with exactly one word: hello")
             .max_tokens(40)
             .temperature(0.0);
@@ -764,8 +763,11 @@ async fn replays_mistral_all_cassettes() {
         defaults.insert("reasoningEffort".into(), Value::String("high".into()));
         let model = mistral::provider()
             .api_key("fixture")
-            .native_defaults(defaults)
-            .model("mistral-small-latest");
+            .model_with(
+                "mistral-small-latest",
+                ModelDefinition::default().native_defaults(defaults),
+            )
+            .unwrap();
         let first_req = Request::prompt(
             model,
             "Calculate 17 multiplied by 23. Think briefly, then reply with only the integer.",
@@ -796,8 +798,11 @@ async fn replays_mistral_all_cassettes() {
         defaults.insert("reasoningEffort".into(), Value::String("none".into()));
         let model = mistral::provider()
             .api_key("fixture")
-            .native_defaults(defaults)
-            .model("mistral-small-latest");
+            .model_with(
+                "mistral-small-latest",
+                ModelDefinition::default().native_defaults(defaults),
+            )
+            .unwrap();
         let first_req = Request::prompt(model, "What is the weather?")
             .system_parts([
                 SystemPart::new("Call lookup_weather exactly once with Paris."),
@@ -875,13 +880,12 @@ async fn replays_digitalocean_chat_all_cassettes() {
             Some("minimal"),
         ),
     ] {
-        let mut prov = digitalocean::provider().api_key("fixture");
+        let prov = digitalocean::provider().api_key("fixture");
+        let mut def = ModelDefinition::default();
         if let Some(e) = effort {
-            let mut defs = NativeOptions::new();
-            defs.insert("reasoningEffort".into(), Value::String(e.into()));
-            prov = prov.native_defaults(defs);
+            def = def.native_default("reasoningEffort", e);
         }
-        let model = prov.model(id);
+        let model = prov.model_with(id, def).unwrap();
 
         // 1. reuses-a-cached-prompt
         {
@@ -915,12 +919,13 @@ async fn replays_digitalocean_chat_all_cassettes() {
 
 #[tokio::test]
 async fn replays_openrouter_and_vercel_chat_reasoning_cassettes() {
-    let mut or_defs = NativeOptions::new();
-    or_defs.insert("reasoning".into(), json!({ "max_tokens": 1024 }));
     let or_model = openrouter::provider()
         .api_key("fixture")
-        .native_defaults(or_defs)
-        .model("anthropic/claude-sonnet-4.6");
+        .model_with(
+            "anthropic/claude-sonnet-4.6",
+            ModelDefinition::default().native_default("reasoning", json!({ "max_tokens": 1024 })),
+        )
+        .unwrap();
 
     let mut vg_body = Map::new();
     vg_body.insert(
@@ -930,8 +935,11 @@ async fn replays_openrouter_and_vercel_chat_reasoning_cassettes() {
     let vg_model =
         openai_compatible::provider_with_id("vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1")
             .api_key("fixture")
-            .http(HttpOptions::default().body(vg_body))
-            .model("anthropic/claude-sonnet-4.6");
+            .model_with(
+                "anthropic/claude-sonnet-4.6",
+                ModelDefinition::default().http(HttpOptions::default().body(vg_body)),
+            )
+            .unwrap();
 
     for (base_cassette, loop_cassette, model) in [
         (
@@ -981,34 +989,33 @@ async fn replays_responses_routes_all_cassettes() {
             "openrouter-responses/streams-text",
             "openrouter-responses/continues-a-tool-call",
             "openrouter-responses/calls-a-freeform-text-tool",
-            openrouter::provider()
-                .api_key("fixture")
-                .model_with("openai/gpt-5.4-mini", ModelDefinition::api("responses"))
-                .unwrap(),
+            openrouter::provider().api_key("fixture"),
+            "openai/gpt-5.4-mini",
         ),
         (
             "digitalocean",
             "digitalocean-responses/streams-text",
             "digitalocean-responses/continues-a-tool-call",
             "digitalocean-responses/calls-a-freeform-text-tool",
-            digitalocean::provider()
-                .api_key("fixture")
-                .model_with("openai-gpt-5.4-mini", ModelDefinition::api("responses"))
-                .unwrap(),
+            digitalocean::provider().api_key("fixture"),
+            "openai-gpt-5.4-mini",
         ),
         (
             "venice",
             "venice-responses/streams-text",
             "venice-responses/continues-a-tool-call",
             "venice-responses/calls-a-freeform-text-tool",
-            venice::provider()
-                .api_key("fixture")
-                .model_with("openai-gpt-54-mini", ModelDefinition::api("responses"))
-                .unwrap(),
+            venice::provider().api_key("fixture"),
+            "openai-gpt-54-mini",
         ),
     ];
 
-    for (provider_name, text_cassette, loop_cassette, freeform_cassette, model) in targets {
+    for (provider_name, text_cassette, loop_cassette, freeform_cassette, provider, model_id) in
+        targets
+    {
+        let model = provider
+            .model_with(model_id, ModelDefinition::api("responses"))
+            .unwrap();
         // 1. streams-text
         {
             let (client, transport) = client_for(text_cassette, ReplayOptions::default());
@@ -1043,7 +1050,12 @@ async fn replays_responses_routes_all_cassettes() {
             let (client, transport) = client_for(freeform_cassette, ReplayOptions::default());
             let mut caps = model.capabilities().clone();
             caps.freeform_tools = Some(vec![FreeformFormat::Text]);
-            let ff_model = model.clone().with_capabilities(caps);
+            let ff_model = provider
+                .model_with(
+                    model_id,
+                    ModelDefinition::api("responses").capabilities(caps),
+                )
+                .unwrap();
             let req = Request::prompt(
                 ff_model,
                 "Use the run tool to execute exactly this code: print(1)",

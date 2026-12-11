@@ -21,7 +21,6 @@ use crate::schema::options::NativeOptions;
 
 const ID: &str = "openai-embeddings";
 const NAME: &str = "OpenAI Embeddings";
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const PATH: &str = "/embeddings";
 
 /// Typed native options for OpenAI `/embeddings`; unknown keys pass through unchanged.

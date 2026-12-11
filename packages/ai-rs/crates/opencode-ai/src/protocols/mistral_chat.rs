@@ -1250,3 +1250,17 @@ fn map_usage(value: &Value) -> Option<Usage> {
         ..Usage::default()
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mistral_tool_id_validation_and_hashing() {
+        assert!(is_valid_mistral_tool_id("abcDEF123"));
+        assert!(!is_valid_mistral_tool_id("call_123456"));
+        let hashed = hash_mistral_tool_id("call_123456");
+        assert!(is_valid_mistral_tool_id(&hashed));
+        assert_eq!(hashed, hash_mistral_tool_id("call_123456"));
+    }
+}
