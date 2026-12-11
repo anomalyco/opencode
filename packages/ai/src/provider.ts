@@ -246,9 +246,19 @@ type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
  * A provider from plain data: the function from settings to the provider. Making a model reads the environment for its
  * base URL and throws on settings that name no valid host; credentials are read when a request is sent.
  */
-export const make =
-  <const A extends Apis, const C extends Catalog = {}>(declared: Input<A, C>) =>
-  (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<PublicApis<A>, BundleOf<C>> => {
+export const make = <const A extends Apis, const C extends Catalog = {}>(declared: Input<A, C>) => {
+  const seen = new Set<string>()
+  for (const api of listed(declared.apis)) {
+    if (seen.has(api.name))
+      throw new AIError({
+        reason: new AIError.ProviderConfiguration({
+          provider: ProviderID.make(declared.id),
+          message: `${declared.name ?? declared.id} defines duplicate API name "${api.name}"`,
+        }),
+      })
+    seen.add(api.name)
+  }
+  return (options?: Settings<OptionsOf<DefaultApi<A>>>): Provider<PublicApis<A>, BundleOf<C>> => {
     const { input, settings } = identify(declared, options ?? {})
     const auth = credential(input, settings)
     const model = (kind: Api.Kind) => (modelID: string, definition?: Definition) => {
@@ -268,6 +278,7 @@ export const make =
     // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
     return provider as unknown as Provider<PublicApis<A>, BundleOf<C>>
   }
+}
 
 // A string `provider` names the host only where `idFromSettings` allows it, and is never sent as a provider option.
 // Any other value, such as OpenRouter's routing object, is a provider option like any other key.

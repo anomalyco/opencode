@@ -52,7 +52,7 @@ const SpeechRequestSchema = Schema.Struct({
   text: Schema.String,
   voice: Schema.optional(SpeechVoice),
   format: Schema.optional(Schema.String),
-  speed: Schema.optional(Schema.Number),
+  speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   language: Schema.optional(Schema.String),
   instructions: Schema.optional(Schema.String),
   timestamps: Schema.optional(Schema.Boolean),

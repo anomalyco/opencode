@@ -275,6 +275,11 @@ export function build(
 // Keyed by the tool's own `execute`, so a spread copy of a Promise tool still runs.
 const executors = new WeakMap<(...args: never) => unknown, ToolExecute<any, any>>()
 
+/** @internal Binds an Effect wrapper for a Promise tool's `execute` when not already registered. */
+export const registerExecute = (raw: (...args: never) => unknown, wrapped: ToolExecute<any, any>): void => {
+  if (!executors.has(raw)) executors.set(raw, wrapped)
+}
+
 /** @internal The Effect `execute` the runtime calls for a tool: its own, or the one `build` made from it. */
 export const executeOf = (tool: AnyTool): ToolExecute<any, any> | undefined =>
   tool.execute && (executors.get(tool.execute) ?? (tool.execute as ToolExecute<any, any>))

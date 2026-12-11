@@ -7,7 +7,7 @@ import {
   ToolResultValue,
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
-import { compiled, executeOf, project, type AnyTool, type ToolExecute } from "./tool.js"
+import { compiled, executeOf, project, type AnyTool, type ToolExecute, type ToolExecuteContext } from "./tool.js"
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
@@ -59,12 +59,35 @@ export const runTools = (tools: ReadonlyArray<AnyTool>, calls: ReadonlyArray<Pen
     { concurrency: "unbounded" },
   )
 
+const toToolFailure = (error: unknown) =>
+  new ToolFailure({ message: error instanceof Error ? error.message : String(error), error })
+
+const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  "then" in value &&
+  typeof value.then === "function"
+
+const invoke = (
+  execute: ToolExecute<any, any>,
+  input: unknown,
+  context: ToolExecuteContext,
+): Effect.Effect<unknown, ToolFailure> =>
+  Effect.try({ try: () => execute(input, context), catch: toToolFailure }).pipe(
+    Effect.flatMap((output) => {
+      if (Effect.isEffect(output)) return output as Effect.Effect<unknown, ToolFailure>
+      if (isPromiseLike(output))
+        return Effect.tryPromise({ try: () => Promise.resolve(output), catch: toToolFailure })
+      return Effect.succeed(output)
+    }),
+  )
+
 const decodeAndExecute = (tool: AnyTool, execute: ToolExecute<any, any>, call: ToolCallPart) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
     Effect.flatMap((decoded) =>
-      execute(decoded, {
+      invoke(execute, decoded, {
         id: call.id,
         name: call.name,
         namespace: call.namespace,

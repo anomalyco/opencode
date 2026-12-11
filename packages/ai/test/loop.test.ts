@@ -321,8 +321,65 @@ describe("ai.loop", () => {
         .pipe(Stream.runDrain, Effect.flip)
       const generate = yield* ai.generate({ model, prompt: "Hi.", tools: [read_file, copy] }).pipe(Effect.flip)
 
+      const requestError = (() => {
+        try {
+          ai.request({ model, prompt: "Hi.", tools: [read_file, copy] })
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      const nestedError = (() => {
+        try {
+          ai.request({
+            model,
+            prompt: "Hi.",
+            tools: [
+              {
+                type: "namespace",
+                name: "crm",
+                description: "CRM tools",
+                tools: [
+                  { name: "lookup", description: "first", inputSchema: {} },
+                  { name: "lookup", description: "second", inputSchema: {} },
+                ],
+              },
+            ],
+          })
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      // A top-level tool and a namespace may still share a name.
+      expect(
+        ai.request({
+          model,
+          prompt: "Hi.",
+          tools: [
+            { name: "crm", description: "Top-level CRM tool", inputSchema: {} },
+            {
+              type: "namespace",
+              name: "crm",
+              description: "CRM tools",
+              tools: [{ name: "lookup", description: "lookup", inputSchema: {} }],
+            },
+          ],
+        }).tools,
+      ).toHaveLength(2)
+
       expect(loop.reason).toMatchObject({ _tag: "InvalidRequest", message: "Duplicate tool name: read_file" })
       expect(generate.reason).toMatchObject({ _tag: "InvalidRequest", message: "Duplicate tool name: read_file" })
+      expect(requestError).toBeInstanceOf(AIError)
+      expect((requestError as AIError).reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "Duplicate tool name: read_file",
+      })
+      expect(nestedError).toBeInstanceOf(AIError)
+      expect((nestedError as AIError).reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "Duplicate tool name: crm.lookup",
+      })
       expect(yield* client.requests()).toHaveLength(0)
     }),
   )

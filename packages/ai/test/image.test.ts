@@ -1190,4 +1190,16 @@ describe("Image", () => {
       )
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported request reached the network")))),
   )
+
+  it.effect("rejects non-positive image counts before sending", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "test" }).image("gpt-image-2", { api: "openai-images" })
+      for (const n of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const generated = yield* ai.image.generate({ model, prompt: "A lighthouse", n }).pipe(Effect.flip)
+        const streamed = yield* ai.image.stream({ model, prompt: "A lighthouse", n }).pipe(Stream.runDrain, Effect.flip)
+        expect(generated.reason._tag).toBe("InvalidRequest")
+        expect(streamed.reason._tag).toBe("InvalidRequest")
+      }
+    }).pipe(Effect.provide(layer(() => Effect.die("an invalid image request reached the network")))),
+  )
 })
