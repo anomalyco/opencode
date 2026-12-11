@@ -68,6 +68,7 @@ export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
 export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<SpeechRequest<Model>, "native"> & {
+  /** Provider options. Keys the API doesn't type are sent as given, on purpose: media models take many model-specific parameters. */
   readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
