@@ -545,9 +545,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
     let (mut place_tools, mut place_system, mut place_messages, ttl) = match &request.cache {
         Some(CachePolicy::None) => return request,
         None | Some(CachePolicy::Auto) => (true, true, Some(CacheMessagesPolicy::Tail(1)), None),
-        Some(CachePolicy::Explicit { ttl }) => {
-            (true, true, Some(CacheMessagesPolicy::Tail(1)), ttl.clone())
-        }
+
         Some(CachePolicy::Custom(CachePolicyObject {
             tools,
             system,

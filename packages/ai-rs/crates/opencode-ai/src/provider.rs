@@ -322,31 +322,9 @@ impl Provider {
         self
     }
 
-    /// Return a modified copy reading credentials from `env_var` (keeping auth header/prefix).
-    pub fn api_key_env(mut self, env_var: impl Into<String>) -> Self {
-        let env_vars = vec![env_var.into()];
-        self.auth = match self.auth {
-            AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. } => {
-                AuthSource::Env {
-                    env_vars,
-                    header,
-                    prefix,
-                }
-            }
-            AuthSource::None => AuthSource::bearer_env(env_vars),
-        };
-        self
-    }
-
     /// Return a modified copy authenticating with an explicit `Authorization: Bearer <token>`.
     pub fn auth_token(mut self, token: impl Into<Secret>) -> Self {
         self.auth = AuthSource::bearer(token);
-        self
-    }
-
-    /// Return a modified copy authenticating with `Authorization: Bearer` loaded from `env_var`.
-    pub fn auth_token_env(mut self, env_var: impl Into<String>) -> Self {
-        self.auth = AuthSource::bearer_env([env_var]);
         self
     }
 
@@ -362,22 +340,10 @@ impl Provider {
         self
     }
 
-    /// Return a modified copy overriding the diagnostic/metadata key (defaults to `provider.id`).
-    pub fn metadata_key(mut self, key: impl Into<String>) -> Self {
-        self.metadata_key = Some(key.into());
-        self
-    }
-
     /// Return a modified copy with an additional default request header.
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
-        self
-    }
-
-    /// Return a modified copy with an additional default query parameter.
-    pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.query.insert(name.into(), value.into());
         self
     }
 

@@ -2206,15 +2206,20 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         "https://opencode.ai/inference/anthropic/v1/messages"
     );
 
-    // Regression: api_key_env / auth_token_env on opencode::provider() must preserve caller env_vars
-    // while keeping the messages API's x-api-key header and no prefix.
+    // Custom provider with env auth + per-API header override keeps provider env_vars
+    // while applying the API's x-api-key header and no prefix.
     let custom_env = "OPENCODE_TEST_UNSET_API_KEY_ENV";
-    let oc_env = opencode::provider().api_key_env(custom_env);
-    let oc_env_msg = oc_env
-        .model_with("claude-haiku-5-5", ModelDefinition::api("messages"))
+    let custom_env_provider = Provider::builder("custom-env")
+        .base_url("https://example.test/v1")
+        .auth(AuthSource::bearer_env([custom_env]))
+        .api(apis::messages().with(|o| {
+            o.auth = Some(AuthSource::header_env("x-api-key", ["API_DEFAULT_KEY"]));
+        }))
+        .build()
         .unwrap();
+    let custom_env_msg = custom_env_provider.model("claude-haiku-5-5");
     assert!(matches!(
-        oc_env_msg.auth(),
+        custom_env_msg.auth(),
         AuthSource::Env {
             env_vars,
             header,
@@ -2222,27 +2227,14 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         } if env_vars == &[custom_env] && header == "x-api-key"
     ));
     let missing_msg = client
-        .compile_request(&Request::prompt(oc_env_msg, "hi"))
+        .compile_request(&Request::prompt(custom_env_msg, "hi"))
         .unwrap_err();
     assert!(matches!(
         missing_msg.reason(),
         AiErrorReason::Authentication { .. }
     ));
     assert!(missing_msg.message().contains(custom_env));
-    assert!(!missing_msg.message().contains("OPENCODE_API_KEY"));
-
-    let oc_tok_env = opencode::provider().auth_token_env(custom_env);
-    let oc_tok_env_msg = oc_tok_env
-        .model_with("claude-haiku-5-5", ModelDefinition::api("messages"))
-        .unwrap();
-    assert!(matches!(
-        oc_tok_env_msg.auth(),
-        AuthSource::Env {
-            env_vars,
-            header,
-            prefix: None,
-        } if env_vars == &[custom_env] && header == "x-api-key"
-    ));
+    assert!(!missing_msg.message().contains("API_DEFAULT_KEY"));
 
     // When the provider has no env_vars of its own, fall back to the API's env_vars.
     let fallback_provider = Provider::builder("custom")
