@@ -530,10 +530,18 @@ export const OpencodePlugin = define<
     })
     const refresh = () => loading.withPermit(load().pipe(Effect.andThen(apply)))
     // Annotated: `apply` re-registers the hooks that call `check`, which would otherwise make inference circular.
-    const check = (maxAge?: Duration.Input, force = false): Effect.Effect<void> =>
+    const check = (maxAge?: Duration.Input): Effect.Effect<void> =>
       loading.withPermit(
         Effect.gen(function* () {
-          const next = yield* load(maxAge, force)
+          const next = yield* load(maxAge)
+          if (!Equal.equals(snapshot, next)) yield* apply(next)
+        }),
+      )
+    // Annotated for the same reason `check` is: `apply` re-registers the hooks that call this.
+    const refreshGoActive = (): Effect.Effect<void, unknown> =>
+      loading.withPermit(
+        Effect.gen(function* () {
+          const next = yield* load(Duration.seconds(30), true).pipe(Effect.timeout(Duration.seconds(8)))
           if (!Equal.equals(snapshot, next)) yield* apply(next)
         }),
       )
@@ -557,9 +565,10 @@ export const OpencodePlugin = define<
         if (goActiveCheck !== undefined && now - goActiveCheck < Duration.toMillis(Duration.seconds(30))) return
         goActiveCheck = now
         // Refresh now even when the poll cached a config moments ago: this refusal can arrive before the purchase's
-        // config did. Bound the wait and never let a failed catalog reload replace the refusal the client needs.
-        yield* check(Duration.seconds(30), true).pipe(
-          Effect.timeout(Duration.seconds(8)),
+        // config did. Bound only the fetch: a catalog reload that already saved the new config must run to completion,
+        // or later checks would see it unchanged and skip the reload. A failure never replaces the refusal the client
+        // needs.
+        yield* refreshGoActive().pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("failed to refresh Console config after a Go-active refusal", { cause }),
           ),
