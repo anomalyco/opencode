@@ -195,6 +195,59 @@ addEventListener("scroll", under, { passive: true })
 addEventListener("resize", under, { passive: true })
 under()
 
+// The version control: one button for a menu of the versions, fixed under it so the phone strip's
+// sideways scroll can't clip it. It opens on the current version; the arrows move, Escape or Tab,
+// a press outside, a resize or (on phones) a scroll close it, and Escape returns to the button.
+const versionButton = $("[data-slot=version-trigger]")
+const versionMenu = $("[data-slot=version-menu]")
+if (versionButton && versionMenu) {
+  const rows = () => $$("a", versionMenu)
+  const closeVersions = (refocus?: boolean) => {
+    if (versionMenu.hidden) return
+    versionMenu.hidden = true
+    versionButton.setAttribute("aria-expanded", "false")
+    if (refocus) versionButton.focus()
+  }
+  const openVersions = () => {
+    const box = versionButton.getBoundingClientRect()
+    versionMenu.hidden = false
+    versionButton.setAttribute("aria-expanded", "true")
+    versionMenu.style.top = `${box.bottom + 4}px`
+    versionMenu.style.minWidth = `${box.width}px`
+    // On the trigger's end edge, but never past the screen's (the phone strip can scroll it there).
+    versionMenu.style.left = html.dir === "rtl" ? `${Math.max(8, box.left)}px` : ""
+    versionMenu.style.right = html.dir === "rtl" ? "" : `${Math.max(8, html.clientWidth - box.right)}px`
+    ;(rows().find((row) => row.hasAttribute("aria-current")) ?? rows()[0]).focus()
+  }
+  versionButton.addEventListener("click", () => (versionMenu.hidden ? openVersions() : closeVersions()))
+  versionButton.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown") return
+    event.preventDefault()
+    openVersions()
+  })
+  versionMenu.addEventListener("keydown", (event) => {
+    const list = rows()
+    const at = list.indexOf(document.activeElement as HTMLElement)
+    const moves: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: list.length - 1 }
+    if (event.key in moves) {
+      event.preventDefault()
+      list[(moves[event.key] + list.length) % list.length].focus()
+      return
+    }
+    if (event.key === "Escape") {
+      event.preventDefault()
+      closeVersions(true)
+    }
+    if (event.key === "Tab") closeVersions()
+  })
+  on("pointerdown", (event) => {
+    const target = event.target as Node
+    if (!versionMenu.contains(target) && !versionButton.contains(target)) closeVersions()
+  })
+  addEventListener("resize", () => closeVersions())
+  addEventListener("scroll", () => matchMedia("(max-width: 60rem)").matches && closeVersions(), { passive: true })
+}
+
 // The phone Contents bar names the section being read. A new name replaces
 // the old within the label's own line: the old leaves upward (4px, fading out, 150ms) as the new comes
 // up from 4px below (fading in, 200ms), both on the strong ease-out, transform and opacity only. A swap

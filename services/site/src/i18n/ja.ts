@@ -354,6 +354,7 @@ export const dict = {
   "docs.version.label": "ドキュメントのバージョン",
   "docs.version.latest": "(最新)",
   "docs.version.latestDocs": "最新のドキュメント",
+  "docs.version.latestName": "最新",
   "docs.version.v1Docs": "V1ドキュメント",
   "docs.version.switch": "{{version}}、ドキュメントのバージョンを切り替え",
   "docs.version.notice": "以前のバージョンのドキュメントを表示しています。",
