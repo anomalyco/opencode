@@ -666,6 +666,16 @@ async fn reports_a_contender_terminated_by_a_signal() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn points_an_illegal_instruction_at_the_cpu_requirements() {
+    needs_bun!();
+    let fixture = Fixture::new();
+    let error = run(&fixture.options(fixture.command("illegal-instruction", &[]))).await.unwrap_err().to_string();
+    assert!(error.starts_with("Server process terminated by SIGILL. "), "{error}");
+    assert!(error.contains("#illegal-instruction-at-startup"), "{error}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reports_a_slow_contender_that_eventually_fails() {
     needs_bun!();
