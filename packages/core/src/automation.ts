@@ -438,9 +438,39 @@ const layer = Layer.effect(
     const settle = (record: Record, run: Run, outcome: AutomationLifecycle.Outcome) =>
       apply(record.id, (current) => AutomationLifecycle.settle(current, run, outcome))
 
+    const pauseNotice = (record: Record, reason: string) =>
+      `Automation "${record.name}" (${record.id}) paused${reason ? `: ${reason}` : ""}`
+
     /** Pauses with the reason a run couldn't go on, unless another run was recorded since `runCount`. */
-    const pauseWith = (id: ID, runCount: number, now: number, reason: string) =>
-      apply(id, (current) => AutomationLifecycle.pause(current, now, { runCount, reason }))
+    const pauseWith = Effect.fnUntraced(function* (id: ID, runCount: number, now: number, reason: string) {
+      let notify = false
+      const paused = yield* apply(id, (current) => {
+        const next = AutomationLifecycle.pause(current, now, { runCount, reason })
+        notify = next !== undefined && current.schedule.lifecycle._tag === "Active"
+        return next
+      })
+      if (!notify || !paused?.sessionID) return paused
+      yield* sessions
+        .synthetic({
+          sessionID: paused.sessionID,
+          text: pauseNotice(paused, reason),
+          description: `Automation "${paused.name}" paused`,
+          metadata: { automation: { id: paused.id, name: paused.name } },
+        })
+        .pipe(
+          Effect.catchTag("Session.NotFoundError", () => Effect.void),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("automation pause notice failed", {
+                  automationID: paused.id,
+                  sessionID: paused.sessionID,
+                  cause,
+                }),
+          ),
+        )
+      return paused
+    })
 
     const pending = (id: SessionMessage.ID) =>
       db

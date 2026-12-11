@@ -378,6 +378,7 @@ const pending = Database.Service.use(({ db }) =>
   db
     .select({ id: SessionInboxTable.id, sessionID: SessionInboxTable.session_id })
     .from(SessionInboxTable)
+    .where(eq(SessionInboxTable.type, "user"))
     .all()
     .pipe(Effect.orDie),
 )
@@ -481,6 +482,7 @@ describe("Automation", () => {
       yield* TestClock.adjust("150 seconds")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([])
+      expect(wakes).toEqual([])
 
       const resumed = yield* automations.resume(automation.id)
       expect(resumed.status).toBe("active")
@@ -590,13 +592,26 @@ describe("Automation", () => {
       ).toMatchObject({ reason: `Session ${otherID} is in another project` })
 
       // A target that moves away after creation pauses the automation rather than prompting outside the project.
+      const reason = `Target session ${otherID} moved to another project`
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
         status: "paused",
         runCount: 1,
-        lastOutput: `Target session ${otherID} moved to another project`,
+        lastOutput: reason,
       })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      const sessions = yield* Session.Service
+      expect(yield* sessions.inbox(sessionID)).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: `Automation "nudge" (${automation.id}) paused: ${reason}`,
+          },
+        },
+      ])
+      expect(wakes).toEqual([otherID, sessionID])
     }),
   )
 
@@ -1445,6 +1460,15 @@ describe("Automation", () => {
         runCount: 0,
         lastOutput: "The session that authorized this automation's tools no longer exists",
       })
+      const sessions = yield* Session.Service
+      expect((yield* sessions.inbox(otherID)).filter((item) => item.type === "synthetic")).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: `Automation "targeted" (${targeted.id}) paused: Target session ${sessionID} no longer exists`,
+          },
+        },
+      ])
     }),
   )
 
@@ -2456,7 +2480,9 @@ describe("Automation", () => {
         ])
         expect((yield* automations.get(rows[6]!.id)).lastOutput).toContain('Model "missing/model" is not available')
         expect(yield* pending).toEqual([])
-        expect(wakes).toEqual([])
+        expect(wakes.toSorted()).toEqual(
+          [sessionID, sessionID, sessionID, sessionID, sessionID, nested.id, denied.id].toSorted(),
+        )
         expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([nested.id])
         expect((yield* sessions.list({ parentID: nested.id })).data).toEqual([])
         expect((yield* sessions.list({ parentID: denied.id })).data).toEqual([])
@@ -2528,7 +2554,7 @@ describe("Automation", () => {
         yield* tick(automations)
         expect(slack.posts).toEqual(["checked"])
         expect(yield* pending).toEqual([])
-        expect(wakes).toEqual([])
+        expect(wakes).toEqual([sessionID])
       }),
     )
 
@@ -2575,7 +2601,7 @@ describe("Automation", () => {
         wakes.length = 0
         yield* TestClock.adjust("5 minutes")
         yield* automations.tick
-        expect(wakes).toEqual([])
+        expect(wakes).toEqual([sessionID])
         expect(yield* pending).toEqual(item)
         expect(yield* automations.get(automation.id)).toMatchObject({
           status: "paused",
