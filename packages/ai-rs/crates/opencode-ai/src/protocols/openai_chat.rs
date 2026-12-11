@@ -560,7 +560,7 @@ fn lower_native_options(
         body.insert("prompt_cache_key".into(), Value::String(key));
     }
     if !places_markers(request) {
-        apply_openai_request_ttl(request_ttl(request), body);
+        apply_openai_request_ttl(request_ttl(request).as_deref(), body);
     }
     if let Some(effort) = native.get("reasoningEffort").and_then(Value::as_str) {
         body.insert("reasoning_effort".into(), Value::String(effort.to_owned()));
@@ -2165,17 +2165,15 @@ impl ParserState {
                 .and_then(|o| o.get("code"))
                 .and_then(Value::as_u64)
                 .and_then(|c| u16::try_from(c).ok());
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: msg.to_owned(),
-                    status,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: msg.to_owned(),
+                status,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         let mut choice = chunk.first_choice;
@@ -2638,14 +2636,13 @@ impl ParserState {
         self.stream_phase = StreamPhase::Finalized;
 
         if self.finish.is_none() && self.require_finish_reason {
-            return Err(AiError::new(AiErrorReason::Provider {
-                message: "OpenAI Chat stream ended without finish_reason".into(),
-                body: None,
-                http: None,
-                code: None,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "OpenAI Chat stream ended without finish_reason",
+            ));
         }
 
         let mut events = Vec::new();
@@ -2716,22 +2713,24 @@ fn extract_reasoning_delta<'a, 'c>(
 
 fn map_finish_reason(raw: &str, body: &str) -> Result<FinishDetails> {
     match raw {
-        "error" => Err(AiError::new(AiErrorReason::Provider {
-            message: "Provider reported an error (finish_reason: error)".into(),
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Unknown,
-            retry_after_ms: None,
-        })),
-        "network_error" => Err(AiError::new(AiErrorReason::Provider {
-            message: "Provider reported a network error (finish_reason: network_error)".into(),
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        })),
+        "error" => Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Unknown,
+                retry_after: None,
+            },
+            "Provider reported an error (finish_reason: error)",
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None))),
+        "network_error" => Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
+            "Provider reported a network error (finish_reason: network_error)",
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None))),
         "stop" | "end" => Ok(FinishDetails::new(FinishReason::Stop).with_raw(raw)),
         "length" | "model_context_window_exceeded" => {
             Ok(FinishDetails::new(FinishReason::Length).with_raw(raw))

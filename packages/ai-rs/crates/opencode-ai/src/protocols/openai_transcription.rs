@@ -271,7 +271,7 @@ fn parse_sse_frame(route_id: &str, frame: &str) -> Result<OpenAiTxFrame> {
                 retry_after_ms: None,
                 rate_limit: None,
             });
-            Ok(OpenAiTxFrame::Error(AiError::new(reason)))
+            Ok(OpenAiTxFrame::Error(reason))
         }
         _ => Ok(OpenAiTxFrame::Unknown),
     }

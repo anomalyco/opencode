@@ -179,19 +179,22 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             body.insert("input_references".into(), Value::Array(input_refs));
         }
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && aspect != "auto"
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
             body.insert(
                 "resolution".into(),
-                Value::String(normalize_resolution(res)),
+                Value::String(normalize_resolution(res.as_str())),
             );
         }
         if let Some(sound) = request.sound {

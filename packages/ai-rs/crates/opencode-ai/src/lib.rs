@@ -7,8 +7,9 @@
 //!   (`OpenAi::from_env().model(id)`, `Anthropic::from_env().model(id)`) or fallible
 //!   `Provider::try_model(id)` on custom providers.
 //! - **One error type:** every failure is an [`AiError`] with a typed [`AiErrorReason`],
-//!   [`AiError::is_retryable`], [`AiError::retry_after_ms`], and optional [`AiError::partial`].
-//! - **Open by default:** unknown `native` keys pass through unchanged on every API.
+//!   [`AiError::is_retryable`], [`AiError::retry_after`], and optional [`AiError::partial`].
+//! - **Typed provider options:** per-provider options validate against the target wire protocol,
+//!   with raw JSON wire overrides routed through [`HttpOptions::body`].
 
 #![deny(missing_docs)]
 
@@ -160,8 +161,7 @@ pub mod ai {
         Client, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, StreamCall, TextCall,
     };
     use crate::error::Result;
-    use crate::loop_runner::Collected;
-    use crate::schema::events::{CompactionMechanism, EventStream};
+    use crate::schema::events::CompactionMechanism;
     use crate::schema::media::MediaAsset;
     use crate::schema::request::Request;
     use crate::transport::TimedBodyStream;
@@ -191,11 +191,6 @@ pub mod ai {
     /// Run a multi-step agent tool loop returning a fluent [`LoopCall`].
     pub fn agent_loop(request: Request) -> LoopCall<'static> {
         DEFAULT_CLIENT.agent_loop(request)
-    }
-
-    /// Fold an [`EventStream`] from `stream` or `agent_loop` into a [`Collected`] result.
-    pub async fn collect(stream: EventStream) -> Result<Collected> {
-        DEFAULT_CLIENT.collect(stream).await
     }
 
     /// Read a local media file into a [`MediaAsset`].
@@ -307,6 +302,7 @@ pub use error::{
     NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
     TransportType,
 };
+pub use futures_core::Stream;
 pub use loop_runner::{Collected, LoopOptions, LoopState};
 #[cfg(feature = "decision")]
 pub use media::decision::{
@@ -344,7 +340,10 @@ pub use media::video::{
 pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
     AudioMeter, CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
-    ExperimentalUsage, FinishEvent, ImageMeter, StreamEvent, TextResponse, Usage, UsageCost,
+    ExperimentalUsage, FinishEvent, ImageMeter, MediaEvent, RawEvent, ReasoningDeltaEvent,
+    ReasoningEndEvent, ReasoningStartEvent, StepFinishEvent, StepStartEvent, StreamEvent,
+    TextDeltaEvent, TextEndEvent, TextResponse, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage, UsageCost,
     UsageCostSource, UsageFlow, VideoMeter,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
@@ -354,18 +353,19 @@ pub use schema::media::{
     kind_of,
 };
 pub use schema::messages::{
-    AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
-    MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart, ToolCallPart, ToolMessage,
-    ToolResultPart, UserContentPart, UserMessage,
+    AssistantContentPart, AssistantMessage, CompactionContent, CompactionPart, EffortPart,
+    MediaPart, Message, MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart,
+    ToolCallPart, ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
 pub use schema::options::{
-    CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy, CachePolicy,
-    CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice, Capabilities,
-    ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
+    AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
+    CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
+    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
     ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost,
     ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
-    ReasoningDefault, ReasoningEffort, RequestEncoding, TextCost, Timeout, TimeoutConfig,
-    TokenPrice, ToolCapabilities, ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
+    ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
+    TextCost, Timeout, TimeoutConfig, TokenPrice, ToolCapabilities, ToolChoiceCapability,
+    ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
 };
 #[cfg(feature = "decision")]
 pub use schema::provider_options::DecisionProviderOptions;
@@ -388,7 +388,8 @@ pub use schema::tools::{
 pub use schemars::JsonSchema;
 pub use secret::Secret;
 pub use tool::{
-    IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolModelOutputInput, TypedToolBuilder,
+    IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolHandler, ToolModelOutputInput,
+    TypedToolBuilder, TypedToolExecutor,
 };
 #[cfg(feature = "reqwest-transport")]
 pub use transport::ReqwestTransport;

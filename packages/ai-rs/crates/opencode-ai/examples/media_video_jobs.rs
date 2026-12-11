@@ -4,6 +4,8 @@
 
 #[cfg(feature = "video")]
 mod example {
+    use std::time::Duration;
+
     use opencode_ai::{AiErrorReason, Client, Result, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<usize> {
@@ -22,7 +24,7 @@ mod example {
                 )
                 .aspect("16:9")
                 .resolution("480p")
-                .duration(2.0),
+                .duration(Duration::from_secs(2)),
             )
             .await?;
         // Store job.id with the provider and model ID; reading it back after a restart is the same call.

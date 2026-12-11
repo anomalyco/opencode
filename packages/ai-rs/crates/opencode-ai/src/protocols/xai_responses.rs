@@ -131,12 +131,14 @@ impl LanguageProtocol for XaiResponsesProtocol {
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
         if request.native.contains_key("contextManagement") {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                operation: "in-band-compaction".into(),
-                message: "xAI requires explicit compaction through ai.compact; automatic context management is not supported".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "in-band-compaction".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                "xAI requires explicit compaction through ai.compact; automatic context management is not supported",
+            ));
         }
 
         let min_p = match request.native.get("minP") {

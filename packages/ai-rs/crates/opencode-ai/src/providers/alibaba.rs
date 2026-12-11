@@ -102,19 +102,23 @@ fn try_build_provider(config: AlibabaConfig) -> Result<Provider> {
         }
     } else {
         let region = config.region.as_deref().ok_or_else(|| {
-            AiError::new(AiErrorReason::ProviderConfiguration {
-                provider: "alibaba".into(),
-                message: "Alibaba requires region or baseURL".into(),
-            })
+            AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: "alibaba".into(),
+                },
+                "Alibaba requires region or baseURL",
+            )
         })?;
         let host = match config.workspace_id.as_deref() {
             Some(ws) => format!("{ws}.{region}.maas.aliyuncs.com"),
             None => shared_host(region)
                 .ok_or_else(|| {
-                    AiError::new(AiErrorReason::ProviderConfiguration {
-                        provider: "alibaba".into(),
-                        message: format!("Alibaba region {region} requires workspaceID or baseURL"),
-                    })
+                    AiError::new(
+                        AiErrorReason::ProviderConfiguration {
+                            provider: "alibaba".into(),
+                        },
+                        format!("Alibaba region {region} requires workspaceID or baseURL"),
+                    )
                 })?
                 .to_owned(),
         };

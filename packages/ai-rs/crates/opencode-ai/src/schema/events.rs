@@ -539,6 +539,40 @@ pub enum StreamEvent {
     Raw(RawEvent),
 }
 
+impl StreamEvent {
+    /// Return the delta text if this event is [`StreamEvent::TextDelta`].
+    pub fn as_text_delta(&self) -> Option<&str> {
+        match self {
+            Self::TextDelta(e) => Some(&e.text),
+            _ => None,
+        }
+    }
+
+    /// Return the reasoning delta text if this event is [`StreamEvent::ReasoningDelta`].
+    pub fn as_reasoning_delta(&self) -> Option<&str> {
+        match self {
+            Self::ReasoningDelta(e) => Some(&e.text),
+            _ => None,
+        }
+    }
+
+    /// Return the tool call event if this event is [`StreamEvent::ToolCall`].
+    pub fn as_tool_call(&self) -> Option<&ToolCallEvent> {
+        match self {
+            Self::ToolCall(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Return the finish event if this event is [`StreamEvent::Finish`].
+    pub fn as_finish(&self) -> Option<&FinishEvent> {
+        match self {
+            Self::Finish(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
 /// The result of a single model call: assembled `message`, optional `usage`, and `finish`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextResponse {
@@ -601,6 +635,23 @@ impl EventStream {
         }
     }
 
+    /// Pull the next [`StreamEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<StreamEvent>> {
+        self.inner.next().await
+    }
+
+    /// Consume the stream and return the assembled answer text.
+    ///
+    /// Fails with [`crate::AiErrorReason::Incomplete`] (with [`AiError::partial`] populated) if the
+    /// model finishes with any reason other than [`crate::FinishReason::Stop`].
+    pub async fn collect_text(self) -> Result<String> {
+        let response = self.collect_response().await?;
+        if let Some(err) = crate::loop_runner::incomplete_answer_error(&response) {
+            return Err(err);
+        }
+        Ok(response.message.text())
+    }
+
     /// Consume the stream and fold it into a [`TextResponse`].
     ///
     /// On a mid-stream failure, attaches any partial text received so far to [`AiError::partial`].
@@ -614,14 +665,13 @@ impl EventStream {
         }
         let partial = fold.partial();
         fold.complete().ok_or_else(|| {
-            AiError::new(crate::error::AiErrorReason::Provider {
-                message: "Stream ended without a terminal finish event".into(),
-                body: None,
-                http: None,
-                code: None,
-                problem: crate::error::ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            })
+            AiError::new(
+                crate::error::AiErrorReason::Provider {
+                    problem: crate::error::ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Stream ended without a terminal finish event",
+            )
             .with_partial(partial)
         })
     }

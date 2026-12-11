@@ -30,23 +30,17 @@ struct RateInput {
 pub async fn run(client: &Client, model: Model) -> Result<FinishDetails> {
     // #region schemas
     // Typed tools derive their JSON Schema automatically via `schemars::JsonSchema`.
-    let convert = Tool::typed(
-        "convert",
-        "Convert an amount between currencies.",
-        |input: ConvertInput, _ctx| async move {
+    let convert = Tool::typed::<ConvertInput>("convert", "Convert an amount between currencies.")
+        .execute(|input, _ctx| async move {
             let converted = input.amount * 0.9;
             Ok(if converted.fract() == 0.0 {
                 json!(converted as i64)
             } else {
                 json!(converted)
             })
-        },
-    );
-    let rate = Tool::typed(
-        "rate",
-        "Get an exchange rate.",
-        |_input: RateInput, _ctx| async move { Ok(0.9_f64) },
-    );
+        });
+    let rate = Tool::typed::<RateInput>("rate", "Get an exchange rate.")
+        .execute(|_input, _ctx| async move { Ok(0.9_f64) });
     // A raw JSON Schema, such as an MCP tool's: arguments arrive as `serde_json::Value`.
     let holidays = Tool::raw(
         "holidays",
@@ -57,7 +51,7 @@ pub async fn run(client: &Client, model: Model) -> Result<FinishDetails> {
             "required": ["country"]
         }),
     )
-    .with_execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
+    .execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
 
     let answer = client
         .agent_loop(

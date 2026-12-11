@@ -1,6 +1,5 @@
 //! Streaming tool loop and `collect` — mirrors `packages/ai/examples/tools/loop.ts`.
 
-use futures_util::StreamExt;
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, JsonSchema, Model, Request, Result, StreamEvent, Tool};
 use serde::{Deserialize, Serialize};
@@ -18,15 +17,13 @@ struct WeatherOutput {
 
 pub async fn run(client: &Client, model: Model) -> Result<String> {
     // #region loop
-    let weather = Tool::typed(
-        "weather",
-        "Get the current temperature for a city.",
-        |input: WeatherInput, _ctx| async move {
+    let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
+        .output_schema::<WeatherOutput>()
+        .execute(|input, _ctx| async move {
             Ok(WeatherOutput {
                 celsius: if input.city == "Paris" { 18 } else { 25 },
             })
-        },
-    );
+        });
 
     let mut events = client
         .agent_loop(

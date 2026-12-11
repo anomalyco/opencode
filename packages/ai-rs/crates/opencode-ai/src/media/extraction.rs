@@ -379,29 +379,33 @@ pub(crate) async fn execute_extraction(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Extraction(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "extraction.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not an extraction API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "extraction.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     let default_path = protocol.path(request.model.id());

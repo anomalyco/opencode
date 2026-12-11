@@ -12,7 +12,7 @@ use crate::async_tools::apply_async_tools;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::generation::{Clock, SystemClock};
 use crate::loop_runner::{
-    Collected, LoopOptions, collect_stream, drive_loop, incomplete_answer_error, single_step_stream,
+    Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
 };
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
@@ -472,13 +472,6 @@ impl Client {
         Ok(drive_loop(self.clone(), request, options))
     }
 
-    /// Fold an [`EventStream`] from `stream` or `agent_loop` into a [`Collected`] summary of
-    /// every step, message, tool result, and total usage.
-    pub async fn collect(&self, stream: EventStream) -> Result<Collected> {
-        self.ensure_not_disposed()?;
-        collect_stream(stream).await
-    }
-
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(&self, request: &Request, mechanism: CompactionMechanism) -> bool {
         request.model.can_compact(mechanism)
@@ -918,7 +911,7 @@ impl<'a> LoopCall<'a> {
             .client
             .run_agent_loop(self.request, self.options)
             .await?;
-        self.client.collect(stream).await
+        stream.collect_loop().await
     }
 }
 
@@ -964,16 +957,18 @@ fn unsupported_compaction(request: &Request, mechanism: CompactionMechanism) -> 
         CompactionMechanism::Endpoint => ("compact", "explicit"),
         CompactionMechanism::Trigger => ("compact.trigger", "trigger"),
     };
-    AiError::new(AiErrorReason::Unsupported {
-        message: format!(
+    AiError::new(
+        AiErrorReason::Unsupported {
+            operation: op.into(),
+            provider: Some(request.model.provider().to_owned()),
+            route: Some(request.model.api().name().to_owned()),
+        },
+        format!(
             "{}/{} does not support {label} compaction",
             request.model.provider(),
             request.model.api().name()
         ),
-        operation: op.into(),
-        provider: Some(request.model.provider().to_owned()),
-        route: Some(request.model.api().name().to_owned()),
-    })
+    )
 }
 
 /// Hand-written builder for [`Client`].
@@ -1302,14 +1297,16 @@ fn compile_language_request(
     auth_mode: AuthResolution,
 ) -> Result<(Request, CompiledRequest)> {
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     validate_request(request)?;

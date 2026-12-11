@@ -197,7 +197,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         );
         body.insert("content".into(), Value::Array(content));
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
@@ -210,7 +210,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             body.insert("ratio".into(), Value::String(ratio.to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));

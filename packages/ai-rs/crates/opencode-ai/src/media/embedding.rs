@@ -154,17 +154,19 @@ pub(crate) async fn execute_embedding(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Embedding(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "embedding.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not an embedding API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "embedding.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
@@ -181,13 +183,15 @@ pub(crate) async fn execute_embedding(
 
     let response = match max_values {
         Some(0) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: request.model.provider().to_owned(),
+                },
+                format!(
                     "Embedding API `{}` configured invalid max_values of 0",
                     request.model.api().name()
                 ),
-                provider: request.model.provider().to_owned(),
-            }));
+            ));
         }
         Some(max) if expected_len > max => {
             let chunks: Vec<EmbeddingRequest> = request
@@ -258,14 +262,16 @@ async fn execute_single(
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     let default_path = protocol.path(request.model.id());

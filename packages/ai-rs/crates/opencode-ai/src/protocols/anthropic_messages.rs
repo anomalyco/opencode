@@ -344,21 +344,22 @@ impl AnthropicCacheControl {
     }
 }
 
-/// Typed provider-native options for Anthropic Messages with open `extra` pass-through.
+/// Typed per-provider options for Anthropic Messages.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AnthropicOptions {
     /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<AnthropicThinking>,
     /// Requested reasoning effort level.
+    /// Reasoning effort hint.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    /// Service tier.
+    pub effort: Option<crate::schema::options::ReasoningEffort>,
+    /// Service tier (`auto`, `standard_only`, etc.).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
-    /// Playback speed multiplier.
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    /// Inference speed mode (`standard`, `fast`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speed: Option<String>,
+    pub speed: Option<crate::schema::options::AnthropicSpeed>,
     /// Metadata.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<AnthropicMetadata>,
@@ -391,20 +392,20 @@ impl AnthropicOptions {
         self
     }
 
-    /// Set effort.
-    pub fn effort(mut self, effort: impl Into<String>) -> Self {
+    /// Set reasoning effort.
+    pub fn effort(mut self, effort: impl Into<crate::schema::options::ReasoningEffort>) -> Self {
         self.effort = Some(effort.into());
         self
     }
 
     /// Set service tier.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
-    /// Set speed.
-    pub fn speed(mut self, speed: impl Into<String>) -> Self {
+    /// Set inference speed mode.
+    pub fn speed(mut self, speed: impl Into<crate::schema::options::AnthropicSpeed>) -> Self {
         self.speed = Some(speed.into());
         self
     }
@@ -1194,8 +1195,8 @@ impl Breakpoints {
         self.remaining -= 1;
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("ephemeral".into()));
-        if let Some(ttl) = &hint.ttl {
-            obj.insert("ttl".into(), Value::String(ttl.clone()));
+        if let Some(ttl) = hint.ttl_wire() {
+            obj.insert("ttl".into(), Value::String(ttl));
         }
         Some(Value::Object(obj))
     }
@@ -2050,11 +2051,7 @@ fn lower_messages(
                 for part in &assistant.content {
                     match part {
                         AssistantContentPart::Compaction(c) => {
-                            let text_opt = c
-                                .text
-                                .as_ref()
-                                .cloned()
-                                .or_else(|| c.summary.clone().map(Some));
+                            let text_opt = c.summary_text().map(|opt| opt.map(str::to_owned));
                             let Some(compaction_text) = text_opt.filter(|_| {
                                 c.provider.as_deref() == Some(request.model.provider())
                             }) else {
@@ -2505,13 +2502,15 @@ impl ParserState {
 
     fn invalid_event(&self, message: impl Into<String>, body: Option<String>) -> AiError {
         let code = crate::classify::reported_code(body.as_deref(), Some(&self.http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body,
-            http: Some(self.http_ctx.clone()),
-            code,
-            route: Some(ADAPTER.into()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(ADAPTER.into()),
+            },
+            message.into(),
+        )
+        .with_body(body)
+        .with_http(Some(self.http_ctx.clone()))
+        .with_code(code)
     }
 
     fn invalid_event_raw(&self, raw: &str) -> AiError {
@@ -3081,16 +3080,9 @@ impl ParserState {
             return Ok(Vec::new());
         };
         match block {
-            OpenBlock::Compaction { content } => {
-                Ok(vec![StreamEvent::Compaction(CompactionPart {
-                    provider: Some(self.provider.clone()),
-                    id: None,
-                    text: Some(content.clone()),
-                    summary: content,
-                    encrypted: None,
-                    native: None,
-                })])
-            }
+            OpenBlock::Compaction { content } => Ok(vec![StreamEvent::Compaction(
+                CompactionPart::summary(self.provider.clone(), None, content),
+            )]),
             OpenBlock::Tool(tool) => self.finish_tool(tool),
             OpenBlock::Text { id } => Ok(vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
@@ -3286,7 +3278,7 @@ impl ParserState {
             (Some(t), None) => t.to_owned(),
             (None, None) => "Anthropic Messages stream error".to_owned(),
         };
-        AiError::new(classify_provider_failure(ProviderFailureInput {
+        classify_provider_failure(ProviderFailureInput {
             message,
             status: None,
             raw_body: Some(raw_str.to_owned()),
@@ -3294,7 +3286,7 @@ impl ParserState {
             http: None,
             retry_after_ms: None,
             rate_limit: None,
-        }))
+        })
     }
 
     fn on_error(&self, obj: &Map<String, Value>, raw_str: &str) -> AiError {

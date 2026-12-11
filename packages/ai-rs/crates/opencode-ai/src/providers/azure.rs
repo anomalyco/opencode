@@ -144,10 +144,12 @@ impl AzureBuilder {
             (Some(u), _) => u.trim_end_matches('/').to_owned(),
             (None, Some(r)) => format!("https://{r}.openai.azure.com/openai"),
             (None, None) => {
-                return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                    provider: "azure".into(),
-                    message: "Azure requires resourceName or baseURL".into(),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::ProviderConfiguration {
+                        provider: "azure".into(),
+                    },
+                    "Azure requires resourceName or baseURL",
+                ));
             }
         };
 
@@ -316,10 +318,6 @@ pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>
 }
 
 fn missing_azure_key(message: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::Authentication {
-        message: message.into(),
-        body: None,
-        http: None,
-        code: Some("missing_azure_api_key".into()),
-    })
+    AiError::new(AiErrorReason::Authentication, message.into())
+        .with_code(Some("missing_azure_api_key".into()))
 }

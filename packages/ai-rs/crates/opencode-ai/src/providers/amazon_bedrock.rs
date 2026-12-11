@@ -245,18 +245,22 @@ impl AmazonBedrockBuilder {
     /// Finalize the Amazon Bedrock [`AmazonBedrock`] provider, validating region and auth mode constraints.
     pub fn build(self) -> Result<AmazonBedrock> {
         if self.auth_mode == AwsAuthMode::SigV4 && self.api_key.is_some() {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                provider: "amazon-bedrock".into(),
-                message: "Amazon Bedrock SigV4 auth does not accept apiKey".into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: "amazon-bedrock".into(),
+                },
+                "Amazon Bedrock SigV4 auth does not accept apiKey",
+            ));
         }
         if self.auth_mode == AwsAuthMode::Bearer
             && resolve_bearer_token(self.api_key.as_ref(), None, self.auth_mode).is_none()
         {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                provider: "amazon-bedrock".into(),
-                message: "Amazon Bedrock bearer auth requires apiKey".into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: "amazon-bedrock".into(),
+                },
+                "Amazon Bedrock bearer auth requires apiKey",
+            ));
         }
 
         Ok(AmazonBedrock::from_provider(self.assemble()))

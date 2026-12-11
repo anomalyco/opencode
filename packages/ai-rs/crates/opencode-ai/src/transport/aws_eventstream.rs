@@ -504,13 +504,15 @@ impl TypedAwsEventStream {
 
     fn invalid_output(&self, message: String, body: Option<String>) -> AiError {
         let code = reported_code(body.as_deref(), self.http.as_ref());
-        AiError::new(AiErrorReason::InvalidOutput {
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.route.to_owned()),
+            },
             message,
-            body,
-            http: self.http.clone(),
-            code,
-            route: Some(self.route.to_owned()),
-        })
+        )
+        .with_body(body)
+        .with_http(self.http.clone())
+        .with_code(code)
     }
 }
 
@@ -542,17 +544,10 @@ impl Stream for TypedAwsEventStream {
                 Poll::Ready(None) => {
                     this.phase = EventStreamPhase::Done;
                     if !this.buf.is_empty() {
-                        return Poll::Ready(Some(Err(AiError::new(AiErrorReason::Provider {
-                            message: format!(
+                        return Poll::Ready(Some(Err(AiError::new(AiErrorReason::Provider { problem: ProviderProblem::IncompleteStream, retry_after: None }, format!(
                                 "Incomplete Bedrock Converse event-stream frame: {} buffered bytes remain at end of stream",
                                 this.buf.len()
-                            ),
-                            body: Some(STANDARD.encode(&this.buf)),
-                            http: this.http.clone(),
-                            code: None,
-                            problem: ProviderProblem::IncompleteStream,
-                            retry_after_ms: None,
-                        }))));
+                            )).with_body(Some(STANDARD.encode(&this.buf))).with_http(this.http.clone()))));
                     }
                     return Poll::Ready(None);
                 }
@@ -732,7 +727,7 @@ mod tests {
             AwsEventStream::new(body_from_chunks(vec![err_frame]), "bedrock-converse", None);
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-        assert_eq!(err.reason().message(), "BadStream: Stream failed");
+        assert_eq!(err.message(), "BadStream: Stream failed");
 
         let bad_json = encode_frame(
             &[(":message-type", "event"), (":event-type", "messageStart")],
@@ -741,9 +736,7 @@ mod tests {
         let mut stream =
             AwsEventStream::new(body_from_chunks(vec![bad_json]), "bedrock-converse", None);
         let err = stream.next().await.unwrap().unwrap_err();
-        assert!(matches!(
-            err.reason(),
-            AiErrorReason::InvalidOutput { body: Some(_), .. }
-        ));
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+        assert!(err.body().is_some());
     }
 }

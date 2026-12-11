@@ -36,7 +36,7 @@ async fn replays_google_interactions_video_generates_a_video() {
             )
             .aspect("16:9")
             .resolution("360p")
-            .duration(3.0),
+            .duration(std::time::Duration::from_secs(3)),
         )
         .await
         .unwrap();
@@ -75,7 +75,7 @@ async fn replays_minimax_video_generates_an_h3_video() {
             )
             .aspect("16:9")
             .resolution("480p")
-            .duration(4.0),
+            .duration(std::time::Duration::from_secs(4)),
         )
         .await
         .unwrap();
@@ -130,7 +130,7 @@ async fn replays_openrouter_video_generates_a_video() {
             )
             .aspect("16:9")
             .resolution("480p")
-            .duration(1.0),
+            .duration(std::time::Duration::from_secs(1)),
         )
         .await
         .unwrap();
@@ -181,7 +181,7 @@ async fn replays_xai_video_generates_a_video() {
             )
             .aspect("16:9")
             .resolution("480p")
-            .duration(2.0),
+            .duration(std::time::Duration::from_secs(2)),
         )
         .await
         .unwrap();

@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{alibaba, meta, minimax, moonshot, zai, zai_coding_plan};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
@@ -603,10 +602,8 @@ fn missing_env_auth_reports_typed_authentication_error_and_per_request_key_overr
     let err = client
         .compile_request(&Request::prompt(model.clone(), "hi"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::Authentication { code: Some(code), .. } if code == "missing_moonshotai_api_key"
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::Authentication));
+    assert_eq!(err.code(), Some("missing_moonshotai_api_key"));
 
     let compiled = client
         .compile_request(&Request::prompt(model, "hi").api_key("per-request-key"))

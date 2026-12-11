@@ -13,7 +13,6 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     assemblyai, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, opencode,
 };
@@ -826,7 +825,8 @@ async fn ignores_unknown_openai_tx_stream_events_and_fails_on_error_frame() {
         .collect_response()
         .await
         .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::Provider { body: Some(b), .. } if b == failure));
+    assert!(matches!(err.reason(), AiErrorReason::Provider { .. }));
+    assert_eq!(err.body(), Some(failure));
     assert!(err.message().contains("The server had an error"));
 }
 
@@ -1308,9 +1308,8 @@ async fn uploads_inline_audio_to_assemblyai_reads_job_by_id_and_surfaces_failure
     let words = response.words.unwrap();
     assert_eq!(words[1].confidence, Some(0.8));
     assert_eq!(response.language.as_deref(), Some("en_us"));
-    assert!(
-        matches!(failure.reason(), AiErrorReason::Provider { body: Some(b), .. } if b == &failed_json)
-    );
+    assert!(matches!(failure.reason(), AiErrorReason::Provider { .. }));
+    assert_eq!(failure.body(), Some(failed_json.as_str()));
 }
 
 #[tokio::test]
@@ -1570,11 +1569,10 @@ async fn rejects_reading_assemblyai_result_before_finished_with_job_incomplete()
         AiErrorReason::JobIncomplete {
             state: JobIncompleteState::Running,
             job_id,
-            body: Some(b),
-            http: Some(h),
-            ..
-        } if job_id == "tr_1" && b == &expected_body && h.status == 200
+        } if job_id == "tr_1"
     ));
+    assert_eq!(err.body(), Some(expected_body.as_str()));
+    assert_eq!(err.status(), Some(200));
     assert_eq!(
         err.message(),
         "AssemblyAI generation tr_1 has not finished; await it before reading the result"
@@ -1950,9 +1948,9 @@ async fn transcription_headers_timeout_fires_with_fake_clock() {
         err.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Headers),
-            timeout_ms: Some(2000),
+            timeout: Some(d),
             ..
-        }
+        } if *d == std::time::Duration::from_millis(2000)
     ));
     assert!(err.is_retryable());
 }

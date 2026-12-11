@@ -152,10 +152,10 @@ fn model_presets(model: &str) -> Vec<(&'static str, Size)> {
 }
 
 fn match_preset(request: &ImageRequest) -> Option<&'static str> {
-    let aspect = request.aspect.as_deref().unwrap_or("1:1");
+    let aspect = request.aspect.as_ref().map(|a| a.as_str()).unwrap_or("1:1");
     let available = model_presets(request.model.id());
     let (name, _) = available.iter().find(|(k, _)| *k == aspect)?;
-    if let Some(res) = request.resolution.as_deref()
+    if let Some(res) = request.resolution.as_ref().map(|r| r.as_str())
         && image_sizing::tier(res) != Some(1.0)
     {
         return None;
@@ -165,8 +165,8 @@ fn match_preset(request: &ImageRequest) -> Option<&'static str> {
 
 fn resolve_sizing(request: &ImageRequest) -> Result<Map<String, Value>> {
     let shape = Shape {
-        aspect: request.aspect.as_deref(),
-        resolution: request.resolution.as_deref(),
+        aspect: request.aspect.as_ref().map(|a| a.as_str()),
+        resolution: request.resolution.as_ref().map(|r| r.as_str()),
     };
     if !image_sizing::is_requested(shape) {
         return Ok(Map::new());
@@ -243,8 +243,8 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
             ));
         }
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         if has_native_size(&request.native) && image_sizing::is_requested(shape) {
             return Err(AiError::invalid_request(

@@ -212,10 +212,13 @@ fn build_response_format(request: &ImageRequest, native_format: Option<&Value>) 
     let mut base = Map::new();
     base.insert("type".into(), Value::String("image".into()));
     if let Some(aspect) = &request.aspect {
-        base.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+        base.insert(
+            "aspect_ratio".into(),
+            Value::String(aspect.as_str().to_owned()),
+        );
     }
     if let Some(res) = &request.resolution {
-        let upper = res.to_ascii_uppercase();
+        let upper = res.as_str().to_ascii_uppercase();
         let image_size = if upper == "0.5K" {
             "512".to_owned()
         } else {

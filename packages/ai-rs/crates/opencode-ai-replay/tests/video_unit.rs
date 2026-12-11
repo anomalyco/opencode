@@ -128,7 +128,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
                     "https://example.test/voice.mp3",
                     "audio/mpeg",
                 ))
-                .duration(10.0)
+                .duration(std::time::Duration::from_secs(10))
                 .aspect("16:9")
                 .resolution("720p")
                 .sound(false)
@@ -299,14 +299,12 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         AiErrorReason::InvalidRequest { .. }
     ));
 
-    for bad_dur in [0.0, -1.0, f64::INFINITY, f64::NAN] {
-        let e = c_no
-            .video()
-            .start(VideoRequest::new(model.clone(), "x").duration(bad_dur))
-            .await
-            .unwrap_err();
-        assert!(matches!(e.reason(), AiErrorReason::InvalidRequest { .. }));
-    }
+    let e = c_no
+        .video()
+        .start(VideoRequest::new(model.clone(), "x").duration(std::time::Duration::ZERO))
+        .await
+        .unwrap_err();
+    assert!(matches!(e.reason(), AiErrorReason::InvalidRequest { .. }));
 
     // 6. Never retries a failed 503 submit
     let t_503 = ScriptedTransport::new(|_, _| json_resp(503, json!({ "error": "HTTP 503" })));
@@ -372,7 +370,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         err_pend.message(),
         "xAI Video generation req_1 has not finished; await it before reading the result"
     );
-    assert!(err_pend.reason().body().unwrap().contains("\"pending\""));
+    assert!(err_pend.body().unwrap().contains("\"pending\""));
 
     // 3. All 7 terminal error mappings + moderated/withheld ContentFilter
     let terminals = [
@@ -419,8 +417,8 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         let e = cc.video().result(&model, "req_1").await.unwrap_err();
         let actual_tag = match e.reason() {
             AiErrorReason::InvalidRequest { .. } => "InvalidRequest",
-            AiErrorReason::ContentFilter { .. } => "ContentFilter",
-            AiErrorReason::Authentication { .. } => "Authentication",
+            AiErrorReason::ContentFilter => "ContentFilter",
+            AiErrorReason::Authentication => "Authentication",
             AiErrorReason::Provider { .. } => "Provider",
             AiErrorReason::JobIncomplete { .. } => "JobIncomplete",
             other => panic!("unexpected {other:?}"),
@@ -428,7 +426,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         assert_eq!(actual_tag, expected_tag);
         assert_eq!(e.message(), expected_msg);
         assert_eq!(
-            e.reason().body(),
+            e.body(),
             Some(serde_json::to_string(&body).unwrap().as_str())
         );
     }
@@ -464,7 +462,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
             .await
             .unwrap_err()
             .reason(),
-        AiErrorReason::ContentFilter { .. }
+        AiErrorReason::ContentFilter
     ));
     assert!(matches!(
         c_mod
@@ -473,7 +471,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
             .await
             .unwrap_err()
             .reason(),
-        AiErrorReason::ContentFilter { .. }
+        AiErrorReason::ContentFilter
     ));
 
     // Cancel fails Unsupported without sending
@@ -691,7 +689,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
         .video()
         .start(
             VideoRequest::new(model.clone(), "A balloon drifts upward")
-                .duration(3.0)
+                .duration(std::time::Duration::from_secs(3))
                 .aspect("9:16")
                 .resolution("4K")
                 .sound(true)
@@ -912,10 +910,7 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
         "Google Interactions Video generation failed (INVALID_ARGUMENT): Bad duration."
     );
     let e_blk = c_res.video().result(&model, "v1_abc").await.unwrap_err();
-    assert!(matches!(
-        e_blk.reason(),
-        AiErrorReason::ContentFilter { .. }
-    ));
+    assert!(matches!(e_blk.reason(), AiErrorReason::ContentFilter));
     let e_inc = c_res.video().result(&model, "v1_abc").await.unwrap_err();
     assert!(matches!(
         e_inc.reason(),
@@ -988,7 +983,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
                     "audio/mpeg",
                 ))
                 .reference(MediaAsset::provider_ref_only("minimax", "file_1"))
-                .duration(6.0)
+                .duration(std::time::Duration::from_secs(6))
                 .aspect("16:9")
                 .resolution("768p")
                 .sound(true)
@@ -1063,7 +1058,7 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
             .await
             .unwrap_err()
             .reason(),
-        AiErrorReason::ContentFilter { .. }
+        AiErrorReason::ContentFilter
     ));
     assert!(matches!(
         client
@@ -1130,7 +1125,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
             VideoRequest::new(model.clone(), "A red balloon floats up")
                 .start(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
                 .end(MediaAsset::url_only("https://example.test/last.png"))
-                .duration(6.0)
+                .duration(std::time::Duration::from_secs(6))
                 .aspect("16:9")
                 .resolution("4k")
                 .sound(false)
@@ -1226,10 +1221,7 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
 
     // 4. Content policy failure & unsupported cancel
     let e_pol = client.video().result(&model, "policy").await.unwrap_err();
-    assert!(matches!(
-        e_pol.reason(),
-        AiErrorReason::ContentFilter { .. }
-    ));
+    assert!(matches!(e_pol.reason(), AiErrorReason::ContentFilter));
     assert!(matches!(
         client
             .video()
@@ -1423,5 +1415,5 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         AiErrorReason::InvalidRequest { .. }
     ));
     let sens = client.video().result(&volc, "cgt-1").await.unwrap_err();
-    assert!(matches!(sens.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(sens.reason(), AiErrorReason::ContentFilter));
 }

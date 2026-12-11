@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::google::{self, GoogleInteractionsOptions, SafetySetting};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Capabilities, Client, FinishDetails,
@@ -492,7 +491,7 @@ async fn classifies_blocked_generations_as_non_retryable_content_filter() {
             .generate(Request::prompt(interactions_model(), "Hi"))
             .await
             .unwrap_err();
-        assert!(matches!(err.reason(), AiErrorReason::ContentFilter { .. }));
+        assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
         assert!(!err.is_retryable());
     }
 }

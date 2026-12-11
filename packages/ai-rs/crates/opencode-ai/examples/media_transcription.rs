@@ -4,7 +4,6 @@
 mod example {
     use std::path::Path;
 
-    use futures_util::StreamExt;
     use opencode_ai::providers::openai;
     use opencode_ai::{Client, Result, TranscriptionEvent, TranscriptionRequest};
 

@@ -191,7 +191,7 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && !FORMATS.contains(&format)
         {
             return Err(AiError::unsupported_for(
@@ -222,7 +222,10 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
             body.insert("instructions".into(), Value::String(instructions.clone()));
         }
         if let Some(format) = &request.format {
-            body.insert("response_format".into(), Value::String(format.clone()));
+            body.insert(
+                "response_format".into(),
+                Value::String(format.as_str().to_owned()),
+            );
         }
         if let Some(speed) = request.speed
             && let Some(num) = json_number_f64(speed.get())

@@ -1051,7 +1051,7 @@ fn lower_messages(
                         }
                         AssistantContentPart::Compaction(c) => {
                             flush_text(&mut text_buf, input, called_tool);
-                            let Some(encrypted) = &c.encrypted else {
+                            let Some(encrypted) = c.encrypted_data() else {
                                 return Err(AiError::invalid_request(
                                     "Compaction state must include encrypted content",
                                 ));
@@ -1060,7 +1060,7 @@ fn lower_messages(
                             obj.insert("type".into(), Value::String("compaction".into()));
                             obj.insert(
                                 "encrypted_content".into(),
-                                Value::String(encrypted.clone()),
+                                Value::String(encrypted.to_owned()),
                             );
                             input.push(Value::Object(obj));
                         }
@@ -2364,17 +2364,18 @@ impl ParserState {
             && summary.is_none()
             && status.is_none()
         {
-            return AiError::new(AiErrorReason::Provider {
+            return AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Internal,
+                    retry_after: None,
+                },
                 message,
-                body: Some(raw_str.to_owned()),
-                http: None,
-                code: reported_code(Some(raw_str), None),
-                problem: ProviderProblem::Internal,
-                retry_after_ms: None,
-            });
+            )
+            .with_body(Some(raw_str.to_owned()))
+            .with_code(reported_code(Some(raw_str), None));
         }
 
-        AiError::new(classify_provider_failure(ProviderFailureInput {
+        classify_provider_failure(ProviderFailureInput {
             message,
             status,
             raw_body: Some(raw_str.to_owned()),
@@ -2382,7 +2383,7 @@ impl ParserState {
             http: None,
             retry_after_ms: None,
             rate_limit: None,
-        }))
+        })
     }
 }
 
@@ -2642,17 +2643,16 @@ fn decode_stream_inner(
                     st.phase = StreamPhase::Done;
                     if !st.parser.finished {
                         return Some((
-                            Err(AiError::new(AiErrorReason::Provider {
-                                message: format!(
+                            Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                format!(
                                     "{} stream ended without response.completed",
                                     st.parser.adapter.name()
                                 ),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            })),
+                            )),
                             st,
                         ));
                     }

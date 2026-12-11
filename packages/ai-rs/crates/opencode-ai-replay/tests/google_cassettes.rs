@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use opencode_ai::providers::{google, google_vertex, opencode};
 use opencode_ai::{
     Capabilities, Client, FinishReason, HttpRequest, MediaAsset, MediaPart, Message,

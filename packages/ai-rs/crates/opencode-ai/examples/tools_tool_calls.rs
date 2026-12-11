@@ -19,7 +19,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
     // #region tool-calls
     // A tool without `execute` is only described to the model; you run its calls yourself.
     let lookup =
-        Tool::typed_decl::<OrderLookup>("lookup_order", "Look up an order's status by ID.");
+        Tool::typed::<OrderLookup>("lookup_order", "Look up an order's status by ID.").build();
     let mut messages = vec![Message::user("Where is order A-17?")];
 
     // Force the tool on the first call.
