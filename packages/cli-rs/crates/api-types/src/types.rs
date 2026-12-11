@@ -11814,33 +11814,6 @@ impl AutomationActionInput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum ExperimentalAutomationCreateInputTimeout {
-    String(String),
-    Bool(bool),
-    /// A shape this client does not know, kept as it arrived.
-    Unknown(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for ExperimentalAutomationCreateInputTimeout {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::de::union(deserializer, Self::from_raw)
-    }
-}
-
-impl ExperimentalAutomationCreateInputTimeout {
-    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::String(member));
-        }
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::Bool(member));
-        }
-        raw.unknown().map(Self::Unknown)
-    }
-}
-
 /// Input of `Client::experimental_automation_create`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExperimentalAutomationCreateInput {
@@ -11850,7 +11823,7 @@ pub struct ExperimentalAutomationCreateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationActionInput,
     pub expires: Option<String>,
-    pub timeout: Option<ExperimentalAutomationCreateInputTimeout>,
+    pub timeout: Option<String>,
 }
 
 string_type!(AutomationID, "`Automation.ID`");
@@ -11937,34 +11910,6 @@ AutomationOutcome {
 }
 }
 
-/// `Automation.Timeout`
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum AutomationTimeout {
-    String(AutomationDuration),
-    Bool(bool),
-    /// A shape this client does not know, kept as it arrived.
-    Unknown(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for AutomationTimeout {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::de::union(deserializer, Self::from_raw)
-    }
-}
-
-impl AutomationTimeout {
-    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::String(member));
-        }
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::Bool(member));
-        }
-        raw.unknown().map(Self::Unknown)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomationInfo {
     pub id: AutomationID,
@@ -12001,7 +11946,7 @@ pub struct AutomationInfo {
     #[serde(rename = "lastOutput", default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<AutomationTimeout>,
+    pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

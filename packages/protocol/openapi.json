@@ -19842,16 +19842,8 @@
             "description": "When it stops for good: an instant, a wall-clock time in tz, or \"in 8 hours\"."
           },
           "timeout": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "boolean",
-                "enum": [false]
-              }
-            ],
-            "description": "Code and shell actions only: max run duration (e.g. \"10 minutes\") or false for no limit. Default: 30s for code, no limit for shell."
+            "type": "string",
+            "description": "Max run duration for code and shell only, like \"10 minutes\" (no limit if unset)."
           }
         },
         "required": ["name", "trigger", "action"],
@@ -19916,7 +19908,7 @@
             "type": "string"
           },
           "timeout": {
-            "$ref": "#/components/schemas/Automation.Timeout"
+            "$ref": "#/components/schemas/Automation.Duration"
           },
           "running": {
             "type": "boolean"
@@ -20024,17 +20016,6 @@
             },
             "required": ["subagent"],
             "additionalProperties": false
-          }
-        ]
-      },
-      "Automation.Timeout": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Automation.Duration"
-          },
-          {
-            "type": "boolean",
-            "enum": [false]
           }
         ]
       },
