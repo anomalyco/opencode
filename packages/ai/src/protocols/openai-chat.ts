@@ -975,12 +975,14 @@ const reasoningDelta = (
   configuredField?: string,
 ) => {
   if (!delta) return undefined
-  const fields = new Set([configuredField, "reasoning_content", "reasoning", "reasoning_text"])
-  for (const field of fields) {
-    if (field === undefined) continue
-    const text = delta[field]
-    if (typeof text === "string" && text.length > 0) return { field, text }
-  }
+  if (configuredField !== undefined && typeof delta[configuredField] === "string" && delta[configuredField].length > 0)
+    return { field: configuredField, text: delta[configuredField] }
+  if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0)
+    return { field: "reasoning_content", text: delta.reasoning_content }
+  if (typeof delta.reasoning === "string" && delta.reasoning.length > 0)
+    return { field: "reasoning", text: delta.reasoning }
+  if (typeof delta.reasoning_text === "string" && delta.reasoning_text.length > 0)
+    return { field: "reasoning_text", text: delta.reasoning_text }
   return undefined
 }
 
