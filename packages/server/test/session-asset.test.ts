@@ -1,4 +1,4 @@
-import { Database as Sqlite } from "bun:sqlite"
+import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -185,7 +185,7 @@ it.live("indexes a session's media and lists it by type, source, message and pag
           distinct: true,
           counts: true,
         })
-        const db = new Sqlite(database)
+        const db = new Database(database)
         db.run("UPDATE session_v2 SET revert = ? WHERE id = ?", [JSON.stringify({ messageID: "msg_c" }), sessionID])
         db.close()
         const reverted = await client.experimental.session.asset({ sessionID })
@@ -364,7 +364,7 @@ it.live("keeps a listed session's assets current with events", () =>
         await until(() => events.some((event) => event.id === id))
         const added = await client.experimental.session.asset({ sessionID })
         // A reply the run left unfinished, which import can't make: the run's end settles it.
-        const db = new Sqlite(path.join(root, "opencode.db"))
+        const db = new Database(path.join(root, "opencode.db"))
         db.run(
           "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
           [
@@ -583,7 +583,7 @@ it.live(
               },
             ],
           })
-          const db = new Sqlite(database)
+          const db = new Database(database)
           // Its directory is gone: what the database holds still lists, and the files it named don't.
           db.run("UPDATE session_v2 SET directory = ? WHERE id = ?", [
             path.join(root, "gone").replaceAll("\\", "/"),
@@ -693,7 +693,7 @@ it.live("keeps what it found while a session's environment can't be checked, and
         })
       const listed = await client.experimental.session.asset({ sessionID: warm })
       // Both now live in a sandbox this server can't reach.
-      const db = new Sqlite(database)
+      const db = new Database(database)
       db.run("UPDATE session_v2 SET workspace_id = ? WHERE id IN (?, ?)", ["wrk_missing", warm, cold])
       // And one of its messages is gone, as a revert committed elsewhere leaves it.
       db.run("DELETE FROM session_part WHERE message_id = ?", ["msg_w_b"])
@@ -824,12 +824,18 @@ test("checks no path on another host, whatever names it, unless the session's fo
     SessionAsset.extract(message, directory).map((draft) => [draft.slot, draft.candidates])
   // The file keeps its bytes, and the attachment on the other host shows nothing.
   expect(candidates(user, "C:\\proj")).toEqual([
-    ["file:0", []],
+    ["file:0", undefined],
     ["attachment:1", ["C:\\proj\\out\\b.png"]],
   ])
   expect(candidates(user, "\\\\nas\\share\\proj")).toEqual([
-    ["file:0", []],
+    ["file:0", undefined],
     ["attachment:1", ["\\\\nas\\share\\proj\\out\\b.png"]],
+  ])
+  // A session at the root of a POSIX server isn't on another host, so a path that is isn't checked. (POSIX reads
+  // `//evil` in a file: URL as the folder /evil.)
+  expect(candidates(user, "/")).toEqual([
+    ["file:0", ["/evil/share/a.png"]],
+    ["attachment:1", ["/out\\b.png"]],
   ])
   expect(
     candidates(

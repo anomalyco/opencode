@@ -1,7 +1,11 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { eq } from "drizzle-orm"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { BlobStore } from "@opencode/core/blob-store"
+import { BlobV2Table } from "@opencode/core/blob-store/sql"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
@@ -19,20 +23,25 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionStore } from "@opencode/core/session/store"
-import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { BlobRefTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { globalProjectNode } from "./lib/project"
-import { advance } from "./lib/clock"
+import { advance, drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 
-// Sandboxes whose files a test can make slow, failing or cold, each its own memory disk.
+// Sandboxes whose files a test can make slow, failing or cold, each its own memory disk. `refused` and `offline` hold
+// `<id>:<path>`: a path the sandbox refuses, as one it may not read, or one it can't check while its link is down.
 const sandboxes = new Map<string, Environment.Interface>()
 const cold = new Set<string>()
 const failing = new Set<string>()
+const refused = new Set<string>()
+const offline = new Set<string>()
 const gates = new Map<string, Deferred.Deferred<void>>()
+/** Every path checked, as `<id>:<path>`. */
+const checks: string[] = []
 const sandbox = (id: string) => {
   const environment = Environment.make(Environment.ID.make(id), Environment.makeMemoryDriver())
   const files = environment.files
@@ -44,7 +53,10 @@ const sandbox = (id: string) => {
         Effect.gen(function* () {
           const gate = gates.get(id)
           if (gate) yield* Deferred.await(gate)
-          if (failing.has(id)) return yield* new Environment.Failed({ path: file, cause: "offline", transient: true })
+          checks.push(`${id}:${file}`)
+          if (failing.has(id) || offline.has(`${id}:${file}`))
+            return yield* new Environment.Failed({ path: file, cause: "offline", transient: true })
+          if (refused.has(`${id}:${file}`)) return yield* new Environment.Failed({ path: file, cause: "EACCES" })
           return yield* files.stat(file)
         }),
     },
@@ -128,7 +140,42 @@ const listed = (session: Session.Info) =>
   })
 
 const write = (environment: Environment.Interface, file: string) =>
-  environment.files.mkdir(directory).pipe(Effect.andThen(environment.files.write(file, Uint8Array.of(1))))
+  environment.files
+    .mkdir(path.posix.dirname(file))
+    .pipe(Effect.andThen(environment.files.write(file, Uint8Array.of(1))))
+
+const insert = (
+  sessionID: Session.ID,
+  id: string,
+  seq: number,
+  data: string,
+  type: "user" | "assistant" = "assistant",
+) =>
+  Database.Service.use((database) =>
+    database.db
+      .insert(SessionMessageTable)
+      .values({
+        id: SessionMessage.ID.make(id),
+        session_id: sessionID,
+        type,
+        seq,
+        time_created: 100,
+        time_updated: 100,
+        data: JSON.parse(data),
+      })
+      .run(),
+  )
+
+const rename = (sessionID: Session.ID) =>
+  Bus.Service.use((bus) => bus.publish(SessionEvent.Renamed, { sessionID, title: "Renamed" }))
+
+const user = (data: string) =>
+  JSON.stringify({
+    text: "Look",
+    files: [{ data, mime: "image/png", source: { type: "inline" } }],
+    time: { created: 100 },
+  })
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 /** Every asset event from now on, as `type id`. */
 const record = Effect.gen(function* () {
@@ -235,13 +282,6 @@ describe("SessionAsset", () => {
     Effect.gen(function* () {
       const events = yield* record
       const db = (yield* Database.Service).db
-      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-      const user = (data: string) =>
-        JSON.stringify({
-          text: "Look",
-          files: [{ data, mime: "image/png", source: { type: "inline" } }],
-          time: { created: 100 },
-        })
       const reverted = yield* seed("wrk_reverted", user(png), "user")
       yield* db
         .insert(SessionMessageTable)
@@ -283,6 +323,136 @@ describe("SessionAsset", () => {
       }))
       const many = yield* seed("wrk_many", JSON.stringify({ text: "Look", files, time: { created: 100 } }), "user")
       expect(yield* listed(many.session)).toHaveLength(120)
+    }),
+  )
+
+  it.live("tries the next place a file may be when the environment refuses one, and counts the message checked", () =>
+    Effect.gen(function* () {
+      // Rooted at the project, as agents write it: /root/a.png is refused, /p/root/a.png is the file.
+      const denied = yield* seed("wrk_denied", reply("Saved `/root/a.png`"))
+      refused.add("wrk_denied:/root/a.png")
+      yield* write(denied.environment, "/p/root/a.png")
+      expect(yield* listed(denied.session)).toEqual(["file:wrk_denied:/p/root/a.png"])
+      // Checked, so neither events nor lists check its files again.
+      yield* rename(denied.session.id)
+      yield* rename(denied.session.id)
+      expect(yield* listed(denied.session)).toEqual(["file:wrk_denied:/p/root/a.png"])
+      expect(checks.filter((check) => check === "wrk_denied:/p/root/a.png")).toHaveLength(1)
+    }),
+  )
+
+  it.live("checks again only the messages whose files it could not check", () =>
+    Effect.gen(function* () {
+      const partly = yield* seed("wrk_partly")
+      yield* insert(partly.session.id, "msg_other", 101, reply("And `other.mp4`"))
+      yield* write(partly.environment, "/p/clip.mp4")
+      yield* write(partly.environment, "/p/other.mp4")
+      offline.add("wrk_partly:/p/other.mp4")
+      expect(yield* listed(partly.session)).toEqual(["file:wrk_partly:/p/clip.mp4"])
+
+      offline.delete("wrk_partly:/p/other.mp4")
+      expect(yield* listed(partly.session)).toEqual(["file:wrk_partly:/p/clip.mp4", "file:wrk_partly:/p/other.mp4"])
+      expect(checks.filter((check) => check === "wrk_partly:/p/clip.mp4")).toHaveLength(1)
+    }),
+  )
+
+  it.effect("waits before events check again files its ready environment could not check", () =>
+    Effect.gen(function* () {
+      const events = yield* record
+      const flaky = yield* seed("wrk_backoff")
+      yield* write(flaky.environment, "/p/clip.mp4")
+      offline.add("wrk_backoff:/p/clip.mp4")
+      expect(yield* listed(flaky.session)).toEqual([])
+
+      offline.delete("wrk_backoff:/p/clip.mp4")
+      yield* rename(flaky.session.id)
+      yield* drain
+      expect(events).toEqual([])
+
+      yield* TestClock.adjust("30 seconds")
+      yield* rename(flaky.session.id)
+      yield* advance(() => events.length > 0)
+      expect(events).toEqual(["session.asset.added msg_wrk_backoff:text:0:0"])
+    }),
+  )
+
+  it.live("tells clients of no change to rows a staged revert hides, and hides them from a stale session", () =>
+    Effect.gen(function* () {
+      const events = yield* record
+      const db = (yield* Database.Service).db
+      const staged = yield* seed("wrk_staged")
+      yield* write(staged.environment, "/p/clip.mp4")
+      yield* write(staged.environment, "/p/still.png")
+      expect(yield* listed(staged.session)).toEqual(["file:wrk_staged:/p/clip.mp4"])
+      yield* db
+        .update(SessionTable)
+        .set({ revert: { messageID: SessionMessage.ID.make("msg_wrk_staged") } })
+        .where(eq(SessionTable.id, staged.session.id))
+        .run()
+
+      // A reply settles behind the revert: its file is indexed, and no client hears of it.
+      yield* insert(staged.session.id, "msg_behind", 101, reply("Also `still.png`"))
+      yield* settled(staged.session.id)
+      // And the reply the revert starts at no longer names its file, which no client hears of either.
+      yield* db
+        .delete(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, SessionMessage.ID.make("msg_behind")))
+        .run()
+      yield* db
+        .update(SessionMessageTable)
+        .set({ data: JSON.parse(reply("Nothing")) })
+        .where(eq(SessionMessageTable.id, SessionMessage.ID.make("msg_wrk_staged")))
+        .run()
+      yield* settled(staged.session.id)
+      // Listed with the session as it was before the revert was staged.
+      expect(yield* listed(staged.session)).toEqual([])
+
+      const marker = yield* seed("wrk_staged_marker", user(png), "user")
+      yield* listed(marker.session)
+      yield* until(() => events.includes("session.asset.added msg_wrk_staged_marker:file:0"))
+      expect(events.filter((event) => event.includes("wrk_staged") && !event.includes("marker"))).toEqual([
+        "session.asset.added msg_wrk_staged:text:0:0",
+      ])
+    }),
+  )
+
+  it.live("links no blob that no message references any more", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const bytes = Buffer.from(png, "base64")
+      const blob = (id: BlobStore.ID) =>
+        db
+          .insert(BlobV2Table)
+          .values({
+            id,
+            hash: BlobStore.Bytes.of(bytes).hash,
+            mime: "image/png",
+            bytes: bytes.length,
+            time_created: 0,
+            time_updated: 0,
+          })
+          .run()
+      const blobs = (session: Session.Info) =>
+        SessionAsset.Service.use((assets) => assets.list(session)).pipe(
+          Effect.map((list) => list.data.map((asset) => asset.blobID)),
+        )
+      const swept = yield* seed("wrk_swept", user(png), "user")
+      yield* blob(BlobStore.ID.create())
+      expect(yield* blobs(swept.session)).toEqual([undefined])
+
+      const kept = yield* seed("wrk_kept", user(png), "user")
+      const referenced = BlobStore.ID.create()
+      yield* blob(referenced)
+      yield* db
+        .insert(BlobRefTable)
+        .values({
+          session_id: kept.session.id,
+          message_id: SessionMessage.ID.make("msg_wrk_kept"),
+          blob_id: referenced,
+          seq: 100,
+        })
+        .run()
+      expect(yield* blobs(kept.session)).toEqual([referenced])
     }),
   )
 })

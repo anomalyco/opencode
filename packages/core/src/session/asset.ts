@@ -3,7 +3,7 @@ export * as SessionAsset from "./asset.js"
 import { createHash } from "node:crypto"
 import { and, asc, desc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm"
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core"
-import { Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
+import { Cause, Clock, Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   ASSET_EXTENSIONS,
@@ -26,7 +26,7 @@ import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
-import { SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
+import { BlobRefTable, SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -70,7 +70,13 @@ const layer = Layer.effect(
     const follow = (sessionID: SessionSchema.ID) => {
       const existing = followed.get(sessionID)
       if (existing) return existing
-      const created: Follow = { lock: Semaphore.makeUnsafe(1), pending: [], draining: false, checked: false }
+      const created: Follow = {
+        lock: Semaphore.makeUnsafe(1),
+        pending: [],
+        draining: false,
+        unchecked: new Set(),
+        retryAt: 0,
+      }
       followed.set(sessionID, created)
       return created
     }
@@ -100,33 +106,54 @@ const layer = Layer.effect(
       return { directory: row.directory, environmentID, environment, home } satisfies Placement
     })
 
-    const publish = (sessionID: SessionSchema.ID, diff: Diff) =>
-      Effect.gen(function* () {
-        for (const row of diff.added) yield* bus.publish(SessionAsset.Event.Added, { sessionID, asset: toInfo(row) })
-        for (const row of diff.updated)
-          yield* bus.publish(SessionAsset.Event.Updated, { sessionID, asset: toInfo(row) })
-        for (const assetID of diff.removed) yield* bus.publish(SessionAsset.Event.Removed, { sessionID, assetID })
-      })
-
-    const catchUp = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow, known?: Placement) {
-      // Read first: an event after it is applied again by `handle`, which changes nothing.
-      const latest = yield* Bus.latestSequence(db, sessionID)
-      if (state.seq === latest && state.checked) return
-      const place = known ?? (yield* placement(sessionID))
-      if (!place) return
-      // Nothing happened since files could last not be checked, and they still can't be.
-      if (state.seq === latest && !place.environment) return
-      const indexed = yield* indexSession(db, sessionID, place)
-      // A staged revert hides its message and what follows, so a client learns of those rows only once it is cleared.
+    // A staged revert hides its message and what follows, so a client learns of changes to those rows only once it is
+    // cleared, when it lists again.
+    const publish = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, diff: Diff) {
       const hidden = yield* revertSeq(db, sessionID)
       const shown = (row: Row) => hidden === undefined || row.seq < hidden
-      yield* publish(sessionID, {
-        added: indexed.diff.added.filter(shown),
-        updated: indexed.diff.updated.filter(shown),
-        removed: indexed.diff.removed,
-      })
+      for (const row of diff.added.filter(shown))
+        yield* bus.publish(SessionAsset.Event.Added, { sessionID, asset: toInfo(row) })
+      for (const row of diff.updated.filter(shown))
+        yield* bus.publish(SessionAsset.Event.Updated, { sessionID, asset: toInfo(row) })
+      for (const row of diff.removed.filter(shown))
+        yield* bus.publish(SessionAsset.Event.Removed, { sessionID, assetID: row.id })
+    })
+
+    /** Indexes messages again, and remembers which of them still name files that could not be checked. */
+    const reindex = Effect.fnUntraced(function* (
+      sessionID: SessionSchema.ID,
+      state: Follow,
+      place: Placement,
+      messageIDs: ReadonlyArray<SessionMessage.ID>,
+    ) {
+      const indexed = yield* indexMessages(db, sessionID, place, messageIDs)
+      yield* publish(sessionID, indexed.diff)
+      for (const messageID of messageIDs)
+        if (indexed.unchecked.has(messageID)) state.unchecked.add(messageID)
+        else state.unchecked.delete(messageID)
+      yield* backOff(state, place, indexed.unchecked)
+    })
+
+    const catchUp = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow) {
+      // Read first: an event after it is applied again by `handle`, which changes nothing.
+      const latest = yield* Bus.latestSequence(db, sessionID)
+      if (state.seq === latest && state.unchecked.size === 0) return
+      const place = yield* placement(sessionID)
+      // Deleted, as while a list waited for its writer.
+      if (!place) {
+        followed.delete(sessionID)
+        return
+      }
+      // Nothing happened since: only the files that could not be checked are, once the environment answers.
+      if (state.seq === latest) {
+        if (place.environment) yield* reindex(sessionID, state, place, [...state.unchecked])
+        return
+      }
+      const indexed = yield* indexSession(db, sessionID, place)
+      yield* publish(sessionID, indexed.diff)
       state.seq = latest
-      state.checked = indexed.checked
+      state.unchecked = new Set(indexed.unchecked)
+      yield* backOff(state, place, indexed.unchecked)
     })
 
     const handle = Effect.fnUntraced(function* (state: Follow, event: SessionEvent.DurableEvent) {
@@ -144,14 +171,15 @@ const layer = Layer.effect(
         return yield* catchUp(sessionID, state)
       // A run that ends settles the reply it was writing, which no step ended: its text is read now.
       const messageID = SETTLING.has(event.type) ? yield* lastAssistant(db, sessionID) : changedMessage(event)
-      // Files that could not be checked are checked once the environment answers again, on the next event.
-      const place = messageID || !state.checked ? yield* placement(sessionID) : undefined
-      if (place?.environment && !state.checked) return yield* catchUp(sessionID, state, place)
-      if (messageID && place) {
-        const indexed = yield* indexMessage(db, sessionID, place, messageID)
-        yield* publish(sessionID, indexed.diff)
-        if (!indexed.checked) state.checked = false
-      }
+      // Files that could not be checked are checked again on a later event once the environment answers, but not more
+      // often than {@link RETRY_AFTER} while it answers and they still can't be.
+      const retry = state.unchecked.size > 0 && (yield* Clock.currentTimeMillis) >= state.retryAt
+      const place = messageID || retry ? yield* placement(sessionID) : undefined
+      const messages = [
+        ...(messageID ? [messageID] : []),
+        ...(retry && place?.environment ? [...state.unchecked].filter((id) => id !== messageID) : []),
+      ]
+      if (place && messages.length > 0) yield* reindex(sessionID, state, place, messages)
       if (event.type === SessionEvent.RevertEvent.Committed.type) yield* publish(sessionID, yield* sweep(db, sessionID))
       state.seq = event.durable.seq
     })
@@ -167,8 +195,13 @@ const layer = Layer.effect(
         return state.lock
           .withPermits(1)(handle(state, event))
           .pipe(
-            // What failed is indexed again on the session's next event or list.
-            Effect.catchCause((cause) => Effect.logWarning("could not index session assets", { sessionID, cause })),
+            // What failed is indexed again on the session's next event or list. Interrupted, as when the server
+            // stops, it stops.
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logWarning("could not index session assets", { sessionID, cause }),
+            ),
             Effect.andThen(drain(sessionID, state)),
           )
       })
@@ -194,7 +227,8 @@ const layer = Layer.effect(
     const visible = Effect.fnUntraced(function* (session: Session.Info, where?: SQL) {
       const state = follow(session.id)
       yield* state.lock.withPermits(1)(catchUp(session.id, state))
-      const boundary = session.revert ? yield* messageSeq(db, session.id, session.revert.messageID) : undefined
+      // Read now: the revert may have been staged or cleared while the list waited for the session's writer.
+      const boundary = yield* revertSeq(db, session.id)
       return yield* db
         .select()
         .from(SessionAssetTable)
@@ -263,6 +297,14 @@ export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node, D
 /** How long one file check may take before its environment counts as not answering. */
 const CHECK_TIMEOUT = "10 seconds"
 
+/** How long events leave files alone that could not be checked while their environment was ready. A list doesn't wait. */
+const RETRY_AFTER = 30_000
+
+/** Sets when events may check `unchecked` again: right away if the environment was cold, else after {@link RETRY_AFTER}. */
+const backOff = Effect.fnUntraced(function* (state: Follow, place: Placement, unchecked: ReadonlySet<string>) {
+  if (place.environment && unchecked.size > 0) state.retryAt = (yield* Clock.currentTimeMillis) + RETRY_AFTER
+})
+
 /** A session a client listed. */
 interface Follow {
   /** One writer per session, so a catch-up and an event never index it at once. */
@@ -272,8 +314,10 @@ interface Follow {
   draining: boolean
   /** The last session event its index reflects. */
   seq?: number
-  /** Whether every file it names was checked; if not, they are checked again once its environment answers. */
-  checked: boolean
+  /** The messages that name files it could not check, which are checked again once its environment answers. */
+  unchecked: Set<SessionMessage.ID>
+  /** When an event may check them again. */
+  retryAt: number
 }
 
 /** The seq of a message, as the one a staged revert hides from. */
@@ -338,7 +382,7 @@ function changedMessage(event: SessionEvent.DurableEvent) {
 interface Diff {
   readonly added: ReadonlyArray<Row>
   readonly updated: ReadonlyArray<Row>
-  readonly removed: ReadonlyArray<string>
+  readonly removed: ReadonlyArray<Row>
 }
 
 /** Indexes every message of a session that can hold media, and drops the rows of every other. */
@@ -402,27 +446,36 @@ const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID
       next.flatMap((message) => message.rows),
       unchecked,
     ),
-    checked: unchecked.size === 0,
+    unchecked,
   }
 })
 
-/** Indexes one message again; a message that is gone loses its rows. */
-const indexMessage = Effect.fnUntraced(function* (
+/** Indexes some messages again; a message that is gone loses its rows. */
+const indexMessages = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   place: Placement,
-  messageID: SessionMessage.ID,
+  messageIDs: ReadonlyArray<SessionMessage.ID>,
 ) {
-  const row = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID)))
-    .get()
-    .pipe(Effect.orDie)
-  const next = row ? yield* assetRows(db, sessionID, place, row) : { rows: [], checked: true }
+  const rows = yield* Effect.forEach(DatabaseBatch.batches(messageIDs, 1, 1), (batch) =>
+    db
+      .select()
+      .from(SessionMessageTable)
+      .where(and(eq(SessionMessageTable.session_id, sessionID), inArray(SessionMessageTable.id, batch)))
+      .all()
+      .pipe(Effect.orDie),
+  ).pipe(Effect.map((pages) => pages.flat()))
+  const next = yield* Effect.forEach(rows, (row) => assetRows(db, sessionID, place, row), { concurrency: 4 })
+  const unchecked = new Set(rows.filter((_, index) => !next[index]!.checked).map((row) => row.id))
   return {
-    diff: yield* write(db, sessionID, [messageID], next.rows, next.checked ? undefined : new Set([messageID])),
-    checked: next.checked,
+    diff: yield* write(
+      db,
+      sessionID,
+      messageIDs,
+      next.flatMap((message) => message.rows),
+      unchecked,
+    ),
+    unchecked,
   }
 })
 
@@ -487,9 +540,9 @@ const write = Effect.fnUntraced(function* (
               .pipe(Effect.orDie),
         ).pipe(Effect.map((pages) => new Map(pages.flat().map((row) => [row.id, row]))))
         const wanted = new Set(next.map((row) => row.id))
-        const removed = [...existing.values()]
-          .filter((row) => !wanted.has(row.id) && !(row.path !== null && unchecked?.has(row.message_id)))
-          .map((row) => row.id)
+        const removed = [...existing.values()].filter(
+          (row) => !wanted.has(row.id) && !(row.path !== null && unchecked?.has(row.message_id)),
+        )
         const added: Row[] = []
         const updated: Row[] = []
         for (const row of next) {
@@ -509,7 +562,10 @@ const write = Effect.fnUntraced(function* (
             .pipe(Effect.orDie)
           if (changed) updated.push(changed)
         }
-        for (const batch of DatabaseBatch.batches(removed, 1))
+        for (const batch of DatabaseBatch.batches(
+          removed.map((row) => row.id),
+          1,
+        ))
           yield* db.delete(SessionAssetTable).where(inArray(SessionAssetTable.id, batch)).run().pipe(Effect.orDie)
         return { added, updated, removed } satisfies Diff
       }),
@@ -615,7 +671,7 @@ type Blob = Pick<
   "id" | "hash" | "bytes" | "width" | "height" | "duration_ms" | "session_id"
 >
 
-/** The blob holding each hash's bytes, the session's own first. */
+/** The blob holding each hash's bytes that a message still references, the session's own first. */
 const blobsOf = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, hashes: string[]) {
   const pages = yield* Effect.forEach(DatabaseBatch.batches(hashes, 1), (batch) =>
     db
@@ -629,7 +685,13 @@ const blobsOf = Effect.fnUntraced(function* (db: DatabaseService, sessionID: Ses
         session_id: BlobV2Table.session_id,
       })
       .from(BlobV2Table)
-      .where(inArray(BlobV2Table.hash, batch as Array<typeof BlobV2Table.$inferSelect.hash>))
+      .where(
+        and(
+          inArray(BlobV2Table.hash, batch as Array<typeof BlobV2Table.$inferSelect.hash>),
+          // One no message references any more waits to be swept.
+          sql`exists (select 1 from ${BlobRefTable} where ${BlobRefTable.blob_id} = ${BlobV2Table.id})`,
+        ),
+      )
       .orderBy(asc(BlobV2Table.time_created))
       .all()
       .pipe(Effect.orDie),
@@ -649,31 +711,34 @@ const blobsOf = Effect.fnUntraced(function* (db: DatabaseService, sessionID: Ses
 const findFile = (environment: Environment.Interface, candidates: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     for (const candidate of candidates) {
-      const info = yield* fileInfo(environment.files, candidate)
+      const info = yield* fileInfo(environment, candidate)
       if (info?.type === "file") return { path: candidate, bytes: info.size }
     }
     return undefined
   }).pipe(
     Effect.timeout(CHECK_TIMEOUT),
     Effect.map(Option.some),
-    // The server's own disk has no link to drop, so a path it rejects, as one too long or unreadable, names no file.
-    Effect.catchTag("Environment.Failed", (error) =>
-      Effect.succeed(environment.local && error.transient !== true ? Option.some(undefined) : Option.none()),
-    ),
-    Effect.catchTag("TimeoutError", () => Effect.succeed(Option.none())),
+    Effect.catchTags({
+      "Environment.Failed": () => Effect.succeed(Option.none()),
+      TimeoutError: () => Effect.succeed(Option.none()),
+    }),
   )
 
-// Follows a final symlink. Only a missing path or one that is not a file names no file.
-const fileInfo = (files: Environment.Interface["files"], path: string) =>
-  files.stat(path).pipe(
+// Follows a final symlink. A path that is missing, not a file, or that the environment refuses, as one too long,
+// unreadable or looping, names no file there, and the next candidate is tried. A dropped link or an environment that
+// can't take work fails: then nothing is known.
+const fileInfo = (environment: Environment.Interface, path: string) =>
+  environment.files.stat(path).pipe(
     Effect.flatMap((info) =>
       info.type === "symlink"
-        ? files.read(path, { offset: 0, length: 0 }).pipe(Effect.map((read) => read.info))
+        ? environment.files.read(path, { offset: 0, length: 0 }).pipe(Effect.map((read) => read.info))
         : Effect.succeed(info),
     ),
     Effect.catchTags({
       "Environment.NotFound": () => Effect.succeed(undefined),
       "Environment.WrongKind": () => Effect.succeed(undefined),
+      "Environment.Failed": (error) =>
+        error.transient !== true && environment.available ? Effect.succeed(undefined) : Effect.fail(error),
     }),
   )
 
@@ -708,13 +773,16 @@ export function extract(message: SessionMessage.Info | SessionStored.User, direc
   // A UNC path, a device path or a protocol-relative URL names another host, which a check would contact, whatever
   // named it: only the session's own folder may be on one. What is left with no path and no bytes shows nothing.
   const reachable = (file: string) => {
+    if (!networkPath(file)) return true
     const relative = flavor.relative(directory, file)
-    return !networkPath(file) || (!relative.startsWith("..") && !flavor.isAbsolute(relative))
+    return networkPath(directory) && !relative.startsWith("..") && !flavor.isAbsolute(relative)
   }
   return draftsOf(message, directory, home).flatMap((draft): Draft[] => {
-    const candidates = draft.candidates?.filter(reachable)
-    if (candidates?.length === 0 && !draft.hash) return []
-    return [candidates ? { ...draft, candidates } : draft]
+    if (!draft.candidates) return [draft]
+    const candidates = draft.candidates.filter(reachable)
+    if (candidates.length > 0) return [{ ...draft, candidates }]
+    // Its bytes still show, and as it names no file there is nothing to check.
+    return draft.hash ? [{ ...draft, candidates: undefined }] : []
   })
 }
 
@@ -782,20 +850,20 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
     })
     const written = part.name === "write" ? named : undefined
     const mime = written !== undefined ? assetMime(written, flavor) : undefined
-    return mime && written !== undefined
-      ? [
-          ...files,
-          {
-            slot: `written:${part.id}`,
-            position: ordinal(at, content.length),
-            source: "written",
-            type: assetType(mime)!,
-            mime,
-            callID: part.id,
-            candidates: [flavor.resolve(directory, written)],
-          },
-        ]
-      : files
+    if (mime && written !== undefined)
+      return [
+        ...files,
+        {
+          slot: `written:${part.id}`,
+          position: ordinal(at, content.length),
+          source: "written",
+          type: assetType(mime)!,
+          mime,
+          callID: part.id,
+          candidates: [flavor.resolve(directory, written)],
+        },
+      ]
+    return files
   })
   // A reply is read once it is finished, not while it streams.
   if (message.time.completed === undefined) return tools
@@ -883,9 +951,10 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 
 const fileContent = (data: SQLiteColumn) => sql`instr(${data}, '"type":"file"')`
 const writeCall = (data: SQLiteColumn) => sql`instr(${data}, '"name":"write"')`
-// LIKE folds ASCII case, as `.PNG` counts too.
+// LIKE folds ASCII case, as `.PNG` counts too. The extensions are constants written into the statement, so it binds
+// none of them.
 const namesMedia = (data: SQLiteColumn): SQL =>
-  or(...Object.keys(ASSET_EXTENSIONS).map((extension) => sql`${data} like ${`%${extension}%`}`))!
+  or(...Object.keys(ASSET_EXTENSIONS).map((extension) => sql`${data} like ${sql.raw(`'%${extension}%'`)}`))!
 
 function toInfo(row: Row): SessionAsset.Info {
   return {
