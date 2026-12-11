@@ -107,6 +107,12 @@ export interface Host {
   readonly baseURL?: string
   /** `native` namespace this API's models emit and read. */
   readonly metadataKey?: string
+  /**
+   * Language APIs: the `native` keys the API types. It maps each to its own field, or leaves out one it has no field
+   * for, and sends any other key as written. Unset for media APIs, which send every key, and for an API from
+   * `Api.make`, which reads `native` itself.
+   */
+  readonly nativeKeys?: ReadonlyArray<string>
 }
 
 /** The compaction a language API's models support, as plain data. */
