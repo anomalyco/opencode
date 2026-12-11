@@ -1,8 +1,8 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import { zstdCompressSync } from "node:zlib"
 import { TestClock } from "effect/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
-import { Context, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
+import { Context, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "@opencode/core/codemode/sql"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
@@ -1191,6 +1191,98 @@ describe("CodeModeRepl", () => {
       expect(failed).toMatchObject({ ok: false })
       expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
       expect(yield* fx.prog(sid, "fault_ok", "[keep, big.length]").run()).toMatchObject({ ok: true, value: [99, size] })
+    }).pipe(Effect.scoped),
+  )
+
+  // Holds the next Bun.zstdCompress or Bun.zstdDecompress call until released, so a test can act mid-call.
+  const holdZstd = (name: "zstdCompress" | "zstdDecompress") => {
+    const original = Bun[name]
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const spy = spyOn(Bun, name).mockImplementationOnce(async (...args: Parameters<typeof original>) => {
+      entered.resolve()
+      await release.promise
+      return original(...(args as [Uint8Array]))
+    })
+    return {
+      entered: Effect.promise(() => entered.promise),
+      release: () => release.resolve(),
+      restore: Effect.sync(() => spy.mockRestore()),
+    }
+  }
+
+  it.live("keeps a committing REPL warm while its snapshot is compressing", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_slow_compress")
+      yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "seed", "const x = 1; x").run()
+      const held = holdZstd("zstdCompress")
+      yield* Effect.gen(function* () {
+        const running = yield* fx
+          .prog(sid, "slow", "const y = 2; y")
+          .run()
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* held.entered
+        expect(fx.repl.sweepIdle(Number.MAX_SAFE_INTEGER)).toBe(0)
+        expect(fx.repl.isWarm(sid)).toBe(true)
+        held.release()
+        expect(yield* Fiber.join(running)).toMatchObject({ ok: true, value: 2 })
+      }).pipe(Effect.ensuring(held.restore))
+      fx.repl.forget(sid)
+      expect(yield* fx.prog(sid, "cold", "[x, y]").run()).toMatchObject({ ok: true, value: [1, 2] })
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("doesn't recreate a REPL row released while its snapshot was compressing", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_release_compress")
+      yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "seed", "const x = 1; x").run()
+      const held = holdZstd("zstdCompress")
+      yield* Effect.gen(function* () {
+        const running = yield* fx
+          .prog(sid, "slow", "const y = 2; y")
+          .run()
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* held.entered
+        yield* fx.repl.releaseFrom(fx.db, sid, 0)
+        held.release()
+        expect(yield* Fiber.join(running)).toMatchObject({ ok: true, value: 2 })
+      }).pipe(Effect.ensuring(held.restore))
+      const row = yield* fx.db
+        .select()
+        .from(CodeModeReplSessionTable)
+        .where(eq(CodeModeReplSessionTable.session_id, sid))
+        .get()
+        .pipe(Effect.orDie)
+      expect(row).toBeUndefined()
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("doesn't revive a REPL released while its saved state was decompressing", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupFaultDb
+      const sid = Session.ID.make("ses_repl_release_restore")
+      yield* fx.insertSession(sid)
+      yield* fx.prog(sid, "seed", "const x = 1; x").run()
+      fx.repl.forget(sid)
+      const held = holdZstd("zstdDecompress")
+      const result = yield* Effect.gen(function* () {
+        const running = yield* fx
+          .prog(sid, "cold", "x")
+          .run()
+          .pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
+        yield* held.entered
+        yield* fx.repl.releaseFrom(fx.db, sid, 0)
+        held.release()
+        return yield* Fiber.join(running)
+      }).pipe(Effect.ensuring(held.restore))
+      expect(Result.isFailure(result) && result.failure.message).toContain(
+        "was reset while its saved state was loading",
+      )
+      expect(yield* fx.prog(sid, "after", "typeof x").run()).toMatchObject({ ok: true, value: "undefined" })
     }).pipe(Effect.scoped),
   )
 
