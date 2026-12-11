@@ -64,6 +64,7 @@ export function gatewayProtocol<Body, Event, State>(
     },
     supportsEffortUpdates: protocol.supportsEffortUpdates,
     toolUpdates: protocol.toolUpdates,
+    asyncTools: protocol.asyncTools,
     namespaces: protocol.namespaces,
     sanitizer: protocol.sanitizer,
     nativeKeys: [...protocol.nativeKeys, ...input.nativeKeys],

@@ -1,6 +1,9 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { ai, CacheHint, StreamEvent, Message } from "../../src/effect.js"
+import { Gemini } from "../../src/protocols/gemini.js"
+import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
+import { gatewayProtocol } from "../../src/protocols/utils/gateway-protocol.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -318,4 +321,27 @@ it.effect("Gateway authentication supports OIDC fallback and affinity without re
       ConfigProvider.fromUnknown({ VERCEL_OIDC_TOKEN: "oidc-fixture" }),
     ),
   ),
+)
+
+it.effect("gatewayProtocol forwards every inner protocol capability flag", () =>
+  Effect.sync(() => {
+    const responses = gatewayProtocol(OpenAIResponses.protocol, {
+      id: "test-gateway-responses",
+      prepare: (request) => Effect.succeed({ request, body: {} }),
+      nativeKeys: ["gateway"],
+    })
+    expect(responses.asyncTools).toBe(true)
+    expect(responses.namespaces).toBe(true)
+    expect(responses.toolUpdates).toBe(OpenAIResponses.protocol.toolUpdates)
+    expect(responses.supportsEffortUpdates).toBe(OpenAIResponses.protocol.supportsEffortUpdates)
+    expect(responses.nativeKeys).toContain("gateway")
+
+    const gemini = gatewayProtocol(Gemini.protocol, {
+      id: "test-gateway-gemini",
+      prepare: (request) => Effect.succeed({ request, body: {} }),
+      nativeKeys: ["gateway"],
+    })
+    expect(gemini.sanitizer).toBe("gemini")
+    expect(gemini.nativeField).toBe("generationConfig")
+  }),
 )
