@@ -6,7 +6,7 @@ import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { OpenAISpeech } from "../protocols/openai-speech.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
 import { Provider } from "../provider.js"
-import { mergeRequestOptions, ToolDefinition, type OpenString } from "../schema/index.js"
+import { mergeRequestOptions, ToolDefinition, type Capabilities, type OpenString } from "../schema/index.js"
 import catalog from "./catalog/openai.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
@@ -51,7 +51,14 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
-const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
+type CatalogEntry = { readonly capabilities?: Capabilities }
+const catalogCapabilities = (modelID: string) =>
+  (
+    (catalog.responses as Record<string, CatalogEntry>)[modelID] ??
+    (catalog["chat-completions"] as Record<string, CatalogEntry>)[modelID]
+  )?.capabilities
+
+const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID, catalogCapabilities(modelID)) })
 
 /** `organization` and `project` become OpenAI's headers; `queryParams` goes on every request. */
 export const openai = ({

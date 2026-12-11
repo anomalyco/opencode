@@ -2551,6 +2551,15 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("sends no default reasoning_effort to a bundled model whose catalog marks reasoning unsupported", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5-search-api")
+      expect(model.capabilities?.reasoning?.supported).toBe(false)
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Latest news?" }))
+      expect(prepared.body).not.toHaveProperty("reasoning_effort")
+    }),
+  )
+
   it.effect("short-circuits the upstream stream when the consumer takes a prefix", () =>
     Effect.gen(function* () {
       // The body has more chunks than we'll consume. If `Stream.take(1)` did
