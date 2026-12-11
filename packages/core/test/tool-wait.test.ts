@@ -13,6 +13,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
+import { offersWait, startedHint } from "@opencode/core/tool/wait-guidance"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
@@ -111,15 +112,15 @@ describe("WaitTool", () => {
       expect(modelTools({ websearch: false, fullCodeMode: true, subagent: true }).hidden.has("wait")).toBe(true)
       expect(modelTools({ websearch: false, fullCodeMode: true, subagent: false }).hidden.has("wait")).toBe(false)
       // Only a top-level full Code Mode session is offered `wait`.
-      expect(WaitTool.offered({ fullCodeMode: true })).toBe(true)
-      expect(WaitTool.offered({ fullCodeMode: true, subagent: false })).toBe(true)
-      expect(WaitTool.offered({ fullCodeMode: false })).toBe(false)
-      expect(WaitTool.offered({ fullCodeMode: true, subagent: true })).toBe(false)
+      expect(offersWait({ fullCodeMode: true })).toBe(true)
+      expect(offersWait({ fullCodeMode: true, subagent: false })).toBe(true)
+      expect(offersWait({ fullCodeMode: false })).toBe(false)
+      expect(offersWait({ fullCodeMode: true, subagent: true })).toBe(false)
       // Image and video generation close their start result with this sentence.
-      expect(WaitTool.startedHint(true)).toBe(
+      expect(startedHint(true)).toBe(
         "Keep working on other tasks, or call `wait` when you have nothing else to do.",
       )
-      expect(WaitTool.startedHint(false)).toContain("end your response")
+      expect(startedHint(false)).toContain("end your response")
     }),
   )
 

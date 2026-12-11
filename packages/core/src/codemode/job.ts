@@ -9,7 +9,7 @@ import { CodeModeAgents } from "./agents.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeTool } from "./tool.js"
-import { WaitTool } from "../tool/plugin/wait.js"
+import { offersWait } from "../tool/wait-guidance.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import { SessionMessage } from "../session/message.js"
@@ -265,7 +265,7 @@ export const make = Effect.fnUntraced(function* (
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     // A subagent is not offered `wait`, so its receipt keeps the guidance it had before.
-    const wait = WaitTool.offered({ fullCodeMode: true, subagent: context.subagent })
+    const wait = offersWait({ fullCodeMode: true, subagent: context.subagent })
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
     const worker = CodeModeAgents.isOpenWorker(sessionID)

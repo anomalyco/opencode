@@ -22,7 +22,7 @@ import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
-import { WaitTool } from "./wait.js"
+import { offersWait, startedHint } from "../wait-guidance.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
@@ -443,8 +443,8 @@ export const Plugin = {
                   `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
-                  WaitTool.startedHint(
-                    WaitTool.offered({
+                  startedHint(
+                    offersWait({
                       fullCodeMode: flags.current().full_codemode.enabled,
                       subagent: context.subagent,
                     }),

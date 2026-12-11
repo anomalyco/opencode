@@ -26,7 +26,7 @@ import { Session } from "../../session.js"
 import { SessionContext } from "../context.js"
 import { Shell } from "../../shell.js"
 import { ImageGenerateTool } from "../../tool/plugin/image-generate.js"
-import { WaitTool } from "../../tool/plugin/wait.js"
+import { offersWait } from "../../tool/wait-guidance.js"
 import { ShellTool } from "../../tool/plugin/shell.js"
 import { VideoGenerateTool } from "../../tool/plugin/video-generate.js"
 import { VideoGeneration } from "../../video-generation.js"
@@ -831,7 +831,7 @@ export const layer = (options?: Options) =>
       // Whether this session is offered `wait`, which the reworded shell notice points at.
       const waitOffered = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const session = yield* store.get(sessionID)
-        return WaitTool.offered({
+        return offersWait({
           fullCodeMode: yield* fullCodemode(sessionID),
           subagent: session?.parentID !== undefined,
         })

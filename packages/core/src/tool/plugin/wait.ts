@@ -23,19 +23,6 @@ export const MaxWaitMs = EffectContext.Reference<number>("@opencode/WaitTool/Max
   defaultValue: () => MAX_WAIT_MS,
 })
 
-/**
- * Whether a call is offered the `wait` tool: full Code Mode, and not a subagent. Registry-level text, which cannot tell
- * a subagent apart, asks the same question without the session.
- */
-export const offered = (input: { readonly fullCodeMode: boolean; readonly subagent?: boolean }) =>
-  input.fullCodeMode && input.subagent !== true
-
-/** What a tool that just started background work tells the model to do next. */
-export const startedHint = (offered: boolean) =>
-  offered
-    ? "Keep working on other tasks, or call `wait` when you have nothing else to do."
-    : "Work on other tasks, or briefly tell the user what you started and end your response."
-
 /** Test hook that runs once the wait holds the jobs it watches, before it blocks on them. */
 export const OnHolding = EffectContext.Reference<Effect.Effect<void>>("@opencode/WaitTool/OnHolding", {
   defaultValue: () => Effect.void,
