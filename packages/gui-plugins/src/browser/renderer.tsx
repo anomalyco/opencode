@@ -32,6 +32,7 @@ import {
 import { PageIcon } from "./page-icon"
 import { savedTab, tabIcon, tabTitle } from "./saved-tabs"
 import { artifactLink, artifactWebURL } from "./artifact-link"
+import { clickOpensInApp } from "./link"
 import { attachable } from "./prompt-gate"
 import { remotePath, workspacePrefix } from "./remote-address"
 import { viewportToolbarAvailable } from "./viewport-toolbar-machine"
@@ -63,10 +64,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     }
   })
 
-  // Artifacts have a relative API link, not a workspace path. An external provider's ordinary web URL falls through.
+  // Artifacts have a relative API link, not a workspace path. An external provider's ordinary web URL falls through, as
+  // does a Shift click, which goes to the system browser.
   ctx.add(LinkHandler, {
     priority: 6,
-    match: (link) => link.origin === undefined && !!link.session && !!artifactLink(link.href, link.session.server.url),
+    match: (link) =>
+      link.origin === undefined &&
+      !link.alternate &&
+      !!link.session &&
+      !!artifactLink(link.href, link.session.server.url),
     open(link) {
       const session = link.session
       const url = session && artifactLink(link.href, session.server.url)
@@ -457,14 +463,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  // A web link the user clicked in a session opens beside it, in the profile where they are signed in. While the pane
-  // cannot open it, or the user turned this off, the link goes on to the system browser.
+  // A web link the user clicked in a session opens beside it, in the profile where they are signed in. Shift picks the
+  // other place than the setting does. While the pane cannot open it, or the click picked the system browser, the link
+  // goes on to the system browser.
   ctx.add(LinkHandler, {
     priority: 5,
     match: (link) =>
       link.origin === undefined &&
       /^https?:\/\//i.test(link.href) &&
-      ctx.stores.preferences.value.links &&
+      clickOpensInApp(ctx.stores.preferences.value.links, link.alternate) &&
       !!link.session &&
       !!model()?.available(link.session),
     open(link) {

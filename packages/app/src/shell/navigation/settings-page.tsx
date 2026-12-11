@@ -4,6 +4,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Menu } from "@opencode/ui/menu"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
+import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ModeCheck, ModeSketch } from "@/settings/general/interface-mode"
 import { SettingsList } from "@/settings/list"
@@ -19,7 +20,8 @@ import {
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
-  SHOW_COUNTS,
+  SHOW_DAYS,
+  SHOW_WINDOWS,
   TAB_POSITIONS,
 } from "./model"
 import { NavigationLayoutDialog } from "./layout-editor"
@@ -188,15 +190,38 @@ function SessionListRows() {
         title={language.t("navigation.setting.show.title")}
         description={language.t("navigation.setting.show.description")}
       >
-        <Select
-          data-action="settings-navigation-show"
-          options={[...SHOW_COUNTS]}
-          current={navigation().show}
-          label={(value) => language.t(`navigation.setting.show.${value}`)}
-          onSelect={(value) => value && settings.navigation.set({ show: value })}
-          placement="bottom-end"
-          gutter={6}
-        />
+        <div class="flex items-center gap-2">
+          <Show when={navigation().show === "custom"}>
+            <TextInput
+              data-action="settings-navigation-show-days"
+              inputMode="numeric"
+              numeric
+              maxLength={3}
+              appearance="small"
+              class="!w-24 shrink-0"
+              trailing={<span class="text-v2-text-text-faint">{language.t("navigation.setting.show.days.unit")}</span>}
+              aria-label={language.t("navigation.setting.show.days.title")}
+              value={navigation().showDays}
+              onChange={(event) => {
+                const days = Number.parseInt(event.currentTarget.value, 10)
+
+                // Anything that isn't a whole number goes back to the saved value; others clamp to the range.
+                if (Number.isFinite(days))
+                  settings.navigation.set({ showDays: Math.min(SHOW_DAYS.max, Math.max(SHOW_DAYS.min, days)) })
+                event.currentTarget.value = String(navigation().showDays)
+              }}
+            />
+          </Show>
+          <Select
+            data-action="settings-navigation-show"
+            options={[...SHOW_WINDOWS]}
+            current={navigation().show}
+            label={(value) => language.t(`navigation.setting.show.${value}`)}
+            onSelect={(value) => value && settings.navigation.set({ show: value })}
+            placement="bottom-end"
+            gutter={6}
+          />
+        </div>
       </SettingsRow>
       <SettingsRow
         title={language.t("navigation.setting.rowActions.title")}

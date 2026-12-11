@@ -44,6 +44,8 @@ export function gatewayProtocol<Body, Event, State>(
     readonly prepare: (
       request: LLMRequest,
     ) => Effect.Effect<{ readonly request: LLMRequest; readonly body: Record<string, unknown> }, AIError>
+    /** The `native` keys `prepare` reads. */
+    readonly nativeKeys: ReadonlyArray<string>
   },
 ) {
   const initial = (request: LLMRequest): ParserState<State> => ({
@@ -64,6 +66,8 @@ export function gatewayProtocol<Body, Event, State>(
     toolUpdates: protocol.toolUpdates,
     namespaces: protocol.namespaces,
     sanitizer: protocol.sanitizer,
+    nativeKeys: [...protocol.nativeKeys, ...input.nativeKeys],
+    nativeField: protocol.nativeField,
     stream: {
       event: protocol.stream.event,
       initial,

@@ -8,20 +8,14 @@ import {
   type LLMRequest,
   Message,
   SystemPart,
-  LanguageModel,
+  type LanguageModel,
   ToolFailure,
-  TransportError,
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  RateLimitError,
-  UnknownProviderError,
   type UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -84,6 +78,7 @@ import { ReferenceInstructions } from "@opencode/core/reference/instructions"
 import { McpInstructions } from "@opencode/core/mcp/instructions"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { ID, Model } from "@opencode/core/model"
+import { Credential } from "@opencode/schema/credential"
 import { Location } from "@opencode/core/location"
 import { Provider } from "@opencode/core/provider"
 import {
@@ -106,13 +101,16 @@ import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { TestDatabase } from "./lib/database"
 import { testEffect } from "./lib/effect"
 import { promptLocationNode } from "./fixture/prompt-location"
+import { httpFailure } from "./fixture/provider-failure"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
+import { languageModel } from "../../ai/test/lib/model"
 
-const emptyCodeMode = `${CodeModeInstructions.render({ total: 0, namespaces: [] })}\n\n`
+const emptyCodeMode = `${CodeModeInstructions.render(CodeModeCatalog.build({ tools: [] }))}\n\n`
 type ToolBarrier = {
   readonly count: number
   readonly started: Deferred.Deferred<void>
@@ -124,7 +122,7 @@ class LLMRequests extends Context.Service<LLMRequests, LLMRequest[]>()("test/LLM
 const testLLM = Layer.unwrap(
   Effect.sync(() => {
     const requests: LLMRequest[] = []
-    return TestLLM.testLayer({
+    return TestLLM.layer({
       fallback: [],
       transformRequest: (request) => {
         const transformed = {
@@ -146,7 +144,7 @@ const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
 const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
   modelLimits.set(id, limit)
-  return LanguageModel.make({
+  return languageModel({
     id,
     provider: "fake",
     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -248,6 +246,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    credentialID: undefined as Credential.ID | undefined,
     compaction,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
@@ -322,7 +321,7 @@ const layer = Layer.unwrap(
     const modelTransport = Layer.succeed(
       SessionModelTransport.Service,
       SessionModelTransport.Service.of({
-        bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+        context: () => Context.empty(),
         close: (sessionID) => Effect.sync(() => state.closedTransports.push(sessionID)),
         closeAll: Effect.void,
       }),
@@ -383,6 +382,7 @@ const layer = Layer.unwrap(
               cost: [],
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
+              credentialID: state.credentialID,
               compaction: state.compaction,
             })
           }),
@@ -697,7 +697,7 @@ const subscribeRetries = (s: Scenario) =>
 
 const providerUnavailable = () =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: "Provider unavailable",
       transport: "http",
       operation: "request",
@@ -706,7 +706,7 @@ const providerUnavailable = () =>
 
 const streamDisconnected = () =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: "The socket connection was closed unexpectedly",
       transport: "http",
       operation: "read",
@@ -715,7 +715,7 @@ const streamDisconnected = () =>
 
 const continuationRejected = (recovery: "retry-full" | "rotate-and-retry-full") =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: "Continuation rejected",
       transport: "websocket",
       operation: "read",
@@ -727,7 +727,7 @@ const continuationRejected = (recovery: "retry-full" | "rotate-and-retry-full") 
 
 const websocketDisconnected = () =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: "WebSocket closed with code 1006",
       transport: "websocket",
       operation: "read",
@@ -739,28 +739,30 @@ const websocketDisconnected = () =>
 
 const incompleteStream = () =>
   new AIError({
-    reason: new InvalidProviderOutputError({
-      classification: "incomplete-stream",
+    reason: new AIError.Provider({
+      problem: "incomplete-stream",
       message: "The provider response ended unexpectedly.",
     }),
   })
 
-const providerRejected = (input: { readonly message: string; readonly classification?: "context-overflow" }) =>
-  new AIError({ reason: new InvalidRequestError(input) })
+const providerRejected = (input: { readonly message: string }) =>
+  new AIError({ reason: new AIError.InvalidRequest(input) })
+
+const contextOverflow = (message: string) => new AIError({ reason: new AIError.ContextOverflow({ message }) })
 
 const invalidRequest = () =>
   new AIError({
-    reason: new InvalidRequestError({ message: "Invalid request" }),
+    reason: new AIError.InvalidRequest({ message: "Invalid request" }),
   })
 
 const payloadTooLarge = () =>
   new AIError({
-    reason: new InvalidRequestError({ message: "Too large", classification: "payload-too-large" }),
+    reason: new AIError.PayloadTooLarge({ message: "Too large" }),
   })
 
 const rateLimited = (retryAfterMs?: number) =>
   new AIError({
-    reason: new RateLimitError({ message: "Rate limited", retryAfterMs }),
+    reason: new AIError.RateLimit({ message: "Rate limited", retryAfterMs }),
   })
 
 const setupOverflowRecovery = Effect.fnUntraced(function* (s: Scenario) {
@@ -1868,7 +1870,8 @@ describe("SessionRunnerLLM", () => {
       yield* s.session.prompt({ sessionID: forked.id, text: "Fork prompt", resume: false })
       yield* s.session.resume(forked.id)
       expect(s.requests.at(-1)?.messages[0]).toEqual(replacement[0])
-      expect(s.requests.at(-1)?.system.map((part) => part.text)).toContain("Newest instructions")
+      // The fork keeps the parent's baseline and the copied update, as the parent's request had them.
+      expect(s.requests.at(-1)?.system.map((part) => part.text)).toContain("Checkpoint instructions")
       expect(s.requests.at(-1)?.messages.filter((message) => message.role === "system")).toEqual([
         Message.system("Newest instructions"),
       ])
@@ -1877,7 +1880,7 @@ describe("SessionRunnerLLM", () => {
       ).toMatchObject({ native })
 
       const original = s.currentModel
-      s.currentModel = LanguageModel.update(original, { id: "different-deployment" })
+      s.currentModel = languageModel({ ...original, id: "different-deployment" })
       yield* s.session.prompt({ sessionID: forked.id, text: "Switched fork", resume: false })
       yield* s.session.resume(forked.id)
       expect(s.requests.at(-1)?.messages[0]?.content).toEqual([TextPart.make("Original request")])
@@ -1901,51 +1904,128 @@ describe("SessionRunnerLLM", () => {
     },
   )
 
-  scenario("seeds a fork with the parent's newest instruction values", function* (s) {
+  scenario(
+    "seeds a fork with the parent's instructions at the boundary, so its prompt starts as the parent's did",
+    function* (s) {
+      yield* s.runPrompt("First")
+      s.systemBaseline = "Changed context"
+      const second = yield* s.runPrompt("Second")
+      const parent = s.requests.at(-1)!
+      s.systemBaseline = "Latest context"
+      yield* s.runPrompt("Third")
+
+      const forked = yield* s.session.fork({ sessionID, before: second.id })
+      expect(
+        yield* s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, forked.id)).get(),
+      ).toMatchObject({
+        initial_values: { "test/context": Instructions.hash("Initial context") },
+        current_values: { "test/context": Instructions.hash("Changed context") },
+      })
+      yield* s.session.prompt({ sessionID: forked.id, text: "Forked", resume: false })
+      yield* s.session.resume(forked.id)
+
+      // Everything the parent's request had before its prompt, then the change since, then the fork's prompt. Copied
+      // messages get new IDs, which providers never see.
+      const request = s.requests.at(-1)!
+      const sent = (messages: typeof request.messages) => messages.map((message) => [message.role, message.content])
+      expect(request.system).toEqual(parent.system)
+      expect(sent(request.messages.slice(0, parent.messages.length - 1))).toEqual(sent(parent.messages.slice(0, -1)))
+      expect(sent(request.messages.slice(parent.messages.length - 1))).toEqual(
+        sent([Message.system("Latest context"), Message.user("Forked")]),
+      )
+
+      const recorded = yield* s.db
+        .select()
+        .from(EventTable)
+        .where(eq(EventTable.aggregate_id, forked.id))
+        .orderBy(asc(EventTable.seq))
+        .all()
+      yield* s.bus.remove(forked.id)
+      yield* s.db.delete(SessionTable).where(eq(SessionTable.id, forked.id)).run()
+      yield* Effect.forEach(
+        recorded.map((event) => ({
+          id: event.id,
+          created: event.created,
+          aggregateID: event.aggregate_id,
+          seq: event.seq,
+          type: event.type,
+          data: event.data,
+        })),
+        (event) => s.bus.replay(event),
+        { discard: true },
+      )
+      expect(
+        yield* s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, forked.id)).get(),
+      ).toMatchObject({ current_values: { "test/context": Instructions.hash("Latest context") } })
+    },
+  )
+
+  scenario("rebuilds the same fork instructions when its fork event is projected again", function* (s) {
     yield* s.runPrompt("First")
     s.systemBaseline = "Changed context"
     const second = yield* s.runPrompt("Second")
     s.systemBaseline = "Latest context"
-    yield* s.runPrompt("Third")
+    const third = yield* s.runPrompt("Third")
 
     const forked = yield* s.session.fork({ sessionID, before: second.id })
-    expect(
-      yield* s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, forked.id)).get(),
-    ).toMatchObject({
+    const forkEvent = yield* s.db
+      .select()
+      .from(EventTable)
+      .where(and(eq(EventTable.aggregate_id, forked.id), eq(EventTable.type, "session.forked.2")))
+      .get()
+    if (!forkEvent) return yield* Effect.die(new Error("Fork event not recorded"))
+    const state = s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, forked.id)).get()
+    const reproject = Effect.gen(function* () {
+      yield* s.bus.remove(forked.id)
+      yield* s.db.delete(SessionTable).where(eq(SessionTable.id, forked.id)).run()
+      yield* s.bus.replay({
+        id: forkEvent.id,
+        created: forkEvent.created,
+        aggregateID: forkEvent.aggregate_id,
+        seq: forkEvent.seq,
+        type: forkEvent.type,
+        data: forkEvent.data,
+      })
+      return yield* state
+    })
+    const projected = yield* state
+
+    // The parent's history through the boundary doesn't change when it moves on or reverts past the boundary.
+    s.systemBaseline = "Even newer context"
+    yield* s.runPrompt("Fourth")
+    expect(yield* reproject).toEqual(projected)
+    yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: third.id })
+    expect(yield* reproject).toEqual(projected)
+
+    // After the parent compacts, its baseline from before is gone, so the fork falls back to the values its event
+    // recorded, with the copied notices hidden: consistent, just not the parent's cached prefix.
+    yield* s.llm.push(TestLLM.text("## Objective\n- summary", "reproject-summary"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect(yield* reproject).toMatchObject({
       initial_values: { "test/context": Instructions.hash("Latest context") },
       current_values: { "test/context": Instructions.hash("Latest context") },
     })
+    return undefined
+  })
+
+  scenario("starts a fork from before the parent's last compaction from the newest instructions", function* (s) {
+    yield* s.runPrompt("First")
+    s.systemBaseline = "Changed context"
+    const second = yield* s.runPrompt("Second")
+    yield* s.llm.push(TestLLM.text("## Objective\n- summary", "fork-compaction-summary"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+    s.systemBaseline = "Latest context"
+    yield* s.runPrompt("Third")
+
+    // The parent's state at the boundary predates its epoch, so the fork takes the newest values and hides the copied
+    // notices, which that baseline already covers.
+    const forked = yield* s.session.fork({ sessionID, before: second.id })
     yield* s.session.prompt({ sessionID: forked.id, text: "Forked", resume: false })
     yield* s.session.resume(forked.id)
-
     expect(s.requests.at(-1)?.system.map((part) => part.text)).toEqual([defaultSystem, fakeIdentity, "Latest context"])
-    // Copied history keeps the frozen chronological update; no new update is emitted.
-    expect(systemTexts(s.requests.at(-1)!)).toContain("Changed context")
-    expect(systemTexts(s.requests.at(-1)!)).not.toContain("Latest context")
-
-    const recorded = yield* s.db
-      .select()
-      .from(EventTable)
-      .where(eq(EventTable.aggregate_id, forked.id))
-      .orderBy(asc(EventTable.seq))
-      .all()
-    yield* s.bus.remove(forked.id)
-    yield* s.db.delete(SessionTable).where(eq(SessionTable.id, forked.id)).run()
-    yield* Effect.forEach(
-      recorded.map((event) => ({
-        id: event.id,
-        created: event.created,
-        aggregateID: event.aggregate_id,
-        seq: event.seq,
-        type: event.type,
-        data: event.data,
-      })),
-      (event) => s.bus.replay(event),
-      { discard: true },
-    )
-    expect(
-      yield* s.db.select().from(InstructionStateTable).where(eq(InstructionStateTable.session_id, forked.id)).get(),
-    ).toMatchObject({ current_values: { "test/context": Instructions.hash("Latest context") } })
+    expect(systemTexts(s.requests.at(-1)!)).toEqual([])
   })
 
   scenario("keeps nested forks self-contained", function* (s) {
@@ -2069,24 +2149,30 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests.at(-1)?.system.map((part) => part.text)).toEqual(before)
   })
 
-  scenario("resyncs the instruction state when a committed revert removes an update", function* (s) {
-    yield* s.runPrompt("First")
-    s.systemBaseline = "Changed context"
-    const second = yield* s.runPrompt("Second")
-    s.systemBaseline = "Latest context"
-    yield* s.runPrompt("Third")
+  scenario(
+    "keeps the baseline when a committed revert removes an update, and narrates the change again",
+    function* (s) {
+      yield* s.runPrompt("First")
+      s.systemBaseline = "Changed context"
+      const second = yield* s.runPrompt("Second")
+      s.systemBaseline = "Latest context"
+      yield* s.runPrompt("Third")
 
-    // The "Latest context" update is delivered with "Third", after the boundary.
-    yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: second.id })
-    yield* s.runPrompt("Fourth")
+      // The "Latest context" update is delivered with "Third", after the boundary.
+      yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: second.id })
+      yield* s.runPrompt("Fourth")
 
-    expect(s.requests.at(-1)?.system.map((part) => part.text)).toEqual([defaultSystem, fakeIdentity, "Latest context"])
-    // The surviving "Changed context" update predates the fresh baseline and would contradict it.
-    expect(messageRoles(s.requests.at(-1))).toEqual(["user", "user"])
-    expect((yield* s.context).some((message) => message.type === "system")).toBe(false)
-  })
+      // The baseline, and so the prompt cache, survive; the surviving update stands and the removed one is sent again.
+      expect(s.requests.at(-1)?.system.map((part) => part.text)).toEqual([
+        defaultSystem,
+        fakeIdentity,
+        "Initial context",
+      ])
+      expect(systemTexts(s.requests.at(-1)!)).toEqual(["Changed context", "Latest context"])
+    },
+  )
 
-  scenario("hides an update a revert left behind once the source is removed", function* (s) {
+  scenario("keeps an update a revert left behind and narrates the source's removal again", function* (s) {
     s.systemRemoved = true
     yield* s.runPrompt("First")
     s.systemRemoved = false
@@ -2100,11 +2186,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Fourth")
 
     const last = s.requests.at(-1)!
-    expect(systemTexts(last)).toEqual([])
+    expect(systemTexts(last)).toEqual(["Entered mode", "System context source removed: test/context"])
     expect(userTexts(last)).toEqual(["First", "Fourth"])
     expect(last.system.map((part) => part.text).join("\n")).not.toContain("Entered mode")
-    // Clients still see every message; only the model context hides the stale update.
-    expect((yield* s.messages).filter((message) => message.type === "system")).toMatchObject([{ text: "Entered mode" }])
   })
 
   describe("agent instructions", () => {
@@ -2272,7 +2356,7 @@ describe("SessionRunnerLLM", () => {
       expect(systemTexts(s.requests.at(-1)!)).toEqual([])
     })
 
-    scenario("keeps instructions after reverting past the switch into the agent", function* (s) {
+    scenario("enters the agent again after reverting past the switch into it", function* (s) {
       yield* defineAgents()
       const first = yield* s.runPrompt("First")
       yield* select(s, plan)
@@ -2280,11 +2364,12 @@ describe("SessionRunnerLLM", () => {
       yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: first.id })
       yield* s.runPrompt("Third")
 
-      expect(prompt(s.requests.at(-1))).toContain("Plan rules")
-      expect(texts(s.requests.at(-1)!)).toEqual(["Third"])
+      // The baseline stays, and the switch is sent again.
+      expect(prompt(s.requests.at(-1))).not.toContain("Plan rules")
+      expect(texts(s.requests.at(-1)!)).toEqual([enteredPlan, "Third"])
     })
 
-    scenario("drops instructions after reverting between entering and leaving the agent", function* (s) {
+    scenario("leaves the agent again after reverting between entering and leaving it", function* (s) {
       yield* defineAgents()
       yield* s.runPrompt("First")
       yield* select(s, plan)
@@ -2294,13 +2379,46 @@ describe("SessionRunnerLLM", () => {
       yield* s.bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: second.id })
       yield* s.runPrompt("Fourth")
 
+      // Entering the agent came before "Second" and survives; leaving it is sent again.
       expect(prompt(s.requests.at(-1))).not.toContain("Plan rules")
-      expect(texts(s.requests.at(-1)!)).toEqual(["First", "Fourth"])
+      expect(texts(s.requests.at(-1)!)).toEqual(["First", enteredPlan, leftPlan, "Fourth"])
+    })
+
+    scenario("does not tell the model it left an agent that is still selected", function* (s) {
+      const agent = yield* Agent.Service
+      // Another source, such as config, still defines the agent once the one that adds its instructions is gone.
+      yield* agent.transform((editor) =>
+        editor.update(plan, (item) => {
+          item.name = Agent.Name.make("Plan")
+          item.mode = "primary"
+        }),
+      )
+      const rules = yield* agent.transform((editor) =>
+        editor.update(plan, (item) => {
+          item.instructions = "Plan rules"
+        }),
+      )
+      yield* select(s, plan)
+      yield* s.runPrompt("First")
+      yield* rules.dispose
+      yield* s.runPrompt("Second")
+
+      expect(texts(s.requests[1]!).join("\n")).not.toContain(leftPlan)
+      expect(systemTexts(s.requests[1]!)).toEqual([])
+
+      // Once the instructions are back, they are sent again.
+      yield* agent.transform((editor) =>
+        editor.update(plan, (item) => {
+          item.instructions = "Plan rules"
+        }),
+      )
+      yield* s.runPrompt("Third")
+      expect(systemTexts(s.requests[2]!)).toEqual([enteredPlan])
     })
   })
 
   scenario("uses the selected model family prompt when the agent does not override it", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "gpt-5",
       provider: "openai",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -2318,7 +2436,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("uses the selected model family prompt when the agent system override is empty", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "gpt-5",
       provider: "openai",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -2636,7 +2754,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("records a same-model effort switch as a cache-preserving effort update", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "claude-opus-5",
       provider: "anthropic",
       api: Messages.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
@@ -2652,7 +2770,7 @@ describe("SessionRunnerLLM", () => {
       sessionID,
       model: { ...model, variant: Model.VariantID.make("low") },
     })
-    s.currentModel = LanguageModel.update(s.currentModel, { options: { native: { effort: "low" } } })
+    s.currentModel = languageModel({ ...s.currentModel, options: { native: { effort: "low" } } })
     yield* s.llm.push(TestLLM.text("Later answer", "text-effort-low"))
     yield* s.runPrompt("Second")
 
@@ -2713,18 +2831,15 @@ describe("SessionRunnerLLM", () => {
     const catalogOf = (request: LLMRequest | undefined) =>
       request?.system.map((part) => part.text).find((text) => text.includes("# Code Mode")) ?? ""
     const updates = (request: LLMRequest | undefined) =>
-      request ? systemTexts(request).filter((text) => text.startsWith("The Code Mode tool catalog has changed")) : []
-    const signature = (name: string, index: number) =>
-      `  - tools.${name}.${name}_${index}({\n  id: string,\n}): Promise<string> // ${name} tool ${index}`
-
+      request ? systemTexts(request).filter((text) => text.startsWith("Code Mode catalog updated")) : []
     yield* register("alpha", 12)
     yield* s.runPrompt("First")
-    expect(catalogOf(s.requests.at(-1))).toContain("- alpha (12 tools, none shown)")
+    expect(catalogOf(s.requests.at(-1))).toContain("\n- alpha\n")
 
     const beta = yield* register("beta", 1)
     yield* s.runPrompt("Second")
     expect(updates(s.requests.at(-1))).toEqual([
-      "The Code Mode tool catalog has changed.\n\nNew tools are available:\n- beta (1 tool, none shown)",
+      "Code Mode catalog updated.\n\nAdded or updated namespaces (replaces any earlier entry):\n- beta",
     ])
     // The next step rebuilds the same catalog and has nothing to say.
     yield* s.runPrompt("Again")
@@ -2733,21 +2848,20 @@ describe("SessionRunnerLLM", () => {
     yield* Scope.close(beta, Exit.void)
     yield* s.runPrompt("Third")
     expect(updates(s.requests.at(-1)).at(-1)).toBe(
-      "The Code Mode tool catalog has changed.\n\nThe following tool namespaces are no longer available and must not be used: `beta`.",
+      "Code Mode catalog updated.\n\nNamespaces no longer available (do not call): `beta`.",
     )
 
+    // A tool the catalog doesn't list changes nothing the model sees.
     yield* register("alpha", 1, 12)
     yield* s.runPrompt("Fourth")
-    expect(updates(s.requests.at(-1)).at(-1)).toBe(
-      `The Code Mode tool catalog has changed.\n\nNew tools are available in addition to those previously listed:\n${signature("alpha", 12)}`,
-    )
+    expect(updates(s.requests.at(-1))).toHaveLength(2)
 
     // Compaction restates the current catalog as the new baseline and has no update to send.
     yield* s.llm.push(TestLLM.text("## Objective\n- summary", "catalog-summary"))
     yield* s.session.compact({ sessionID })
     yield* s.resume
     const latest = yield* s.runPrompt("Fifth")
-    expect(catalogOf(s.requests.at(-1))).toContain("- alpha (13 tools, none shown)")
+    expect(catalogOf(s.requests.at(-1))).toContain("\n- alpha\n")
     expect(catalogOf(s.requests.at(-1))).not.toContain("- beta")
     expect(updates(s.requests.at(-1))).toEqual([])
 
@@ -2755,7 +2869,7 @@ describe("SessionRunnerLLM", () => {
     const forked = yield* s.session.fork({ sessionID, before: latest.id })
     yield* s.session.prompt({ sessionID: forked.id, text: "Forked", resume: false })
     yield* s.session.resume(forked.id)
-    expect(catalogOf(s.requests.at(-1))).toContain("- alpha (13 tools, none shown)")
+    expect(catalogOf(s.requests.at(-1))).toContain("\n- alpha\n")
     expect(updates(s.requests.at(-1))).toEqual([])
   })
 
@@ -3143,13 +3257,13 @@ describe("SessionRunnerLLM", () => {
   })
 
   for (const model of [
-    LanguageModel.make({
+    languageModel({
       id: "gpt-5",
       provider: "openai",
       api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
     }),
     openai({ apiKey: "test" }).model("gpt-5"),
-    LanguageModel.make({
+    languageModel({
       id: "claude-sonnet-4-6",
       provider: "anthropic",
       api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }),
@@ -3455,7 +3569,7 @@ describe("SessionRunnerLLM", () => {
         Stream.fail(
           header
             ? new AIError({
-                reason: new RateLimitError({
+                reason: new AIError.RateLimit({
                   message: "Slow down",
                   http: new HttpContext({
                     url: "https://example.com",
@@ -3512,10 +3626,7 @@ describe("SessionRunnerLLM", () => {
     )
     s.currentModel = unknownContextModel
     s.requests.length = 0
-    const overflow = () =>
-      Stream.fail(
-        new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
-      )
+    const overflow = () => Stream.fail(new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) }))
     yield* s.llm.push(overflow(), overflow(), overflow(), overflow(), overflow())
     const compaction = yield* s.session.compact({ sessionID })
     yield* s.resume
@@ -3633,7 +3744,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = recoveryModel
     s.requests.length = 0
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Recovered", "summary"),
       TestLLM.text("Recovered", "recovered"),
     )
@@ -3654,7 +3765,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = recoveryModel
     s.requests.length = 0
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Recovered", "summary"),
       TestLLM.text("Recovered", "recovered"),
     )
@@ -3692,7 +3803,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.resume
     s.requests.length = 0
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "Too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("Too long")),
       TestLLM.text("## Objective\n- Recovered", "summary"),
     )
     const compaction = yield* s.session.compact({ sessionID })
@@ -3971,6 +4082,7 @@ describe("SessionRunnerLLM", () => {
     s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
+    s.credentialID = Credential.ID.make("cred_native")
     const checkpoint = (encrypted: string) =>
       CompactionCheckpointResponse.make({
         responseID: `resp_${encrypted}`,
@@ -3982,7 +4094,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Before native checkpoint")
     s.requests.length = 0
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       checkpoint("recovered-window"),
       TestLLM.text("Recovered", "recovered"),
     )
@@ -3992,7 +4104,7 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[2].messages)).toContain("recovered-window")
     expect(JSON.stringify(s.requests[2].messages)).not.toContain('"encrypted":"native-window"')
     expect(yield* s.context).toMatchObject([
-      { type: "compaction", status: "completed", native: { messages: expect.any(Array) } },
+      { type: "compaction", status: "completed", credentialID: s.credentialID, native: { messages: expect.any(Array) } },
       { type: "assistant" },
     ])
   })
@@ -4039,7 +4151,7 @@ describe("SessionRunnerLLM", () => {
   scenario("forces one compaction and retries after provider context overflow", function* (s) {
     yield* setupOverflowRecovery(s)
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Recover overflow", "text-summary"),
       TestLLM.text("Recovered", "text-final"),
     )
@@ -4057,7 +4169,7 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("requires thinking signatures on a route that rejected an empty one", function* (s) {
-    s.currentModel = LanguageModel.make({
+    s.currentModel = languageModel({
       id: "glm-4.6",
       provider: "gateway",
       api: Messages.with({ baseURL: "https://gateway.test/v1", metadataKey: "gateway" }),
@@ -4077,9 +4189,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new InvalidRequestError({
+          reason: new AIError.InvalidReasoning({
             message: "messages.1.content.0: Invalid `signature` in `thinking` block",
-            classification: "invalid-reasoning",
           }),
         }),
       ),
@@ -4130,9 +4241,8 @@ describe("SessionRunnerLLM", () => {
       TestLLM.text("Answer 3", "a3"),
       Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({
+          reason: new AIError.MediaLimit({
             message: "Invalid data for image - reason too many images in request (max 4)",
-            classification: "media-limit",
           }),
         }),
       ),
@@ -4174,9 +4284,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({
+          reason: new AIError.MediaLimit({
             message: "Invalid data for image - reason too many images in request (max 32)",
-            classification: "media-limit",
           }),
         }),
       ),
@@ -4236,9 +4345,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({
+          reason: new AIError.MediaLimit({
             message: "Too many images in request: 35 > 30",
-            classification: "media-limit",
           }),
         }),
       ),
@@ -4267,7 +4375,7 @@ describe("SessionRunnerLLM", () => {
     })
     yield* s.admit("Continue")
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Overflow summary", "overflow-summary"),
       TestLLM.text("Recovered", "overflow-recovered"),
       TestLLM.stop(),
@@ -4329,7 +4437,7 @@ describe("SessionRunnerLLM", () => {
     const compaction = yield* SessionCompaction.Service
     yield* compaction.transform((editor) => editor.configure({ auto: false }))
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("Must not compact", "text-unexpected-summary"),
       TestLLM.text("Must not retry", "text-unexpected-retry"),
     )
@@ -4354,7 +4462,7 @@ describe("SessionRunnerLLM", () => {
     yield* setupOverflowRecovery(s)
     s.currentModel = unknownContextModel
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Recover unknown limit", "text-summary-unknown-limit"),
       TestLLM.text("Recovered", "text-final-unknown-limit"),
     )
@@ -4385,8 +4493,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("persists a second context overflow after one recovery", function* (s) {
     yield* setupOverflowRecovery(s)
-    const overflow = () =>
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" }))
+    const overflow = () => TestLLM.failAfter(contextOverflow("prompt too long"))
     yield* s.llm.push(overflow(), TestLLM.text("## Objective\n- Recover once", "text-summary"), overflow())
     yield* s.admit("Continue")
     expect((yield* s.resume.pipe(Effect.flip)).message).toBe("prompt too long")
@@ -4403,9 +4510,8 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({
+          reason: new AIError.ContextOverflow({
             message: "prompt too long",
-            classification: "context-overflow",
           }),
         }),
       ),
@@ -4484,7 +4590,7 @@ describe("SessionRunnerLLM", () => {
   scenario("publishes the original overflow when recovery summarization fails", function* (s) {
     yield* setupOverflowRecovery(s)
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.failAfter(providerRejected({ message: "summary unavailable" })),
     )
     yield* s.admit("Continue")
@@ -4510,7 +4616,7 @@ describe("SessionRunnerLLM", () => {
   scenario("interrupts overflow recovery while the summary provider is running", function* (s) {
     yield* setupOverflowRecovery(s)
     yield* s.llm.push(
-      TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+      TestLLM.failAfter(contextOverflow("prompt too long")),
       TestLLM.text("## Objective\n- Interrupted", "text-summary"),
     )
     const first = yield* s.llm.gate()
@@ -4825,6 +4931,33 @@ describe("SessionRunnerLLM", () => {
         native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
       },
     ])
+  })
+
+  scenario("drops reasoning provider metadata once another credential serves the session", function* (s) {
+    const first = Credential.ID.make("cred_first")
+    s.credentialID = first
+    yield* s.admit("Think first")
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.reasoningStart({ id: "reasoning" }),
+        StreamEvent.reasoningDelta({ id: "reasoning", text: "Encrypted thought" }),
+        StreamEvent.reasoningEnd({
+          id: "reasoning",
+          native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+        }),
+      ),
+    )
+    yield* s.resume
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Think first"),
+      Expected.assistant({ credentialID: first }, [Expected.reasoning("Encrypted thought")]),
+    ])
+
+    s.credentialID = Credential.ID.make("cred_second")
+    yield* s.admit("Other account")
+    yield* s.llm.push([])
+    yield* s.resume
+    expect(s.requests[1]?.messages[1]?.content).toEqual([{ type: "reasoning", text: "Encrypted thought" }])
   })
 
   scenario("keeps one durable reasoning part when reasoning closes after text", function* (s) {
@@ -6905,7 +7038,7 @@ describe("SessionRunnerLLM", () => {
   scenario("does not recover context overflow after durable assistant output", function* (s) {
     yield* s.llm.push(
       TestLLM.failAfter(
-        providerRejected({ message: "prompt too long", classification: "context-overflow" }),
+        contextOverflow("prompt too long"),
         StreamEvent.textStart({ id: "text-partial" }),
         StreamEvent.textDelta({ id: "text-partial", text: "Partial" }),
         StreamEvent.textEnd({ id: "text-partial" }),
@@ -7341,7 +7474,9 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("retries after an unrecognized mid-stream provider failure when no tool ran", function* (s) {
-    const failure = new AIError({ reason: new UnknownProviderError({ message: "Provider returned error" }) })
+    const failure = new AIError({
+      reason: new AIError.Provider({ problem: "unknown", message: "Provider returned error" }),
+    })
     yield* s.admit("Continue after unknown failure")
     yield* s.llm.push(
       TestLLM.failAfter(
@@ -7658,12 +7793,11 @@ describe("SessionRunnerLLM", () => {
       error: { type: "GoUsageLimitError", message: "Go usage limit exceeded" },
       metadata: { workspace: "wrk_go_limit", limitName: "5 hour" },
     })
-    const failure = RequestExecutor.httpFailure({
-      message: "Go usage limit exceeded",
-      url: "https://opencode.ai/inference/go/openai/v1/chat/completions",
+    const failure = yield* httpFailure({
+      baseURL: "https://opencode.ai/inference/go/openai/v1",
       status: 429,
-      responseHeaders: { "retry-after": "3600" },
-      responseBody: body,
+      headers: { "retry-after": "3600" },
+      body,
     })
     yield* s.llm.push(Stream.fail(failure))
 
@@ -7691,7 +7825,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("settles malformed streamed tool input before the provider failure", function* (s) {
     const failure = new AIError({
-      reason: new InvalidProviderOutputError({ message: "Invalid JSON input for tool call echo" }),
+      reason: new AIError.InvalidOutput({ message: "Invalid JSON input for tool call echo" }),
     })
     yield* s.llm.push(
       TestLLM.failAfter(
@@ -7946,7 +8080,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("records malformed provider-executed input as executed", function* (s) {
     const failure = new AIError({
-      reason: new InvalidProviderOutputError({ message: "Invalid hosted tool input" }),
+      reason: new AIError.InvalidOutput({ message: "Invalid hosted tool input" }),
     })
     yield* s.llm.push(
       TestLLM.failAfter(
@@ -7967,7 +8101,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("records a provider failure after malformed input", function* (s) {
     const failure = new AIError({
-      reason: new InvalidProviderOutputError({ message: "Provider failed after malformed input" }),
+      reason: new AIError.InvalidOutput({ message: "Provider failed after malformed input" }),
     })
     yield* s.llm.push(
       TestLLM.failAfter(

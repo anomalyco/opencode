@@ -92,7 +92,16 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return false;
     };
     let uses_model = prompt.session.is_none() || mode != Mode::Shell;
-    if uses_model && !catalog.available(&model) {
+    // A provider that uses an identity has no models while signed out; the server's answer asks for the sign-in.
+    let identity = catalog.providers.iter().any(|provider| {
+        provider.id.0 == model.provider_id
+            && provider
+                .experimental
+                .as_ref()
+                .and_then(|value| value.identity.as_deref())
+                .is_some_and(|identity| !identity.is_empty())
+    });
+    if uses_model && !identity && !catalog.available(&model) {
         tui.toasts.show(
             ToastOptions::new(
                 Variant::Warning,
@@ -106,6 +115,11 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     let command =
         head.as_ref().filter(|(name, _)| catalog.commands.iter().any(|command| command.name == *name)).cloned();
 
+    // Kept files still being read again go once they are read (`await readKeptAttachments`).
+    if let Some((_, waiting)) = prompt.kept.borrow_mut().as_mut() {
+        *waiting = Some(delivery);
+        return true;
+    }
     // Snapshot before starting the request so new typing survives and history records the sent content.
     let entry = prompt.snapshot();
     // Files history or the stash kept as local paths go as the bytes read again, never as this machine's paths.

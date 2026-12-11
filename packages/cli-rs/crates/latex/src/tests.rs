@@ -571,3 +571,10 @@ fn accepts_the_control_space_in_strict_mode() {
         assert_eq!(crate::parse::parse(&format!("a\\{whitespace}b")).unwrap(), expected, "{whitespace:?}");
     }
 }
+
+/// A formula that parses but draws nothing shows its source, which Find counts.
+#[test]
+fn blank_formula_does_not_draw() {
+    assert!(crate::draws(r"\frac{a}{b}"));
+    assert!(!crate::draws(r"\quad"));
+}

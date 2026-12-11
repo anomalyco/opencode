@@ -19,6 +19,7 @@ const Options = Schema.Struct({
 export type OptionsInput = typeof Options.Type & Pick<AnthropicMessages.OptionsInput, "outputConfig">
 export const protocol = Protocol.make({
   id: "alibaba-messages",
+  nativeKeys: [...AnthropicMessages.nativeKeys, ...Object.keys(Options.fields)],
   body: {
     from: Effect.fn("AlibabaMessages.fromRequest")(function* (req) {
       const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
@@ -54,7 +55,7 @@ export const api = Api.http({
   path: AnthropicMessages.PATH,
   framing: Framing.sse,
   headers: () => ({ "anthropic-version": "2023-06-01" }),
-  cachePolicy: "auto",
+  capabilities: { cache: { explicit: true } },
 })
 
 export * as AlibabaMessages from "./alibaba-messages.js"

@@ -109,6 +109,7 @@ const INDEX_HEADER = [
   "- `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.",
   "- Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.",
   "- Failed requests return a non-2xx status with `{ _tag, message }`.",
+  "- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.",
   "",
 ]
 
@@ -275,6 +276,8 @@ function item(name: string, required: boolean, type: string, description: string
   return `- \`${name}${required ? "" : "?"}: ${type}\`${description ? ` ${description}` : ""}`
 }
 
+const annotationKeys = new Set(["title", "description", "default", "examples"])
+
 // Aliases of a primitive, such as Session.ID for a string, read better as the primitive.
 function alias(schema: Schema) {
   return !schema.$ref && !schema.properties && !schema.items && !schema.anyOf && !schema.oneOf && !schema.allOf
@@ -359,7 +362,12 @@ function formatSchema(
           .map((branch) => formatSchema(branch, schemas, types, depth)),
       ),
     ).join(" | ")
-  if (schema.allOf) return schema.allOf.map((branch) => formatSchema(branch, schemas, types, depth)).join(" & ")
+  if (schema.allOf) {
+    // A branch with only a description (a field's description on a shared type) adds no type.
+    const typed = schema.allOf.filter((branch) => Object.keys(branch).some((key) => !annotationKeys.has(key)))
+    if (typed.length === 0) return "unknown"
+    return typed.map((branch) => formatSchema(branch, schemas, types, depth)).join(" & ")
+  }
   if (Array.isArray(schema.type)) return schema.type.filter((type) => type !== "null").join(" | ")
   if (schema.type === "array") {
     const inner = formatSchema(schema.items, schemas, types, Math.max(0, depth - 1))

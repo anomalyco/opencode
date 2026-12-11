@@ -1,5 +1,6 @@
 import { Effect, Stream } from "effect"
 import {
+  polling,
   resultEvents,
   wait,
   type AwaitOptions,
@@ -12,14 +13,14 @@ import type { Api } from "./api.js"
 import { routeOf } from "./media-model.js"
 import type { Model } from "./model.js"
 import type { MediaRoute } from "./route/media.js"
-import { AIError, UnsupportedOperationError, type ProviderID } from "./schema/index.js"
+import { AIError, type ProviderID } from "./schema/index.js"
 
 /** A media request: its model's API runs it. */
 export interface ModelRequest extends MediaRoute.MediaRequest {
   readonly model: Model<Api.MediaKind>
 }
 
-/** `start`, `status`, `result` and `cancel` fail with `UnsupportedOperation` on inline and stream routes. */
+/** `start`, `status`, `result` and `cancel` fail with `Unsupported` on inline and stream routes. */
 export interface Interface<Req extends ModelRequest, Event, Response> {
   readonly generate: (request: Req, options?: AwaitOptions) => Effect.Effect<Response, AIError>
   readonly stream: (request: Req, options?: AwaitOptions) => Stream.Stream<Event | Observation, AIError>
@@ -44,7 +45,7 @@ export const notQueued = (
   operation: string,
 ) =>
   new AIError({
-    reason: new UnsupportedOperationError({
+    reason: new AIError.Unsupported({
       operation: `${modality}.${operation}`,
       provider: route.provider,
       route: route.id,
@@ -74,14 +75,20 @@ export const operations = <Req extends ModelRequest, Event, Response>(
     generate: (request, options) => {
       const route = routeFor(request.model, request.apiKey)
       if (route.kind !== "queued") return route.generate(request, execute)
-      return start(request).pipe(Effect.flatMap((started) => wait(started, options)))
+      return polling(options).pipe(
+        Effect.flatMap((poll) => start(request).pipe(Effect.flatMap((started) => wait(started, poll)))),
+      )
     },
     stream: (request, options) => {
       const route = routeFor(request.model, request.apiKey)
       if (route.kind === "stream") return route.stream(request, execute)
       if (route.kind === "queued")
         return Stream.unwrap(
-          start(request).pipe(Effect.map((started) => resultEvents(started, input.responseEvents, options))),
+          polling(options).pipe(
+            Effect.flatMap((poll) =>
+              start(request).pipe(Effect.map((started) => resultEvents(started, input.responseEvents, poll))),
+            ),
+          ),
         )
       return Stream.fromIterableEffect(Effect.map(route.generate(request, execute), input.responseEvents))
     },
@@ -95,7 +102,7 @@ export const operations = <Req extends ModelRequest, Event, Response>(
             route.cancel ??
             Effect.fail(
               new AIError({
-                reason: new UnsupportedOperationError({
+                reason: new AIError.Unsupported({
                   operation: `${input.modality}.cancel`,
                   provider: model.provider,
                   route: model.api.name,

@@ -4,7 +4,7 @@ import path from "path"
 import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
-import { ai, LanguageModel } from "@opencode/ai/effect"
+import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
@@ -24,6 +24,7 @@ import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionService } from "./lib/permission"
 import { noToolCalls } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const context = {
   sessionID: Session.ID.make("ses_execute"),
@@ -79,7 +80,14 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   const failed = await Effect.runPromise(
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
-  expect(failed.output.output).toContain('Failed call: echo({"text":""})\nOther calls completed: 1.')
+  expect(failed.output.output).toEndWith(
+    'Failed call: echo({"text":""})\n\nTool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+  )
+
+  const thrown = await Effect.runPromise(codeMode.execute({ code: 'await tools.send("first"); null.x' }, context))
+  expect(thrown.output.output).toEndWith(
+    'Tool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+  )
 })
 
 test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
@@ -111,7 +119,8 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
   const base = openai({ apiKey: "test" }).model("gpt-5.4")
-  const model = LanguageModel.update(base, {
+  const model = languageModel({
+    ...base,
     capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
   })
   const codeMode = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd()))
@@ -254,7 +263,10 @@ test("permission settlements keep their reason through tool error wrappers", asy
     new Permission.CorrectedError({ feedback: "Use the docs site instead" }),
   ]
   for (const settlement of settlements) {
-    for (const failure of [settlement, new Tool.Error({ message: "Unable to load skill private", error: settlement })]) {
+    for (const failure of [
+      settlement,
+      new Tool.Error({ message: "Unable to load skill private", error: settlement }),
+    ]) {
       const tool: Info = {
         name: "settled",
         description: "Fails with a permission settlement",
@@ -1207,7 +1219,47 @@ it.effect("interrupted execute sends its latest progress rows before it settles"
     yield* TestClock.adjust("1 second")
     expect(progress).toEqual([
       { toolCalls: [row("step", "running")] },
-      { toolCalls: [row("step", "completed"), row("step", "completed"), row("wait", "error")] },
+      { toolCalls: [row("step", "completed"), row("step", "completed"), row("wait", "interrupted")] },
     ])
+  }),
+)
+
+it.effect("execute marks interrupted sibling calls as interrupted, not error", () =>
+  Effect.gen(function* () {
+    const slow: Info = {
+      name: "slow",
+      description: "Waits until interrupted",
+      input: Schema.Struct({ name: Schema.String }),
+      output: Schema.String,
+      execute: () => Effect.never,
+    }
+    const fail: Info = {
+      name: "fail",
+      description: "Fails immediately",
+      input: Schema.Struct({ path: Schema.String }),
+      output: Schema.String,
+      execute: ({ path }) => Effect.fail(new Tool.Error({ message: `File not found: ${path}` })),
+    }
+    const codeMode = createCodeMode(
+      new Map<string, Info>([
+        ["slow", slow],
+        ["fail", fail],
+      ]),
+    )
+
+    const batch = yield* codeMode.execute(
+      {
+        code: 'await Promise.all([tools.slow({ name: "a" }), tools.fail({ path: "missing.ts" }), tools.slow({ name: "b" })])',
+      },
+      context,
+    )
+    expect(batch.output.error).toBe(true)
+    expect(batch.output.toolCalls).toEqual([
+      { tool: "slow", status: "interrupted", input: { name: "a" } },
+      { tool: "fail", status: "error", input: { path: "missing.ts" } },
+      { tool: "slow", status: "interrupted", input: { name: "b" } },
+    ])
+    expect(batch.output.output).toContain('Failed call: fail({"path":"missing.ts"})')
+    expect(batch.output.output).toContain('- slow({"name":"a"}) (interrupted; it may have partly run)')
   }),
 )

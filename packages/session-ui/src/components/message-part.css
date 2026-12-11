@@ -785,6 +785,40 @@
 
 [data-component="mcp-app"] {
   padding-top: 8px;
+
+  /* In the side panel: the view fills it and stays put while the timeline scrolls. */
+  &[data-fill] {
+    height: 100%;
+    padding-top: 0;
+  }
+}
+
+/* Above the view rather than over it: the pointer is inside the view's frame, so a hover-only action never shows. */
+[data-slot="mcp-app-bar"] {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+}
+
+[data-slot="mcp-app-moved"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 6px 6px 10px;
+  border: 0.5px dashed var(--v2-border-border-base);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: var(--line-height-compact);
+  color: var(--v2-text-text-muted);
+}
+
+[data-slot="mcp-app-moved-label"] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 [data-slot="mcp-app-status"] {
@@ -853,6 +887,19 @@
 
   &[data-retry] {
     cursor: pointer;
+  }
+
+  &[data-size="large"] {
+    height: 200px;
+  }
+
+  /* A file the reply names: tall enough to read, and whole rather than cropped. */
+  &[data-size="named"] {
+    height: 280px;
+
+    img {
+      object-fit: contain;
+    }
   }
 
   img {
@@ -1221,6 +1268,11 @@
 
   [data-slot="execute-tool-call"][aria-expanded="true"] [data-slot="execute-tool-call-arrow"] {
     transform: rotate(90deg);
+  }
+
+  [data-slot="execute-tool-call"][data-status="interrupted"] [data-slot="execute-tool-call-name"],
+  [data-slot="execute-tool-call"][data-status="interrupted"] [data-slot="execute-tool-call-args"] {
+    color: var(--v2-text-text-faint);
   }
 
   [data-slot="execute-tool-call"][data-status="error"] [data-slot="execute-tool-call-marker"],

@@ -884,6 +884,9 @@ pub(super) fn oauth_login(
     };
     progress.stop("Authorization started");
     prompt::log::info(&attempt.instructions);
+    if let Some(notice) = &attempt.notice {
+        prompt::log::info(notice);
+    }
     prompt::log::info(&attempt.url);
     if prompt::is_interactive() {
         // Best effort: without a browser opener, the URL is printed above.

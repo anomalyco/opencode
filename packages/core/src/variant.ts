@@ -142,6 +142,18 @@ const googleInteractions: Protocol = (_, support, supports) => {
   }))
 }
 
+const googleInteractionsImages: Protocol = (_, support, supports) => {
+  if (support.type === "toggle" && supports?.every((support) => support.type === "toggle"))
+    return toggle(
+      { settings: { generation_config: { thinking_level: "minimal" } } },
+      { settings: { generation_config: { thinking_level: "high" } } },
+    )
+  if (support.type !== "effort") return []
+  return efforts(support.values ?? EFFORTS, (effort) => ({
+    settings: { generation_config: { thinking_level: effort } },
+  }))
+}
+
 const cloudflareAIGateway: Protocol = (model, support) => {
   const id = modelID(model)
   if (id.startsWith("openai/")) return openaiResponses(model, support)
@@ -663,6 +675,13 @@ const PROTOCOLS = new Map(
       [
         googleInteractions,
         ["@opencode/ai/providers/google/interactions", "@opencode/ai/providers/google-vertex/interactions"],
+      ],
+      [
+        googleInteractionsImages,
+        [
+          "@opencode/ai/providers/google/interactions-images",
+          "@opencode/ai/providers/google-vertex/interactions-images",
+        ],
       ],
       [veniceChat, ["@opencode/ai/providers/venice", Provider.aisdk("venice-ai-sdk-provider")]],
       [vercelGateway, ["@opencode/ai/providers/vercel-ai-gateway", Provider.aisdk("@ai-sdk/gateway")]],

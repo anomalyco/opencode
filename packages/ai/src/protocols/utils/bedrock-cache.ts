@@ -24,13 +24,15 @@ export const BEDROCK_BREAKPOINT_CAP = 4
 export const breakpoints = (model: LLMRequest["model"]) => {
   // Substring matching also handles regional prefixes and model-bearing ARNs.
   const short = CLAUDE_5M.some((id) => model.id.includes(id))
+  const cache = model.capabilities?.cache
+  const declared = cache === false || typeof cache?.explicit !== "object" ? undefined : cache.explicit.targets
   return {
     ...newBreakpoints(BEDROCK_BREAKPOINT_CAP),
-    // An explicit Anthropic cache format opts opaque IDs such as application inference profile ARNs in.
+    // Declared markers on tools, Anthropic's layout, opt opaque IDs such as application inference profile ARNs in.
     // Assume modern Claude releases retain caching support; older generations need an explicit exception.
     // Other model families use implicit caching where available.
     supported:
-      model.compatibility?.cacheFormat === "anthropic" ||
+      declared?.includes("tools") === true ||
       (model.id.includes("anthropic.claude-") && (short || !LEGACY_CLAUDE.some((id) => model.id.includes(id)))),
     ttl1h: !short,
   }

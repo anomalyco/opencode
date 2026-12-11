@@ -57,6 +57,7 @@ export const capabilities = { tools: { strict: false } } satisfies Capabilities
 export const protocol = Protocol.make({
   id: "zai-chat",
   body: { from: fromRequest },
+  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   stream: OpenAIChat.protocol.stream,
 })
 

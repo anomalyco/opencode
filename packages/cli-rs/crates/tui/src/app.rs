@@ -86,7 +86,6 @@ pub struct Tui {
     pub panels: crate::panel::Panels,
     pub terminals: crate::terminal::Terminals,
     pub client_mcp: crate::client_mcp::ClientMcp,
-    pub composer: crate::composer::Memory,
     /// Rich media: the viewer and the players of inline tiles.
     pub media: crate::media::Media,
     /// The channel feature flags resolve with: the TUI storage channel, or `test` without roots, as TypeScript's test
@@ -248,6 +247,7 @@ impl Tui {
         // The viewer shows the media of the route it was opened over.
         if *before != route {
             crate::media::viewer::close(self);
+            crate::media::scan::pause(self);
         }
         match &route {
             Route::Plugin { .. } if *before != route => {
@@ -617,7 +617,6 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         panels: Default::default(),
         terminals: Default::default(),
         client_mcp: Default::default(),
-        composer: Default::default(),
         media: crate::media::Media::new(media_directory),
         flag_channel,
         flag_overrides,

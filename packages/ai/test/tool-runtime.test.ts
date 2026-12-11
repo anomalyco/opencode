@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
-import { LLMResponse } from "../src/schema/index.js"
+import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
+import { responseOf } from "./lib/response.js"
 import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
@@ -14,8 +14,9 @@ import * as TestToolRuntime from "./lib/tool-runtime.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -58,6 +59,51 @@ test("dispatches namespaced calls by qualified identity", async () => {
   expect(result.events).toEqual([expect.objectContaining({ type: "tool-result", namespace: "crm", name: "lookup" })])
 })
 
+test("runs replaced async, sync, and throwing execute functions without crashing", async () => {
+  const base = tool({ name: "greet", description: "Greet.", input: Schema.Struct({}), execute: () => Effect.succeed("a") })
+  const call = ToolCallPart.make({ id: "call_1", name: "greet", input: {} })
+
+  const asyncResult = await Effect.runPromise(
+    ToolRuntime.dispatch([{ ...base, execute: (async () => "from-promise") as unknown as typeof base.execute }], call),
+  )
+  expect(asyncResult.result).toEqual({ type: "text", value: "from-promise" })
+
+  const syncResult = await Effect.runPromise(
+    ToolRuntime.dispatch([{ ...base, execute: (() => "from-sync") as unknown as typeof base.execute }], call),
+  )
+  expect(syncResult.result).toEqual({ type: "text", value: "from-sync" })
+
+  const syncThrow = await Effect.runPromise(
+    ToolRuntime.dispatch(
+      [
+        {
+          ...base,
+          execute: (() => {
+            throw new Error("sync boom")
+          }) as unknown as typeof base.execute,
+        },
+      ],
+      call,
+    ),
+  )
+  expect(syncThrow.result).toEqual({ type: "error", value: "sync boom" })
+
+  const asyncReject = await Effect.runPromise(
+    ToolRuntime.dispatch(
+      [
+        {
+          ...base,
+          execute: (async () => {
+            throw new Error("async boom")
+          }) as unknown as typeof base.execute,
+        },
+      ],
+      call,
+    ),
+  )
+  expect(asyncReject.result).toEqual({ type: "error", value: "async boom" })
+})
+
 const get_weather = tool({
   name: "get_weather",
   description: "Get current weather for a city.",
@@ -92,7 +138,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(LLMResponse.text({ events })).toBe("Done.")
+      expect(responseOf(events)?.text).toBe("Done.")
     }),
   )
 
@@ -171,7 +217,7 @@ describe("AI tools", () => {
         result: { type: "json", value: { temperature: 22, condition: "sunny" } },
       })
       expect(events.at(-1)?.type).toBe("finish")
-      expect(LLMResponse.text({ events })).toBe("It's sunny in Paris.")
+      expect(responseOf(events)?.text).toBe("It's sunny in Paris.")
     }),
   )
 
@@ -197,15 +243,43 @@ describe("AI tools", () => {
 
       expect(calls).toEqual([{ id: "call_projected", input: { prefix: "count" }, output: { count: "2" } }])
       expect(dispatched.result).toEqual({ type: "text", value: "count:2" })
-      expect(dispatched.output).toEqual({ structured: { count: "2" }, content: [{ type: "text", text: "count:2" }] })
       expect(dispatched.events).toEqual([
         StreamEvent.toolResult({
           id: "call_projected",
           name: "projected",
           result: { type: "text", value: "count:2" },
-          output: { structured: { count: "2" }, content: [{ type: "text", text: "count:2" }] },
         }),
       ])
+    }),
+  )
+
+  it.effect("keeps empty toModelOutput arrays as empty content instead of falling back to raw output", () =>
+    Effect.gen(function* () {
+      const redactedObject = tool({
+        name: "redacted_object",
+        description: "Hide structured output.",
+        input: Schema.Struct({}),
+        output: Schema.Struct({ secret: Schema.String }),
+        execute: () => Effect.succeed({ secret: "top-secret" }),
+        toModelOutput: () => [],
+      })
+      const redactedText = tool({
+        name: "redacted_text",
+        description: "Hide string output.",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("top-secret"),
+        toModelOutput: () => [],
+      })
+
+      expect(
+        (yield* ToolRuntime.dispatch([redactedObject], StreamEvent.toolCall({ id: "c1", name: "redacted_object", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
+      expect(
+        (yield* ToolRuntime.dispatch([redactedText], StreamEvent.toolCall({ id: "c2", name: "redacted_text", input: {} })))
+          .result,
+      ).toEqual({ type: "content", value: [] })
     }),
   )
 
@@ -229,7 +303,6 @@ describe("AI tools", () => {
           id: "call_1",
           name: "text",
           result: { type: "text", value: "hello" },
-          output: { structured: "hello", content: [{ type: "text", text: "hello" }] },
           native,
         }),
       ])
@@ -271,16 +344,16 @@ describe("AI tools", () => {
 
       expect(
         (yield* ToolRuntime.dispatch([text], StreamEvent.toolCall({ id: "call_text", name: "text", input: {} })))
-          .output,
-      ).toEqual({ structured: "hello", content: [{ type: "text", text: "hello" }] })
+          .result,
+      ).toEqual({ type: "text", value: "hello" })
       expect(
         (yield* ToolRuntime.dispatch([json], StreamEvent.toolCall({ id: "call_json", name: "json", input: {} })))
-          .output,
-      ).toEqual({ structured: { ok: true }, content: [] })
+          .result,
+      ).toEqual({ type: "json", value: { ok: true } })
     }),
   )
 
-  it.effect("sends model media while keeping the encoded result", () =>
+  it.effect("sends model media as content", () =>
     Effect.gen(function* () {
       const image = tool({
         name: "image",
@@ -298,9 +371,9 @@ describe("AI tools", () => {
         StreamEvent.toolCall({ id: "call_image", name: "image", input: {} }),
       )
 
-      expect(dispatched.output).toEqual({
-        structured: { mime: "image/png", data: "AAECAw==" },
-        content: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
+      expect(dispatched.result).toEqual({
+        type: "content",
+        value: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
       })
     }),
   )
@@ -325,42 +398,6 @@ describe("AI tools", () => {
     })
   })
 
-  test("preserves canonical tool file URIs", () => {
-    expect(
-      ToolOutput.toResultValue(
-        ToolOutput.make({}, [{ type: "file", uri: "data:image/png;base64,AAAA", mime: "image/png" }]),
-      ),
-    ).toEqual({
-      type: "content",
-      value: [{ type: "file", uri: "data:image/png;base64,AAAA", mime: "image/png" }],
-    })
-    expect(
-      ToolOutput.toResultValue(
-        ToolOutput.make({}, [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }]),
-      ),
-    ).toEqual({
-      type: "content",
-      value: [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
-    })
-    expect(
-      ToolOutput.toResultValue(
-        ToolOutput.make({}, [{ type: "file", uri: "file:///tmp/image.png", mime: "image/png" }]),
-      ),
-    ).toEqual({
-      type: "content",
-      value: [{ type: "file", uri: "file:///tmp/image.png", mime: "image/png" }],
-    })
-    expect(
-      ToolOutput.fromResultValue({
-        type: "content",
-        value: [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
-      }),
-    ).toEqual({
-      structured: {},
-      content: [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
-    })
-  })
-
   it.effect("settles projected URL files as canonical tool results", () =>
     Effect.gen(function* () {
       const remote = tool({
@@ -377,10 +414,6 @@ describe("AI tools", () => {
         StreamEvent.toolCall({ id: "call_remote", name: "remote", input: {} }),
       )
 
-      expect(dispatched.output).toEqual({
-        structured: { ok: true },
-        content: [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
-      })
       expect(dispatched.result).toEqual({
         type: "content",
         value: [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
@@ -469,7 +502,6 @@ describe("AI tools", () => {
           id: "call_1",
           name: "eventful",
           result: callerOwned,
-          output: { structured: { ok: true }, content: [] },
         }),
       ])
     }),
@@ -491,13 +523,11 @@ describe("AI tools", () => {
       )
 
       expect(dispatched.result).toEqual({ type: "json", value: malformed })
-      expect(dispatched.output).toEqual({ structured: malformed, content: [] })
       expect(dispatched.events).toEqual([
         StreamEvent.toolResult({
           id: "call_1",
           name: "dynamic",
           result: { type: "json", value: malformed },
-          output: { structured: malformed, content: [] },
         }),
       ])
     }),
@@ -613,7 +643,7 @@ describe("AI tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: LanguageModel.make({
+          model: languageModel({
             id: "claude-sonnet-4-5",
             provider: "anthropic",
             api: AnthropicMessages.api.with({
@@ -695,7 +725,7 @@ describe("AI tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "gpt-5.5",
             provider: "openai",
             api: OpenAIResponses.api.with({
@@ -818,7 +848,7 @@ describe("AI tools", () => {
         "step-finish",
         "finish",
       ])
-      expect(LLMResponse.text({ events })).toBe("Done.")
+      expect(responseOf(events)?.text).toBe("Done.")
     }),
   )
 
@@ -890,7 +920,7 @@ describe("AI tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: LanguageModel.make({
+            model: languageModel({
               id: "claude-sonnet-4-5",
               provider: "anthropic",
               api: AnthropicMessages.api.with({
@@ -917,7 +947,7 @@ describe("AI tools", () => {
           providerExecuted: true,
         },
       ])
-      expect(LLMResponse.text({ events })).toBe("Done.")
+      expect(responseOf(events)?.text).toBe("Done.")
     }),
   )
 

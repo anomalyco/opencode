@@ -53,8 +53,6 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     # The HCL grammar, which the workspace takes from git at a tag, unlike its other grammars.
     "https://github.com/tree-sitter-grammars/tree-sitter-hcl",
-    # Integration branch pinned until the psychoscript changes land upstream.
+    # psychoscript and psychoscript-std, pinned to a release commit.
     "https://github.com/anomalyco/psychoscript",
-    # Pinned by psychoscript's `regex-budget`: fork holding five commits not upstream in ridiculousfish/regress.
-    "https://github.com/simonklee/regress",
 ]

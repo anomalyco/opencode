@@ -12,6 +12,8 @@ import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_ROW_LAYOUT,
   FORM_ITEMS,
+  ITEM_FORMS,
+  PROJECT_FORMS,
   LANES,
   navigationKey,
   ROW_ITEMS,
@@ -60,9 +62,11 @@ const SECTION: Section = {
   collapsible: false,
   collapsed: false,
   rows: [],
-  total: 0,
   more: 0,
   hiddenMark: undefined,
+  unread: [],
+  read: [],
+  running: 0,
 }
 
 const noop = () => {}
@@ -278,24 +282,23 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
               </For>
             </div>
           </DragDropProvider>
-          <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
-            <Button
-              variant="ghost"
-              size="small"
-              icon="outline-reset"
-              class="ms-[68px] self-start"
-              data-action="navigation-layout-reset"
-              onClick={() => update(() => resetLayout())}
-            >
-              {language.t("navigation.layout.reset")}
-            </Button>
-          </Show>
           <span class="sr-only" aria-live="polite">
             {announcement()}
           </span>
         </div>
       </DialogBody>
       <DialogFooter>
+        <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
+          <Button
+            variant="ghost"
+            icon="outline-reset"
+            class="me-auto"
+            data-action="navigation-layout-reset"
+            onClick={() => update(() => resetLayout())}
+          >
+            {language.t("navigation.layout.reset")}
+          </Button>
+        </Show>
         <Button variant="ghost" onClick={() => dialog.close()}>
           {language.t("common.cancel")}
         </Button>
@@ -464,11 +467,16 @@ function Chip(
                   <Menu.RadioGroup
                     value={props.form}
                     onChange={(value) => {
-                      if (value === "icon" || value === "name") props.onForm(item(), value)
+                      const form = ITEM_FORMS.find((entry) => entry === value)
+
+                      if (form) props.onForm(item(), form)
                     }}
                   >
-                    <Menu.RadioItem value="icon">{language.t("navigation.layout.form.icon")}</Menu.RadioItem>
-                    <Menu.RadioItem value="name">{language.t("navigation.layout.form.name")}</Menu.RadioItem>
+                    <For each={item() === "projectName" ? PROJECT_FORMS : (["icon", "name"] as const)}>
+                      {(form) => (
+                        <Menu.RadioItem value={form}>{language.t(`navigation.layout.form.${form}`)}</Menu.RadioItem>
+                      )}
+                    </For>
                   </Menu.RadioGroup>
                 </>
               )}

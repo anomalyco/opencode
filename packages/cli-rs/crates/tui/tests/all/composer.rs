@@ -1,4 +1,4 @@
-//! Exercise the composer, shell output, and client MCP tools against an in-memory transport.
+//! Exercise the session popup, shell output, and client MCP tools against an in-memory transport.
 
 use crate::support::{self, WAIT};
 
@@ -19,12 +19,14 @@ use opentui::testing::TestApp;
 use serde_json::{Value, json};
 
 const CHANNEL: &str = "test";
+/// 2100-01-01: a clock that starts here reads `0:00` whatever the real clock says.
+const FUTURE: u64 = 4_102_444_800_000;
 
 fn session(id: &str, parent: Option<&str>, title: &str, updated: u32) -> Value {
     json!({
         "id": id, "parentID": parent, "title": title, "projectID": "proj_test", "cost": 0,
         "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
-        "time": { "created": updated, "updated": updated },
+        "time": { "created": updated, "updated": updated, "busy": FUTURE },
         "location": { "directory": "/project" },
     })
 }
@@ -262,11 +264,12 @@ impl Harness {
         at(&self.app.text(), label)
     }
 
+    /// The popup's subagent rows, top to bottom.
     fn rows(&self) -> Vec<&'static str> {
         let text = self.app.text();
         let mut rows: Vec<_> = ["Scan", "Lint", "Test"]
             .into_iter()
-            .filter_map(|title| at(&text, &format!("Explore: {title} ()")).map(|(_, y)| (y, title)))
+            .filter_map(|title| at(&text, &row(title)).map(|(_, y)| (y, title)))
             .collect();
         rows.sort();
         rows.into_iter().map(|(_, title)| title).collect()
@@ -279,8 +282,8 @@ impl Harness {
         ["Scan", "Lint", "Test"]
             .into_iter()
             .filter(|title| {
-                at(&text, &format!("Explore: {title} ()"))
-                    .is_some_and(|(x, y)| capture.cell(u32::from(x), u32::from(y)).unwrap().bg == focused)
+                at(&text, &row(title))
+                    .is_some_and(|(x, y)| capture.cell(u32::from(x) + 1, u32::from(y)).unwrap().bg == focused)
             })
             .collect()
     }
@@ -302,6 +305,11 @@ impl Harness {
         }
         self.request("tools/call", params)["result"].clone()
     }
+}
+
+/// A popup row's title, between its glyph and the padding before its badge.
+fn row(title: &str) -> String {
+    format!(" {title} ")
 }
 
 fn at(screen: &str, label: &str) -> Option<(u16, u16)> {
@@ -391,19 +399,54 @@ fn the_client_mcp_socket_follows_a_restarted_service() {
     assert_eq!(opened, [socket(4096, "old"), socket(5000, "new")]);
 }
 
+/// `space` folds a branch and unfolds it, `ctrl+f` lists the failed rows, and `ctrl+d` arms the selected row, saying
+/// how much works below it; a second `ctrl+d` stops it and everything below, deepest first.
 #[test]
-fn the_subagents_tab_interrupts_a_running_subagent_and_hides_the_queued_dock() {
-    let harness = mount();
-    harness.tui.keymap.dispatch("session.child.first", None);
-    assert!(harness.wait(|harness| harness.app.text().contains("Explore: Scan ()")));
-    let text = harness.app.text();
-    assert!(text.contains("interrupt ctrl+d"), "{text}");
-    assert!(!text.contains("1 queued"), "the dock hides under the composer");
-    harness.tui.keymap.dispatch("composer.subagent.interrupt", None);
-    assert!(harness.wait(|harness| { !harness.requests("POST", "/api/session/ses_c/interrupt").is_empty() }));
+fn space_folds_a_branch_and_ctrl_d_twice_stops_it_and_its_children() {
+    let mut failed = session("ses_f", Some("ses_a"), "Lint (@explore subagent)", 2);
+    failed["outcome"] = json!("failed");
+    let sessions = [
+        session("ses_a", None, "Fix the parser", 3),
+        session("ses_c", Some("ses_a"), "Scan (@explore subagent)", 2),
+        session("ses_g", Some("ses_c"), "Test (@general subagent)", 2),
+        failed,
+    ];
+    let running = json!({ "ses_c": { "type": "running" }, "ses_g": { "type": "running" } });
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": running })),
+        MemoryRoute::json("POST", "/api/session/ses_g/interrupt", 200, &json!({ "interrupted": true })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Test"]), "{}", harness.app.text());
+    let footer = |harness: &Harness| harness.app.text().lines().find(|line| line.contains("ctrl+a")).map(str::to_owned);
+    let shown = footer(&harness).unwrap_or_default();
+    assert!(shown.contains("ctrl+f failed  ctrl+a all") && shown.contains("space fold  ctrl+d stop"), "{shown}");
+    assert!(harness.app.text().contains("▾ "), "{}", harness.app.text());
+    harness.app.press("space");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("▸ ")));
+    harness.app.press("space");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Test"]));
+    harness.app.press("ctrl+f");
+    assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
+    harness.app.press("ctrl+f");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Test"]));
+
+    harness.app.press("ctrl+d");
+    assert!(harness.wait(|harness| harness.app.text().contains("ctrl+d again to stop + 1 below")));
+    let interrupts = |harness: &Harness| -> Vec<String> {
+        let requests = harness.memory.requests().into_iter();
+        requests.filter(|logged| logged.path.ends_with("/interrupt")).map(|logged| logged.path).collect()
+    };
+    assert!(interrupts(&harness).is_empty(), "the first ctrl+d only arms");
+    harness.app.press("ctrl+d");
+    assert!(harness.wait(|harness| interrupts(harness).len() == 2));
+    assert_eq!(interrupts(&harness), ["/api/session/ses_g/interrupt", "/api/session/ses_c/interrupt"]);
+    assert!(harness.app.text().contains("Stopping Scan + 1 below"), "{}", harness.app.text());
     harness.app.press("escape");
-    assert!(harness.wait(|harness| harness.app.text().contains("1 queued")));
-    assert!(!harness.app.text().contains("Subagents"));
+    assert!(harness.wait(|harness| !harness.app.text().contains("Subagents")));
 }
 
 impl support::Mounted for Harness {
@@ -426,14 +469,13 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
         |harness| {
             harness.tui.keymap.dispatch("session.child.first", None);
         },
-        |screen| screen.contains("Explore: Scan ()"),
+        |screen| screen.contains(&row("Scan")) && screen.contains("ctrl+d stop"),
     );
     support::assert_restyles_in_place(
         mount,
         |harness| {
             harness.tui.keymap.dispatch("terminal.select", None);
             support::wait_for_all(&harness.app, &["+ New terminal", "vim"]);
-            harness.app.press("down");
             harness.app.press("enter");
             assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"] == "pty_1"));
             support::wait_for(&harness.app, TERMINAL_TEXT);
@@ -442,30 +484,47 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
     );
 }
 
-/// The picker opens on the first tab with something running, Subagents before Shell (#64972).
+/// The footer shows one pill for the most pressing work, without a key: with no subagent working, the shell's. A
+/// click on it opens the popup on its tab.
 #[test]
-fn the_picker_opens_on_the_first_busy_tab() {
-    // No subagent runs, so a running shell takes the picker to its tab.
+fn the_footer_pill_opens_the_popup_on_its_tab() {
     let mut routes = vec![MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} }))];
     routes.extend(self::routes());
     let harness = mount_routes(None, routes);
     shell_started(&harness);
     assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
-    assert!(!harness.app.text().contains("subagent"));
-    harness.tui.keymap.dispatch("session.child.first", None);
+    let text = harness.app.text();
+    let pill = text.lines().find(|line| line.contains("1 shell")).unwrap();
+    assert!(!pill.contains("working") && !pill.contains('↓'), "{pill}");
+    let (x, y) = harness.at("1 shell").unwrap();
+    harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
+    assert!(harness.app.text().contains("ctrl+d kill"), "{}", harness.app.text());
 }
 
+/// With subagents and a shell working, the pill counts the subagents, and `↓` opens the popup on them; `→`/`←` and
+/// `Tab`/`Shift+Tab` switch tabs, wrapping around.
 #[test]
-fn the_picker_opens_on_running_subagents_before_a_running_shell() {
+fn down_opens_the_subagents_and_the_arrows_and_tab_switch_tabs() {
     let harness = mount_family();
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 subagents  1 shell")), "{}", harness.app.text());
-    harness.tui.keymap.dispatch("session.child.first", None);
-    assert!(harness.wait(|harness| harness.app.text().contains("Scan")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 working")), "{}", harness.app.text());
+    assert!(!harness.app.text().contains("1 shell"));
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
     assert!(!harness.app.text().contains("make watch"));
-    harness.app.press("right");
-    assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
+    let steps = [
+        ("right", "make watch"),
+        ("tab", "+ New terminal"),
+        ("tab", " Scan "),
+        ("shift+tab", "+ New terminal"),
+        ("left", "make watch"),
+        ("left", " Scan "),
+    ];
+    for (key, shown) in steps {
+        harness.app.press(key);
+        assert!(harness.wait(|harness| harness.app.text().contains(shown)), "{key}: {}", harness.app.text());
+    }
 }
 
 fn shell_started(harness: &Harness) {
@@ -481,7 +540,7 @@ fn terminal_select_opens_the_terminal_list_and_enter_shows_the_terminal() {
     let harness = mount();
     harness.tui.keymap.dispatch("terminal.select", None);
     support::wait_for_all(&harness.app, &["+ New terminal", "vim"]);
-    harness.app.press("down");
+    // The listed terminals come first, the first one selected.
     harness.app.press("enter");
     assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"] == "pty_1"));
     assert!(!harness.app.text().contains("+ New terminal"));
@@ -571,7 +630,7 @@ fn the_subagent_selection_follows_the_keys_while_subagents_stream_under_a_restin
     let rows = harness.rows();
     assert_eq!(harness.focused(), [rows[0]]);
     // A stationary pointer must not change selection when rows redraw beneath it.
-    let (x, y) = harness.at(&format!("Explore: {} ()", rows[0])).unwrap();
+    let (x, y) = harness.at(&row(rows[0])).unwrap();
     harness.app.hover(x, y);
     for (key, expected) in [("down", 1), ("down", 2), ("up", 1)] {
         harness.app.press(key);
@@ -583,7 +642,7 @@ fn the_subagent_selection_follows_the_keys_while_subagents_stream_under_a_restin
         assert_eq!(harness.rows(), rows, "the order holds");
         assert_eq!(harness.focused(), [rows[expected]], "after {key}");
     }
-    let (x, y) = harness.at(&format!("Explore: {} ()", rows[2])).unwrap();
+    let (x, y) = harness.at(&row(rows[2])).unwrap();
     harness.app.hover(x, y);
     assert!(harness.wait(|harness| harness.focused() == [rows[2]]));
 }
@@ -608,11 +667,11 @@ fn a_finished_subagent_leaves_the_selection_on_its_row_index() {
     harness.emit("session.execution.succeeded", id(rows[2]));
     assert!(harness.wait(|harness| harness.rows() == [rows[0]]));
     assert_eq!(harness.focused(), [rows[0]]);
-    harness.app.press("up");
+    harness.app.press("escape");
     assert!(harness.wait(|harness| !harness.app.text().contains("Subagents")));
 }
 
-/// A subagent leaves the footer's count and the Subagents tab each time it goes idle, also after a resume, against a
+/// A subagent leaves the footer's pill and the Subagents tab each time it goes idle, also after a resume, against a
 /// server that lists running jobs but sends no job events (before `experimental.job.updated`).
 #[test]
 fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
@@ -644,22 +703,24 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
         assert!(harness.wait(|harness| harness.app.text().contains(expected)), "{}", harness.app.text());
     };
     let reads = listed(0);
-    count("2 subagents");
+    count("2 working");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 subagent");
+    count("1 working");
     // Resumed, the child runs a new job under the same ID, which the reconnect lists.
     harness.emit("session.execution.started", "ses_c");
     harness.memory.emit(&json!({ "id": "evt_again", "type": "server.connected", "data": {} }));
     listed(reads);
-    count("2 subagents");
+    count("2 working");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 subagent");
+    count("1 working");
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
 }
 
+/// Long titles and commands are cut at their end, and the badge after them keeps the row's right edge, in line with
+/// `esc` (E13-composer-row-truncation).
 #[test]
-fn long_composer_rows_truncate_with_a_gap_before_status() {
+fn long_popup_rows_cut_their_titles_before_the_badge() {
     let long = |tag: &str| format!("{tag} {}", "x".repeat(120));
     let sessions = [
         session("ses_a", None, "Fix the parser", 3),
@@ -668,6 +729,7 @@ fn long_composer_rows_truncate_with_a_gap_before_status() {
     ];
     let mut long_shell = shell();
     long_shell["command"] = json!(long("cmd"));
+    long_shell["time"]["started"] = json!(FUTURE);
     let mut routes = vec![MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} }))];
     routes.extend(self::routes());
     let harness = mount_routes(None, routes);
@@ -676,28 +738,27 @@ fn long_composer_rows_truncate_with_a_gap_before_status() {
         "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
         "data": { "info": long_shell },
     }));
-    assert!(harness.wait(|harness| harness.app.text().contains("1 shell")));
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.app.text().contains("alpha")));
-    let edge = harness.app.text().lines().find(|line| line.contains("esc")).unwrap().chars().count() - 1;
-    for (key, needle, tail) in [("", "alpha", "x Running"), ("ctrl+a", "beta", "x"), ("right", "cmd", "x")] {
+    let edge = harness.app.text().lines().find(|line| line.contains("esc")).unwrap().trim_end().chars().count();
+    for (key, needle) in [("", "alpha"), ("ctrl+a", "beta"), ("right", "cmd")] {
         if !key.is_empty() {
             harness.app.press(key);
             assert!(harness.wait(|harness| harness.app.text().contains(needle)));
         }
-        let row = harness.app.text().lines().find(|line| line.contains(needle)).unwrap().to_owned();
+        let row = harness.app.text().lines().find(|line| line.contains(needle)).unwrap().trim_end().to_owned();
         assert_eq!(row.chars().count(), edge, "{row:?}");
-        assert!(row.contains("...") && row.ends_with(tail), "{row:?}");
+        assert!(row.contains("xx…") && row.ends_with("  0:00"), "{row:?}");
     }
 }
 
 #[test]
-fn hovering_composer_rows_keeps_the_hand_pointer() {
+fn hovering_popup_rows_keeps_the_hand_pointer() {
     let harness = mount_family();
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows().len() == 3));
-    let (x, y) = harness.at(&format!("Explore: {} ()", harness.rows()[0])).unwrap();
-    for (mx, my) in [(x, y), (x + 2, y), (x, y + 1), (x + 2, y + 1)] {
+    let (x, y) = harness.at(&row(harness.rows()[0])).unwrap();
+    for (mx, my) in [(x, y), (x + 2, y), (x, y + 1), (x + 2, y + 2)] {
         harness.app.hover(mx, my);
         assert_eq!(harness.app.mouse_pointer(), MousePointer::POINTER);
     }

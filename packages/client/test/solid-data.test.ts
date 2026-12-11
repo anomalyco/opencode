@@ -10,6 +10,7 @@ import {
   type SessionInfo,
   type SessionMessageInfo,
 } from "../src/promise"
+import { turn, until } from "./fixture/turn"
 
 const session = (viewed: number): SessionInfo => ({
   id: "ses_refresh",
@@ -675,7 +676,7 @@ test("revalidates after an event overtakes an active session read", async () => 
       data: { sessionID: "ses_refresh", idle: 2 },
     }
     listeners.forEach((listener) => listener({ name: viewed.type, details: viewed }))
-    await Bun.sleep(20)
+    await turn()
     release()
     await initial
 
@@ -732,7 +733,7 @@ test("preserves a live session rename across concurrent session and family reads
     await wait(() => setup.data.session.get(stale.id) !== undefined)
     family.resolve()
     await initial
-    await Bun.sleep(0)
+    await turn()
 
     expect(setup.data.session.get(stale.id)?.title).toBe("Generated title")
   } finally {
@@ -1167,7 +1168,7 @@ test("ignores catalog updates for unloaded locations while refreshing loaded loc
         emit({ id: `evt_${type}_${location.directory}`, created: 1, type, location, data: {} })
       }
     }
-    await Bun.sleep(20)
+    await turn()
     expect(requests).toEqual([])
 
     for (const type of ["provider.updated", "model.updated", "command.updated", "agent.updated"] as const) {
@@ -1727,6 +1728,116 @@ test.each([
   }
 })
 
+test("a committed revert at a queued prompt keeps the replies delivered before it", async () => {
+  // msg_3 was queued during the first turn, so it keeps an ID older than msg_4, the reply delivered ahead of it.
+  const order = [1, 2, 4, 3, 5]
+  const setup = transcript(order.map((index) => notes(index, index)[0]))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(order.map((index) => `msg_00${index}`))
+
+    setup.emit({
+      id: "evt_revert",
+      created: 1,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 1, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_003" },
+    } as OpenCodeEvent)
+
+    expect(setup.ids()).toEqual(["msg_001", "msg_002", "msg_004"])
+  } finally {
+    setup.dispose()
+  }
+})
+test("a committed revert removes the messages from its boundary, not from an automation message before it", async () => {
+  const automation: SessionMessageInfo = {
+    id: "msg_aut_1_1",
+    type: "user",
+    text: "Automation prompt",
+    time: { created: 2 },
+  }
+  const setup = transcript([notes(1, 1)[0], automation, ...notes(3, 5)])
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(["msg_001", "msg_aut_1_1", "msg_003", "msg_004", "msg_005"])
+    setup.emit({
+      id: "evt_revert",
+      created: 6,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 6, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_004" },
+    })
+    expect(setup.ids()).toEqual(["msg_001", "msg_aut_1_1", "msg_003"])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a committed revert at an automation message reads the inbox again for prompts queued after it", async () => {
+  const automation: SessionMessageInfo = {
+    id: "msg_aut_1_1",
+    type: "user",
+    text: "Automation prompt",
+    time: { created: 2 },
+  }
+  const setup = transcript([notes(1, 1)[0], automation])
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    // An `ascending()` ID minted after the automation prompt sorts below it.
+    setup.emit({
+      id: "evt_input",
+      created: 3,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_refresh", seq: 3, version: 1 },
+      data: {
+        sessionID: "ses_refresh",
+        inboxID: "msg_002",
+        item: { type: "user", delivery: "queue", payload: { text: "Queued" } },
+      },
+    })
+    expect(setup.data.session.input.list("ses_refresh")).toEqual(["msg_002"])
+    setup.emit({
+      id: "evt_revert",
+      created: 4,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 4, version: 1 },
+      data: { sessionID: "ses_refresh", to: automation.id },
+    })
+    // The projector deleted the queued prompt, which the inbox no longer lists.
+    await wait(() => !setup.data.session.input.has("ses_refresh", "msg_002"))
+    expect(setup.ids()).toEqual(["msg_001"])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a committed revert older than the loaded history reads the transcript again", async () => {
+  const setup = transcript(notes(1, 30))
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    expect(setup.ids()).toEqual(notes(11, 30).map((message) => message.id))
+    setup.server.messages = notes(1, 4)
+    setup.server.requests.length = 0
+    setup.emit({
+      id: "evt_revert",
+      created: 31,
+      type: "session.revert.committed",
+      durable: { aggregateID: "ses_refresh", seq: 31, version: 1 },
+      data: { sessionID: "ses_refresh", to: "msg_005" },
+    })
+    await wait(
+      () =>
+        setup.ids().join() ===
+        notes(1, 4)
+          .map((message) => message.id)
+          .join(),
+    )
+    expect(setup.server.requests).toEqual(["message?limit=20&order=desc"])
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("a newest page too far ahead of the loaded history replaces it, and the older page that continued it", async () => {
   const older = Promise.withResolvers<void>()
   const setup = transcript(notes(1, 40))
@@ -2035,7 +2146,7 @@ test("ignores activity snapshots from an older connection", async () => {
     reads[1]?.resolve(Response.json({ data: { ses_new: { type: "running" } } }))
     await wait(() => setup.data.session.status("ses_new") === "running")
     reads[0]?.resolve(Response.json({ data: { ses_old: { type: "running" } } }))
-    await Bun.sleep(20)
+    await turn()
     expect(setup.data.session.status("ses_new")).toBe("running")
     expect(setup.data.session.status("ses_old")).toBe("idle")
   } finally {
@@ -2180,13 +2291,7 @@ function transcript(messages: SessionMessageInfo[]) {
   })
 }
 
-async function wait(check: () => boolean) {
-  const started = Date.now()
-  while (!check()) {
-    if (Date.now() - started > 2_000) throw new Error("Timed out waiting for condition")
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 test("a text or reasoning part already open when its message was read waits for its full text", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
@@ -2338,6 +2443,66 @@ test("a start seen before its message was read does not mark the loaded part as 
 
     emit("session.text.ended", { ordinal: 1, text: "Hello" })
     expect(content()).toMatchObject({ content: [{}, { type: "text", text: "Hello" }] })
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("session.model.selected replaces the stored model without keeping a stale variant", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () =>
+      Response.json({
+        data: {
+          id: "ses_model",
+          projectID: "prj_1",
+          agent: "build",
+          model: { providerID: "provider-a", id: "model-one", variant: "high" },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          location: { directory: "/project" },
+          metadata: {},
+          time: { created: 1, updated: 1 },
+        },
+      }),
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  try {
+    await setup.data.session.sync("ses_model")
+    expect(setup.data.session.get("ses_model")?.model).toEqual({
+      providerID: "provider-a",
+      id: "model-one",
+      variant: "high",
+    })
+    const event: OpenCodeEvent = {
+      id: "evt_switch",
+      created: 2,
+      type: "session.model.selected",
+      durable: { aggregateID: "ses_model", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_model",
+        model: { providerID: "provider-b", id: "model-two" },
+      },
+    }
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+    expect(setup.data.session.get("ses_model")?.model).toEqual({
+      providerID: "provider-b",
+      id: "model-two",
+    })
   } finally {
     setup.dispose()
   }

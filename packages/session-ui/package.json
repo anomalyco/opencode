@@ -1,6 +1,6 @@
 {
   "name": "@opencode/session-ui",
-  "version": "2.4.6",
+  "version": "2.5.1",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -42,6 +42,7 @@
     "./pierre/*": "./src/pierre/*.ts",
     "./context": "./src/context/index.ts",
     "./context/*": "./src/context/*.tsx",
+    "./media/experiment": "./src/media/experiment.ts",
     "./sources": "./src/sources/sources.ts",
     "./sources/experiment": "./src/sources/experiment.ts",
     "./sources/panel": "./src/sources/sources-panel.tsx",
@@ -49,6 +50,8 @@
     "./styles": "./src/styles/index.css",
     "./lab": "./src/lab/index.ts",
     "./tools/ansi": "./src/tools/ansi.ts",
+    "./tools/mcp-app-panel": "./src/tools/mcp-app-panel.ts",
+    "./tools/mcp-app-view": "./src/tools/mcp-app-view.tsx",
     "./tools/shell-output": "./src/tools/shell-output.ts",
     "./v2/*.css": "./src/v2/components/*.css",
     "./v2/*": "./src/v2/components/*.tsx"
@@ -74,6 +77,7 @@
     "@kobalte/core": "catalog:",
     "@opencode/client": "workspace:*",
     "@opencode/patchmark": "workspace:*",
+    "@opencode/schema": "workspace:*",
     "@opencode/ui": "workspace:*",
     "@opencode/util": "workspace:*",
     "@pierre/diffs": "catalog:",
