@@ -326,6 +326,7 @@ const layer = Layer.effect(
     const execution = yield* SessionExecution.Service
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
+    const rearms = new Map<ID, Latch.Latch>()
     const watches = yield* FiberMap.make<ID>()
     // Scheduled runs, one per automation, owned by leadership like watches.
     const runs = yield* FiberMap.make<ID>()
@@ -1076,11 +1077,32 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }).pipe(Effect.ignore)
 
-    const watch = Effect.fnUntraced(function* (id: ID, expires: number | null) {
+    const watch = Effect.fnUntraced(function* (id: ID) {
       // Expiry stops admission, but cannot cut a delivery between its inbox write and cursor commit.
       const delivery = yield* Semaphore.make(1)
+      // Opened by an update, so a new, shorter or removed expiry takes effect without waiting for an event.
+      const rearm = yield* Latch.make()
       const expire = Effect.gen(function* () {
-        yield* expireWatch(yield* find(id), yield* Clock.currentTimeMillis)
+        const row = yield* find(id)
+        const now = yield* Clock.currentTimeMillis
+        if (row.expires_at === null || now < row.expires_at) return false
+        yield* expireWatch(row, now)
+        return true
+      })
+      // Re-reads the expiry each time it wakes, so the watch ends at the expiry the row has now.
+      const expiry = Effect.gen(function* () {
+        while (true) {
+          yield* rearm.close
+          const row = yield* find(id)
+          const now = yield* Clock.currentTimeMillis
+          if (row.expires_at !== null && now >= row.expires_at) {
+            if (yield* delivery.withPermit(expire)) return
+            continue
+          }
+          yield* row.expires_at === null
+            ? rearm.await
+            : rearm.await.pipe(Effect.timeoutOption(row.expires_at - now), Effect.asVoid)
+        }
       })
       const open = Effect.gen(function* () {
         const row = yield* find(id)
@@ -1140,17 +1162,13 @@ const layer = Layer.effect(
           ),
         )
       }).pipe(Stream.unwrap, Stream.runDrain)
-      const run =
-        expires === null
-          ? open
-          : Effect.raceFirst(
-              open,
-              Effect.gen(function* () {
-                yield* Effect.sleep(Math.max(0, expires - (yield* Clock.currentTimeMillis)))
-                yield* delivery.withPermit(expire)
-              }),
-            )
-      yield* run.pipe(
+      rearms.set(id, rearm)
+      yield* Effect.raceFirst(open, expiry).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (rearms.get(id) === rearm) rearms.delete(id)
+          }),
+        ),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -1199,7 +1217,7 @@ const layer = Layer.effect(
           yield* disableWatch(row, now)
           continue
         }
-        yield* FiberMap.run(watches, row.id, watch(row.id, row.expires_at), { onlyIfMissing: true })
+        yield* FiberMap.run(watches, row.id, watch(row.id), { onlyIfMissing: true })
       }
       return active.length
     })
@@ -1534,15 +1552,28 @@ const layer = Layer.effect(
           row,
         )
         const moved = !isDeepStrictEqual(row.trigger, values.trigger)
+        // prepare may wait on a permission prompt, so a run may have settled meanwhile. A kept trigger keeps the slot,
+        // cursor and status that run left, so its slot never runs twice, a finished `at` stays done and a pause holds.
+        const current = yield* find(row.id)
+        const next = {
+          ...values,
+          ...(!moved && {
+            next_due_at: values.next_due_at === row.next_due_at ? current.next_due_at : values.next_due_at,
+            event_position: values.event_position && {
+              ...values.event_position,
+              ...(current.event_position && { cursor: current.event_position.cursor }),
+            },
+          }),
+        }
         // A finished automation given a new trigger or expiry runs again.
-        const retriggered = row.status === "done" && (moved || input.expires !== undefined)
+        const retriggered = current.status === "done" && (moved || input.expires !== undefined)
         yield* db
           .update(AutomationTable)
           .set({
-            ...values,
+            ...next,
             ...(input.state !== undefined && { state: input.state }),
             status:
-              retriggered && (values.trigger.type === "event" || values.next_due_at !== null) ? "active" : row.status,
+              retriggered && (next.trigger.type === "event" || next.next_due_at !== null) ? "active" : current.status,
             failures: 0,
             retry_at: null,
             time_updated: now,
@@ -1552,6 +1583,9 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         // The new row is written before the old watch closes, so the loop reopens it on the new trigger.
         if (moved) yield* FiberMap.remove(watches, row.id)
+        // A kept watch re-reads its expiry now, so a new, shorter or removed one applies before the next event.
+        const rearm = rearms.get(row.id)
+        if (!moved && rearm) yield* rearm.open
         yield* doorbell.open
         return info(yield* find(row.id))
       }),

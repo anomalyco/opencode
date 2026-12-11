@@ -2532,6 +2532,58 @@ describe("Automation", () => {
       }),
     )
 
+    it.effect("keeps what a run settled while an update waited for approval", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [{ action: "*", resource: "*", effect: "ask" }]
+        const created = yield* answerAsks
+        const automation = yield* automations.create(
+          { sessionID, name: "thread", trigger: every("1 minute"), action: code(watchThread, { channel: "#ops" }) },
+          invocation,
+        )
+        yield* Fiber.interrupt(created.answerLoop)
+
+        // The update waits on its approval while the due slot runs.
+        const bus = yield* Bus.Service
+        const asked = yield* Queue.unbounded<Permission.Request>()
+        const unsubscribe = yield* bus.listen((event) =>
+          event.type === Permission.Event.Asked.type
+            ? Queue.offer(asked, event.data as Permission.Request).pipe(Effect.asVoid)
+            : Effect.void,
+        )
+        yield* Effect.addFinalizer(() => unsubscribe)
+        const update = yield* automations
+          .update({ id: automation.id, action: code(watchThread, { channel: "#dev" }) }, invocation)
+          .pipe(Effect.forkChild)
+        const first = yield* Queue.take(asked)
+        slack.replies = 1
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        const ran = yield* automations.get(automation.id)
+        expect(ran).toMatchObject({ runCount: 1 })
+
+        const answer = (request: Permission.Request) =>
+          Effect.gen(function* () {
+            const instances = yield* Instance.Service
+            const session = yield* Session.Service.use((sessions) => sessions.get(sessionID))
+            yield* Permission.Service.use((permission) =>
+              permission.reply({ requestID: request.id, reply: "once" }),
+            ).pipe(instances.provide(session))
+          })
+        yield* answer(first)
+        const answers = yield* Queue.take(asked).pipe(Effect.flatMap(answer), Effect.forever, Effect.forkChild)
+        yield* Fiber.join(update)
+        yield* Fiber.interrupt(answers)
+
+        // The slot the run used is not due again.
+        const updated = yield* automations.get(automation.id)
+        expect(updated).toMatchObject({ status: "active", runCount: 1, action: { args: { channel: "#dev" } } })
+        expect(updated.nextDueAt).toEqual(ran.nextDueAt)
+        yield* automations.tick
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1 })
+      }),
+    )
+
     it.effect("asks for resource-scoped ask rules at creation, and still needs a person for them at run time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()

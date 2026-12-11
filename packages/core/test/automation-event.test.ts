@@ -800,6 +800,23 @@ it.effect("skips an oversized rendered event prompt without creating a child", (
   }),
 )
 
+it.effect("an open watch follows an expiry removed or shortened by an update", () =>
+  Effect.gen(function* () {
+    const f = yield* setup()
+    const a = yield* f.create({ expires: "in 10 seconds" })
+    yield* f.start
+    yield* f.opened
+    yield* f.automations.update({ id: a.id, expires: false }, invocation)
+    yield* TestClock.adjust("11 seconds")
+    yield* Effect.yieldNow
+    expect(yield* f.automations.get(a.id)).toMatchObject({ status: "active", expires: undefined })
+    yield* f.automations.update({ id: a.id, expires: "in 5 seconds" }, invocation)
+    yield* TestClock.adjust("6 seconds")
+    const row = yield* f.settled(a.id, (row) => row.status !== "active")
+    expect(row).toMatchObject({ status: "done", lastOutcome: "expired" })
+  }),
+)
+
 for (const stop of ["terminated", "permission revoked", "expired"]) {
   it.effect(`stops the stream without a wake: ${stop}`, () =>
     Effect.gen(function* () {
