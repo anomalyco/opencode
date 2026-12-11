@@ -7,7 +7,7 @@ mod example {
     use opencode_ai::{AiErrorReason, Client, ImageRequest, Result, providers::openai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<String> {
-        let mut provider = openai::provider();
+        let mut provider = openai::OpenAi::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

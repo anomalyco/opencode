@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 use opencode_ai::providers::{google, google_vertex};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, AwaitOptions, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset,
-    MediaSource, ModelDefinition, PollConfig, Provider,
+    AiErrorReason, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset, MediaSource,
+    ModelDefinition, PollConfig, Provider,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};
@@ -93,7 +93,7 @@ const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
 
 #[tokio::test]
 async fn google_interactions_images_start_masks_annotations_and_upscale() {
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image_with(
@@ -288,7 +288,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
 
 #[tokio::test]
 async fn google_interactions_images_polling_multi_output_files_cancel_errors_vertex_and_catalog() {
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image_with(
@@ -371,11 +371,8 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
 
     let mut stream = c_poll
         .image()
-        .stream_with(
-            ImageRequest::new(model.clone(), "Layers"),
-            AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(5))),
-            Default::default(),
-        )
+        .stream(ImageRequest::new(model.clone(), "Layers"))
+        .poll(PollConfig::new().interval(Duration::from_secs(5)))
         .await
         .unwrap();
     let h = tokio::spawn(async move {
@@ -450,7 +447,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     );
 
     // Vertex project + Express Mode URLs & vertex metadata key
-    let gv_proj = google_vertex::provider()
+    let gv_proj = google_vertex::GoogleVertex::builder()
         .project("vertex-project")
         .location("global")
         .access_token("vertex-token")
@@ -481,7 +478,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
             .contains_key("vertex")
     );
 
-    let gv_express = google_vertex::provider()
+    let gv_express = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
         .build()
         .image_with(
@@ -493,7 +490,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         gv_express.base_url(),
         Some("https://aiplatform.googleapis.com/v1beta1/locations/global")
     );
-    let gv_eu = google_vertex::provider()
+    let gv_eu = google_vertex::GoogleVertex::builder()
         .project("vertex-project")
         .location("eu")
         .access_token("vertex-token")
@@ -511,7 +508,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     );
 
     // Primary Google provider serves both google-images (default) and google-interactions-images
-    let google_provider = google::provider();
+    let google_provider = google::Google::from_env();
     assert_eq!(
         google_provider.image("gemini-3.1-flash-image").api().name(),
         "google-images"
@@ -535,11 +532,19 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         .build()
         .unwrap();
     assert_eq!(
-        catalog_provider.model("special-model").api().name(),
+        catalog_provider
+            .try_model("special-model")
+            .unwrap()
+            .api()
+            .name(),
         "responses"
     );
     assert_eq!(
-        catalog_provider.model("default-model").api().name(),
+        catalog_provider
+            .try_model("default-model")
+            .unwrap()
+            .api()
+            .name(),
         "chat-completions"
     );
 }

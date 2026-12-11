@@ -118,8 +118,8 @@ fn assert_usage(res: &TextResponse) {
 #[test]
 fn zai_owns_standard_and_coding_plan_endpoints_and_bearer_credentials() {
     let client = offline_client();
-    let std_provider = zai::provider().api_key("fixture");
-    let coding_provider = zai_coding_plan::provider().api_key("fixture");
+    let std_provider = zai::Zai::from_env().api_key("fixture");
+    let coding_provider = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
 
     let cases = [
         (
@@ -135,13 +135,13 @@ fn zai_owns_standard_and_coding_plan_endpoints_and_bearer_credentials() {
             "zai-coding-plan",
         ),
         (
-            zai_coding_plan::messages_model(&coding_provider, "glm-5.3"),
+            coding_provider.messages("glm-5.3"),
             "https://api.z.ai/api/anthropic/v1",
             "https://api.z.ai/api/anthropic/v1/messages",
             "zai-coding-plan",
         ),
         (
-            zai_coding_plan::responses_model(&coding_provider, "glm-5.3"),
+            coding_provider.responses("glm-5.3"),
             "https://api.z.ai/api/v1",
             "https://api.z.ai/api/v1/responses",
             "zai-coding-plan",
@@ -197,17 +197,19 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
     ];
 
     for provider in [
-        zai::provider()
+        zai::Zai::from_env()
             .base_url("https://gateway.example/custom")
-            .auth(AuthSource::header("x-test-key", "fixture")),
-        zai_coding_plan::provider()
+            .auth(AuthSource::header("x-test-key", "fixture"))
+            .into_provider(),
+        zai_coding_plan::ZaiCodingPlan::from_env()
             .base_url("https://gateway.example/custom")
-            .auth(AuthSource::header("x-test-key", "fixture")),
+            .auth(AuthSource::header("x-test-key", "fixture"))
+            .into_provider(),
     ] {
         for (model_id, supported) in model_matrix {
             let compiled = client
                 .compile_request(
-                    &Request::prompt(provider.model(*model_id), "Hello")
+                    &Request::prompt(provider.try_model(*model_id).unwrap(), "Hello")
                         .max_tokens(123)
                         .tools([lookup_tool()])
                         .native_entry(
@@ -242,7 +244,7 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
             Some(json!({ "clear_thinking": false })),
             Some(json!({ "type": "enabled", "clear_thinking": true })),
         ] {
-            let mut req = Request::prompt(provider.model("glm-5.2"), "Hello")
+            let mut req = Request::prompt(provider.try_model("glm-5.2").unwrap(), "Hello")
                 .tools([lookup_tool()])
                 .native_entry("toolStream", false)
                 .native_entry("doSample", false)
@@ -270,8 +272,10 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
 fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
     let client = offline_client();
     for provider in [
-        zai::provider().api_key("fixture"),
-        zai_coding_plan::provider().api_key("fixture"),
+        zai::Zai::from_env().api_key("fixture").into_provider(),
+        zai_coding_plan::ZaiCodingPlan::from_env()
+            .api_key("fixture")
+            .into_provider(),
     ] {
         for (model_id, with_tools, override_val, expected) in [
             ("glm-6.1", false, None, None),
@@ -279,7 +283,7 @@ fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
             ("glm-6.1", true, Some(false), Some(false)),
             ("future-model", true, Some(true), Some(true)),
         ] {
-            let mut req = Request::prompt(provider.model(model_id), "Hello");
+            let mut req = Request::prompt(provider.try_model(model_id).unwrap(), "Hello");
             if with_tools {
                 req = req.tools([lookup_tool()]);
             }
@@ -298,8 +302,8 @@ fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
 #[test]
 fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
     let client = offline_client();
-    let std_provider = zai::provider().api_key("fixture");
-    let coding = zai_coding_plan::provider().api_key("fixture");
+    let std_provider = zai::Zai::from_env().api_key("fixture");
+    let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
 
     for effort in [
         "none",
@@ -325,17 +329,14 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(zai_coding_plan::messages_model(&coding, "glm-5.3"), "Hello")
+                &Request::prompt(coding.messages("glm-5.3"), "Hello")
                     .native_entry("effort", effort),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(
-                    zai_coding_plan::responses_model(&coding, "glm-5.3"),
-                    "Hello",
-                )
-                .native_entry("reasoningEffort", effort),
+                &Request::prompt(coding.responses("glm-5.3"), "Hello")
+                    .native_entry("reasoningEffort", effort),
             )
             .unwrap();
         assert_eq!(std_chat.body["reasoning_effort"], effort);
@@ -348,7 +349,7 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
     }
 
     for ty in ["enabled", "adaptive", "disabled"] {
-        let model = zai_coding_plan::provider()
+        let model = zai_coding_plan::ZaiCodingPlan::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
@@ -365,7 +366,7 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
 #[test]
 fn zai_coding_chat_sends_pdfs_from_tool_results_as_file_parts() {
     let client = offline_client();
-    let model = zai_coding_plan::provider()
+    let model = zai_coding_plan::ZaiCodingPlan::from_env()
         .api_key("fixture")
         .model("glm-5.3-flash");
     let compiled = client
@@ -415,7 +416,7 @@ fn zai_coding_chat_sends_pdfs_from_tool_results_as_file_parts() {
 #[test]
 fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning() {
     let client = offline_client();
-    let model = zai::provider()
+    let model = zai::Zai::from_env()
         .api_key("fixture")
         .model_with(
             "glm-5.3",
@@ -431,8 +432,8 @@ fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning()
         AiErrorReason::InvalidRequest { message, .. } if message.contains("clear_thinking")
     ));
 
-    let coding = zai_coding_plan::provider().api_key("fixture");
-    let msg_model = zai_coding_plan::messages_model(&coding, "glm-5.3");
+    let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
+    let msg_model = coding.messages("glm-5.3");
     let mut signed = ReasoningPart::new("signed");
     let mut inner = Map::new();
     inner.insert("signature".into(), Value::String("opaque".into()));
@@ -479,7 +480,7 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
         overlay.insert("reasoning_effort".into(), json!("max"));
         overlay.insert("extension".into(), json!(true));
 
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .base_url("https://gateway.example/custom")
             .model_with(
@@ -528,8 +529,8 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             }))
             .build()
             .unwrap();
-        let coding = zai_coding_plan::provider().api_key("fixture");
-        let model = zai_coding_plan::responses_model(&coding, "glm-5.3");
+        let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
+        let model = coding.responses("glm-5.3");
         client
             .generate(Request::prompt(model, "Hello"))
             .await
@@ -558,7 +559,7 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             }))
             .build()
             .unwrap();
-        let model = zai_coding_plan::provider()
+        let model = zai_coding_plan::ZaiCodingPlan::from_env()
             .api_key("fixture")
             .base_url("https://gateway.example/messages/v1")
             .model_with(
@@ -598,7 +599,7 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
         ("zai-chat/glm-5-3-streams-max-effort", Some("max")),
     ] {
         let (client, transport) = client_for(slug);
-        let provider = zai::provider().api_key("fixture");
+        let provider = zai::Zai::from_env().api_key("fixture");
         let mut def = ModelDefinition::default();
         if let Some(e) = effort {
             def = def.native_default("reasoningEffort", e);
@@ -626,7 +627,7 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
     {
         let slug = "zai-chat/glm-5-3-preserves-reasoning-through-a-tool-loop-and-follow-up";
         let (client, transport) = client_for(slug);
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
@@ -692,7 +693,7 @@ async fn replays_all_zai_capability_cassettes() {
     // 1. GLM 5.3 rejects disabled thinking (HTTP 400 base64 body)
     {
         let (client, transport) = client_for("zai-chat/glm-5-3-rejects-disabled-thinking");
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
@@ -744,7 +745,7 @@ async fn replays_all_zai_capability_cassettes() {
     ] {
         {
             let (client, transport) = client_for(slug);
-            let model = zai::provider()
+            let model = zai::Zai::from_env()
                 .api_key("fixture")
                 .model_with(
                     model_id,
@@ -787,7 +788,7 @@ async fn replays_all_zai_capability_cassettes() {
         ("zai-chat/glm-5-2-streams-max-effort", "max"),
     ] {
         let (client, transport) = client_for(slug);
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.2",
@@ -816,7 +817,7 @@ async fn replays_all_zai_capability_cassettes() {
     // 4. GLM 5.3 Flash reads image bytes (1 cassette)
     {
         let (client, transport) = client_for("zai-chat/glm-5-3-flash-reads-image-bytes");
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3-flash",
@@ -860,7 +861,7 @@ async fn replays_all_zai_capability_cassettes() {
     // 5. GLM 5.3 returns a JSON object (1 cassette)
     {
         let (client, transport) = client_for("zai-chat/glm-5-3-returns-a-json-object");
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
@@ -888,7 +889,7 @@ async fn replays_all_zai_capability_cassettes() {
     {
         let (client, transport) =
             client_for("zai-chat/glm-4-5-calls-a-tool-without-streaming-arguments");
-        let model = zai::provider().api_key("fixture").model("glm-4.5");
+        let model = zai::Zai::from_env().api_key("fixture").model("glm-4.5");
         let schema: Map<String, Value> = serde_json::from_value(json!({
             "type": "object",
             "properties": { "city": { "type": "string", "enum": ["Paris"] } },

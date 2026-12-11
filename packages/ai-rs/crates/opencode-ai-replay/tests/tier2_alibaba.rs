@@ -147,7 +147,7 @@ fn alibaba_owns_regional_shared_and_workspace_endpoints() {
         REGION_EU_CENTRAL_1,
         REGION_AP_NORTHEAST_1,
     ] {
-        let provider = alibaba::provider_workspace(region, "llm-fixture").api_key("fixture");
+        let provider = alibaba::Alibaba::workspace(region, "llm-fixture").api_key("fixture");
         assert_eq!(
             provider.model("qwen-plus-us").api().name(),
             "chat-completions"
@@ -193,7 +193,7 @@ fn alibaba_owns_regional_shared_and_workspace_endpoints() {
         (REGION_CN_HONGKONG, "cn-hongkong.dashscope.aliyuncs.com"),
         (REGION_US_EAST_1, "dashscope-us.aliyuncs.com"),
     ] {
-        let provider = alibaba::provider(region).unwrap().api_key("fixture");
+        let provider = alibaba::Alibaba::region(region).unwrap().api_key("fixture");
         for (api, base_suffix) in apis {
             let model = provider
                 .model_with("qwen3.8-max", ModelDefinition::api(api))
@@ -211,7 +211,7 @@ fn alibaba_owns_regional_shared_and_workspace_endpoints() {
 
 #[test]
 fn alibaba_requires_explicit_placement_and_supports_base_url_override() {
-    let err = alibaba::try_provider(AlibabaConfig::default()).unwrap_err();
+    let err = alibaba::Alibaba::from_config(AlibabaConfig::default()).unwrap_err();
     assert!(matches!(
         err.reason(),
         AiErrorReason::ProviderConfiguration { provider, message }
@@ -219,7 +219,7 @@ fn alibaba_requires_explicit_placement_and_supports_base_url_override() {
     ));
 
     for region in [REGION_EU_CENTRAL_1, REGION_AP_NORTHEAST_1, "future-region"] {
-        let err = alibaba::provider(region).unwrap_err();
+        let err = alibaba::Alibaba::region(region).unwrap_err();
         assert!(matches!(
             err.reason(),
             AiErrorReason::ProviderConfiguration { provider, message }
@@ -234,7 +234,7 @@ fn alibaba_requires_explicit_placement_and_supports_base_url_override() {
             .workspace_id("ignored")
             .with_base_url("https://gateway.example/prefix"),
     ] {
-        let provider = alibaba::try_provider(config).unwrap();
+        let provider = alibaba::Alibaba::from_config(config).unwrap();
         for api in ["chat-completions", "messages", "responses"] {
             let model = provider
                 .model_with("unchanged-id", ModelDefinition::api(api))
@@ -243,7 +243,7 @@ fn alibaba_requires_explicit_placement_and_supports_base_url_override() {
         }
     }
 
-    let ws_model = alibaba::provider_workspace("future-region", "llm-fixture")
+    let ws_model = alibaba::Alibaba::workspace("future-region", "llm-fixture")
         .model_with("new-model", ModelDefinition::api("chat-completions"))
         .unwrap();
     assert_eq!(
@@ -256,7 +256,7 @@ fn alibaba_requires_explicit_placement_and_supports_base_url_override() {
 fn alibaba_resolves_explicit_auth_and_api_keys() {
     let client = offline_client();
     for api in ["chat-completions", "messages", "responses"] {
-        let explicit = alibaba::provider(REGION_AP_SOUTHEAST_1)
+        let explicit = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
             .unwrap()
             .api_key("explicit")
             .model_with("qwen3.8-max", ModelDefinition::api(api))
@@ -273,7 +273,7 @@ fn alibaba_resolves_explicit_auth_and_api_keys() {
             Some("Bearer explicit")
         );
 
-        let custom_header = alibaba::provider(REGION_AP_SOUTHEAST_1)
+        let custom_header = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
             .unwrap()
             .auth(AuthSource::header("x-custom-key", "custom"))
             .model_with("qwen3.8-max", ModelDefinition::api(api))
@@ -296,7 +296,7 @@ fn alibaba_resolves_explicit_auth_and_api_keys() {
 #[test]
 fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() {
     let client = offline_client();
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
 
@@ -312,19 +312,19 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     ] {
         let chat = client
             .compile_request(
-                &Request::prompt(alibaba::chat_model(&provider, "qwen3.8-max"), "Hello")
+                &Request::prompt(provider.chat("qwen3.8-max"), "Hello")
                     .native_entry("reasoningEffort", effort),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(alibaba::messages_model(&provider, "qwen3.8-max"), "Hello")
+                &Request::prompt(provider.messages("qwen3.8-max"), "Hello")
                     .native_entry("effort", effort),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(alibaba::responses_model(&provider, "qwen3.8-max"), "Hello")
+                &Request::prompt(provider.responses("qwen3.8-max"), "Hello")
                     .native_entry("reasoningEffort", effort),
             )
             .unwrap();
@@ -341,7 +341,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     for enable_thinking in [true, false] {
         let chat = client
             .compile_request(
-                &Request::prompt(alibaba::chat_model(&provider, "qwen3.7-plus"), "Hello")
+                &Request::prompt(provider.chat("qwen3.7-plus"), "Hello")
                     .tools([lookup_tool()])
                     .max_tokens(1234)
                     .top_k(20)
@@ -391,7 +391,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
 
         let responses = client
             .compile_request(
-                &Request::prompt(alibaba::responses_model(&provider, "qwen3.7-plus"), "Hello")
+                &Request::prompt(provider.responses("qwen3.7-plus"), "Hello")
                     .native_entry("enableThinking", enable_thinking)
                     .native_entry("store", false)
                     .native_entry("previousResponseId", "resp_previous"),
@@ -416,7 +416,7 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
     ] {
         let messages = client
             .compile_request(
-                &Request::prompt(alibaba::messages_model(&provider, "qwen3.7-plus"), "Hello")
+                &Request::prompt(provider.messages("qwen3.7-plus"), "Hello")
                     .native_entry("thinking", thinking_in),
             )
             .unwrap();
@@ -427,13 +427,13 @@ fn alibaba_keeps_native_reasoning_controls_and_future_efforts_on_selected_api() 
 #[test]
 fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
     let client = offline_client();
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
 
     let chat_with_limit = client
         .compile_request(
-            &Request::prompt(alibaba::chat_model(&provider, "qwen3.7-plus"), "hi")
+            &Request::prompt(provider.chat("qwen3.7-plus"), "hi")
                 .max_tokens(32_000)
                 .native_entry("enableThinking", true)
                 .native_entry("thinkingBudget", 131_071),
@@ -443,7 +443,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 
     let chat_no_limit = client
         .compile_request(
-            &Request::prompt(alibaba::chat_model(&provider, "qwen3.7-plus"), "hi")
+            &Request::prompt(provider.chat("qwen3.7-plus"), "hi")
                 .native_entry("enableThinking", true)
                 .native_entry("thinkingBudget", 131_071),
         )
@@ -452,7 +452,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 
     let messages = client
         .compile_request(
-            &Request::prompt(alibaba::messages_model(&provider, "qwen3.7-plus"), "hi")
+            &Request::prompt(provider.messages("qwen3.7-plus"), "hi")
                 .max_tokens(32_000)
                 .native_entry(
                     "thinking",
@@ -469,7 +469,7 @@ fn alibaba_fits_explicit_thinking_budgets_to_half_output_limit() {
 #[test]
 fn alibaba_validates_malformed_options_before_execution() {
     let client = offline_client();
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
 
@@ -500,10 +500,10 @@ fn alibaba_validates_malformed_options_before_execution() {
 #[test]
 fn alibaba_preserves_unsigned_and_signed_messages_thinking_without_budget() {
     let client = offline_client();
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
-    let model = alibaba::messages_model(&provider, "qwen3.8-max");
+    let model = provider.messages("qwen3.8-max");
 
     let mut signed = ReasoningPart::new("signed");
     let mut inner = Map::new();
@@ -560,7 +560,7 @@ async fn alibaba_serializes_messages_config_request_controls_and_http_overlay() 
         .build()
         .unwrap();
 
-    let provider = alibaba::provider_base_url("https://gateway.example/v1").api_key("fixture");
+    let provider = alibaba::Alibaba::from_base_url("https://gateway.example/v1").api_key("fixture");
 
     let mut overlay = Map::new();
     overlay.insert("output_config".into(), json!({ "effort": "medium" }));
@@ -623,10 +623,10 @@ async fn alibaba_responses_lowers_hosted_tools_named_choice_and_replays_web_extr
         .build()
         .unwrap();
 
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
-    let model = alibaba::responses_model(&provider, "qwen3.8-max");
+    let model = provider.responses("qwen3.8-max");
     let req = Request::prompt(model.clone(), "Hello").tools([
         alibaba::web_search(),
         alibaba::web_extractor(),
@@ -693,7 +693,7 @@ async fn alibaba_responses_lowers_hosted_tools_named_choice_and_replays_web_extr
 
 #[tokio::test]
 async fn replays_all_alibaba_effort_cassettes() {
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
 
@@ -798,7 +798,7 @@ async fn replays_all_alibaba_effort_cassettes() {
 
 #[tokio::test]
 async fn replays_all_alibaba_tool_loop_and_follow_up_cassettes() {
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
 
@@ -894,7 +894,7 @@ async fn replays_all_alibaba_tool_loop_and_follow_up_cassettes() {
 
 #[tokio::test]
 async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
     let png = restroom_png();
@@ -1040,7 +1040,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
 
 #[tokio::test]
 async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
-    let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
 
@@ -1048,7 +1048,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     {
         let (client, transport) = client_for("alibaba-chat/qwen-3-8-max-returns-a-json-object");
         let req = Request::prompt(
-            alibaba::chat_model(&provider, "qwen3.8-max"),
+            provider.chat("qwen3.8-max"),
             "Return a JSON object with one key \"city\" set to the capital city of France.",
         )
         .native_entry("reasoningEffort", "none")
@@ -1065,7 +1065,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     {
         let (client, transport) = client_for("alibaba-messages/qwen-3-8-max-follows-a-json-schema");
         let req = Request::prompt(
-            alibaba::messages_model(&provider, "qwen3.8-max"),
+            provider.messages("qwen3.8-max"),
             "Return a JSON object with one key \"city\" set to the capital city of France.",
         )
         .native_entry("thinking", json!({ "type": "disabled" }))
@@ -1095,7 +1095,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     {
         let (client, transport) =
             client_for("alibaba-responses/qwen-3-8-max-continues-a-stored-response");
-        let model = alibaba::responses_model(&provider, "qwen3.8-max");
+        let model = provider.responses("qwen3.8-max");
         let (_, events) = collect_events(
             &client,
             Request::prompt(
@@ -1148,7 +1148,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     {
         let (client, transport) =
             client_for("alibaba-responses/qwen-3-8-max-uses-hosted-web-search-and-extraction");
-        let model = alibaba::responses_model(&provider, "qwen3.8-max");
+        let model = provider.responses("qwen3.8-max");
         let prompt = "Use web search to find Alibaba Cloud Model Studio's official documentation, then use web_extractor to read the page. Give a brief summary with the source URL.";
         let (res, events) = collect_events(
             &client,
@@ -1203,7 +1203,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
     {
         let (client, transport) =
             client_for("alibaba-responses/qwen-3-8-max-uses-hosted-code-interpreter");
-        let model = alibaba::responses_model(&provider, "qwen3.8-max");
+        let model = provider.responses("qwen3.8-max");
         let (res, events) = collect_events(
             &client,
             Request::prompt(

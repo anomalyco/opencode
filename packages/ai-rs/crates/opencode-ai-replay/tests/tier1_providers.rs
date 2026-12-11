@@ -200,7 +200,7 @@ fn golden_weather_req(model: Model, max_tokens: u64, temperature: Option<f64>) -
 
 #[tokio::test]
 async fn replays_cerebras_all_cassettes() {
-    let model = cerebras::provider()
+    let model = cerebras::Cerebras::from_env()
         .api_key("fixture")
         .model("gpt-oss-120b");
 
@@ -260,7 +260,7 @@ async fn replays_cerebras_all_cassettes() {
 
 #[tokio::test]
 async fn replays_deepinfra_all_cassettes() {
-    let model = deepinfra::provider()
+    let model = deepinfra::DeepInfra::from_env()
         .api_key("fixture")
         .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
@@ -333,8 +333,8 @@ async fn replays_cloudflare_all_cassettes() {
             "cloudflare-ai-gateway/cloudflare-ai-gateway-workers-ai-llama-3-1-8b-text",
             cloudflare_replay_options(false),
         );
-        let model =
-            cloudflare_ai_gateway::model_for(gw_cfg(), "workers-ai/@cf/meta/llama-3.1-8b-instruct");
+        let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(gw_cfg())
+            .model("workers-ai/@cf/meta/llama-3.1-8b-instruct");
         let req = Request::prompt(model, "Reply exactly with: Hello!")
             .system("You are concise.")
             .cache(CachePolicy::None)
@@ -352,7 +352,8 @@ async fn replays_cloudflare_all_cassettes() {
             "cloudflare-ai-gateway/cloudflare-ai-gateway-workers-ai-gpt-oss-20b-tools-tool-call",
             cloudflare_replay_options(false),
         );
-        let model = cloudflare_ai_gateway::model_for(gw_cfg(), "workers-ai/@cf/openai/gpt-oss-20b");
+        let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(gw_cfg())
+            .model("workers-ai/@cf/openai/gpt-oss-20b");
         let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
             .system("Call tools exactly as requested.")
             .tools([weather_tool()])
@@ -375,7 +376,8 @@ async fn replays_cloudflare_all_cassettes() {
             "cloudflare-ai-gateway/cloudflare-ai-gateway-claude-haiku-4-5-text",
             cloudflare_replay_options(true),
         );
-        let model = cloudflare_ai_gateway::model_for(gw_cfg(), "anthropic/claude-haiku-4.5");
+        let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(gw_cfg())
+            .model("anthropic/claude-haiku-4.5");
         let req = Request::prompt(model, "Reply exactly with: Hello!")
             .system("You are concise.")
             .cache(CachePolicy::None)
@@ -393,7 +395,8 @@ async fn replays_cloudflare_all_cassettes() {
             "cloudflare-ai-gateway/cloudflare-ai-gateway-claude-haiku-4-5-tool-loop",
             cloudflare_replay_options(true),
         );
-        let model = cloudflare_ai_gateway::model_for(gw_cfg(), "anthropic/claude-haiku-4.5");
+        let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(gw_cfg())
+            .model("anthropic/claude-haiku-4.5");
         let req = golden_weather_req(model, 80, Some(0.0));
         let (_, second, _, _) = run_weather_tool_loop(&client, req).await;
         assert!(second.message.text().trim().starts_with("Paris is sunny"));
@@ -406,7 +409,8 @@ async fn replays_cloudflare_all_cassettes() {
             "cloudflare-ai-gateway/cloudflare-ai-gateway-openai-gpt-5-nano-text",
             cloudflare_replay_options(false),
         );
-        let model = cloudflare_ai_gateway::model_for(gw_cfg(), "openai/gpt-5-nano");
+        let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(gw_cfg())
+            .model("openai/gpt-5-nano");
         let req = Request::prompt(model, "Reply exactly with: Hello!")
             .system("You are concise.")
             .cache(CachePolicy::None)
@@ -423,7 +427,8 @@ async fn replays_cloudflare_all_cassettes() {
             "cloudflare-ai-gateway/cloudflare-ai-gateway-openai-gpt-5-nano-tool-loop",
             cloudflare_replay_options(false),
         );
-        let model = cloudflare_ai_gateway::model_for(gw_cfg(), "openai/gpt-5-nano");
+        let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(gw_cfg())
+            .model("openai/gpt-5-nano");
         let req = golden_weather_req(model, 2000, None);
         let (_, second, _, _) = run_weather_tool_loop(&client, req).await;
         assert!(second.message.text().trim().starts_with("Paris is sunny"));
@@ -431,7 +436,7 @@ async fn replays_cloudflare_all_cassettes() {
     }
 
     // 7. Workers AI Llama text
-    let workers_prov = cloudflare_workers_ai::provider(
+    let workers_prov = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
         cloudflare_workers_ai::CloudflareWorkersAiConfig::account("fixture-account"),
     )
     .api_key("fixture");
@@ -486,7 +491,7 @@ async fn replays_cloudflare_all_cassettes() {
 
 #[tokio::test]
 async fn replays_cohere_all_cassettes() {
-    let prov = cohere::provider().api_key("fixture");
+    let prov = cohere::Cohere::from_env().api_key("fixture");
 
     // 1. streams-native-text-and-usage
     {
@@ -598,7 +603,7 @@ async fn replays_groq_all_cassettes() {
             "groq-chat/streams-text-with-usage",
             ReplayOptions::default(),
         );
-        let model = groq::provider()
+        let model = groq::Groq::from_env()
             .api_key("fixture")
             .model_with(
                 "openai/gpt-oss-20b",
@@ -642,7 +647,7 @@ async fn replays_groq_all_cassettes() {
         ),
     ] {
         let (client, transport) = client_for(cassette, ReplayOptions::default());
-        let model = groq::provider()
+        let model = groq::Groq::from_env()
             .api_key("fixture")
             .model_with(
                 model_id,
@@ -693,7 +698,7 @@ async fn replays_groq_all_cassettes() {
             "groq-chat/streams-qwen-parsed-reasoning",
             ReplayOptions::default(),
         );
-        let model = groq::provider()
+        let model = groq::Groq::from_env()
             .api_key("fixture")
             .model_with(
                 "qwen/qwen3.6-27b",
@@ -737,7 +742,7 @@ async fn replays_mistral_all_cassettes() {
         );
         let mut defaults = NativeOptions::new();
         defaults.insert("reasoningEffort".into(), Value::String("none".into()));
-        let model = mistral::provider()
+        let model = mistral::Mistral::from_env()
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
@@ -761,7 +766,7 @@ async fn replays_mistral_all_cassettes() {
         );
         let mut defaults = NativeOptions::new();
         defaults.insert("reasoningEffort".into(), Value::String("high".into()));
-        let model = mistral::provider()
+        let model = mistral::Mistral::from_env()
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
@@ -796,7 +801,7 @@ async fn replays_mistral_all_cassettes() {
             client_for("mistral-chat/drives-a-tool-loop", ReplayOptions::default());
         let mut defaults = NativeOptions::new();
         defaults.insert("reasoningEffort".into(), Value::String("none".into()));
-        let model = mistral::provider()
+        let model = mistral::Mistral::from_env()
             .api_key("fixture")
             .model_with(
                 "mistral-small-latest",
@@ -840,7 +845,9 @@ async fn replays_mistral_all_cassettes() {
             "mistral-chat-glm/streams-an-indexed-tool-call",
             ReplayOptions::default(),
         );
-        let model = mistral::provider().api_key("fixture").model("zai-glm-5-2");
+        let model = mistral::Mistral::from_env()
+            .api_key("fixture")
+            .model("zai-glm-5-2");
         let req = Request::prompt(model, "What is the weather?")
             .system("Call lookup_weather exactly once with Paris.")
             .tools([mistral_weather_tool()])
@@ -880,7 +887,7 @@ async fn replays_digitalocean_chat_all_cassettes() {
             Some("minimal"),
         ),
     ] {
-        let prov = digitalocean::provider().api_key("fixture");
+        let prov = digitalocean::DigitalOcean::from_env().api_key("fixture");
         let mut def = ModelDefinition::default();
         if let Some(e) = effort {
             def = def.native_default("reasoningEffort", e);
@@ -919,7 +926,7 @@ async fn replays_digitalocean_chat_all_cassettes() {
 
 #[tokio::test]
 async fn replays_openrouter_and_vercel_chat_reasoning_cassettes() {
-    let or_model = openrouter::provider()
+    let or_model = openrouter::OpenRouter::from_env()
         .api_key("fixture")
         .model_with(
             "anthropic/claude-sonnet-4.6",
@@ -932,14 +939,16 @@ async fn replays_openrouter_and_vercel_chat_reasoning_cassettes() {
         "reasoning".into(),
         json!({ "enabled": true, "max_tokens": 1024 }),
     );
-    let vg_model =
-        openai_compatible::provider_with_id("vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1")
-            .api_key("fixture")
-            .model_with(
-                "anthropic/claude-sonnet-4.6",
-                ModelDefinition::default().http(HttpOptions::default().body(vg_body)),
-            )
-            .unwrap();
+    let vg_model = openai_compatible::OpenAiCompatible::with_id(
+        "vercel-ai-gateway",
+        "https://ai-gateway.vercel.sh/v1",
+    )
+    .api_key("fixture")
+    .model_with(
+        "anthropic/claude-sonnet-4.6",
+        ModelDefinition::default().http(HttpOptions::default().body(vg_body)),
+    )
+    .unwrap();
 
     for (base_cassette, loop_cassette, model) in [
         (
@@ -989,7 +998,9 @@ async fn replays_responses_routes_all_cassettes() {
             "openrouter-responses/streams-text",
             "openrouter-responses/continues-a-tool-call",
             "openrouter-responses/calls-a-freeform-text-tool",
-            openrouter::provider().api_key("fixture"),
+            openrouter::OpenRouter::from_env()
+                .api_key("fixture")
+                .into_provider(),
             "openai/gpt-5.4-mini",
         ),
         (
@@ -997,7 +1008,9 @@ async fn replays_responses_routes_all_cassettes() {
             "digitalocean-responses/streams-text",
             "digitalocean-responses/continues-a-tool-call",
             "digitalocean-responses/calls-a-freeform-text-tool",
-            digitalocean::provider().api_key("fixture"),
+            digitalocean::DigitalOcean::from_env()
+                .api_key("fixture")
+                .into_provider(),
             "openai-gpt-5.4-mini",
         ),
         (
@@ -1005,7 +1018,9 @@ async fn replays_responses_routes_all_cassettes() {
             "venice-responses/streams-text",
             "venice-responses/continues-a-tool-call",
             "venice-responses/calls-a-freeform-text-tool",
-            venice::provider().api_key("fixture"),
+            venice::Venice::from_env()
+                .api_key("fixture")
+                .into_provider(),
             "openai-gpt-54-mini",
         ),
     ];
@@ -1014,7 +1029,7 @@ async fn replays_responses_routes_all_cassettes() {
         targets
     {
         let model = provider
-            .model_with(model_id, ModelDefinition::api("responses"))
+            .try_model_with(model_id, ModelDefinition::api("responses"))
             .unwrap();
         // 1. streams-text
         {
@@ -1051,7 +1066,7 @@ async fn replays_responses_routes_all_cassettes() {
             let mut caps = model.capabilities().clone();
             caps.freeform_tools = Some(vec![FreeformFormat::Text]);
             let ff_model = provider
-                .model_with(
+                .try_model_with(
                     model_id,
                     ModelDefinition::api("responses").capabilities(caps),
                 )
@@ -1095,7 +1110,7 @@ async fn replays_responses_routes_all_cassettes() {
 
 #[tokio::test]
 async fn replays_venice_chat_all_cassettes() {
-    let prov = venice::provider().api_key("fixture");
+    let prov = venice::Venice::from_env().api_key("fixture");
 
     // 1..4 reasoning + tool-loop + follow-up (3 interactions each)
     for (model_id, cassette, effort) in [
@@ -1278,7 +1293,7 @@ async fn replays_venice_chat_all_cassettes() {
 
 #[tokio::test]
 async fn replays_vercel_native_all_cassettes() {
-    let gw = vercel_ai_gateway::provider().api_key("fixture");
+    let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
 
     // 1..7 continues-{messages|responses|chat}-*-reasoning-and-tools
     for (cassette, model_id, api_name, effort, expect_reasoning) in [
@@ -1371,7 +1386,7 @@ async fn replays_vercel_native_all_cassettes() {
             "vercel-native/rejects-invalid-credentials-without-retryable-classification",
             ReplayOptions::default(),
         );
-        let model = vercel_ai_gateway::provider()
+        let model = vercel_ai_gateway::VercelAiGateway::from_env()
             .api_key("invalid-gateway-key")
             .model_with(
                 "anthropic/claude-sonnet-5.5",
@@ -1434,7 +1449,7 @@ async fn replays_vercel_native_all_cassettes() {
 
 #[tokio::test]
 async fn replays_xai_pdf_all_cassettes() {
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("fixture")
         .model_with("grok-4.5", ModelDefinition::api("responses"))
         .unwrap();

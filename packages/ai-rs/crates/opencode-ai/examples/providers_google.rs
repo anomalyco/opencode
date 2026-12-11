@@ -10,7 +10,7 @@ use opencode_ai::{Client, ModelDefinition, Request, Result};
 #[cfg(feature = "google")]
 pub async fn run_interactions(client: &Client) -> Result<String> {
     // #region providers
-    let provider = google::provider().api_key("fixture");
+    let provider = google::Google::from_env().api_key("fixture");
     let _gemini = provider.model("gemini-2.5-flash");
     let interactions =
         provider.model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))?;
@@ -26,7 +26,7 @@ pub async fn run_interactions(client: &Client) -> Result<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let provider = google::provider();
+    let provider = google::Google::from_env();
     let gemini = provider.model("gemini-2.5-flash");
     let answer = client
         .text(Request::prompt(

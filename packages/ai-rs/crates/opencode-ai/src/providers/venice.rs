@@ -24,6 +24,30 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         .build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Venice AI provider handle serving Venice Chat Completions and Open Responses.
+    pub struct Venice;
+}
+impl_provider_default_from_env!(Venice);
+impl_provider_language!(Venice);
+impl_provider_named_api!(
+    Venice,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a Venice Chat Completions model."
+);
+impl_provider_named_api!(
+    Venice,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a Venice stateless Open Responses model."
+);
+
+impl Venice {
+    /// Build the Venice provider reading `VENICE_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

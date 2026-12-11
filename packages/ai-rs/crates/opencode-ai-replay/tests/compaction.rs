@@ -94,8 +94,8 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
         .build()
         .unwrap();
 
-    let responses_model = openai::provider().api_key("test").model("gpt-5.4");
-    let chat_model = openai::provider()
+    let responses_model = openai::OpenAi::from_env().api_key("test").model("gpt-5.4");
+    let chat_model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
         .unwrap();
@@ -105,8 +105,9 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
         }))
         .build()
         .unwrap()
-        .model("m");
-    let open_resp_model = openai_compatible::provider("https://compat.example/v1")
+        .try_model("m")
+        .unwrap();
+    let open_resp_model = openai_compatible::OpenAiCompatible::new("https://compat.example/v1")
         .model_with("m", ModelDefinition::api("responses"))
         .unwrap();
 
@@ -223,7 +224,9 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
     });
 
     let client = Client::builder().transport(transport).build().unwrap();
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
     let opts = OpenAiResponsesOptions::default()
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
@@ -264,7 +267,9 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
 
 #[tokio::test]
 async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incomplete() {
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
 
     // 1. Terminal compaction recovered when `output_item.done` was absent, and mints ID if missing.
     let client = Client::builder()
@@ -399,7 +404,7 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
     });
 
     let client = Client::builder().transport(transport).build().unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .header("x-default", "configured")
         .header("x-override", "configured")
@@ -437,10 +442,11 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
     }));
 
     client
-        .generate_with(req.clone(), opts.clone())
+        .generate(req.clone())
+        .run_options(opts.clone())
         .await
         .unwrap();
-    let compacted = client.compact_with(req, opts).await.unwrap();
+    let compacted = client.compact(req).run_options(opts).await.unwrap();
     // Echoed developer message must be stripped from `replacement`.
     assert_eq!(compacted.replacement.len(), 2);
     assert_eq!(
@@ -516,7 +522,9 @@ async fn explicit_compaction_retains_messages_reasoning_media_detail_and_strict_
     });
 
     let client = Client::builder().transport(transport).build().unwrap();
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
 
     let compacted = client
         .compact(Request::prompt(model.clone(), "hello"))
@@ -592,7 +600,7 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
         }),
     ];
 
-    let model = openai::provider().api_key("test").model("gpt-5.4");
+    let model = openai::OpenAi::from_env().api_key("test").model("gpt-5.4");
     for payload in bad_payloads {
         let p = payload.clone();
         let client = Client::builder()
@@ -684,7 +692,9 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let schema: Map<String, Value> =
         serde_json::from_value(json!({ "type": "object", "properties": {} })).unwrap();
     let mut overlay = Map::new();
@@ -921,16 +931,16 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
     let ws = RunOptions::new().websocket(WebSocketOptions::session("cmp-sess"));
     let opts = OpenAiResponsesOptions::default()
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate_with(
-            Request::prompt(model.clone(), "hello").native(opts.clone()),
-            ws.clone(),
-        )
+        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
+        .run_options(ws.clone())
         .await
         .unwrap();
     assert!(matches!(
@@ -939,7 +949,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
     ));
 
     let trigger_res = client
-        .compact_checkpoint_with(
+        .compact_checkpoint(
             Request::messages(
                 model.clone(),
                 [
@@ -949,14 +959,14 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                 ],
             )
             .native(opts.clone()),
-            ws.clone(),
         )
+        .run_options(ws.clone())
         .await
         .unwrap();
     assert_eq!(trigger_res.response_id, "resp_2");
 
     let third = client
-        .generate_with(
+        .generate(
             Request::messages(
                 model,
                 [
@@ -967,8 +977,8 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                 ],
             )
             .native(opts),
-            ws,
         )
+        .run_options(ws)
         .await
         .unwrap();
     assert_eq!(third.message.text(), "done");

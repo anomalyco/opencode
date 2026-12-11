@@ -32,21 +32,57 @@ pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// Build the default OpenAI provider reading `OPENAI_API_KEY` lazily on each request.
-///
-/// Serves OpenAI Responses as the default language API (`provider.model("gpt-5.4")`) and
-/// Chat Completions via `provider.model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))`.
-pub fn provider() -> Provider {
-    builder().build()
+define_provider_handle! {
+    /// Typed OpenAI provider handle serving Responses (default), Chat Completions, images,
+    /// embeddings, decisions, speech, and transcription with the bundled models.dev catalog.
+    pub struct OpenAi;
 }
+impl_provider_default_from_env!(OpenAi);
+impl_provider_language!(OpenAi);
+impl_provider_named_api!(
+    OpenAi,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build an OpenAI Responses model."
+);
+impl_provider_named_api!(
+    OpenAi,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build an OpenAI Chat Completions model."
+);
+impl_provider_image!(OpenAi);
+impl_provider_embedding!(OpenAi);
+impl_provider_decision!(OpenAi);
+impl_provider_speech!(OpenAi);
+impl_provider_transcription!(OpenAi);
 
-/// Start configuring an OpenAI provider (`organization`, `project`, `query_param`, `base_url`, ...).
-pub fn builder() -> OpenAiProviderBuilder {
-    OpenAiProviderBuilder::default()
+impl OpenAi {
+    /// Build the default OpenAI provider reading `OPENAI_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::builder().build()
+    }
+
+    /// Start configuring an OpenAI provider (`organization`, `project`, `query_param`, `base_url`, ...).
+    pub fn builder() -> OpenAiBuilder {
+        OpenAiBuilder::default()
+    }
+
+    /// Attach an `OpenAI-Organization` header to this OpenAI provider.
+    pub fn organization(self, organization: impl Into<String>) -> Self {
+        self.header("OpenAI-Organization", organization)
+    }
+
+    /// Attach an `OpenAI-Project` header to this OpenAI provider.
+    pub fn project(self, project: impl Into<String>) -> Self {
+        self.header("OpenAI-Project", project)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct OpenAiProviderBuilder {
+pub struct OpenAiBuilder {
     base_url: Option<String>,
     api_key: Option<Secret>,
     organization: Option<String>,
@@ -55,7 +91,7 @@ pub struct OpenAiProviderBuilder {
     query: Vec<(String, String)>,
 }
 
-impl OpenAiProviderBuilder {
+impl OpenAiBuilder {
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
@@ -86,7 +122,7 @@ impl OpenAiProviderBuilder {
         self
     }
 
-    pub fn build(self) -> Provider {
+    pub fn build(self) -> OpenAi {
         let auth = match self.api_key {
             Some(key) => AuthSource::bearer(key),
             None => AuthSource::bearer_env(["OPENAI_API_KEY"]),
@@ -155,18 +191,8 @@ impl OpenAiProviderBuilder {
             pb = pb.query_param(k, v);
         }
 
-        pb.build_builtin()
+        OpenAi::from_provider(pb.build_builtin())
     }
-}
-
-/// Attach an `OpenAI-Organization` header to an OpenAI [`Provider`].
-pub fn with_organization(provider: Provider, organization: impl Into<String>) -> Provider {
-    provider.header("OpenAI-Organization", organization)
-}
-
-/// Attach an `OpenAI-Project` header to an OpenAI [`Provider`].
-pub fn with_project(provider: Provider, project: impl Into<String>) -> Provider {
-    provider.header("OpenAI-Project", project)
 }
 
 /// Options for OpenAI's hosted `image_generation` tool in Responses.

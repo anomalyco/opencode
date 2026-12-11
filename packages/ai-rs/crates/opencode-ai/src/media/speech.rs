@@ -341,16 +341,35 @@ pub struct SpeechClient<'a> {
     client: &'a Client,
 }
 
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`SpeechClient::generate`].
+    pub struct SpeechGenerateCall<'a>(SpeechClient, SpeechRequest) -> SpeechResponse {
+        run = run_generate;
+    }
+}
+
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`SpeechClient::stream`].
+    pub struct SpeechStreamCall<'a>(SpeechClient, SpeechRequest) -> SpeechEventStream {
+        run = run_stream;
+    }
+}
+
 impl<'a> SpeechClient<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
     }
 
-    pub async fn generate(&self, request: SpeechRequest) -> Result<SpeechResponse> {
-        self.generate_with(request, RunOptions::default()).await
+    /// Generate speech audio and collect the full [`SpeechResponse`].
+    pub fn generate(&self, request: SpeechRequest) -> SpeechGenerateCall<'a> {
+        SpeechGenerateCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn generate_with(
+    async fn run_generate(
         &self,
         request: SpeechRequest,
         options: RunOptions,
@@ -370,11 +389,16 @@ impl<'a> SpeechClient<'a> {
             .await
     }
 
-    pub async fn stream(&self, request: SpeechRequest) -> Result<SpeechEventStream> {
-        self.stream_with(request, RunOptions::default()).await
+    /// Stream incremental speech audio chunks and timestamps.
+    pub fn stream(&self, request: SpeechRequest) -> SpeechStreamCall<'a> {
+        SpeechStreamCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn stream_with(
+    async fn run_stream(
         &self,
         request: SpeechRequest,
         options: RunOptions,

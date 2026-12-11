@@ -285,7 +285,7 @@ fn missing_auth_error(provider: &str, message: impl Into<String>) -> AiError {
     })
 }
 
-/// Optional per-model overrides passed to [`Provider::model_with`].
+/// Optional per-model overrides passed to [`Provider::try_model_with`].
 #[derive(Debug, Clone, Default)]
 pub struct ModelDefinition {
     pub api: Option<String>,
@@ -338,9 +338,8 @@ impl ModelDefinition {
     }
 }
 
-/// Plain model value produced exclusively by a configured [`Provider`].
 #[derive(Debug, Clone)]
-pub struct Model {
+struct ModelInner {
     id: ModelId,
     provider: ProviderId,
     api: Api,
@@ -359,92 +358,98 @@ pub struct Model {
     modalities: Option<ModelModalities>,
 }
 
+/// Plain model value produced exclusively by a configured provider.
+///
+/// Cheaply cloneable (backed by an `Arc`) so one model handle can be reused across requests.
+#[derive(Debug, Clone)]
+pub struct Model(Arc<ModelInner>);
+
 impl Model {
     pub fn id(&self) -> &ModelId {
-        &self.id
+        &self.0.id
     }
 
     pub fn provider(&self) -> &ProviderId {
-        &self.provider
+        &self.0.provider
     }
 
     pub fn kind(&self) -> ApiKind {
-        self.api.kind()
+        self.0.api.kind()
     }
 
     pub fn api(&self) -> &Api {
-        &self.api
+        &self.0.api
     }
 
     pub fn base_url(&self) -> Option<&str> {
-        self.base_url.as_deref().or_else(|| self.api.base_url())
+        self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
     }
 
     pub fn auth(&self) -> &AuthSource {
-        &self.auth
+        &self.0.auth
     }
 
     pub fn metadata_key(&self) -> &str {
-        &self.metadata_key
+        &self.0.metadata_key
     }
 
     pub fn headers(&self) -> &BTreeMap<String, String> {
-        &self.headers
+        &self.0.headers
     }
 
     pub fn query(&self) -> &BTreeMap<String, String> {
-        &self.query
+        &self.0.query
     }
 
     pub fn http(&self) -> &HttpOptions {
-        &self.http
+        &self.0.http
     }
 
     pub fn capabilities(&self) -> &Capabilities {
-        &self.capabilities
+        &self.0.capabilities
     }
 
     pub fn compatibility(&self) -> &Compatibility {
-        &self.compatibility
+        &self.0.compatibility
     }
 
     pub fn native_defaults(&self) -> &NativeOptions {
-        &self.native_defaults
+        &self.0.native_defaults
     }
 
     pub fn default_top_p(&self) -> Option<f64> {
-        self.default_top_p
+        self.0.default_top_p
     }
 
     pub fn limits(&self) -> Option<&ModelLimits> {
-        self.limits.as_ref()
+        self.0.limits.as_ref()
     }
 
     pub fn cost(&self) -> Option<&Value> {
-        self.cost.as_ref()
+        self.0.cost.as_ref()
     }
 
     pub fn modalities(&self) -> Option<&ModelModalities> {
-        self.modalities.as_ref()
+        self.0.modalities.as_ref()
     }
 
     /// Whether this model's API supports the requested compaction mechanism.
     pub fn can_compact(&self, mechanism: CompactionMechanism) -> bool {
-        self.api.supports_compaction(mechanism)
+        self.0.api.supports_compaction(mechanism)
     }
 
     pub(crate) fn with_capabilities_internal(mut self, capabilities: Capabilities) -> Self {
-        self.capabilities = capabilities;
+        Arc::make_mut(&mut self.0).capabilities = capabilities;
         self
     }
 
     /// Resolve this model's endpoint path, honoring API path overrides over `default_path`.
     #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
     pub(crate) fn resolve_path(&self, default_path: &str) -> String {
-        if let Some(ref f) = self.api.overrides.path_fn {
-            return f(&self.id);
+        if let Some(ref f) = self.0.api.overrides.path_fn {
+            return f(&self.0.id);
         }
-        if let Some(ref path) = self.api.overrides.path {
+        if let Some(ref path) = self.0.api.overrides.path {
             return path.clone();
         }
         default_path.to_owned()
@@ -453,11 +458,12 @@ impl Model {
     /// Resolve any API-level maximum batch size override for this model.
     #[cfg(feature = "embedding")]
     pub(crate) fn max_values(&self) -> Option<usize> {
-        self.api
+        self.0
+            .api
             .overrides
             .max_values
             .as_ref()
-            .and_then(|mv| mv(&self.id))
+            .and_then(|mv| mv(&self.0.id))
     }
 }
 
@@ -575,14 +581,10 @@ impl Provider {
         self
     }
 
-    /// Build a language [`Model`] on this provider's default (first listed) language API,
-    /// consulting the provider's bundled models.dev catalog when present.
-    pub fn model(&self, model_id: impl Into<ModelId>) -> Model {
-        let id = model_id.into();
-        let definition = self
-            .bundled_catalog
+    fn default_language_definition(&self, id: &ModelId) -> ModelDefinition {
+        self.bundled_catalog
             .as_ref()
-            .and_then(|cat| cat.model_definition(&id))
+            .and_then(|cat| cat.model_definition(id))
             .map(|mut def| {
                 if let Some(ref api_name) = def.api {
                     let has_api = self
@@ -595,17 +597,19 @@ impl Provider {
                 }
                 def
             })
-            .unwrap_or_default();
-        self.expect_model_for_kind(
-            ApiKind::Language,
-            id,
-            definition,
-            "language provider serves at least one language API",
-        )
+            .unwrap_or_default()
+    }
+
+    /// Build a language [`Model`] on this provider's default (first listed) language API,
+    /// consulting the provider's bundled models.dev catalog when present.
+    pub fn try_model(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        let id = model_id.into();
+        let definition = self.default_language_definition(&id);
+        self.model_for_kind(ApiKind::Language, id, definition)
     }
 
     /// Build a language [`Model`] selecting an explicit API name and/or overrides.
-    pub fn model_with(
+    pub fn try_model_with(
         &self,
         model_id: impl Into<ModelId>,
         definition: ModelDefinition,
@@ -615,18 +619,13 @@ impl Provider {
 
     /// Build a speech [`Model`] on this provider's default speech API.
     #[cfg(feature = "speech")]
-    pub fn speech(&self, model_id: impl Into<ModelId>) -> Model {
-        self.expect_model_for_kind(
-            ApiKind::Speech,
-            model_id,
-            ModelDefinition::default(),
-            "speech provider serves at least one speech API",
-        )
+    pub fn try_speech(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        self.model_for_kind(ApiKind::Speech, model_id, ModelDefinition::default())
     }
 
     /// Build a speech [`Model`] selecting an explicit API name and/or overrides.
     #[cfg(feature = "speech")]
-    pub fn speech_with(
+    pub fn try_speech_with(
         &self,
         model_id: impl Into<ModelId>,
         definition: ModelDefinition,
@@ -636,18 +635,13 @@ impl Provider {
 
     /// Build a transcription [`Model`] on this provider's default transcription API.
     #[cfg(feature = "transcription")]
-    pub fn transcription(&self, model_id: impl Into<ModelId>) -> Model {
-        self.expect_model_for_kind(
-            ApiKind::Transcription,
-            model_id,
-            ModelDefinition::default(),
-            "transcription provider serves at least one transcription API",
-        )
+    pub fn try_transcription(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        self.model_for_kind(ApiKind::Transcription, model_id, ModelDefinition::default())
     }
 
     /// Build a transcription [`Model`] selecting an explicit API name and/or overrides.
     #[cfg(feature = "transcription")]
-    pub fn transcription_with(
+    pub fn try_transcription_with(
         &self,
         model_id: impl Into<ModelId>,
         definition: ModelDefinition,
@@ -656,17 +650,14 @@ impl Provider {
     }
 
     /// Build an embedding [`Model`] on this provider's default embedding API.
-    pub fn embedding(&self, model_id: impl Into<ModelId>) -> Model {
-        self.expect_model_for_kind(
-            ApiKind::Embedding,
-            model_id,
-            ModelDefinition::default(),
-            "provider serves at least one embedding API",
-        )
+    #[cfg(feature = "embedding")]
+    pub fn try_embedding(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        self.model_for_kind(ApiKind::Embedding, model_id, ModelDefinition::default())
     }
 
     /// Build an embedding [`Model`] selecting an explicit API name and/or overrides.
-    pub fn embedding_with(
+    #[cfg(feature = "embedding")]
+    pub fn try_embedding_with(
         &self,
         model_id: impl Into<ModelId>,
         definition: ModelDefinition,
@@ -675,17 +666,14 @@ impl Provider {
     }
 
     /// Build a decision [`Model`] on this provider's default decision API.
-    pub fn decision(&self, model_id: impl Into<ModelId>) -> Model {
-        self.expect_model_for_kind(
-            ApiKind::Decision,
-            model_id,
-            ModelDefinition::default(),
-            "provider serves at least one decision API",
-        )
+    #[cfg(feature = "decision")]
+    pub fn try_decision(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        self.model_for_kind(ApiKind::Decision, model_id, ModelDefinition::default())
     }
 
     /// Build a decision [`Model`] selecting an explicit API name and/or overrides.
-    pub fn decision_with(
+    #[cfg(feature = "decision")]
+    pub fn try_decision_with(
         &self,
         model_id: impl Into<ModelId>,
         definition: ModelDefinition,
@@ -694,17 +682,14 @@ impl Provider {
     }
 
     /// Build an image [`Model`] on this provider's default image API.
-    pub fn image(&self, model_id: impl Into<ModelId>) -> Model {
-        self.expect_model_for_kind(
-            ApiKind::Image,
-            model_id,
-            ModelDefinition::default(),
-            "provider serves a valid image API",
-        )
+    #[cfg(feature = "image")]
+    pub fn try_image(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        self.model_for_kind(ApiKind::Image, model_id, ModelDefinition::default())
     }
 
     /// Build an image [`Model`] selecting an explicit API name and/or overrides.
-    pub fn image_with(
+    #[cfg(feature = "image")]
+    pub fn try_image_with(
         &self,
         model_id: impl Into<ModelId>,
         definition: ModelDefinition,
@@ -713,20 +698,31 @@ impl Provider {
     }
 
     /// Build a video [`Model`] on this provider's default video API.
-    pub fn video(&self, model_id: impl Into<ModelId>) -> Model {
-        self.expect_model_for_kind(
-            ApiKind::Video,
-            model_id,
-            ModelDefinition::default(),
-            "provider serves a valid video API",
-        )
+    #[cfg(feature = "video")]
+    pub fn try_video(&self, model_id: impl Into<ModelId>) -> Result<Model> {
+        self.model_for_kind(ApiKind::Video, model_id, ModelDefinition::default())
     }
 
-    /// Resolve a model on a statically-guaranteed modality/API for built-in shorthands.
+    /// Build a video [`Model`] selecting an explicit API name and/or overrides.
+    #[cfg(feature = "video")]
+    pub fn try_video_with(
+        &self,
+        model_id: impl Into<ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.model_for_kind(ApiKind::Video, model_id, definition)
+    }
+
+    /// Resolve the default language model on a statically-guaranteed typed built-in provider.
+    pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
+        self.try_model(model_id)
+            .expect("typed built-in provider serves at least one language API")
+    }
+
+    /// Resolve a model on a statically-guaranteed modality/API for typed built-in providers.
     ///
-    /// Single documented `.expect` exception in `opencode-ai`: `Provider` remains a single
-    /// non-generic runtime struct to match `@opencode/ai`, so modality shorthands and built-in
-    /// provider API selectors route through this one helper instead of scattering `.expect` calls.
+    /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
+    /// handles (which only expose modalities/APIs they register) route through this helper.
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,
@@ -736,15 +732,6 @@ impl Provider {
     ) -> Model {
         self.model_for_kind(kind, model_id, definition)
             .expect(context)
-    }
-
-    /// Build a video [`Model`] selecting an explicit API name and/or overrides.
-    pub fn video_with(
-        &self,
-        model_id: impl Into<ModelId>,
-        definition: ModelDefinition,
-    ) -> Result<Model> {
-        self.model_for_kind(ApiKind::Video, model_id, definition)
     }
 
     /// Build a [`Model`] for any [`ApiKind`] served by this provider.
@@ -929,7 +916,7 @@ impl Provider {
             (None, _) => self.auth.clone(),
         };
 
-        Ok(Model {
+        Ok(Model(Arc::new(ModelInner {
             id,
             provider: self.id.clone(),
             api,
@@ -946,7 +933,7 @@ impl Provider {
             limits: definition.limits,
             cost: definition.cost,
             modalities: definition.modalities,
-        })
+        })))
     }
 }
 

@@ -140,7 +140,8 @@ fn anthropic_model(id: &str) -> Model {
         .api(apis::messages())
         .build()
         .unwrap()
-        .model(id)
+        .try_model(id)
+        .unwrap()
 }
 
 fn base_request() -> Request {
@@ -820,10 +821,12 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     );
 
     // Video inputs + foreign provider ref rejection
-    let custom_model =
-        anthropic_compatible::provider_with_id("custom", "https://api.anthropic.com/v1")
-            .api_key("test")
-            .model("video-model");
+    let custom_model = anthropic_compatible::AnthropicCompatible::with_id(
+        "custom",
+        "https://api.anthropic.com/v1",
+    )
+    .api_key("test")
+    .model("video-model");
     let vid_req = Request::prompt_parts(
         custom_model,
         [
@@ -889,18 +892,30 @@ fn thinking_signature_compatibility_inference_and_overrides() {
 
     // Kimi, Moonshot, Qwen, MiniMax replay unsigned reasoning with empty signature
     let compatible_cases = [
-        anthropic_compatible::provider_with_id("kimi-for-coding", "https://compatible.test/v1")
-            .api_key("test")
-            .model("k3"),
-        anthropic_compatible::provider_with_id("moonshotai", "https://api.moonshot.ai/anthropic")
-            .auth(opencode_ai::AuthSource::bearer("test"))
-            .model("kimi-k2.6"),
-        anthropic_compatible::provider_with_id("opencode", "https://compatible.test/v1")
-            .api_key("test")
-            .model("qwen3.8-flash"),
-        anthropic_compatible::provider_with_id("opencode-go", "https://compatible.test/v1")
-            .api_key("test")
-            .model("minimax-m3"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "kimi-for-coding",
+            "https://compatible.test/v1",
+        )
+        .api_key("test")
+        .model("k3"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "moonshotai",
+            "https://api.moonshot.ai/anthropic",
+        )
+        .auth(opencode_ai::AuthSource::bearer("test"))
+        .model("kimi-k2.6"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "opencode",
+            "https://compatible.test/v1",
+        )
+        .api_key("test")
+        .model("qwen3.8-flash"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "opencode-go",
+            "https://compatible.test/v1",
+        )
+        .api_key("test")
+        .model("minimax-m3"),
     ];
     for m in compatible_cases {
         let c = client
@@ -913,7 +928,7 @@ fn thinking_signature_compatibility_inference_and_overrides() {
     }
 
     // Explicit require_signature: true overrides inference
-    let forced_sig = anthropic_compatible::provider_with_id(
+    let forced_sig = anthropic_compatible::AnthropicCompatible::with_id(
         "kimi-for-coding",
         "https://api.kimi.com/coding/v1/",
     )
@@ -934,9 +949,12 @@ fn thinking_signature_compatibility_inference_and_overrides() {
 
 #[tokio::test]
 async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacted() {
-    let glm = anthropic_compatible::provider_with_id("custom-gateway", "https://gateway.test/v1")
-        .api_key("test")
-        .model("glm-4.6");
+    let glm = anthropic_compatible::AnthropicCompatible::with_id(
+        "custom-gateway",
+        "https://gateway.test/v1",
+    )
+    .api_key("test")
+    .model("glm-4.6");
 
     // Trailing empty signature_delta must NOT wipe prior "sig_1"
     let body = sse_events(&[
@@ -1017,10 +1035,12 @@ async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacte
 
 #[tokio::test]
 async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_namespace() {
-    let compatible =
-        anthropic_compatible::provider_with_id("custom-anthropic", "https://compatible.test/v1")
-            .api_key("test")
-            .model("custom-model");
+    let compatible = anthropic_compatible::AnthropicCompatible::with_id(
+        "custom-anthropic",
+        "https://compatible.test/v1",
+    )
+    .api_key("test")
+    .model("custom-model");
 
     let search_result = json!([{
         "type": "web_search_result",
@@ -1489,7 +1509,7 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
 
 #[tokio::test]
 async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("test")
         .model("claude-opus-4-6");
 
@@ -2022,7 +2042,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         assert_eq!(sys_count, usize::from(supported), "model {id}");
     }
 
-    let forced_off = anthropic::provider()
+    let forced_off = anthropic::Anthropic::from_env()
         .api_key("test")
         .model_with(
             opus5.id(),
@@ -2056,7 +2076,7 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
     let t2 = simple_tool("calc", "Calc");
 
     // With capabilities.tool_updates on Opus 4.8, emits tool_addition/tool_removal + beta header
-    let opus48 = anthropic::provider()
+    let opus48 = anthropic::Anthropic::from_env()
         .api_key("test")
         .model_with(
             "claude-opus-4-8",
@@ -2138,7 +2158,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let a_key = client
         .compile_request(&Request::prompt(
-            anthropic::provider()
+            anthropic::Anthropic::from_env()
                 .api_key("sk-ant-1")
                 .model("claude-haiku-4-5"),
             "hi",
@@ -2149,7 +2169,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let a_tok = client
         .compile_request(&Request::prompt(
-            anthropic::provider()
+            anthropic::Anthropic::from_env()
                 .auth(opencode_ai::AuthSource::bearer("tok-1"))
                 .model("claude-haiku-4-5"),
             "hi",
@@ -2160,7 +2180,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let compat_key = client
         .compile_request(&Request::prompt(
-            anthropic_compatible::provider("https://compat.test/v1")
+            anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1")
                 .api_key("c-key")
                 .model("m"),
             "hi",
@@ -2174,7 +2194,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let compat_none = client
         .compile_request(&Request::prompt(
-            anthropic_compatible::provider("https://compat.test/v1")
+            anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1")
                 .no_auth()
                 .model("m"),
             "hi",
@@ -2190,7 +2210,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let compat_missing = client
         .compile_request(&Request::prompt(
-            anthropic_compatible::provider("https://compat.test/v1").model("m"),
+            anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1").model("m"),
             "hi",
         ))
         .unwrap_err();
@@ -2200,7 +2220,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     ));
 
     // OpenCode: Bearer on chat-completions, x-api-key on messages
-    let oc = opencode::provider().api_key("oc-key");
+    let oc = opencode::OpenCode::from_env().api_key("oc-key");
     let oc_chat = client
         .compile_request(&Request::prompt(oc.model("deepseek-v4.1-flash"), "hi"))
         .unwrap();
@@ -2233,7 +2253,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         }))
         .build()
         .unwrap();
-    let custom_env_msg = custom_env_provider.model("claude-haiku-5-5");
+    let custom_env_msg = custom_env_provider.try_model("claude-haiku-5-5").unwrap();
     assert!(matches!(
         custom_env_msg.auth(),
         AuthSource::Env {
@@ -2265,7 +2285,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .build()
         .unwrap();
     assert!(matches!(
-        fallback_provider.model("m").auth(),
+        fallback_provider.try_model("m").unwrap().auth(),
         AuthSource::Env {
             env_vars,
             header,

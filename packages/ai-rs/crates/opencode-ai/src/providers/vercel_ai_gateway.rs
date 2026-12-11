@@ -370,10 +370,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
-}
-
 /// Select the recommended API for a Gateway model family (mirrors `VercelAIGateway.model`):
 /// - `openai/gpt-*` and `spacexai/grok-*` -> `"responses"`
 /// - `meta/muse-*` -> `"chat-completions"`
@@ -388,14 +384,63 @@ fn select_api(model_id: &str) -> &'static str {
     }
 }
 
-/// Build a model on `provider`, automatically selecting the recommended Gateway API for `model_id`.
-pub fn model_for(provider: &Provider, model_id: impl Into<String>) -> Model {
-    let id = model_id.into();
-    let api_name = select_api(&id);
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        id,
-        ModelDefinition::api(api_name),
-        "vercel-ai-gateway serves messages, responses, and chat-completions",
-    )
+define_provider_handle! {
+    /// Typed Vercel AI Gateway provider handle serving Messages, Responses, Chat Completions,
+    /// images, embeddings, and decisions.
+    pub struct VercelAiGateway;
+}
+impl_provider_default_from_env!(VercelAiGateway);
+impl_provider_named_api!(
+    VercelAiGateway,
+    messages,
+    crate::api::ApiKind::Language,
+    "messages",
+    "Build a Vercel AI Gateway Anthropic Messages model."
+);
+impl_provider_named_api!(
+    VercelAiGateway,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a Vercel AI Gateway Open Responses model."
+);
+impl_provider_named_api!(
+    VercelAiGateway,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a Vercel AI Gateway Chat Completions model."
+);
+impl_provider_image!(VercelAiGateway);
+impl_provider_embedding!(VercelAiGateway);
+impl_provider_decision!(VercelAiGateway);
+
+impl VercelAiGateway {
+    /// Build the Vercel AI Gateway provider reading `AI_GATEWAY_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
+
+    /// Build a language [`Model`], automatically selecting the recommended Gateway API for
+    /// `model_id` (`openai/gpt-*` & `spacexai/grok-*` -> Responses, `meta/muse-*` -> Chat,
+    /// all others -> Messages).
+    pub fn model(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+        let id = model_id.into();
+        let api_name = select_api(&id);
+        self.inner.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            id,
+            ModelDefinition::api(api_name),
+            "vercel-ai-gateway serves messages, responses, and chat-completions",
+        )
+    }
+
+    /// Build a language [`Model`] with explicit API selection and/or overrides.
+    pub fn model_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> crate::error::Result<Model> {
+        self.inner.try_model_with(model_id, definition)
+    }
 }

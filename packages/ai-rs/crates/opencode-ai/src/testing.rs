@@ -449,7 +449,7 @@ impl TestAI {
     /// Start configuring a partial [`Client`] stub.
     ///
     /// Stubbing [`TestAIBuilder::stream`] automatically backs [`Client::generate`],
-    /// [`Client::text`], and [`Client::loop_stream`] too. Any unstubbed operation fails with
+    /// [`Client::text`], and [`Client::agent_loop`] too. Any unstubbed operation fails with
     /// [`AiErrorReason::Unsupported`](crate::AiErrorReason::Unsupported).
     pub fn builder() -> TestAIBuilder {
         TestAIBuilder::default()

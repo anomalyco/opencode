@@ -14,8 +14,8 @@ mod example {
         api_key: Option<&str>,
     ) -> Result<(String, String)> {
         let provider = match api_key {
-            Some(key) => openai::provider().api_key(key),
-            None => openai::provider(),
+            Some(key) => openai::OpenAi::from_env().api_key(key),
+            None => openai::OpenAi::from_env(),
         };
         // #region transcription
         let model = provider.transcription("gpt-4o-mini-transcribe");

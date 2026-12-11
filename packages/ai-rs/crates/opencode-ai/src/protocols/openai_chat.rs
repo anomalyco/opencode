@@ -2831,7 +2831,8 @@ mod tests {
             .base_url("https://api.openai.com/v1")
             .api(api())
             .build_builtin()
-            .model("gpt-4.1-mini");
+            .try_model("gpt-4.1-mini")
+            .unwrap();
         ParserState::from_request(&Request::prompt(model, "hi"))
     }
 

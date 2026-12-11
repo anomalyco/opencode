@@ -392,7 +392,7 @@ mod tests {
             .unwrap();
         let err = client
             .embed(EmbeddingRequest::new(
-                provider.embedding("embed-1"),
+                provider.try_embedding("embed-1").unwrap(),
                 ["hello"],
             ))
             .await

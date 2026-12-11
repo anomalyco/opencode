@@ -178,9 +178,10 @@ async fn replayer_never_mutates_cassettes() {
         .transport(Arc::new(transport.clone()))
         .build()
         .unwrap();
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
     let _ = client
         .generate(
             Request::prompt(model, "Reply with exactly: Hello!")

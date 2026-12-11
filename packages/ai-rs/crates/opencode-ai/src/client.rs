@@ -118,11 +118,18 @@ impl Drop for ClientInner {
 /// Configured inference client holding an HTTP executor, middleware chain, injectable clock, and
 /// optional WebSocket source.
 ///
-/// Close an owned WebSocket pool explicitly with [`Client::dispose`]; dropping the last clone of
-/// a client also closes any owned pool automatically (mirroring TypeScript `await using`).
+/// Close an owned WebSocket pool explicitly with [`Client::close`]; dropping the last clone of
+/// a client also closes any owned pool automatically.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
+}
+
+#[cfg(feature = "reqwest-transport")]
+impl Default for Client {
+    fn default() -> Self {
+        Self::default_http()
+    }
 }
 
 impl Client {
@@ -152,12 +159,13 @@ impl Client {
         }
     }
 
-    /// Dispose this client and close any WebSocket pool it owns.
+    /// Close this client and any WebSocket pool it owns.
     ///
-    /// Idempotent: calling `dispose` multiple times is a no-op after the first call. Subsequent
-    /// requests on this client fail with [`AiErrorReason::InvalidRequest`] (`"client is disposed"`).
-    /// Shared pools passed via [`ClientBuilder::websocket_pool_arc`] are left open for their owner.
-    pub async fn dispose(&self) {
+    /// Consumes this handle so it cannot be reused; any remaining clones observe the closed state
+    /// and fail with [`AiErrorReason::InvalidRequest`] (`"client is closed"`). Calling `close`
+    /// on another clone is idempotent. Shared pools passed via
+    /// [`ClientBuilder::websocket_pool_arc`] are left open for their owner.
+    pub async fn close(self) {
         self.inner.disposed.store(true, Ordering::SeqCst);
         if let ClientBackend::Live {
             owned_websocket_pool: Some(pool),
@@ -170,7 +178,7 @@ impl Client {
 
     pub(crate) fn ensure_not_disposed(&self) -> Result<()> {
         if self.inner.disposed.load(Ordering::SeqCst) {
-            return Err(AiError::invalid_request("client is disposed"));
+            return Err(AiError::invalid_request("client is closed"));
         }
         Ok(())
     }
@@ -367,23 +375,39 @@ impl Client {
     }
 
     /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for a single model call.
-    pub async fn stream(&self, request: Request) -> Result<EventStream> {
-        self.stream_with(request, RunOptions::default()).await
+    ///
+    /// Await directly (`client.stream(req).await?`) or chain `.middleware(...)` /
+    /// `.websocket(...)` before awaiting.
+    pub fn stream(&self, request: Request) -> StreamCall<'_> {
+        StreamCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s with per-call [`RunOptions`].
-    pub async fn stream_with(&self, request: Request, options: RunOptions) -> Result<EventStream> {
+    pub(crate) async fn run_stream(
+        &self,
+        request: Request,
+        options: RunOptions,
+    ) -> Result<EventStream> {
         let raw = self.raw_stream_with(&request, options).await?;
         Ok(single_step_stream(raw))
     }
 
     /// Run one model call and fold its stream into a [`TextResponse`].
-    pub async fn generate(&self, request: Request) -> Result<TextResponse> {
-        self.generate_with(request, RunOptions::default()).await
+    ///
+    /// Await directly (`client.generate(req).await?`) or chain `.middleware(...)` /
+    /// `.websocket(...)` before awaiting.
+    pub fn generate(&self, request: Request) -> GenerateCall<'_> {
+        GenerateCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Run one model call with per-call [`RunOptions`] and fold into a [`TextResponse`].
-    pub async fn generate_with(
+    pub(crate) async fn run_generate(
         &self,
         request: Request,
         options: RunOptions,
@@ -408,13 +432,16 @@ impl Client {
     ///
     /// Fails with [`AiErrorReason::Incomplete`] (with [`AiError::partial`] populated) if the model
     /// finishes with any reason other than [`crate::FinishReason::Stop`].
-    pub async fn text(&self, request: Request) -> Result<String> {
-        self.text_with(request, RunOptions::default()).await
+    pub fn text(&self, request: Request) -> TextCall<'_> {
+        TextCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Run [`Client::text`] with per-call [`RunOptions`].
-    pub async fn text_with(&self, request: Request, options: RunOptions) -> Result<String> {
-        let response = self.generate_with(request, options).await?;
+    pub(crate) async fn run_text(&self, request: Request, options: RunOptions) -> Result<String> {
+        let response = self.run_generate(request, options).await?;
         if let Some(err) = incomplete_answer_error(&response) {
             return Err(err);
         }
@@ -422,25 +449,30 @@ impl Client {
     }
 
     /// Run an agent tool loop: stream model calls, execute client tool calls concurrently between
-    /// steps, and end when no client calls remain, `FinishReason::Length` is hit, or `until` returns `true`.
-    pub async fn loop_stream(&self, request: Request, options: LoopOptions) -> Result<EventStream> {
+    /// steps, and end when no client calls remain, `FinishReason::Length` is hit, or `until`
+    /// returns `true`.
+    ///
+    /// Await directly for the [`EventStream`], or call [`.collect().await`](LoopCall::collect) to
+    /// fold all steps into a [`Collected`] result in one `.await`.
+    pub fn agent_loop(&self, request: Request) -> LoopCall<'_> {
+        LoopCall {
+            client: self,
+            request,
+            options: LoopOptions::default(),
+        }
+    }
+
+    pub(crate) async fn run_agent_loop(
+        &self,
+        request: Request,
+        options: LoopOptions,
+    ) -> Result<EventStream> {
         self.ensure_not_disposed()?;
         validate_request(&request)?;
         Ok(drive_loop(self.clone(), request, options))
     }
 
-    /// Run [`Client::loop_stream`] with additional per-call [`RunOptions`] merged into `options`.
-    pub async fn loop_stream_with(
-        &self,
-        request: Request,
-        mut options: LoopOptions,
-        run_options: RunOptions,
-    ) -> Result<EventStream> {
-        options.run_options = options.run_options.merge(run_options);
-        self.loop_stream(request, options).await
-    }
-
-    /// Fold an [`EventStream`] from `stream` or `loop_stream` into a [`Collected`] summary of
+    /// Fold an [`EventStream`] from `stream` or `agent_loop` into a [`Collected`] summary of
     /// every step, message, tool result, and total usage.
     pub async fn collect(&self, stream: EventStream) -> Result<Collected> {
         self.ensure_not_disposed()?;
@@ -454,12 +486,15 @@ impl Client {
 
     /// Run explicit endpoint compaction (e.g. `POST /responses/compact`), returning a replacement
     /// message window.
-    pub async fn compact(&self, request: Request) -> Result<CompactionResponse> {
-        self.compact_with(request, RunOptions::default()).await
+    pub fn compact(&self, request: Request) -> CompactCall<'_> {
+        CompactCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Run explicit endpoint compaction with per-call [`RunOptions`].
-    pub async fn compact_with(
+    pub(crate) async fn run_compact(
         &self,
         request: Request,
         options: RunOptions,
@@ -494,16 +529,15 @@ impl Client {
     }
 
     /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
-    pub async fn compact_checkpoint(
-        &self,
-        request: Request,
-    ) -> Result<CompactionCheckpointResponse> {
-        self.compact_checkpoint_with(request, RunOptions::default())
-            .await
+    pub fn compact_checkpoint(&self, request: Request) -> CompactCheckpointCall<'_> {
+        CompactCheckpointCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Run trigger compaction with per-call [`RunOptions`] (HTTP SSE or WebSocket).
-    pub async fn compact_checkpoint_with(
+    pub(crate) async fn run_compact_checkpoint(
         &self,
         request: Request,
         options: RunOptions,
@@ -557,16 +591,16 @@ impl Client {
 
     /// Embed one or more values with an embedding model, splitting automatically when needed.
     #[cfg(feature = "embedding")]
-    pub async fn embed(
-        &self,
-        request: crate::media::embedding::EmbeddingRequest,
-    ) -> Result<crate::media::embedding::EmbeddingResponse> {
-        self.embed_with(request, RunOptions::default()).await
+    pub fn embed(&self, request: crate::media::embedding::EmbeddingRequest) -> EmbedCall<'_> {
+        EmbedCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Run [`Client::embed`] with per-call [`RunOptions`].
     #[cfg(feature = "embedding")]
-    pub async fn embed_with(
+    pub(crate) async fn run_embed(
         &self,
         request: crate::media::embedding::EmbeddingRequest,
         options: RunOptions,
@@ -585,16 +619,16 @@ impl Client {
 
     /// Answer typed predicate, choice, and score questions with a decision model.
     #[cfg(feature = "decision")]
-    pub async fn decide(
-        &self,
-        request: crate::media::decision::DecisionRequest,
-    ) -> Result<crate::media::decision::DecisionResponse> {
-        self.decide_with(request, RunOptions::default()).await
+    pub fn decide(&self, request: crate::media::decision::DecisionRequest) -> DecideCall<'_> {
+        DecideCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    /// Run [`Client::decide`] with per-call [`RunOptions`].
     #[cfg(feature = "decision")]
-    pub async fn decide_with(
+    pub(crate) async fn run_decide(
         &self,
         request: crate::media::decision::DecisionRequest,
         options: RunOptions,
@@ -609,6 +643,26 @@ impl Client {
             return handler(request).await;
         }
         crate::media::decision::execute_decision(self.executor()?, request, options).await
+    }
+
+    /// Experimental: extract typed fields from text using an extraction model.
+    #[cfg(feature = "experimental")]
+    pub fn extract(&self, request: crate::media::extraction::ExtractionRequest) -> ExtractCall<'_> {
+        ExtractCall {
+            client: self,
+            request,
+            options: RunOptions::default(),
+        }
+    }
+
+    #[cfg(feature = "experimental")]
+    pub(crate) async fn run_extract(
+        &self,
+        request: crate::media::extraction::ExtractionRequest,
+        options: RunOptions,
+    ) -> Result<crate::media::extraction::ExtractionResponse> {
+        self.ensure_not_disposed()?;
+        crate::media::extraction::execute_extraction(self.executor()?, request, options).await
     }
 
     /// Speech generation operations (`generate`, `stream`).
@@ -635,6 +689,237 @@ impl Client {
     }
 }
 
+macro_rules! define_request_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
+            run = $run_method:ident;
+            websocket = true;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: &'a Client,
+            request: $Req,
+            options: RunOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Attach a per-call HTTP middleware (applied inside client-wide middlewares).
+            pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
+                self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Route this call over a WebSocket session.
+            pub fn websocket(mut self, options: WebSocketOptions) -> Self {
+                self.options = self.options.websocket(options);
+                self
+            }
+
+            /// Merge an existing [`RunOptions`] value into this call.
+            pub fn run_options(mut self, options: RunOptions) -> Self {
+                self.options = self.options.merge(options);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(self.client.$run_method(self.request, self.options))
+            }
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
+            run = $run_method:ident;
+            websocket = false;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: &'a Client,
+            request: $Req,
+            options: RunOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Attach a per-call HTTP middleware (applied inside client-wide middlewares).
+            pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
+                self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Merge an existing [`RunOptions`] value into this call.
+            pub fn run_options(mut self, options: RunOptions) -> Self {
+                self.options = self.options.merge(options);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(self.client.$run_method(self.request, self.options))
+            }
+        }
+    };
+}
+
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::stream`] and [`crate::ai::stream`].
+    pub struct StreamCall<'a>(Request) -> EventStream {
+        run = run_stream;
+        websocket = true;
+    }
+}
+
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::generate`] and [`crate::ai::generate`].
+    pub struct GenerateCall<'a>(Request) -> TextResponse {
+        run = run_generate;
+        websocket = true;
+    }
+}
+
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::text`] and [`crate::ai::text`].
+    pub struct TextCall<'a>(Request) -> String {
+        run = run_text;
+        websocket = true;
+    }
+}
+
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::compact`] and [`crate::ai::compact`].
+    pub struct CompactCall<'a>(Request) -> CompactionResponse {
+        run = run_compact;
+        websocket = false;
+    }
+}
+
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::compact_checkpoint`] and
+    /// [`crate::ai::compact_checkpoint`].
+    pub struct CompactCheckpointCall<'a>(Request) -> CompactionCheckpointResponse {
+        run = run_compact_checkpoint;
+        websocket = true;
+    }
+}
+
+#[cfg(feature = "embedding")]
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::embed`] and [`crate::ai::embed`].
+    pub struct EmbedCall<'a>(crate::media::embedding::EmbeddingRequest) -> crate::media::embedding::EmbeddingResponse {
+        run = run_embed;
+        websocket = false;
+    }
+}
+
+#[cfg(feature = "decision")]
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::decide`] and [`crate::ai::decide`].
+    pub struct DecideCall<'a>(crate::media::decision::DecisionRequest) -> crate::media::decision::DecisionResponse {
+        run = run_decide;
+        websocket = false;
+    }
+}
+
+#[cfg(feature = "experimental")]
+define_request_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`Client::extract`] and [`crate::ai::extract`].
+    pub struct ExtractCall<'a>(crate::media::extraction::ExtractionRequest) -> crate::media::extraction::ExtractionResponse {
+        run = run_extract;
+        websocket = false;
+    }
+}
+
+/// Fluent [`IntoFuture`] call builder returned by [`Client::agent_loop`] and [`crate::ai::agent_loop`].
+///
+/// Awaiting the builder directly streams [`crate::StreamEvent`]s (`Result<EventStream>`).
+/// Call [`.collect().await`](Self::collect) to fold all steps and tool results into a
+/// [`Collected`] summary in one `.await`.
+#[must_use = "call builders do nothing unless you `.await` them or call `.collect().await`"]
+pub struct LoopCall<'a> {
+    client: &'a Client,
+    request: Request,
+    options: LoopOptions,
+}
+
+impl<'a> LoopCall<'a> {
+    /// Predicate checked after each step that has tool calls; returning `true` ends the loop
+    /// without executing those tool calls.
+    pub fn until(
+        mut self,
+        predicate: impl Fn(&crate::loop_runner::LoopState<'_>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.options = self.options.until(predicate);
+        self
+    }
+
+    /// Register an additional executable [`crate::Tool`] (e.g. a tool added mid-conversation).
+    pub fn tool(mut self, tool: crate::tool::Tool) -> Self {
+        self.options = self.options.tool(tool);
+        self
+    }
+
+    /// Register additional executable [`crate::Tool`]s.
+    pub fn tools(mut self, tools: impl IntoIterator<Item = crate::tool::Tool>) -> Self {
+        self.options = self.options.tools(tools);
+        self
+    }
+
+    /// Attach a per-call HTTP middleware to each step in the loop.
+    pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
+        self.options = self.options.middleware(middleware);
+        self
+    }
+
+    /// Route each step of the loop over a WebSocket session.
+    pub fn websocket(mut self, options: WebSocketOptions) -> Self {
+        self.options.run_options = self.options.run_options.websocket(options);
+        self
+    }
+
+    /// Merge per-call [`RunOptions`] into every step of the loop.
+    pub fn run_options(mut self, options: RunOptions) -> Self {
+        self.options.run_options = self.options.run_options.merge(options);
+        self
+    }
+
+    /// Apply a pre-built [`LoopOptions`] configuration.
+    pub fn options(mut self, options: LoopOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// Run the agent loop to completion and fold every step, message, tool result, and total usage
+    /// into a single [`Collected`] value.
+    pub async fn collect(self) -> Result<Collected> {
+        let stream = self
+            .client
+            .run_agent_loop(self.request, self.options)
+            .await?;
+        self.client.collect(stream).await
+    }
+}
+
+impl<'a> std::future::IntoFuture for LoopCall<'a> {
+    type Output = Result<EventStream>;
+    type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.client.run_agent_loop(self.request, self.options))
+    }
+}
 pub(crate) fn compile_request_standalone(request: &Request) -> Result<CompiledRequest> {
     let protocol = match &request.model.api().implementation {
         ApiImpl::Language(protocol) => protocol.as_ref(),

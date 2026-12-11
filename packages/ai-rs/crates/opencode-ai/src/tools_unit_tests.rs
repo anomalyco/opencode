@@ -100,7 +100,8 @@ fn run_def(freeform: Option<Freeform>) -> ToolDefinition {
 
 fn model_with_updates(updates: Option<&[ToolUpdateKind]>) -> crate::Model {
     let provider =
-        openai_compatible::provider_with_id("openai", "https://api.openai.test/v1").api_key("test");
+        openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.test/v1")
+            .api_key("test");
     match updates {
         Some(u) => provider
             .model_with(
@@ -799,19 +800,20 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
         )),
     ];
 
-    let async_model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
-        .api_key("test")
-        .model_with(
-            "gpt-6-luna",
-            crate::ModelDefinition::default().capabilities(Capabilities {
-                tools: Some(ToolCapabilities {
-                    async_tools: Some(true),
+    let async_model =
+        openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.test/v1")
+            .api_key("test")
+            .model_with(
+                "gpt-6-luna",
+                crate::ModelDefinition::default().capabilities(Capabilities {
+                    tools: Some(ToolCapabilities {
+                        async_tools: Some(true),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
+            )
+            .unwrap();
 
     let req =
         Request::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);

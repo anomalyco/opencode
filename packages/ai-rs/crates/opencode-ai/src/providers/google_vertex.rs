@@ -112,14 +112,166 @@ fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
     headers
 }
 
-/// Start configuring a Google Vertex AI provider.
-pub fn provider() -> VertexProviderBuilder {
-    VertexProviderBuilder::default()
+define_provider_handle! {
+    /// Typed Google Vertex AI provider handle serving Gemini GenerateContent, Interactions,
+    /// OpenAI Chat/Responses, Anthropic Messages, Mistral, images, embeddings, speech, and
+    /// transcription.
+    ///
+    /// Model constructors return `Result<Model>` because Vertex resolves regional/project/Express
+    /// endpoints per model ID and validates configuration (e.g. missing project or tuned model
+    /// under Express Mode) without panicking.
+    pub struct GoogleVertex;
+}
+impl_provider_default_from_env!(GoogleVertex);
+
+impl GoogleVertex {
+    /// Build a Google Vertex AI provider using ambient GCP environment settings
+    /// (`GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION`, `GOOGLE_VERTEX_API_KEY`, or ADC).
+    pub fn from_env() -> Self {
+        Self::builder().build()
+    }
+
+    /// Start configuring a Google Vertex AI provider (`project`, `location`, `api_key`, `access_token`, ...).
+    pub fn builder() -> GoogleVertexBuilder {
+        GoogleVertexBuilder::default()
+    }
+
+    /// Build a default (`generate-content`) Vertex language [`Model`].
+    pub fn model(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_model(model_id)
+    }
+
+    /// Build a Vertex language [`Model`] with explicit API selection and/or overrides.
+    pub fn model_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_model_with(model_id, definition)
+    }
+
+    /// Build a Vertex Gemini GenerateContent [`Model`].
+    pub fn gemini(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("generate-content"))
+    }
+
+    /// Build a Vertex Google Interactions [`Model`].
+    pub fn interactions(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("interactions"))
+    }
+
+    /// Build a Vertex OpenAI-compatible Chat Completions [`Model`].
+    pub fn chat(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("chat-completions"))
+    }
+
+    /// Build a Vertex Open Responses [`Model`].
+    pub fn responses(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("responses"))
+    }
+
+    /// Build a Vertex Anthropic Messages (Claude on Vertex) [`Model`].
+    pub fn messages(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("messages"))
+    }
+
+    /// Build a Vertex Mistral [`Model`].
+    pub fn mistral(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner
+            .try_model_with(model_id, ModelDefinition::api("mistral-chat"))
+    }
+
+    /// Build a Vertex default image [`Model`].
+    #[cfg(feature = "image")]
+    pub fn image(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_image(model_id)
+    }
+
+    /// Build a Vertex Google Interactions image [`Model`].
+    #[cfg(feature = "image")]
+    pub fn interactions_image(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+    ) -> Result<Model> {
+        self.inner
+            .try_image_with(model_id, ModelDefinition::api("google-interactions-images"))
+    }
+
+    /// Build a Vertex image [`Model`] with explicit API selection and/or overrides.
+    #[cfg(feature = "image")]
+    pub fn image_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_image_with(model_id, definition)
+    }
+
+    /// Build a Vertex embedding [`Model`]: selects `google-vertex-embed-content` for
+    /// `gemini-embedding-2*` and `google-vertex-predict-embeddings` for all other models.
+    #[cfg(feature = "embedding")]
+    pub fn embedding(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        let id = model_id.into();
+        let api_name = if id.as_str().starts_with("gemini-embedding-2") {
+            "google-vertex-embed-content"
+        } else {
+            "google-vertex-predict-embeddings"
+        };
+        self.inner
+            .try_embedding_with(id, ModelDefinition::api(api_name))
+    }
+
+    /// Build a Vertex embedding [`Model`] with explicit API selection and/or overrides.
+    #[cfg(feature = "embedding")]
+    pub fn embedding_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_embedding_with(model_id, definition)
+    }
+
+    /// Build a Vertex speech [`Model`].
+    #[cfg(feature = "speech")]
+    pub fn speech(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_speech(model_id)
+    }
+
+    /// Build a Vertex speech [`Model`] with explicit overrides.
+    #[cfg(feature = "speech")]
+    pub fn speech_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_speech_with(model_id, definition)
+    }
+
+    /// Build a Vertex transcription [`Model`].
+    #[cfg(feature = "transcription")]
+    pub fn transcription(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Result<Model> {
+        self.inner.try_transcription(model_id)
+    }
+
+    /// Build a Vertex transcription [`Model`] with explicit overrides.
+    #[cfg(feature = "transcription")]
+    pub fn transcription_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> Result<Model> {
+        self.inner.try_transcription_with(model_id, definition)
+    }
 }
 
-/// Hand-written builder for the Google Vertex AI [`Provider`].
+/// Hand-written builder for the Google Vertex AI [`GoogleVertex`] provider.
 #[derive(Clone, Default)]
-pub struct VertexProviderBuilder {
+pub struct GoogleVertexBuilder {
     project: Option<String>,
     location: Option<String>,
     base_url: Option<String>,
@@ -131,7 +283,7 @@ pub struct VertexProviderBuilder {
     native_defaults: NativeOptions,
 }
 
-impl VertexProviderBuilder {
+impl GoogleVertexBuilder {
     pub fn project(mut self, project: impl Into<String>) -> Self {
         self.project = Some(project.into());
         self
@@ -197,8 +349,8 @@ impl VertexProviderBuilder {
         self
     }
 
-    /// Build a Vertex [`Provider`] serving all 6 language APIs.
-    pub fn build(self) -> Provider {
+    /// Build a Vertex [`GoogleVertex`] provider serving all 6 language APIs.
+    pub fn build(self) -> GoogleVertex {
         let read_env = |name: &str| std::env::var(name).ok();
 
         let invalid: Option<&'static str> = if self.api_key.is_some()
@@ -496,39 +648,7 @@ impl VertexProviderBuilder {
             builder = builder.header(k, v);
         }
 
-        builder.build_builtin()
-    }
-
-    /// Convenience: build and return a default (`generate-content`) Vertex [`Model`].
-    pub fn model(self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
-        self.build().model(model_id)
-    }
-
-    /// Convenience: build and return a Vertex [`Model`] on a specific API.
-    pub fn model_with(
-        self,
-        model_id: impl Into<crate::schema::ids::ModelId>,
-        def: ModelDefinition,
-    ) -> Result<Model> {
-        self.build().model_with(model_id, def)
-    }
-
-    /// Convenience mirroring `packages/ai/src/providers/google-vertex/embeddings.ts`:
-    /// selects `google-vertex-embed-content` for `gemini-embedding-2*` and
-    /// `google-vertex-predict-embeddings` for all other models.
-    #[cfg(feature = "embedding")]
-    pub fn embedding_model(
-        self,
-        model_id: impl Into<crate::schema::ids::ModelId>,
-    ) -> Result<Model> {
-        let id = model_id.into();
-        let api_name = if id.as_str().starts_with("gemini-embedding-2") {
-            "google-vertex-embed-content"
-        } else {
-            "google-vertex-predict-embeddings"
-        };
-        self.build()
-            .embedding_with(id, ModelDefinition::api(api_name))
+        GoogleVertex::from_provider(builder.build_builtin())
     }
 }
 

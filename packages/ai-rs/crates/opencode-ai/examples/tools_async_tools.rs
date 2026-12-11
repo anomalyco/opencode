@@ -58,7 +58,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
         .model_with(
             "gpt-6-luna",
@@ -167,7 +167,8 @@ mod tests {
             .api(api)
             .build()
             .unwrap()
-            .model("gpt-6-luna");
+            .try_model("gpt-6-luna")
+            .unwrap();
 
         let answer = run(&Client::default_http(), model).await.unwrap();
         assert!(answer.contains("22°C"));

@@ -50,7 +50,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let model = openai_compatible::provider_with_id("openai", "https://api.openai.com/v1")
+    let model = openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.com/v1")
         .api_key(std::env::var("OPENAI_API_KEY").unwrap_or_default())
         .model("gpt-4.1-mini");
     let answer = run(&Client::default_http(), model).await?;
@@ -91,18 +91,20 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let model =
-            openai_compatible::provider_with_id("deepinfra", "https://api.deepinfra.com/v1/openai")
-                .api_key("fixture")
-                .model_with(
-                    "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-                    ModelDefinition::default().compatibility(Compatibility {
-                        max_tokens_field: Some(MaxTokensField::MaxTokens),
-                        require_reasoning: Some(true),
-                        ..Default::default()
-                    }),
-                )
-                .unwrap();
+        let model = openai_compatible::OpenAiCompatible::with_id(
+            "deepinfra",
+            "https://api.deepinfra.com/v1/openai",
+        )
+        .api_key("fixture")
+        .model_with(
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            ModelDefinition::default().compatibility(Compatibility {
+                max_tokens_field: Some(MaxTokensField::MaxTokens),
+                require_reasoning: Some(true),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
 
         let weather =
             Tool::typed_decl::<WeatherInput>("get_weather", "Get current weather for a city.");

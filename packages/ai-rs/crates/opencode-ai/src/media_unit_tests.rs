@@ -22,9 +22,9 @@ use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use crate::{
-    AiError, AiErrorReason, Api, AuthSource, AwaitOptions, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, JobOptions, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource,
-    Message, Provider, ProviderProblem, TimeoutScope, detect_media_type,
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
+    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
+    Provider, ProviderProblem, TimeoutScope, detect_media_type,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -964,7 +964,8 @@ fn queued_image_model(cancellable: bool) -> crate::Model {
         ))
         .build()
         .unwrap()
-        .image("queued-model")
+        .try_image("queued-model")
+        .unwrap()
 }
 
 #[tokio::test]
@@ -1007,12 +1008,8 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let s1 = c2.image().status(&model, "job/1").await.unwrap();
     let s2 = c2
         .image()
-        .status_with(
-            &model,
-            "job/1",
-            JobOptions::new().api_key("call-key"),
-            Default::default(),
-        )
+        .status(&model, "job/1")
+        .api_key("call-key")
         .await
         .unwrap();
     assert_eq!(s1.progress(), Some(0.4));
@@ -1105,11 +1102,8 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let m5 = model.clone();
     let handle = tokio::spawn(async move {
         c5.image()
-            .generate_with(
-                ImageRequest::new(m5, "A lighthouse"),
-                AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(1))),
-                Default::default(),
-            )
+            .generate(ImageRequest::new(m5, "A lighthouse"))
+            .poll(PollConfig::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
@@ -1121,7 +1115,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     assert_eq!(t5.calls()[0].method, "POST");
 
     // 6. inline image route rejects start/status/result/cancel with Unsupported before sending
-    let inline = google::provider()
+    let inline = google::Google::from_env()
         .api_key("test")
         .image("gemini-3.1-flash-image");
     let e_start = c_no_net

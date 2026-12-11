@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 async fn run(
     client: &Client,
-    provider: opencode_ai::Provider,
+    provider: openai::OpenAi,
 ) -> Result<(&'static [&'static str], String, String)> {
     // #region native
     let model = provider.model("gpt-4.1-mini");
@@ -48,7 +48,7 @@ async fn run(
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let (mapped, answer, overlaid) = run(&client, openai::provider()).await?;
+    let (mapped, answer, overlaid) = run(&client, openai::OpenAi::from_env()).await?;
     println!(
         "mapped={} answer={answer} overlaid={overlaid}",
         mapped.len()
@@ -72,9 +72,10 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (mapped, answer, overlaid) = super::run(&client, openai::provider().api_key("fixture"))
-            .await
-            .unwrap();
+        let (mapped, answer, overlaid) =
+            super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
+                .await
+                .unwrap();
         assert!(mapped.contains(&"serviceTier"));
         assert!(!answer.is_empty());
         assert!(!overlaid.is_empty());

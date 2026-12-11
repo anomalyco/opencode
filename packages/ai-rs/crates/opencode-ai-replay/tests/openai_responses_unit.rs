@@ -73,11 +73,11 @@ fn schema_obj(v: Value) -> Map<String, Value> {
 }
 
 fn openai_model(id: &str) -> opencode_ai::Model {
-    openai::provider().api_key("test").model(id)
+    openai::OpenAi::from_env().api_key("test").model(id)
 }
 
 fn open_responses_model(provider: &str, id: &str) -> opencode_ai::Model {
-    openai_compatible::provider_with_id(provider, "https://compat.example/v1")
+    openai_compatible::OpenAiCompatible::with_id(provider, "https://compat.example/v1")
         .api_key("test")
         .model_with(id, ModelDefinition::api("responses"))
         .unwrap()
@@ -404,10 +404,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let client = Client::builder().build().unwrap();
 
     // 1. Auth + organization + project headers.
-    let provider = openai::with_project(
-        openai::with_organization(openai::provider().api_key("sk-test"), "org_123"),
-        "proj_456",
-    );
+    let provider = openai::OpenAi::from_env()
+        .api_key("sk-test")
+        .organization("org_123")
+        .project("proj_456");
     let model = provider.model("gpt-4.1-mini");
     let compiled = client
         .compile_request(&Request::prompt(model.clone(), "hello"))
@@ -705,7 +705,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
         }),
         ..Default::default()
     };
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with(
             "gpt-5.4-mini",
@@ -794,7 +794,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     assert_eq!(input[2]["type"], "custom_tool_call_output");
 
     // 4. Switching to a model without freeform capabilities replays as `function_call` and drops `ctc_1` item id!
-    let plain_model = openai::provider()
+    let plain_model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with("gpt-4.1-mini", ModelDefinition::api("responses"))
         .unwrap();

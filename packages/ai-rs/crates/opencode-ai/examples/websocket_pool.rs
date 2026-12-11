@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use opencode_ai::providers::openai;
 use opencode_ai::{
-    Client, Message, Request, Result, RunOptions, WebSocketConnector, WebSocketFallback,
-    WebSocketOptions, WebSocketPool, WebSocketPoolSettings,
+    Client, Message, Request, Result, WebSocketConnector, WebSocketFallback, WebSocketOptions,
+    WebSocketPool, WebSocketPoolSettings,
 };
 
 async fn run(
-    provider: opencode_ai::Provider,
+    provider: openai::OpenAi,
     connector: Option<Arc<dyn WebSocketConnector>>,
 ) -> Result<(String, Vec<String>)> {
     // #region pool
@@ -34,20 +34,14 @@ async fn run(
     let model = provider.model("gpt-4.1-mini");
     let mut messages = vec![Message::user("Remember the number 7. Reply with ok.")];
     let first = client
-        .generate_with(
-            Request::messages(model.clone(), messages.clone()),
-            RunOptions::new().websocket(WebSocketOptions::session("chat-123")),
-        )
+        .generate(Request::messages(model.clone(), messages.clone()))
+        .websocket(WebSocketOptions::session("chat-123"))
         .await?;
     messages.push(Message::assistant(first.message));
     messages.push(Message::user("Which number did I ask you to remember?"));
     let second = client
-        .generate_with(
-            Request::messages(model, messages),
-            RunOptions::new().websocket(
-                WebSocketOptions::session("chat-123").idle_timeout(Duration::from_secs(60)),
-            ),
-        )
+        .generate(Request::messages(model, messages))
+        .websocket(WebSocketOptions::session("chat-123").idle_timeout(Duration::from_secs(60)))
         .await?;
 
     pool.close("chat-123").await; // or pool.close_all().await
@@ -58,7 +52,7 @@ async fn run(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let (answer, events) = run(openai::provider(), None).await?;
+    let (answer, events) = run(openai::OpenAi::from_env(), None).await?;
     println!("answer={answer} events={events:?}");
     Ok(())
 }
@@ -76,7 +70,7 @@ mod tests {
             CassetteWebSocketConnector::load("examples/websocket/pool", RedactOptions::default())
                 .expect("cassette loads");
         let (answer, events) = super::run(
-            openai::provider().api_key("fixture"),
+            openai::OpenAi::from_env().api_key("fixture"),
             Some(Arc::new(ws.clone())),
         )
         .await

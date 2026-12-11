@@ -7,7 +7,7 @@ mod example {
     use opencode_ai::{AiErrorReason, Client, Result, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<usize> {
-        let mut provider = xai::provider();
+        let mut provider = xai::Xai::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

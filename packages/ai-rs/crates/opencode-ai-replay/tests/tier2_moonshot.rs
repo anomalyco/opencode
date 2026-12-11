@@ -108,7 +108,7 @@ fn assert_usage(res: &TextResponse) {
 #[test]
 fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() {
     let client = offline_client();
-    let provider = moonshot::provider().api_key("primary");
+    let provider = moonshot::Moonshot::from_env().api_key("primary");
     assert_eq!(provider.model("kimi-k3").api().name(), "chat-completions");
 
     for (model, expected_url) in [
@@ -117,11 +117,11 @@ fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() 
             "https://api.moonshot.ai/v1/chat/completions",
         ),
         (
-            moonshot::messages_model(&provider, "kimi-k3"),
+            provider.messages("kimi-k3"),
             "https://api.moonshot.ai/anthropic/v1/messages",
         ),
         (
-            moonshot::responses_model(&provider, "kimi-k3"),
+            provider.responses("kimi-k3"),
             "https://api.moonshot.ai/v1/responses",
         ),
     ] {
@@ -152,7 +152,7 @@ fn moonshot_composes_shared_protocols_with_explicit_endpoints_and_bearer_auth() 
 #[test]
 fn moonshot_preserves_default_reasoning_across_model_ids_on_custom_endpoints() {
     let client = offline_client();
-    let provider = moonshot::provider()
+    let provider = moonshot::Moonshot::from_env()
         .base_url("https://gateway.example/v1")
         .auth(AuthSource::header("x-api-key", "fixture"));
 
@@ -204,7 +204,7 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
     overlay.insert("reasoning".into(), json!({ "effort": "max" }));
     overlay.insert("future_option".into(), json!(true));
 
-    let model = moonshot::provider()
+    let model = moonshot::Moonshot::from_env()
         .api_key("fallback")
         .model_with(
             "kimi-k3",
@@ -235,7 +235,7 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
 #[test]
 fn moonshot_lowers_api_specific_reasoning_options() {
     let client = offline_client();
-    let provider = moonshot::provider().api_key("fixture");
+    let provider = moonshot::Moonshot::from_env().api_key("fixture");
 
     for thinking in [
         json!({ "type": "disabled" }),
@@ -261,13 +261,13 @@ fn moonshot_lowers_api_specific_reasoning_options() {
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(moonshot::messages_model(&provider, "kimi-k3"), "Hello")
+                &Request::prompt(provider.messages("kimi-k3"), "Hello")
                     .native_entry("effort", effort),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(moonshot::responses_model(&provider, "kimi-k3"), "Hello")
+                &Request::prompt(provider.responses("kimi-k3"), "Hello")
                     .native_entry("reasoningEffort", effort),
             )
             .unwrap();
@@ -285,7 +285,7 @@ fn moonshot_lowers_api_specific_reasoning_options() {
 #[test]
 fn moonshot_validates_native_chat_thinking_options() {
     let client = offline_client();
-    let model = moonshot::provider()
+    let model = moonshot::Moonshot::from_env()
         .api_key("fixture")
         .model_with(
             "kimi-k2.6",
@@ -305,8 +305,8 @@ fn moonshot_validates_native_chat_thinking_options() {
 #[test]
 fn moonshot_retains_unsigned_and_signed_messages_reasoning_and_projects_tool_schemas() {
     let client = offline_client();
-    let provider = moonshot::provider().api_key("fixture");
-    let model = moonshot::messages_model(&provider, "kimi-k3");
+    let provider = moonshot::Moonshot::from_env().api_key("fixture");
+    let model = provider.messages("kimi-k3");
 
     let mut signed = ReasoningPart::new("Signed");
     let mut inner = Map::new();
@@ -433,7 +433,7 @@ async fn replays_all_moonshot_k3_effort_cassettes() {
     for &(slug, api, effort) in cases {
         {
             let (client, transport) = client_for(slug);
-            let provider = moonshot::provider().api_key("fixture");
+            let provider = moonshot::Moonshot::from_env().api_key("fixture");
             let mut def = ModelDefinition::api(api);
             if let Some(e) = effort {
                 let key = if api == "messages" {
@@ -507,7 +507,7 @@ async fn replays_all_moonshot_k2_chat_thinking_cassettes() {
 
     for (slug, model_id, thinking, expect_reasoning) in cases {
         let (client, transport) = client_for(slug);
-        let provider = moonshot::provider().api_key("fixture");
+        let provider = moonshot::Moonshot::from_env().api_key("fixture");
         let mut def = ModelDefinition::api("chat-completions");
         if let Some(t) = thinking {
             def = def.native_default("thinking", t.clone());
@@ -583,7 +583,7 @@ async fn replays_all_moonshot_tool_loop_and_follow_up_cassettes() {
 
     for (slug, api, model_id, opt) in cases {
         let (client, transport) = client_for(slug);
-        let provider = moonshot::provider().api_key("fixture");
+        let provider = moonshot::Moonshot::from_env().api_key("fixture");
         let mut def = ModelDefinition::api(*api);
         if let Some((k, v)) = opt {
             def = def.native_default(*k, v.clone());
@@ -671,7 +671,7 @@ async fn replays_all_moonshot_k3_capability_cassettes() {
     ];
 
     for (api, req_slug, none_slug, img_slug, struct_slug) in apis {
-        let provider = moonshot::provider().api_key("fixture");
+        let provider = moonshot::Moonshot::from_env().api_key("fixture");
         let def = if api == "messages" {
             ModelDefinition::api(api).native_default("effort", "low")
         } else {

@@ -10,10 +10,10 @@ mod example {
         // #region minimax
         // Without `.api_key(...)`, MiniMax reads `MINIMAX_API_KEY`.
         // Default language API is Messages; Chat Completions and Responses are also served.
-        let provider = minimax::provider().api_key(Secret::new("fixture"));
+        let provider = minimax::MiniMax::from_env().api_key(Secret::new("fixture"));
         let messages = provider.model("MiniMax-M3");
-        let _chat = minimax::chat_model(&provider, "MiniMax-M3");
-        let _responses = minimax::responses_model(&provider, "MiniMax-M3");
+        let _chat = provider.chat("MiniMax-M3");
+        let _responses = provider.responses("MiniMax-M3");
 
         let answer = client
             .text(

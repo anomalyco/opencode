@@ -285,6 +285,35 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed OpenRouter inference provider handle serving Chat Completions, Responses, images,
+    /// video, embeddings, and decisions.
+    pub struct OpenRouter;
+}
+impl_provider_default_from_env!(OpenRouter);
+impl_provider_language!(OpenRouter);
+impl_provider_named_api!(
+    OpenRouter,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build an OpenRouter Chat Completions model."
+);
+impl_provider_named_api!(
+    OpenRouter,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build an OpenRouter Open Responses model."
+);
+impl_provider_image!(OpenRouter);
+impl_provider_video!(OpenRouter);
+impl_provider_embedding!(OpenRouter);
+impl_provider_decision!(OpenRouter);
+
+impl OpenRouter {
+    /// Build the OpenRouter provider reading `OPENROUTER_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

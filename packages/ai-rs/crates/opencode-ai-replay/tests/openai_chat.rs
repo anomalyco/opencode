@@ -42,9 +42,10 @@ async fn replays_togetherai_streams_text() {
         ReplayOptions::default(),
     );
 
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Reply with exactly: Hello!")
         .system("You are concise.")
@@ -67,9 +68,10 @@ async fn replays_togetherai_streams_tool_call() {
         ReplayOptions::default(),
     );
 
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
@@ -94,7 +96,7 @@ async fn replays_gemini_parallel_tool_signatures_two_step_loop() {
         ReplayOptions::default(),
     );
 
-    let model = openai_compatible::provider_with_id(
+    let model = openai_compatible::OpenAiCompatible::with_id(
         "google",
         "https://generativelanguage.googleapis.com/v1beta/openai",
     )
@@ -163,7 +165,7 @@ async fn replays_opencode_answers_over_chat_completions() {
         ReplayOptions::default(),
     );
 
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
     let text = client
@@ -184,9 +186,10 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
             ..ReplayOptions::default()
         },
     );
-    let model = openai_compatible::provider_with_id("cerebras", "https://api.cerebras.ai/v1")
-        .api_key("fixture")
-        .model("gpt-oss-120b");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("cerebras", "https://api.cerebras.ai/v1")
+            .api_key("fixture")
+            .model("gpt-oss-120b");
     let res = client
         .generate(
             Request::prompt(model, "Reply exactly with: Hello!")
@@ -204,17 +207,19 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
         "deepinfra-chat/deepinfra-llama-3-3-70b-text",
         ReplayOptions::default(),
     );
-    let model =
-        openai_compatible::provider_with_id("deepinfra", "https://api.deepinfra.com/v1/openai")
-            .api_key("fixture")
-            .model_with(
-                "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-                opencode_ai::ModelDefinition::default().compatibility(Compatibility {
-                    max_tokens_field: Some(MaxTokensField::MaxTokens),
-                    ..Compatibility::default()
-                }),
-            )
-            .unwrap();
+    let model = openai_compatible::OpenAiCompatible::with_id(
+        "deepinfra",
+        "https://api.deepinfra.com/v1/openai",
+    )
+    .api_key("fixture")
+    .model_with(
+        "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+            max_tokens_field: Some(MaxTokensField::MaxTokens),
+            ..Compatibility::default()
+        }),
+    )
+    .unwrap();
     let res = client
         .generate(
             Request::prompt(model, "Reply exactly with: Hello!")
@@ -240,7 +245,7 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
         .transport(Arc::new(transport))
         .build()
         .unwrap();
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
 
@@ -290,9 +295,10 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
         .build()
         .unwrap();
 
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
@@ -309,7 +315,7 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
         }
     }));
 
-    let err = client.text_with(req, opts).await.unwrap_err();
+    let err = client.text(req).run_options(opts).await.unwrap_err();
     assert_eq!(client_hits.load(Ordering::SeqCst), 1);
     assert_eq!(call_hits.load(Ordering::SeqCst), 1);
     assert!(
@@ -340,7 +346,7 @@ async fn merges_model_native_defaults_before_protocol_encoding() {
         native_defaults: defaults,
         ..Default::default()
     };
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with("deepseek-v4.1-flash", def)
         .unwrap();
@@ -370,9 +376,10 @@ async fn stream_emits_raw_events_when_include_raw_is_enabled() {
         "openai-compatible-chat/togetherai-streams-text",
         ReplayOptions::default(),
     );
-    let model = openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-        .api_key("fixture")
-        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+    let model =
+        openai_compatible::OpenAiCompatible::with_id("togetherai", "https://api.together.xyz/v1")
+            .api_key("fixture")
+            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
     let req = Request::prompt(model, "Reply with exactly: Hello!")
         .system("You are concise.")

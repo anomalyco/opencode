@@ -102,10 +102,10 @@ fn assert_usage(res: &TextResponse) {
 #[test]
 fn meta_composes_baseline_protocols_with_provider_owned_endpoints_and_defaults() {
     let client = offline_client();
-    let provider = meta::provider().api_key("fixture");
+    let provider = meta::Meta::from_env().api_key("fixture");
     let responses = provider.model("muse-spark-1.3");
-    let chat = meta::chat_model(&provider, "muse-spark-1.3");
-    let messages = meta::messages_model(&provider, "muse-spark-1.3");
+    let chat = provider.chat("muse-spark-1.3");
+    let messages = provider.messages("muse-spark-1.3");
 
     for (model, expected_api) in [
         (&responses, "responses"),
@@ -162,7 +162,7 @@ async fn meta_responses_stays_on_http_with_custom_and_default_base_urls() {
             .build()
             .unwrap();
 
-        let model = meta::provider()
+        let model = meta::Meta::from_env()
             .api_key("fixture")
             .base_url(base_url)
             .model("muse-spark-1.3");
@@ -191,7 +191,7 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
     let mut custom_body = Map::new();
     custom_body.insert("custom".into(), json!("value"));
 
-    let provider = meta::provider()
+    let provider = meta::Meta::from_env()
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
         .header("x-client", "test");
@@ -253,7 +253,7 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
 fn meta_auth_overrides_and_no_auth() {
     let client = offline_client();
     for api in ["responses", "chat-completions", "messages"] {
-        let explicit = meta::provider()
+        let explicit = meta::Meta::from_env()
             .api_key("explicit-key")
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
@@ -269,7 +269,7 @@ fn meta_auth_overrides_and_no_auth() {
             Some("Bearer explicit-key")
         );
 
-        let no_auth = meta::provider()
+        let no_auth = meta::Meta::from_env()
             .no_auth()
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
@@ -283,10 +283,10 @@ fn meta_auth_overrides_and_no_auth() {
 #[test]
 fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
     let client = offline_client();
-    let provider = meta::provider()
+    let provider = meta::Meta::from_env()
         .api_key("fixture")
         .base_url("https://gateway.example/v1");
-    let model = meta::messages_model(&provider, "muse-spark-1.3");
+    let model = provider.messages("muse-spark-1.3");
     let lookup = ToolDefinition::new(
         "lookup",
         "Lookup",
@@ -341,7 +341,7 @@ fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
 #[test]
 fn meta_rejects_unsupported_native_tools() {
     let client = offline_client();
-    let provider = meta::provider().api_key("fixture");
+    let provider = meta::Meta::from_env().api_key("fixture");
 
     let mut foreign = ToolDefinition::new("foreign", "Foreign tool", Map::new());
     let mut foreign_native = Map::new();
@@ -351,11 +351,11 @@ fn meta_rejects_unsupported_native_tools() {
     let cases = [
         (provider.model("muse-spark-1.3"), foreign),
         (
-            meta::messages_model(&provider, "muse-spark-1.3"),
+            provider.messages("muse-spark-1.3"),
             meta::image_generation(ImageGenerationOptions::default()),
         ),
         (
-            meta::messages_model(&provider, "muse-spark-1.3"),
+            provider.messages("muse-spark-1.3"),
             meta::web_search(WebSearchOptions {
                 search_context_size: Some("low".into()),
                 user_location: None,
@@ -396,7 +396,9 @@ async fn meta_recovers_terminal_image_output_and_replays_signed_handle() {
             .build()
             .unwrap();
 
-        let model = meta::provider().api_key("fixture").model("muse-image-1.0");
+        let model = meta::Meta::from_env()
+            .api_key("fixture")
+            .model("muse-image-1.0");
         let (res, events) = collect_events(&client, Request::prompt(model.clone(), "Draw")).await;
         let tool_results: Vec<_> = events
             .iter()
@@ -455,7 +457,9 @@ async fn meta_rejects_malformed_base64_in_terminal_image_output() {
         }))
         .build()
         .unwrap();
-    let model = meta::provider().api_key("fixture").model("muse-image-1.0");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .model("muse-image-1.0");
     let err = client
         .generate(Request::prompt(model, "Draw"))
         .await
@@ -469,7 +473,7 @@ async fn meta_rejects_malformed_base64_in_terminal_image_output() {
 
 #[tokio::test]
 async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
-    let provider = meta::provider().api_key("fixture");
+    let provider = meta::Meta::from_env().api_key("fixture");
 
     let cases: &[(&str, &str, Option<&str>)] = &[
         (
@@ -604,7 +608,7 @@ async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
 
 #[tokio::test]
 async fn replays_meta_responses_and_chat_tool_loop_cassettes() {
-    let provider = meta::provider().api_key("fixture");
+    let provider = meta::Meta::from_env().api_key("fixture");
     let weather = lookup_weather_tool("Look up the current weather for a city");
     let prompt = "Look up the current weather in Paris using lookup_weather before answering. After receiving the result, report Paris's weather in one short sentence.";
 
@@ -664,8 +668,8 @@ async fn replays_meta_responses_and_chat_tool_loop_cassettes() {
 
 #[tokio::test]
 async fn replays_all_meta_messages_cassettes() {
-    let provider = meta::provider().api_key("fixture");
-    let model = meta::messages_model(&provider, "muse-spark-1.3");
+    let provider = meta::Meta::from_env().api_key("fixture");
+    let model = provider.messages("muse-spark-1.3");
 
     for (slug, thinking) in [
         (
@@ -774,7 +778,7 @@ async fn replays_all_meta_messages_cassettes() {
 
 #[tokio::test]
 async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
-    let provider = meta::provider().api_key("fixture");
+    let provider = meta::Meta::from_env().api_key("fixture");
     let prompt = "Use web search to find NASA's page identifying the first person to walk on the Moon. Answer in one sentence with a source citation.";
 
     for (slug, api) in [
@@ -871,7 +875,7 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
 async fn replays_meta_signed_image_handle_for_responses_edit() {
     let (client, transport) =
         client_for("meta-images/replays-a-signed-image-handle-for-a-responses-edit");
-    let model = meta::provider()
+    let model = meta::Meta::from_env()
         .api_key("fixture")
         .model_with("muse-image-1.0", ModelDefinition::api("responses"))
         .unwrap();

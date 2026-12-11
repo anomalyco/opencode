@@ -6,32 +6,25 @@
 mod example {
     use std::time::Duration;
 
-    use opencode_ai::{
-        AwaitOptions, Client, ImageRequest, ModelDefinition, PollConfig, Result, providers::google,
-    };
+    use opencode_ai::{Client, ImageRequest, PollConfig, Result, providers::google};
     use serde_json::json;
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, usize)> {
-        let mut provider = google::provider();
+        let mut provider = google::Google::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
         // #region google-interactions-image
-        let model = provider.image_with(
-            "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
-        )?;
+        let model = provider.interactions_image("gemini-nano-banana-3");
 
         // Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations
         // never hit HTTP header timeouts.
-        let poll = AwaitOptions::new().poll(
-            PollConfig::new()
-                .interval(Duration::from_secs(5))
-                .timeout(Duration::from_secs(10 * 60)),
-        );
+        let poll = PollConfig::new()
+            .interval(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10 * 60));
         let first = client
             .image()
-            .generate_with(
+            .generate(
                 ImageRequest::new(
                     model.clone(),
                     "A simple flat blue lighthouse centered on a plain white background.",
@@ -40,9 +33,8 @@ mod example {
                 .resolution("1K")
                 .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
                 .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
-                poll.clone(),
-                Default::default(),
             )
+            .poll(poll)
             .await?;
 
         let interaction_id = first
@@ -57,16 +49,15 @@ mod example {
         // Chain a stateful follow-up edit without re-uploading the generated image.
         let edited = client
             .image()
-            .generate_with(
+            .generate(
                 ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
                     .aspect("1:1")
                     .resolution("1K")
                     .native_entry("previous_interaction_id", interaction_id)
                     .native_entry("response_format", json!({ "mime_type": "image/jpeg" }))
                     .native_entry("generation_config", json!({ "thinking_level": "minimal" })),
-                poll,
-                Default::default(),
             )
+            .poll(poll)
             .await?;
         let bytes = client.bytes(&edited.images[0]).await?;
         // #endregion

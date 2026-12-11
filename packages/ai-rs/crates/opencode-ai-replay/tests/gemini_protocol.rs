@@ -30,7 +30,7 @@ fn schema_map(value: Value) -> Map<String, Value> {
 }
 
 fn gemini_model(id: &str) -> Model {
-    google::provider()
+    google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta/")
         .api_key("test")
         .model(id)
@@ -555,7 +555,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
 
     let inter_vid = client
         .compile_request(&Request::messages(
-            google::provider()
+            google::Google::from_env()
                 .api_key("test")
                 .model_with(
                     "gemini-3-flash-preview",
@@ -1209,12 +1209,14 @@ async fn continues_split_gemini_responses_with_vertex_body() {
             json!({ "finishReason": "STOP" }),
         )])),
     ]);
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .project("vertex-project")
         .labels([("component", "opencode")])
         .service_tier("flex")
-        .model("gemini-test");
+        .build()
+        .model("gemini-test")
+        .unwrap();
 
     let (events, res) = collect_events_and_response(
         &client_with(transport.clone()),

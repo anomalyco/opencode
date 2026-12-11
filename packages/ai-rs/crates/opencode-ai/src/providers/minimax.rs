@@ -10,7 +10,7 @@ use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
-use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
+use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, Compatibility, ExplicitCacheCapability};
 use crate::schema::request::Request;
@@ -103,84 +103,79 @@ impl LanguageProtocol for MiniMaxChatProtocol {
     }
 }
 
-/// Build the MiniMax provider reading `MINIMAX_API_KEY` lazily on each request.
-///
-/// Serves `messages` (default), `chat-completions`, and `responses`.
-pub fn provider() -> Provider {
-    let mut pb = Provider::builder("minimax")
-        .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
-        .api(
-            anthropic_messages::api_plain(anthropic_messages::VersionHeader::Send).with(|o| {
-                o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
-                o.compatibility = Compatibility {
-                    require_signature: Some(false),
-                    ..Compatibility::default()
-                };
-                o.capabilities = Capabilities {
-                    explicit_cache: Some(ExplicitCacheCapability::All),
-                    ..Capabilities::default()
-                };
-            }),
-        )
-        .api(
-            Api::language("chat-completions", Arc::new(MiniMaxChatProtocol)).with(|o| {
+define_provider_handle! {
+    /// Typed MiniMax provider handle serving Messages (default), Chat Completions, Responses,
+    /// images, and videos.
+    pub struct MiniMax;
+}
+impl_provider_default_from_env!(MiniMax);
+impl_provider_language!(MiniMax);
+impl_provider_named_api!(
+    MiniMax,
+    messages,
+    crate::api::ApiKind::Language,
+    "messages",
+    "Build a MiniMax Messages model."
+);
+impl_provider_named_api!(
+    MiniMax,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a MiniMax Chat Completions model."
+);
+impl_provider_named_api!(
+    MiniMax,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a MiniMax Open Responses model."
+);
+impl_provider_image!(MiniMax);
+impl_provider_video!(MiniMax);
+
+impl MiniMax {
+    /// Build the MiniMax provider reading `MINIMAX_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        let mut pb = Provider::builder("minimax")
+            .auth(AuthSource::bearer_env(["MINIMAX_API_KEY"]))
+            .api(
+                anthropic_messages::api_plain(anthropic_messages::VersionHeader::Send).with(|o| {
+                    o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
+                    o.compatibility = Compatibility {
+                        require_signature: Some(false),
+                        ..Compatibility::default()
+                    };
+                    o.capabilities = Capabilities {
+                        explicit_cache: Some(ExplicitCacheCapability::All),
+                        ..Capabilities::default()
+                    };
+                }),
+            )
+            .api(
+                Api::language("chat-completions", Arc::new(MiniMaxChatProtocol)).with(|o| {
+                    o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+                    o.capabilities = Capabilities {
+                        strict_tools: Some(false),
+                        ..Capabilities::default()
+                    };
+                }),
+            )
+            .api(open_responses::api().with(|o| {
                 o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-                o.capabilities = Capabilities {
-                    strict_tools: Some(false),
-                    ..Capabilities::default()
-                };
-            }),
-        )
-        .api(open_responses::api().with(|o| {
-            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-        }));
-    #[cfg(feature = "image")]
-    {
-        pb = pb.api(crate::protocols::minimax_images::api().with(|o| {
-            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-        }));
+            }));
+        #[cfg(feature = "image")]
+        {
+            pb = pb.api(crate::protocols::minimax_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+            }));
+        }
+        #[cfg(feature = "video")]
+        {
+            pb = pb.api(crate::protocols::minimax_video::api().with(|o| {
+                o.base_url = Some(crate::protocols::minimax_video::DEFAULT_BASE_URL.to_owned());
+            }));
+        }
+        Self::from_provider(pb.build_builtin())
     }
-    #[cfg(feature = "video")]
-    {
-        pb = pb.api(crate::protocols::minimax_video::api().with(|o| {
-            o.base_url = Some(crate::protocols::minimax_video::DEFAULT_BASE_URL.to_owned());
-        }));
-    }
-    pb.build_builtin()
-}
-
-/// Build a Messages model on a MiniMax [`Provider`].
-pub fn messages_model(
-    provider: &Provider,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Model {
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        model_id,
-        ModelDefinition::api("messages"),
-        "minimax serves messages",
-    )
-}
-
-/// Build a Chat Completions model on a MiniMax [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        model_id,
-        ModelDefinition::api("chat-completions"),
-        "minimax serves chat-completions",
-    )
-}
-
-/// Build a Responses model on a MiniMax [`Provider`].
-pub fn responses_model(
-    provider: &Provider,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Model {
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        model_id,
-        ModelDefinition::api("responses"),
-        "minimax serves responses",
-    )
 }

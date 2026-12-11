@@ -92,7 +92,7 @@ async fn replays_gemini_2_5_flash_image() {
         .join("../../../ai/test/fixtures/media/restroom.png");
     let png_bytes = std::fs::read(&png_path).expect("restroom.png fixture exists");
 
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model("gemini-2.5-flash");
 
@@ -123,7 +123,7 @@ async fn replays_gemini_cache_reports_cached_content_token_count() {
     let (client, transport) =
         client_for("gemini-cache/reports-cachedcontenttokencount-on-identical-second-call");
     let large_system = "You are a concise, factual assistant. Answer precisely and avoid filler. Cite numbers when known. ".repeat(250);
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model("gemini-2.5-flash");
 
@@ -147,7 +147,7 @@ async fn replays_gemini_cache_reports_cached_content_token_count() {
 #[tokio::test]
 async fn replays_google_interactions_streams_text_and_reports_usage() {
     let (client, transport) = client_for("google-interactions/streams-text-and-reports-usage");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
@@ -204,7 +204,7 @@ async fn replays_google_interactions_streams_text_and_reports_usage() {
 async fn replays_google_interactions_streams_reasoning_and_retains_thought_signatures() {
     let (client, transport) =
         client_for("google-interactions/streams-reasoning-and-retains-thought-signatures");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
@@ -255,7 +255,7 @@ async fn replays_google_interactions_streams_reasoning_and_retains_thought_signa
 async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     let (client, transport) =
         client_for("google-interactions/replays-native-tool-results-and-signatures-statelessly");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
@@ -318,7 +318,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
 async fn replays_google_interactions_continues_with_previous_interaction_id() {
     let (client, transport) =
         client_for("google-interactions/continues-tool-results-with-previous-interaction-id");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
@@ -389,7 +389,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
     let (client, transport) = client_for(
         "google-interactions/sends-system-and-tool-updates-mid-tool-loop-and-at-the-next-user-turn",
     );
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-4-neon",
@@ -481,9 +481,11 @@ async fn replays_google_interactions_system_and_tool_updates() {
 #[tokio::test]
 async fn replays_google_vertex_streams_text() {
     let (client, transport) = client_for("google-vertex/streams-text");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .model("gemini-3.5-flash")
+        .unwrap();
 
     let res = client
         .generate(Request::prompt(model, "Reply with exactly one word: hello"))
@@ -500,9 +502,11 @@ async fn replays_google_vertex_streams_text() {
 #[tokio::test]
 async fn replays_google_vertex_calls_a_tool() {
     let (client, transport) = client_for("google-vertex/calls-a-tool");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .model("gemini-3.5-flash")
+        .unwrap();
 
     let res = client
         .generate(
@@ -524,9 +528,11 @@ async fn replays_google_vertex_calls_a_tool() {
 #[tokio::test]
 async fn replays_google_vertex_continues_after_a_tool_result() {
     let (client, transport) = client_for("google-vertex/continues-after-a-tool-result");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .model("gemini-3.5-flash")
+        .unwrap();
 
     let res = client
         .generate(
@@ -559,7 +565,7 @@ async fn replays_google_vertex_continues_after_a_tool_result() {
 #[tokio::test]
 async fn replays_pdf_gemini_user_input() {
     let (client, transport) = client_for("pdf/gemini-user-input");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model("gemini-3.5-flash");
 
@@ -590,7 +596,7 @@ async fn replays_pdf_gemini_user_input() {
 #[tokio::test]
 async fn replays_pdf_gemini_tool_result() {
     let (client, transport) = client_for("pdf/gemini-tool-result");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model("gemini-3.5-flash");
     let read_pdf = ToolDefinition::new(
@@ -668,7 +674,7 @@ async fn replays_pdf_gemini_tool_result() {
 #[tokio::test]
 async fn replays_opencode_answers_over_generate_content() {
     let (client, transport) = client_for("opencode/answers-over-generate-content");
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-3.5-flash-lite",
@@ -687,7 +693,7 @@ async fn replays_opencode_answers_over_generate_content() {
 #[tokio::test]
 async fn replays_opencode_answers_over_interactions() {
     let (client, transport) = client_for("opencode/answers-over-interactions");
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-3.5-flash-lite",
