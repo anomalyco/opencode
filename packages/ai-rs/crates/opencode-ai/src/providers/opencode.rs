@@ -1,16 +1,19 @@
 //! OpenCode Zen / Go inference provider (`opencode::provider()`).
 
 use crate::protocols::{anthropic_messages, openai_chat};
+#[cfg(feature = "google")]
+use crate::protocols::{gemini, google_interactions};
 use crate::provider::{AuthSource, Provider};
 
 pub const DEFAULT_CHAT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
 pub const DEFAULT_MESSAGES_BASE_URL: &str = "https://opencode.ai/inference/anthropic/v1";
+#[cfg(feature = "google")]
+pub const DEFAULT_GOOGLE_BASE_URL: &str = "https://opencode.ai/inference/google/v1beta";
 pub const DEFAULT_SYSTEM_ONE_BASE_URL: &str = "https://opencode.ai/inference/systemone/v1";
 
 /// Build the OpenCode provider reading `OPENCODE_API_KEY` lazily on each request.
 ///
-/// Parallel PRs register additional OpenCode APIs (`responses`, `generate-content`,
-/// `interactions`) onto this provider.
+/// Parallel PRs register additional OpenCode APIs (`responses`, ...) onto this provider.
 pub fn provider() -> Provider {
     let mut builder = Provider::builder("opencode")
         .auth(AuthSource::bearer_env(["OPENCODE_API_KEY"]))
@@ -22,6 +25,26 @@ pub fn provider() -> Provider {
             o.auth = Some(AuthSource::header_env("x-api-key", ["OPENCODE_API_KEY"]));
             o.metadata_key = Some("anthropic".to_owned());
         }));
+    #[cfg(feature = "google")]
+    {
+        builder = builder
+            .api(gemini::api().with(|o| {
+                o.base_url = Some(DEFAULT_GOOGLE_BASE_URL.to_owned());
+                o.auth = Some(AuthSource::header_env(
+                    "x-goog-api-key",
+                    ["OPENCODE_API_KEY"],
+                ));
+                o.metadata_key = Some("google".to_owned());
+            }))
+            .api(google_interactions::api().with(|o| {
+                o.base_url = Some(DEFAULT_GOOGLE_BASE_URL.to_owned());
+                o.auth = Some(AuthSource::header_env(
+                    "x-goog-api-key",
+                    ["OPENCODE_API_KEY"],
+                ));
+                o.metadata_key = Some("google".to_owned());
+            }));
+    }
     #[cfg(feature = "embedding")]
     {
         builder = builder.api(crate::protocols::openai_embeddings::api().with(|o| {

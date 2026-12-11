@@ -13,7 +13,7 @@ use crate::schema::options::{
     Capabilities, Compatibility, HttpOptions, NativeOptions, deep_merge_json,
 };
 use crate::secret::Secret;
-use crate::transport::HttpRequest;
+use crate::transport::{BoxFuture, HttpRequest};
 
 /// Function type for [`CustomAuth`].
 pub type CustomAuthFn = Arc<dyn Fn(&mut HttpRequest, Option<&Secret>) -> Result<()> + Send + Sync>;
@@ -28,8 +28,27 @@ impl fmt::Debug for CustomAuth {
     }
 }
 
+/// Asynchronous credential resolver for dynamic auth schemes (e.g. Google OAuth/ADC, rotating tokens).
+pub trait AuthResolver: Send + Sync {
+    /// Resolve auth headers to attach to an outbound HTTP request.
+    fn resolve<'a>(
+        &'a self,
+        provider: &'a str,
+        override_key: Option<&'a Secret>,
+    ) -> BoxFuture<'a, Result<Vec<(String, String)>>>;
+
+    /// Optional synchronous resolution for offline `compile_request` calls.
+    fn resolve_sync(
+        &self,
+        _provider: &str,
+        _override_key: Option<&Secret>,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+}
+
 /// How a provider authenticates outbound HTTP requests.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AuthSource {
     /// Read the first non-empty environment variable in `env_vars` when a request is sent.
     Env {
@@ -45,8 +64,40 @@ pub enum AuthSource {
     },
     /// Custom per-request authenticator run after headers and body are finalized (e.g. SigV4).
     Custom(CustomAuth),
+    /// Resolve credentials asynchronously per request (e.g. Google ADC / OAuth2).
+    Async(Arc<dyn AuthResolver>),
     /// Send no authentication header (e.g. local Ollama / vLLM).
     None,
+}
+
+impl fmt::Debug for AuthSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Env {
+                env_vars,
+                header,
+                prefix,
+            } => f
+                .debug_struct("Env")
+                .field("env_vars", env_vars)
+                .field("header", header)
+                .field("prefix", prefix)
+                .finish(),
+            Self::Static {
+                secret,
+                header,
+                prefix,
+            } => f
+                .debug_struct("Static")
+                .field("secret", secret)
+                .field("header", header)
+                .field("prefix", prefix)
+                .finish(),
+            Self::Custom(_) => f.write_str("Custom(..)"),
+            Self::Async(_) => f.write_str("Async(<resolver>)"),
+            Self::None => f.write_str("None"),
+        }
+    }
 }
 
 impl AuthSource {
@@ -68,6 +119,15 @@ impl AuthSource {
         }
     }
 
+    /// Header-based API key (e.g. `x-api-key` or `x-goog-api-key`) with an explicit credential.
+    pub fn header(header: impl Into<String>, secret: impl Into<Secret>) -> Self {
+        Self::Static {
+            secret: secret.into(),
+            header: header.into().to_ascii_lowercase(),
+            prefix: None,
+        }
+    }
+
     /// Header-based API key (e.g. `x-api-key` or `x-goog-api-key`) loaded from env vars.
     pub fn header_env(
         header: impl Into<String>,
@@ -80,13 +140,9 @@ impl AuthSource {
         }
     }
 
-    /// Header-based API key (e.g. `x-api-key`) with an explicit credential.
-    pub fn header(header: impl Into<String>, secret: impl Into<Secret>) -> Self {
-        Self::Static {
-            secret: secret.into(),
-            header: header.into().to_ascii_lowercase(),
-            prefix: None,
-        }
+    /// Dynamic async authentication resolver (e.g. OAuth2 / Google ADC).
+    pub fn async_resolver(resolver: Arc<dyn AuthResolver>) -> Self {
+        Self::Async(resolver)
     }
 
     /// Custom per-request authenticator (e.g. AWS SigV4 signing or Azure header replacement).
@@ -107,8 +163,9 @@ impl AuthSource {
         }
         Ok(())
     }
-    /// Resolve the `(header_name, header_value)` pair to attach to a request, honoring any
-    /// per-request `api_key` override.
+
+    /// Resolve the `(header_name, header_value)` pair synchronously (for `compile_request`),
+    /// honoring any per-request `api_key` override.
     pub fn resolve(
         &self,
         provider: &str,
@@ -168,6 +225,25 @@ impl AuthSource {
                     None => raw,
                 };
                 Ok(Some((header.clone(), value)))
+            }
+            Self::Async(resolver) => {
+                let headers = resolver.resolve_sync(provider, override_key)?;
+                Ok(headers.into_iter().next())
+            }
+        }
+    }
+
+    /// Resolve all auth headers asynchronously before dispatching an outbound HTTP request.
+    pub fn resolve_async<'a>(
+        &'a self,
+        provider: &'a str,
+        override_key: Option<&'a Secret>,
+    ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
+        match self {
+            Self::Async(resolver) => resolver.resolve(provider, override_key),
+            _ => {
+                let res = self.resolve(provider, override_key);
+                Box::pin(async move { Ok(res?.into_iter().collect()) })
             }
         }
     }
@@ -518,6 +594,7 @@ impl Provider {
         model_id: impl Into<String>,
         definition: ModelDefinition,
     ) -> Result<Model> {
+        let model_id = model_id.into();
         let list = self
             .apis
             .get(&kind)
@@ -570,7 +647,7 @@ impl Provider {
             &definition.compatibility,
         );
 
-        let id = model_id.into();
+        let id = model_id;
 
         let mut native_defaults = api.overrides.native_defaults.clone();
         if let Some(resolver) = &api.overrides.native_defaults_fn {
@@ -608,10 +685,10 @@ impl Provider {
                     header: header.clone(),
                     prefix: prefix.clone(),
                 },
-                AuthSource::Custom(_) => api_auth.clone(),
+                AuthSource::Custom(_) | AuthSource::Async(_) => api_auth.clone(),
                 AuthSource::None => AuthSource::None,
             },
-            (Some(_), AuthSource::None) => AuthSource::None,
+            (Some(AuthSource::Env { .. }), AuthSource::None) => AuthSource::None,
             (Some(api_auth), AuthSource::Env { env_vars, .. }) => match api_auth {
                 AuthSource::Env {
                     env_vars: api_env,
@@ -631,10 +708,10 @@ impl Provider {
                     header: header.clone(),
                     prefix: prefix.clone(),
                 },
-                AuthSource::Custom(_) => api_auth.clone(),
+                AuthSource::Custom(_) | AuthSource::Async(_) => api_auth.clone(),
                 AuthSource::None => AuthSource::None,
             },
-            (Some(api_auth), AuthSource::Custom(_)) => api_auth.clone(),
+            (Some(api_auth), _) => api_auth.clone(),
             (None, _) => self.auth.clone(),
         };
 
@@ -811,6 +888,6 @@ fn replace_secret(auth: AuthSource, secret: Secret) -> AuthSource {
         AuthSource::Custom(custom) => AuthSource::custom(move |req, override_key| {
             (custom.0)(req, override_key.or(Some(&secret)))
         }),
-        AuthSource::None => AuthSource::bearer(secret),
+        AuthSource::None | AuthSource::Async(_) => AuthSource::bearer(secret),
     }
 }

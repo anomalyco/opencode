@@ -10,10 +10,11 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
 };
-use crate::protocols::shared::{join_url, with_native};
+use crate::protocols::shared::{flatten_tools, join_url, project_tool_schemas, with_native};
 use crate::schema::events::{EventStream, TextResponse};
 use crate::schema::finish::FinishReason;
-use crate::schema::options::deep_merge_json;
+use crate::schema::messages::Message;
+use crate::schema::options::{HttpOptions, deep_merge_json};
 use crate::schema::request::Request;
 use crate::schema::tools::ToolChoice;
 use crate::transport::{
@@ -79,7 +80,6 @@ impl Client {
 
     /// Compile a language [`Request`] into its exact wire [`HttpRequest`] and JSON body without sending it.
     pub fn compile_request(&self, request: &Request) -> Result<CompiledRequest> {
-        validate_request(request)?;
         let protocol = match &request.model.api().implementation {
             ApiImpl::Language(protocol) => protocol.as_ref(),
             ApiImpl::CustomLanguage(_) => {
@@ -96,7 +96,8 @@ impl Client {
                 ));
             }
         };
-        compile_language_request(request, protocol)
+        let (_, compiled) = compile_language_request(request, protocol, true)?;
+        Ok(compiled)
     }
 
     /// Stream provider-neutral [`StreamEvent`]s for a single model call.
@@ -106,15 +107,19 @@ impl Client {
 
     /// Stream provider-neutral [`StreamEvent`]s with per-call [`RunOptions`].
     pub async fn stream_with(&self, request: Request, options: RunOptions) -> Result<EventStream> {
-        validate_request(&request)?;
         match request.model.api().implementation.clone() {
-            ApiImpl::CustomLanguage(custom) => custom(request),
+            ApiImpl::CustomLanguage(custom) => {
+                validate_request(&request)?;
+                custom(request)
+            }
             ApiImpl::Language(protocol) => {
-                let compiled = compile_language_request(&request, protocol.as_ref())?;
-                let merged_http = request.model.http().merge(&request.http);
+                let (resolved, mut compiled) =
+                    compile_language_request(&request, protocol.as_ref(), false)?;
+                let merged_http = resolved.model.http().merge(&resolved.http);
+                apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
                 protocol
-                    .execute_stream(&request, compiled, &self.executor, timeouts, &options)
+                    .execute_stream(&resolved, compiled, &self.executor, timeouts, &options)
                     .await
             }
             #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
@@ -268,8 +273,31 @@ impl ClientBuilder {
     }
 }
 
+/// Resolve and apply async auth headers onto `http_request`, letting explicit `http.headers` win.
+pub(crate) async fn apply_request_auth(
+    request: &Request,
+    merged_http: &HttpOptions,
+    http_request: &mut HttpRequest,
+) -> Result<()> {
+    let auth_headers = request
+        .model
+        .auth()
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?;
+    for (k, v) in auth_headers {
+        if !merged_http
+            .headers
+            .keys()
+            .any(|hk| hk.eq_ignore_ascii_case(&k))
+        {
+            http_request.set_header(k, v);
+        }
+    }
+    Ok(())
+}
+
 fn validate_request(request: &Request) -> Result<()> {
-    let flat = crate::protocols::shared::flatten_tools(&request.tools);
+    let flat = flatten_tools(&request.tools);
     let mut seen = std::collections::HashSet::new();
     for tool in &flat {
         if !seen.insert(tool.name.as_str()) {
@@ -282,10 +310,13 @@ fn validate_request(request: &Request) -> Result<()> {
     let mut forceable_owned: std::collections::HashSet<String> =
         seen.into_iter().map(str::to_owned).collect();
     for msg in &request.messages {
-        if let crate::schema::messages::Message::System(sys) = msg
+        if let Message::System(sys) = msg
             && let Some(changes) = &sys.tools
         {
-            for t in crate::protocols::shared::flatten_tools(&changes.add) {
+            for r in &changes.remove {
+                forceable_owned.remove(r);
+            }
+            for t in flatten_tools(&changes.add) {
                 forceable_owned.insert(t.name);
             }
         }
@@ -303,7 +334,8 @@ fn validate_request(request: &Request) -> Result<()> {
 fn compile_language_request(
     request: &Request,
     protocol: &dyn LanguageProtocol,
-) -> Result<CompiledRequest> {
+    include_sync_auth: bool,
+) -> Result<(Request, CompiledRequest)> {
     let base_url = request.model.base_url().ok_or_else(|| {
         AiError::new(AiErrorReason::ProviderConfiguration {
             message: format!(
@@ -314,15 +346,6 @@ fn compile_language_request(
             provider: request.model.provider().to_owned(),
         })
     })?;
-
-    let mut query = request.model.query().clone();
-    let merged_http = request.model.http().merge(&request.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
 
     // Merge provider/model defaults and preparation passes BEFORE encoding so every protocol
     // sees effective options, defaults, tool/effort updates, and cache hints (mirrors TS prepareRequest).
@@ -349,6 +372,17 @@ fn compile_language_request(
     resolved = plan_tool_updates(resolved, protocol);
     resolved = apply_effort_updates(resolved, protocol);
     resolved = apply_cache_policy(resolved);
+    validate_request(&resolved)?;
+    project_tool_schemas(&mut resolved, protocol.sanitizer());
+
+    let mut query = resolved.model.query().clone();
+    let merged_http = resolved.model.http().merge(&resolved.http);
+    query.extend(
+        merged_http
+            .query
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
 
     let encoded = protocol.encode_request(&resolved)?;
     let mut body = with_native(
@@ -381,13 +415,14 @@ fn compile_language_request(
     for (k, v) in protocol.fixed_headers() {
         http_request.set_header(*k, *v);
     }
-    for (k, v) in request.model.headers() {
+    for (k, v) in resolved.model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
-        .model
-        .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+    if include_sync_auth
+        && let Some((auth_header, auth_value)) = resolved
+            .model
+            .auth()
+            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
     {
         http_request.set_header(auth_header, auth_value);
     }
@@ -403,10 +438,11 @@ fn compile_language_request(
         .auth()
         .apply_custom(&mut http_request, request.api_key.as_ref())?;
 
-    Ok(CompiledRequest {
-        api: request.model.api().name().to_owned(),
+    let compiled = CompiledRequest {
+        api: resolved.model.api().name().to_owned(),
         protocol: protocol.id().to_owned(),
         http_request,
         body,
-    })
+    };
+    Ok((resolved, compiled))
 }

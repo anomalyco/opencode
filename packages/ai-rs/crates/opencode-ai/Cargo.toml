@@ -24,6 +24,8 @@ default = [
   "anthropic",
   "anthropic-compatible",
   "azure",
+  "google",
+  "google-vertex",
   "meta",
   "minimax",
   "moonshot",
@@ -59,6 +61,8 @@ anthropic = []
 anthropic-compatible = []
 azure = ["anthropic", "openai-compatible"]
 baseten = ["openai-compatible", "decision"]
+google = []
+google-vertex = ["google", "openai-compatible"]
 meta = []
 minimax = []
 moonshot = []

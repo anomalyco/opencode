@@ -381,7 +381,7 @@ pub enum MaxTokensField {
 }
 
 /// Tool JSON Schema sanitizer applied before protocol lowering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolSchemaSanitizer {
     None,

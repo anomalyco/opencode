@@ -17,6 +17,10 @@ pub mod baseten;
 pub mod decisions;
 #[cfg(feature = "embedding")]
 pub mod embeddings;
+#[cfg(feature = "google")]
+pub mod google;
+#[cfg(feature = "google-vertex")]
+pub mod google_vertex;
 #[cfg(feature = "meta")]
 pub mod meta;
 #[cfg(feature = "minimax")]

@@ -18,10 +18,14 @@ pub mod bedrock_converse;
 pub mod cloudflare_run_decisions;
 #[cfg(feature = "experimental")]
 pub mod cloudflare_run_extraction;
+#[cfg(feature = "google")]
+pub mod gemini;
 #[cfg(feature = "decision")]
 pub mod google_decisions;
 #[cfg(feature = "embedding")]
 pub mod google_embed_content;
+#[cfg(feature = "google")]
+pub mod google_interactions;
 #[cfg(feature = "embedding")]
 pub mod google_vertex_embed_content;
 #[cfg(feature = "embedding")]
