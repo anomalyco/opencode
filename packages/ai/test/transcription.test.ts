@@ -632,6 +632,52 @@ describe("Transcription", () => {
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )
 
+  it.effect("counts Gemini thinking tokens in outputTokens and preserves cache reads and raw usageMetadata", () =>
+    Effect.gen(function* () {
+      const response = yield* Transcription.generate({
+        model: Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).transcription(
+          "gemini-3.5-transcribe",
+          { api: "google-transcription" },
+        ),
+        audio,
+      })
+      expect({
+        outputTokens: response.usage?.outputTokens,
+        reasoningTokens: response.usage?.reasoningTokens,
+        cacheReadInputTokens: response.usage?.cacheReadInputTokens,
+        nonCachedInputTokens: response.usage?.nonCachedInputTokens,
+        rawThoughts: (response.usage?.native?.google as Record<string, unknown> | undefined)?.thoughtsTokenCount,
+      }).toEqual({
+        outputTokens: 60,
+        reasoningTokens: 50,
+        cacheReadInputTokens: 40,
+        nonCachedInputTokens: 60,
+        rawThoughts: 50,
+      })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(
+              JSON.stringify({
+                candidates: [{ content: { parts: [{ audioTranscription: { text: "hello" } }] }, finishReason: "STOP" }],
+                usageMetadata: {
+                  promptTokenCount: 100,
+                  cachedContentTokenCount: 40,
+                  candidatesTokenCount: 10,
+                  thoughtsTokenCount: 50,
+                  totalTokenCount: 160,
+                },
+                modelVersion: "gemini-3.5-transcribe",
+              }),
+              { headers: { "content-type": "application/json" } },
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)
