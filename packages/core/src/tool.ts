@@ -33,7 +33,6 @@ import { isRecord } from "@opencode/util/record"
 import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
-import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import type { CodeModeAgents } from "./codemode/agents.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
@@ -774,7 +773,6 @@ const layer = Layer.effect(
               : {
                   resume: (input: Parameters<NonNullable<Snapshot["resume"]>>[0]) =>
                     Effect.gen(function* () {
-                      const app = yield* Effect.serviceOption(App.Service)
                       const call: Call = {
                         sessionID: input.sessionID,
                         agent: input.agent,
@@ -795,9 +793,7 @@ const layer = Layer.effect(
                         Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
                         Effect.provideService(CodeModeSnapshots.Service, snapshots),
                       )
-                      // The job that runs this wait is outside the session's services, so hand it the version this
-                      // snapshot was checked against instead of letting it resolve one from its own context.
-                      return Option.some(Option.isSome(app) ? Effect.provideService(job, App.Service, app.value) : job)
+                      return Option.some(job)
                     }),
                 }),
           }

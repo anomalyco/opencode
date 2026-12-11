@@ -33,7 +33,7 @@ export const EMPTY_NOTICE =
   "The Code Mode REPL is empty: variables, functions, and classes from earlier execute calls do not exist here (even if a compaction summary lists them). Redefine what you need before using it, and check before repeating side-effecting actions."
 
 let cachedBuildId: string | undefined
-function currentBuildId(): string {
+export function currentBuildId(): string {
   if (cachedBuildId !== undefined) return cachedBuildId
   const session = CodeMode.make({}).experimental.session()
   cachedBuildId = Effect.runSync(session.save()).header.build

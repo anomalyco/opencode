@@ -23,7 +23,6 @@ import {
   isIdempotent,
 } from "@opencode/schema/tool"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
-import { App } from "../app.js"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -318,6 +317,8 @@ export const savedRun = (runID: string) => runs.get(runID)?.status === "saved"
 // The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
 const detached = new WeakSet<RunData>()
 
+// Bump for incompatible changes to RunState, the registry's durable records (../tool.ts), or Code Mode run metadata.
+const RUN_STATE_VERSION = 1
 const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
   // Each call's row by its key, so a call resumed after a suspend settles the row it had.
@@ -349,13 +350,10 @@ const RunData = Schema.Struct({
 })
 type RunData = typeof RunData.Type
 
-/** A snapshot is resumed only by the exact build that saved it. */
-const fingerprint = Effect.map(Effect.serviceOption(App.Service), (app) =>
-  Option.isSome(app) ? app.value.version : "unknown",
-)
+const fingerprint = (build: string) => `${RUN_STATE_VERSION}:${build}`
 
 const lost = (runID: string) =>
-  new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
+  new ToolError({ message: `Script ${runID} was lost: its saved state is missing or incompatible.` })
 
 /** A saved run this build can resume. */
 type Resumable = {
@@ -410,16 +408,16 @@ const read = (input: {
       })
       return Option.none<Resumable>()
     }
-    const version = yield* fingerprint
+    const expected = fingerprint(CodeModeRepl.currentBuildId())
     const decoded = decodeRunState(header.state)
-    if (Option.isNone(decoded) || header.fingerprint !== version) {
+    if (Option.isNone(decoded) || header.fingerprint !== expected) {
       yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
         runID: input.runID,
         sessionID,
         snapshotRunID: header.runID,
         snapshotSessionID: header.sessionID,
-        snapshotVersion: header.fingerprint,
-        version,
+        fingerprint: header.fingerprint,
+        expected,
       })
       // The state was decoded from the only read, so discarding it needs no second one.
       if (Option.isSome(decoded)) yield* input.cancel(decoded.value, input.context).pipe(Effect.ignoreCause)
@@ -509,7 +507,6 @@ export const suspend: (
     if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
   }
   const store = yield* CodeModeSnapshots.Service
-  const version = yield* fingerprint
   const saving = yield* Deferred.make<void>()
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
@@ -531,7 +528,7 @@ export const suspend: (
           store.write(
             id,
             {
-              fingerprint: version,
+              fingerprint: fingerprint(outcome.state.header.build),
               runID: id,
               sessionID: entry.sessionID,
               state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,

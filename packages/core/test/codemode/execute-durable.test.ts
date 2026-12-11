@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { App } from "@opencode/core/app"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -84,23 +84,11 @@ const fetchPhases = () => {
   return phases
 }
 
-const run = <A, E>(
-  effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>,
-  store: CodeModeSnapshots.Interface,
-  version = "1.0.0",
-) =>
-  Effect.runPromise(
-    effect.pipe(
-      Effect.provideService(CodeModeSnapshots.Service, store),
-      Effect.provideService(App.Service, App.make({ version })),
-    ),
-  )
+const run = <A, E>(effect: Effect.Effect<A, E, CodeModeSnapshots.Service>, store: CodeModeSnapshots.Interface) =>
+  Effect.runPromise(Effect.provideService(effect, CodeModeSnapshots.Service, store))
 
-const runExit = <A, E>(
-  effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>,
-  store: CodeModeSnapshots.Interface,
-  version?: string,
-) => run(Effect.exit(effect), store, version)
+const runExit = <A, E>(effect: Effect.Effect<A, E, CodeModeSnapshots.Service>, store: CodeModeSnapshots.Interface) =>
+  run(Effect.exit(effect), store)
 
 const startData = (data: unknown) =>
   Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String, failed: Schema.optionalKey(Schema.String) }))(data)
@@ -195,7 +183,7 @@ describe("execute as a durable tool", () => {
     const saved = await run(store.read(data.runID), store)
     expect(Option.isSome(saved)).toBe(true)
     expect(Option.getOrThrow(saved).header).toMatchObject({
-      fingerprint: "1.0.0",
+      fingerprint: `1:${CodeModeRepl.currentBuildId()}`,
       runID: data.runID,
       sessionID: context.sessionID,
       state: { toolCalls: [{ tool: "slow", status: "running", input: { value: 1 } }] },
@@ -375,7 +363,7 @@ describe("execute as a durable tool", () => {
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
-  test("a snapshot from another build is lost, discarded, and cancels the work its calls started", async () => {
+  test("a snapshot from another engine build is discarded and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -385,8 +373,10 @@ describe("execute as a durable tool", () => {
 
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 12 })" }, context), store))
     await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
+    await run(CodeModeTool.suspend(data.runID), store)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    await run(store.write(data.runID, { ...saved.header, fingerprint: "1:other-build" }, saved.bytes), store)
+    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 12 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
