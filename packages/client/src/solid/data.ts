@@ -351,11 +351,44 @@ const DELETED_SESSION_LIMIT = 512
 export function createData(config: CreateDataInput) {
   const api = config.api
   let disposed = false
-  onCleanup(() => (disposed = true))
+  let activeRetry: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    disposed = true
+    clearTimeout(activeRetry)
+  })
 
   function refresh(load: () => Promise<unknown>) {
     if (disposed || (config.connection && config.connection.status() !== "connected")) return
     void load().catch(refreshFailed)
+  }
+
+  function hydrateActive(updates: Map<string, DataSessionStatus | undefined>, delay: number) {
+    return api()
+      .session.active()
+      .then((active) => {
+        if (activeUpdates !== updates) return
+        // Lifecycle events received during hydration supersede the snapshot.
+        const snapshot = new Map<string, DataSessionStatus>(Object.keys(active).map((id) => [id, "running"]))
+        updates.forEach((status, id) => {
+          if (status === undefined) return snapshot.delete(id)
+          snapshot.set(id, status)
+        })
+        activeUpdates = undefined
+        setStore("session", "active", reconcile(Object.fromEntries(snapshot)))
+        // Sessions created before this connection (while disconnected, or before the client started)
+        // never delivered `session.created`; without their info a running child never joins its root's family.
+        snapshot.forEach((status, id) => {
+          if (status === "running" && !store.session.info[id]) refresh(() => result.session.sync(id))
+        })
+      })
+      .catch((error) => {
+        if (disposed || activeUpdates !== updates) return
+        if (!transientFailure(error)) {
+          activeUpdates = undefined
+          return
+        }
+        activeRetry = setTimeout(() => refresh(() => hydrateActive(updates, Math.min(delay * 2, 30_000))), delay)
+      })
   }
 
   // Copies back only the emptied tool files: live events may have moved the message on since the server read it.
@@ -849,31 +882,11 @@ export function createData(config: CreateDataInput) {
   function handleEvent(event: OpenCodeEvent) {
     switch (event.type) {
       case "server.connected": {
+        clearTimeout(activeRetry)
+        activeRetry = undefined
         const updates = new Map<string, DataSessionStatus | undefined>()
         activeUpdates = updates
-        refresh(() =>
-          api()
-            .session.active()
-            .then((active) => {
-              if (activeUpdates !== updates) return
-              // Lifecycle events received during hydration supersede the snapshot.
-              const snapshot = new Map<string, DataSessionStatus>(Object.keys(active).map((id) => [id, "running"]))
-              updates.forEach((status, id) => {
-                if (status === undefined) return snapshot.delete(id)
-                snapshot.set(id, status)
-              })
-              activeUpdates = undefined
-              setStore("session", "active", reconcile(Object.fromEntries(snapshot)))
-              // Sessions created before this connection (while disconnected, or before the client started)
-              // never delivered `session.created`; without their info a running child never joins its root's family.
-              snapshot.forEach((status, id) => {
-                if (status === "running" && !store.session.info[id]) refresh(() => result.session.sync(id))
-              })
-            })
-            .catch(() => {
-              if (activeUpdates === updates) activeUpdates = undefined
-            }),
-        )
+        refresh(() => hydrateActive(updates, 500))
         refresh(() =>
           api()
             .location.get({ location: locationQuery(defaultLocation()) })
@@ -2610,4 +2623,14 @@ function missingEndpoint(error: unknown) {
   if (!(error instanceof ClientError)) return false
   if (error.reason === "UnexpectedStatus") return (error.cause as { status?: number } | undefined)?.status === 404
   return error.reason === "UnsupportedContentType"
+}
+
+function transientFailure(error: unknown) {
+  if (!(error instanceof ClientError)) return false
+  if (error.reason === "Transport") return true
+  // Unexpected HTTP status is available on cause; its response body is not.
+  return (
+    error.reason === "UnexpectedStatus" &&
+    [502, 503, 504].includes((error.cause as { status?: number } | undefined)?.status ?? 0)
+  )
 }
