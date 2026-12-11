@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { assetMime, assetType, mentionedAssets, networkPath } from "../src/media.js"
+import {
+  assetMime,
+  assetType,
+  mentionedAssets,
+  mentionedPrefixedAssets,
+  mentionedReplyAssets,
+  networkPath,
+} from "../src/media.js"
 
 const files = (text: string, directory = "/work/app", home = "/home/me") =>
   mentionedAssets([text], directory, home)[0]!.map((mention) => [mention.text, mention.candidates])
@@ -75,6 +82,118 @@ describe("mentionedAssets", () => {
 
   test("reads Windows server paths in their own flavor", () => {
     expect(files("`C:\\proj\\out\\a.png`", "C:\\proj")).toEqual([["C:\\proj\\out\\a.png", ["C:\\proj\\out\\a.png"]]])
+  })
+})
+
+const prefixed = (text: string) =>
+  mentionedPrefixedAssets([text])[0]!.map((mention) => [mention.text, mention.environment, mention.path, mention.mime])
+
+describe("mentionedPrefixedAssets", () => {
+  test("names a file in another environment by the environment's name", () => {
+    expect(
+      prefixed(
+        [
+          "`linux:/work/a.png` `macbook-m5:~/renders/clip.mp4` `win:C:/Users/me/report.pdf`",
+          "`win:C:\\Users\\me\\deck.pptx` `wrk_abc123:/out/shot.png` `local:/tmp/a.wav`",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      ["linux:/work/a.png", "linux", "/work/a.png", "image/png"],
+      ["macbook-m5:~/renders/clip.mp4", "macbook-m5", "~/renders/clip.mp4", "video/mp4"],
+      ["win:C:/Users/me/report.pdf", "win", "C:/Users/me/report.pdf", "application/pdf"],
+      [
+        "win:C:\\Users\\me\\deck.pptx",
+        "win",
+        "C:\\Users\\me\\deck.pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      ],
+      ["wrk_abc123:/out/shot.png", "wrk_abc123", "/out/shot.png", "image/png"],
+      ["local:/tmp/a.wav", "local", "/tmp/a.wav", "audio/wav"],
+    ])
+  })
+
+  test("keeps each file once per text, and lists each text on its own", () => {
+    const text = "`linux:/work/a.png`, again `linux:/work/a.png` and [the clip](linux:/work/a.png), then `linux:/work/b.png`."
+    expect(mentionedPrefixedAssets([text, "`linux:/work/a.png`"]).map((mentions) => mentions.map((one) => one.path))).toEqual([
+      ["/work/a.png", "/work/b.png"],
+      ["/work/a.png"],
+    ])
+  })
+
+  test("skips schemes, network paths, relative paths, globs, code blocks and text files", () => {
+    const fence = "`".repeat(3)
+    expect(
+      prefixed(
+        [
+          "`https://x.dev/a.png` `file:///tmp/a.png` `media:abc.png` `data:image/png;base64,iVBORw0`",
+          "`//host/a.png` `linux://host/a.png` `win:\\\\host\\share\\a.png` `linux:relative/a.png` `C:\\local\\a.png`",
+          "`linux:/work/*.png` `linux:/work/notes.md` `linux:/work/a.png?x=1` `@linux:/work/b.png` `-linux:/work/c.png`",
+          fence,
+          "sh",
+          "`linux:/work/blocked.mp4`",
+          fence,
+          "`local:/tmp/ok.wav`",
+        ].join("\n"),
+      ),
+    ).toEqual([["local:/tmp/ok.wav", "local", "/tmp/ok.wav", "audio/wav"]])
+  })
+})
+
+describe("mentionedReplyAssets", () => {
+  test("keeps local and prefixed mentions in the order the reply names them", () => {
+    const mentions = mentionedReplyAssets(
+      ["First a.png, then linux:/work/b.png, then c.png, then wrk_abc123:/out/d.pdf"],
+      "/work/app",
+      "/home/me",
+    )[0]!
+    expect(
+      mentions.map((mention) =>
+        mention.kind === "local"
+          ? [mention.kind, mention.text, mention.candidates[0]]
+          : [mention.kind, mention.text, mention.environment, mention.path],
+      ),
+    ).toEqual([
+      ["local", "a.png", "/work/app/a.png"],
+      ["prefixed", "linux:/work/b.png", "linux", "/work/b.png"],
+      ["local", "c.png", "/work/app/c.png"],
+      ["prefixed", "wrk_abc123:/out/d.pdf", "wrk_abc123", "/out/d.pdf"],
+    ])
+  })
+
+  test("deduplicates local and prefixed mentions and tracks local folders in one pass", () => {
+    const mentions = mentionedReplyAssets(
+      ["Wrote to `/work/out/`: `a.png`, `linux:/work/b.png`, `a.png`, and `linux:/work/b.png`."],
+      "/work/app",
+      "/home/me",
+    )[0]!
+    expect(
+      mentions.map((mention) =>
+        mention.kind === "local"
+          ? [mention.kind, mention.text, mention.candidates[0]]
+          : [mention.kind, mention.text, mention.environment, mention.path],
+      ),
+    ).toEqual([
+      ["local", "a.png", "/work/out/a.png"],
+      ["prefixed", "linux:/work/b.png", "linux", "/work/b.png"],
+    ])
+  })
+
+  test("accepts workspaces and local paths as prefixes, rejecting URLs, shares and uppercase machine names", () => {
+    const text = [
+      "`wrk_abc123:/out/a.png` `local:/tmp/b.png` `local:~/c.png`",
+      "`https://x.dev/a.png` `file:///tmp/a.png` `data:image/png;base64,iVBORw0` `media:abc.png`",
+      "`linux://host/a.png` `win:\\\\host\\share\\a.png` `GPU:/a.png`",
+    ].join(" ")
+    const mentions = mentionedReplyAssets([text], "/work/app", "/home/me")[0]!
+    expect(
+      mentions
+        .filter((mention) => mention.kind === "prefixed")
+        .map((mention) => [mention.text, mention.environment, mention.path]),
+    ).toEqual([
+      ["wrk_abc123:/out/a.png", "wrk_abc123", "/out/a.png"],
+      ["local:/tmp/b.png", "local", "/tmp/b.png"],
+      ["local:~/c.png", "local", "~/c.png"],
+    ])
   })
 })
 
