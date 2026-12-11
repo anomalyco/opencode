@@ -48,11 +48,13 @@ import { Form } from "@opencode/schema/form"
 import { PublicSessionMessage } from "./message.js"
 
 export const SESSION_ASSET_CONTENT_PATH = "/api/experimental/session/:sessionID/asset/:assetID/content"
+export const SESSION_ASSET_THUMB_PATH = "/api/experimental/session/:sessionID/asset/:assetID/thumb"
 export const SESSION_ASSET_TICKET_QUERY = "ticket"
 
-const SESSION_ASSET_TICKET_PATH_PATTERN = /^\/api\/experimental\/session\/[^/]+\/asset\/[^/]+\/content$/
+const SESSION_ASSET_TICKET_PATH_PATTERN =
+  /^\/api\/experimental\/session\/[^/]+\/asset\/[^/]+\/(?:content|thumb)$/
 
-/** Whether a URL reads a session asset's content with a ticket, which replaces credentials for that session. */
+/** Whether a URL reads a session asset's content or thumbnail with a ticket, which replaces credentials for that session. */
 export function hasSessionAssetTicketURL(url: URL) {
   return SESSION_ASSET_TICKET_PATH_PATTERN.test(url.pathname) && !!url.searchParams.get(SESSION_ASSET_TICKET_QUERY)
 }
@@ -705,7 +707,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "experimental.session.assetTicket",
           summary: "Create session asset tickets",
           description:
-            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Batch-issue 1-hour read-only tickets bound to each asset and its representation so media elements can load /content without credentials; changing the server password revokes them. Returns an empty tickets map when server authentication is disabled.",
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Batch-issue 1-hour read-only tickets bound to each asset and its representation so media elements can load /content and /thumb without credentials; changing the server password revokes them. Returns an empty tickets map when server authentication is disabled.",
         }),
       ),
     )
@@ -735,6 +737,41 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           summary: "Read session asset content",
           description:
             "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Stream an indexed session asset's bytes with ETag, 304 Not Modified and single byte Range support, serving blobs, live local/workspace/machine files and inline or legacy bytes uniformly. Accepts a session asset ticket in place of credentials.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.assetThumb", SESSION_ASSET_THUMB_PATH, {
+        params: { sessionID: Session.ID, assetID: Schema.String },
+        query: Schema.Struct({
+          w: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt), Schema.optional).annotateKey({
+            description: "Requested thumbnail width in pixels, snapped to 256 or 512. Defaults to 256.",
+          }),
+          fit: Schema.Literals(["cover", "contain"]).pipe(Schema.optional).annotateKey({
+            description: "How the thumbnail fits the target box: cover (center-cropped square, the default) or contain.",
+          }),
+          [SESSION_ASSET_TICKET_QUERY]: Schema.optional(Schema.String).annotateKey({
+            description:
+              "A ticket from experimental.session.assetTicket for this session, asset and representation, which authorizes the read without the usual credentials.",
+          }),
+        }),
+        success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+        error: [
+          UnauthorizedError,
+          ForbiddenError,
+          SessionNotFoundError,
+          AssetNotFoundError,
+          FileNotFoundError,
+          ConflictError,
+          ServiceUnavailableError,
+          UnknownError,
+        ],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.assetThumb",
+          summary: "Read session asset thumbnail",
+          description:
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. Serve a resized JPEG or PNG thumbnail for an indexed image or local/blob video asset with ETag and 304 Not Modified support. Audio, document and unsupported assets return 404. Accepts a session asset ticket in place of credentials.",
         }),
       ),
     )

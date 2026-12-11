@@ -658,6 +658,18 @@ export type ExperimentalSessionAssetContentOperation<E = never> = (
   input: ExperimentalSessionAssetContentInput,
 ) => Effect.Effect<ExperimentalSessionAssetContentOutput, E>
 
+export type ExperimentalSessionAssetThumbInput = {
+  readonly sessionID: Session.ID
+  readonly assetID: string
+  readonly w?: number | undefined
+  readonly fit?: "cover" | "contain" | undefined
+  readonly ticket?: string | undefined
+}
+export type ExperimentalSessionAssetThumbOutput = globalThis.Uint8Array
+export type ExperimentalSessionAssetThumbOperation<E = never> = (
+  input: ExperimentalSessionAssetThumbInput,
+) => Effect.Effect<ExperimentalSessionAssetThumbOutput, E>
+
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1540,6 +1552,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly asset: ExperimentalSessionAssetOperation<E>
   readonly assetTicket: ExperimentalSessionAssetTicketOperation<E>
   readonly assetContent: ExperimentalSessionAssetContentOperation<E>
+  readonly assetThumb: ExperimentalSessionAssetThumbOperation<E>
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
