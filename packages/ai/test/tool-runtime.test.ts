@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Fiber, Schema, Stream } from "effect"
 import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { Auth } from "../src/route/auth.js"
@@ -55,7 +55,7 @@ test("dispatches namespaced calls by qualified identity", async () => {
   )
 
   expect(result.result).toEqual({ type: "text", value: "customer" })
-  expect(context).toEqual({ id: "call_1", namespace: "crm", name: "lookup" })
+  expect(context).toEqual({ id: "call_1", namespace: "crm", name: "lookup", signal: expect.any(AbortSignal) })
   expect(result.events).toEqual([expect.objectContaining({ type: "tool-result", namespace: "crm", name: "lookup" })])
 })
 
@@ -102,6 +102,26 @@ test("runs replaced async, sync, and throwing execute functions without crashing
     ),
   )
   expect(asyncReject.result).toEqual({ type: "error", value: "async boom" })
+})
+
+test("gives a plain Promise tool a signal that aborts when the call is interrupted", async () => {
+  const started = Promise.withResolvers<AbortSignal>()
+  const wait = {
+    name: "wait",
+    description: "Wait.",
+    input: Schema.Struct({}),
+    execute: (_: unknown, context: { readonly signal: AbortSignal }) => {
+      started.resolve(context.signal)
+      return new Promise<string>(() => {})
+    },
+  }
+  const fiber = Effect.runFork(
+    ToolRuntime.dispatch([wait], ToolCallPart.make({ id: "call_1", name: "wait", input: {} })),
+  )
+  const signal = await started.promise
+  expect(signal.aborted).toBe(false)
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  expect(signal.aborted).toBe(true)
 })
 
 const get_weather = tool({
@@ -578,7 +598,7 @@ describe("AI tools", () => {
       )
 
       expect(events.some((event) => event.type === "tool-result")).toBe(true)
-      expect(context).toEqual({ id: "call_ctx", name: "contextual" })
+      expect(context).toEqual({ id: "call_ctx", name: "contextual", signal: expect.any(AbortSignal) })
     }),
   )
 

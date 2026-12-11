@@ -39,7 +39,6 @@ import {
   type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
-  type ToolEntryInput,
 } from "./schema/index.js"
 import type {
   LLMLoopInput,
@@ -56,10 +55,9 @@ import {
   type TranscriptionRequest,
   type TranscriptionRequestInput,
 } from "./transcription.js"
-import { ToolFailure, build, isTool, registerExecute } from "./tool.js"
+import { ToolFailure, build } from "./tool.js"
 import type {
   NoExecute,
-  PromiseTool,
   PromiseToolExecute,
   ToolExecute,
   ToolExecuteContext,
@@ -280,10 +278,7 @@ const make = (options: ClientOptions = {}) => {
   >(
     input: PromiseLLMLoopInput<Model, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent> => {
-    bindPromiseTools(input)
-    return iterate(Text.loop(input, { ...options, http: undefined }), options)
-  }
+  ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
 
   /**
    * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
@@ -566,20 +561,6 @@ const promiseExecute =
       try: async (signal) => execute(input, { ...context, signal }),
       catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error), error }),
     })
-
-// Ensures spread copies with replaced `execute` or plain Promise tool objects receive `context.signal`.
-const bindPromiseTool = (entry: PromiseTool | ToolEntryInput) => {
-  if (!isTool(entry) || typeof entry.execute !== "function") return
-  registerExecute(entry.execute, promiseExecute(entry.execute as PromiseExecuteFn))
-}
-
-const bindPromiseTools = (input: PromiseLLMLoopInput) => {
-  input.tools?.forEach(bindPromiseTool)
-  if (!("messages" in input) || input.messages === undefined) return
-  input.messages.forEach((message) => {
-    if (message.role === "system" && message.tools?.add !== undefined) message.tools.add.forEach(bindPromiseTool)
-  })
-}
 
 /** Default client over `fetch`; its runtime is made on first use and holds nothing to dispose. */
 export const ai: Omit<Client, "dispose" | typeof Symbol.asyncDispose> = /* @__PURE__ */ (() =>
