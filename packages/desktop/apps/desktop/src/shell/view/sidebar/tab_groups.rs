@@ -96,7 +96,11 @@ fn grouping_menu(s: &App) -> Menu {
 fn pick_grouping(s: &mut App, picked: Option<&str>, tx: &mut Tx) {
     tx.instant();
     match picked {
-        Some("new") => tg::create(s, None),
+        Some("new") => {
+            if let Some(uid) = tg::create(s, None) {
+                tg::reveal_tab(s, &uid, tx);
+            }
+        }
         Some(id) => {
             if let Some(m) = id.strip_prefix("mode:").map(|m| Mode::parse(Some(m))) {
                 tg::set_mode(s, m);

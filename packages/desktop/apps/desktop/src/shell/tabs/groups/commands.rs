@@ -79,9 +79,12 @@ fn unnamed(n: usize) -> String {
     opencode_i18n::t!("tabs.groups.unnamed", number = n)
 }
 
-pub fn create(s: &mut App, seed: Option<&str>) {
-    let uid = seed.map(str::to_owned).or_else(|| s.current_tab()).or_else(|| s.tabs.iter().find(|t| s.tab_visible(t)).map(Tab::uid));
-    let Some(key) = uid.and_then(|uid| s.tab(&uid).map(tab_key)) else { return };
+pub fn create(s: &mut App, seed: Option<&str>) -> Option<String> {
+    let uid = seed
+        .map(str::to_owned)
+        .or_else(|| s.current_tab())
+        .or_else(|| s.tabs.iter().find(|t| s.tab_visible(t)).map(Tab::uid))?;
+    let key = s.tab(&uid).map(tab_key)?;
     push_undo(s, true);
     let id = crate::windows::store::new_id();
     update(s, |d| {
@@ -93,6 +96,7 @@ pub fn create(s: &mut App, seed: Option<&str>) {
         history::prune_manual_meta(d);
     });
     canonicalize_now(s);
+    Some(uid)
 }
 
 pub fn assign(s: &mut App, uid: &str, id: Option<&str>) {
@@ -152,6 +156,16 @@ pub fn drag_step(s: &mut App, event: drag::Event, tx: &mut Tx) {
         drag::Effect::Commit { blocks, intent } => {
             tx.animated();
             let all = tab_keys(s);
+            let reveal_key: Option<&str> = match &intent {
+                drag::Intent::JoinGroup { tab_key, .. } => Some(tab_key.as_str()),
+                drag::Intent::CombineTabs { source_tab, .. } => Some(source_tab.as_str()),
+                drag::Intent::PlaceTab { tab_key, target_manual_id: Some(mid), .. }
+                    if state(s).doc.manual_assignments.get(tab_key).map(String::as_str) != Some(mid.as_str()) =>
+                {
+                    Some(tab_key.as_str())
+                }
+                _ => None,
+            };
             let c = drag::commit(&all, &state(s).doc, &blocks, &intent, &crate::windows::store::new_id, &unnamed);
             let doc = &state(s).doc;
             let changed = c.manual_groups != doc.manual_groups || c.manual_assignments != doc.manual_assignments
@@ -171,6 +185,12 @@ pub fn drag_step(s: &mut App, event: drag::Event, tx: &mut Tx) {
             });
             reorder(s, &c.tabs);
             state_mut(s).seen_tabs = tab_keys(s);
+            if changed
+                && let Some(key) = reveal_key
+                && let Some(uid) = s.tabs.iter().find(|t| tab_key(t) == key).map(Tab::uid)
+            {
+                reveal_tab(s, &uid, tx);
+            }
         }
     }
 }
@@ -269,10 +289,13 @@ pub fn tab_menu(s: &App, uid: &str) -> Vec<crate::session_menu::Line> {
     vec![Line::Sub { id: "tab-group:add".into(), title: opencode_i18n::t!("tabs.groups.addToGroup").into(), menu }]
 }
 
-fn reveal_tab(s: &App, uid: &str, tx: &mut Tx) {
+pub fn reveal_tab(s: &App, uid: &str, tx: &mut Tx) {
     if s.nav_surface() == crate::tabs::actions::NavSurface::TabGroups
         && let Some(t) = s.tab(uid)
     {
+        if let Some(gid) = state(s).doc.manual_assignments.get(&tab_key(t)) {
+            tx.scroll_into_view_in("tab-groups-scroll", format!("tg-head-manual:{gid}"));
+        }
         tx.scroll_into_view_in("tab-groups-scroll", format!("tg-tab-{}", t.uid()));
     }
 }
@@ -281,9 +304,8 @@ pub fn run_tab_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
     let Some(rest) = id.strip_prefix("tab-group:") else { return false };
     match rest {
         "new" => {
-            create(s, Some(uid));
-            if s.tab(uid).is_some_and(|t| state(s).doc.manual_assignments.contains_key(&tab_key(t))) {
-                reveal_tab(s, uid, tx);
+            if let Some(uid) = create(s, Some(uid)) {
+                reveal_tab(s, &uid, tx);
             }
         }
         "out" => assign(s, uid, None),

@@ -179,14 +179,32 @@ pub fn vertical(s: &App, p: &Pal) -> El {
 /// parent supplies an explicit height (matching `pinned_area::side_tabs`).
 fn sized_strip(s: &App, p: &Pal, key: &str, indices: &[usize]) -> El {
     let list_key = format!("{key}-list");
-    // 28 pt row + 3 pt vertical gap between rows + 16 pt default bottom scroll-fade padding.
-    let fallback = (indices.len() as f32 * 31.0 - 3.0).max(0.0) + 16.0;
-    let h = rune::memo::layout_with(&list_key, |r| r[3]).filter(|&h| h > 0.0).unwrap_or(fallback);
-    col()
+    // 28 pt scaled row + 3 pt vertical gap between rows + 16 pt default bottom scroll-fade padding.
+    let row_h = opencode_ui::palette::kit(p).text_size(28.0);
+    let pitch = row_h + 3.0;
+    let fallback = (indices.len() as f32 * pitch - 3.0).max(0.0) + 16.0;
+    let h = rune::memo::layout_with(&list_key, |r| r[3])
+        .filter(|&h| h > 0.0)
+        .map_or(fallback, |h| h.max(fallback));
+    // Out-of-flow per-tab scroll anchors directly inside `{key}-box` so `nav-tabs-scroll` can
+    // reveal an exact tab row even in groups taller than the viewport (the real `t-{uid}` lives
+    // inside `TabStrip`'s nested scroll viewport).
+    let mut box_el = col()
         .key(format!("{key}-box"))
         .w_full()
         .h(h)
-        .child(tab_strip::section_strip(s, p, key, indices, false))
+        .child(tab_strip::section_strip(s, p, key, indices, false));
+    for (pos, &idx) in indices.iter().enumerate() {
+        if let Some(tab) = s.tabs.get(idx) {
+            box_el = box_el.child(
+                el().key(format!("nav-tab-anchor-{}", tab.uid()))
+                    .pin(Some(0.0), Some(pos as f32 * pitch), None, None)
+                    .size(0.0, row_h)
+                    .a11y_hidden(),
+            );
+        }
+    }
+    box_el
 }
 
 /// Ordered horizontal tab indices + divider breaks for New navigation top-tabs mode.

@@ -636,6 +636,9 @@ fn reveal_pin(s: &App, r: &PinRef, tx: &mut Tx) {
         }
         _ => return,
     };
+    if let Some(g) = state(s).doc.group_of(r) {
+        tx.scroll_into_view_in(scope, format!("pin-group-row-{}", g.id));
+    }
     tx.scroll_into_view_in(scope, format!("pin-{}", r.key()));
 }
 
