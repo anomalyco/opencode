@@ -12,7 +12,9 @@
 
   Needs: rustup's wasm32-unknown-unknown target, wasm-bindgen-cli at the Cargo.lock version
   (cargo install wasm-bindgen-cli --version <v> --locked), Bun or Node.js 18+ for the build's steps
-  (scripts/web-*.mjs; a CI runner has Node), and Bun for -Check and for the server.
+  (scripts/web-*.mjs; a CI runner has Node), optional Binaryen wasm-opt (on PATH, WASM_OPT, or
+  auto-downloaded into ~/.cache/binaryen on Linux x86_64) for the release -Oz size pass, and Bun
+  for -Check and for the server.
 
 .EXAMPLE
   pwsh scripts/web.ps1                      # release build, serve on 8790
@@ -79,16 +81,23 @@ if (-not $NoBuild) {
   $cargoArgs = @('build', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
   if ($Playground) { $cargoArgs += @('--features', 'playground') }
   if (-not $Dev) {
-    # Small rather than fast to build: one codegen unit, size-optimised, thin LTO, no symbols.
-    $cargoArgs += '--release'
-    $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = 's'
-    $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
-    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
-    $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
-    $env:CARGO_PROFILE_RELEASE_STRIP = 'debuginfo'
-    $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'false'
+    # Smallest Wasm bundle: opt-level = "z" + fat LTO + single codegen unit, while keeping hot
+    # CPU-first Frame-0 rasterization crates (`zeno`, `rune-paint`) at opt-level = 3 via Cargo
+    # `--config` (leaving root Cargo.toml untouched for native desktop). Callers may still set
+    # CARGO_PROFILE_RELEASE_* env vars to override defaults for faster local iteration.
+    $cargoArgs += @(
+      '--release',
+      '--config', 'profile.release.package.zeno.opt-level=3',
+      '--config', 'profile.release.package.rune-paint.opt-level=3'
+    )
+    if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cargoArgs += @('--config', 'profile.release.opt-level="z"') }
+    if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cargoArgs += @('--config', 'profile.release.lto="fat"') }
+    if (-not $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $cargoArgs += @('--config', 'profile.release.codegen-units=1') }
+    if (-not $env:CARGO_PROFILE_RELEASE_DEBUG) { $cargoArgs += @('--config', 'profile.release.debug=0') }
+    if (-not $env:CARGO_PROFILE_RELEASE_STRIP) { $cargoArgs += @('--config', 'profile.release.strip="debuginfo"') }
+    if (-not $env:CARGO_PROFILE_RELEASE_INCREMENTAL) { $cargoArgs += @('--config', 'profile.release.incremental=false') }
   } else {
-    $env:CARGO_PROFILE_DEV_DEBUG = '0'
+    if (-not $env:CARGO_PROFILE_DEV_DEBUG) { $cargoArgs += @('--config', 'profile.dev.debug=0') }
   }
   if (-not $SkipCargo) {
     Push-Location $root
@@ -108,9 +117,89 @@ if (-not $NoBuild) {
   $bindgen = @('--target', 'web', '--out-dir', $next, '--out-name', 'app')
   & wasm-bindgen @bindgen $wasm
   if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
+  $wasmOut = Join-Path $next 'app_bg.wasm'
+  if (-not $Dev) {
+    # JSPI-safe Binaryen -Oz pass, keeping the `name` section (-g) so `web-warm.mjs` can resolve
+    # warming function names and `__stack_pointer` before stripping `name`.
+    $wasmOpt = if (-not [string]::IsNullOrWhiteSpace($env:WASM_OPT)) {
+      $cmd = Get-Command $env:WASM_OPT -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      if (-not $cmd) { throw "WASM_OPT '$env:WASM_OPT' not found." }
+      $cmd.Source
+    } else {
+      (Get-Command wasm-opt -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    }
+    if (-not $wasmOpt) {
+      $binaryenVersion = 'version_134.a'
+      $binaryenSha256 = '1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd'
+      $binaryenDir = Join-Path $HOME ".cache/binaryen/$binaryenVersion"
+      $cachedWasmOpt = Join-Path $binaryenDir (if ($IsWindows) { 'bin/wasm-opt.exe' } else { 'bin/wasm-opt' })
+      if (Test-Path -LiteralPath $cachedWasmOpt -PathType Leaf) {
+        $wasmOpt = (Get-Command $cachedWasmOpt -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+      }
+      if (-not $wasmOpt -and $IsLinux -and [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::X64) {
+        $binaryenUrl = "https://github.com/WebAssembly/binaryen/releases/download/$binaryenVersion/binaryen-$binaryenVersion-x86_64-linux.tar.gz"
+        $archive = Join-Path ([System.IO.Path]::GetTempPath()) "binaryen-$binaryenVersion-x86_64-linux.$PID.tar.gz"
+        $binaryenStage = "$binaryenDir.tmp.$PID"
+        $prevProgress = $ProgressPreference
+        try {
+          Write-Host "Downloading Binaryen $binaryenVersion (wasm-opt)..."
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $binaryenUrl -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 2
+          $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $binaryenSha256) {
+            throw "Binaryen $binaryenVersion SHA-256 mismatch: expected $binaryenSha256, got $actualSha"
+          }
+          Remove-Item -Recurse -Force $binaryenStage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $binaryenStage | Out-Null
+          & tar -xzf $archive --strip-components=1 -C $binaryenStage
+          if ($LASTEXITCODE) { throw "tar failed extracting Binaryen ($LASTEXITCODE)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $binaryenStage 'bin/wasm-opt') -PathType Leaf)) {
+            throw "Binaryen $binaryenVersion archive did not contain bin/wasm-opt"
+          }
+          New-Item -ItemType Directory -Force (Split-Path $binaryenDir -Parent) | Out-Null
+          Remove-Item -Recurse -Force $binaryenDir -ErrorAction SilentlyContinue
+          Move-Item $binaryenStage $binaryenDir
+          $wasmOpt = (Get-Command $cachedWasmOpt -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (-not $wasmOpt) { throw "Extracted Binaryen wasm-opt at '$cachedWasmOpt' is not executable." }
+        } finally {
+          $ProgressPreference = $prevProgress
+          Remove-Item -Force $archive -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force $binaryenStage -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    if ($wasmOpt) {
+      $wasmOptTmp = Join-Path $next 'app_bg.opt.wasm'
+      $beforeBytes = (Get-Item $wasmOut).Length
+      $wasmOptArgs = @(
+        '-Oz', '-g',
+        '--enable-simd',
+        '--enable-bulk-memory',
+        '--enable-nontrapping-float-to-int',
+        '--enable-sign-ext',
+        '--enable-mutable-globals',
+        '--enable-reference-types',
+        '--enable-multivalue',
+        '--enable-extended-const',
+        '--enable-tail-call',
+        '--enable-exception-handling',
+        '-o', $wasmOptTmp,
+        $wasmOut
+      )
+      & $wasmOpt @wasmOptArgs
+      if ($LASTEXITCODE) { throw "wasm-opt failed ($LASTEXITCODE)" }
+      $afterBytes = (Get-Item $wasmOptTmp).Length
+      Move-Item -Force $wasmOptTmp $wasmOut
+      $savedBytes = $beforeBytes - $afterBytes
+      $savedPct = if ($beforeBytes -gt 0) { 100.0 * $savedBytes / $beforeBytes } else { 0.0 }
+      Write-Host ("wasm-opt -Oz: {0:N0} -> {1:N0} bytes ({2:N0} bytes, {3:N2} MB / {4:N1}% saved)" -f $beforeBytes, $afterBytes, $savedBytes, ($savedBytes / 1MB), $savedPct)
+    } else {
+      Write-Warning 'wasm-opt not found on PATH (install Binaryen or set WASM_OPT for the -Oz size pass); skipping wasm-opt.'
+    }
+  }
   # The functions the page's warming workers compile ahead of it (`web-warm.mjs`, boot.js, warm.js), found
   # by the module's names, which a release then drops.
-  $warm = @((Join-Path $next 'app_bg.wasm'), (Join-Path $root 'apps/web/warm.txt'))
+  $warm = @($wasmOut, (Join-Path $root 'apps/web/warm.txt'))
   if ($Dev -or $Names) { $warm += '--keep-names' }
   & $js (Join-Path $PSScriptRoot 'web-warm.mjs') @warm
   if ($LASTEXITCODE) { throw "web-warm failed ($LASTEXITCODE)" }
