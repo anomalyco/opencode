@@ -1202,6 +1202,22 @@ fn partial_json_parses_incomplete_repaired_and_disallowed_values() {
 }
 
 #[test]
+fn partial_json_depth_limit_ignores_strings_and_allows_128_levels() {
+    let brackets_in_string = format!("{{\"text\":\"{}", "[".repeat(1_000));
+    assert_eq!(
+        parse_partial_json(&brackets_in_string, allow::ALL).unwrap(),
+        json!({ "text": "[".repeat(1_000) })
+    );
+    let at_limit = format!("{}1", "[".repeat(128));
+    let expected = (0..128).fold(json!(1), |inner, _| json!([inner]));
+    assert_eq!(parse_partial_json(&at_limit, allow::ALL).unwrap(), expected);
+    assert!(matches!(
+        parse_partial_json(&format!("[{at_limit}"), allow::ALL),
+        Err(PartialJsonError::Malformed(_))
+    ));
+}
+
+#[test]
 fn repair_json_borrows_clean_input_and_repairs_strings() {
     let clean = "{\"path\":\"a\\nb \\u00e9 é\",\"n\":[1,2]";
     assert!(matches!(repair_json(clean), std::borrow::Cow::Borrowed(s) if s == clean));
