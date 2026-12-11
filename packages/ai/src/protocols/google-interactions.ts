@@ -1,6 +1,8 @@
 import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
+
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
+import { asNonEmpty, isPlainObject, parseJsonObject, registerFastDecoder } from "../route/fast-stream.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
@@ -591,37 +593,38 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
   ] satisfies StepResult
 })
 
-const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, delta: typeof Delta.Type) {
+const onDelta = (
+  state: ParserState,
+  index: number,
+  delta: typeof Delta.Type,
+): Effect.Effect<StepResult, AIError> => {
   const step = state.steps[index]
   if (!step)
-    return yield* ProviderShared.eventError(ADAPTER, "Interactions delta without step.start", encodeJson(delta))
+    return Effect.fail(
+      ProviderShared.eventError(ADAPTER, "Interactions delta without step.start", encodeJson(delta)),
+    )
   const events: StreamEvent[] = []
-  if (delta.type === "text" && step.type === "model_output")
-    return [
-      { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, blockID(state, index), delta.text) },
-      events,
-    ] satisfies StepResult
+  if (delta.type === "text" && step.type === "model_output") {
+    const lifecycle = Lifecycle.textDelta(state.lifecycle, events, blockID(state, index), delta.text)
+    return Effect.succeed<StepResult>([lifecycle === state.lifecycle ? state : { ...state, lifecycle }, events])
+  }
   if (delta.type === "text_annotation_delta" && step.type === "model_output")
-    return [state, events] satisfies StepResult
-  if (delta.type === "thought_summary" && step.type === "thought")
-    return [
-      {
-        ...state,
-        lifecycle: Lifecycle.reasoningDelta(state.lifecycle, events, blockID(state, index), delta.content.text),
-      },
-      events,
-    ] satisfies StepResult
+    return Effect.succeed<StepResult>([state, events])
+  if (delta.type === "thought_summary" && step.type === "thought") {
+    const lifecycle = Lifecycle.reasoningDelta(state.lifecycle, events, blockID(state, index), delta.content.text)
+    return Effect.succeed<StepResult>([lifecycle === state.lifecycle ? state : { ...state, lifecycle }, events])
+  }
   if (delta.type === "thought_signature") {
     const next = { ...step, signature: delta.signature }
     const tool = state.tools[index]
-    return [
+    return Effect.succeed<StepResult>([
       {
         ...state,
         steps: { ...state.steps, [index]: next },
         tools: tool ? { ...state.tools, [index]: { ...tool, native: metadata(state, next) } } : state.tools,
       },
       events,
-    ] satisfies StepResult
+    ])
   }
   if (delta.type === "arguments_delta" && step.type === "function_call") {
     const result = ToolStream.appendExisting(
@@ -631,15 +634,17 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
       delta.arguments,
       "Interactions arguments without function call",
     )
-    if (ToolStream.isError(result)) return yield* result
-    return [{ ...state, tools: result.tools }, result.events] satisfies StepResult
+    if (ToolStream.isError(result)) return Effect.fail(result)
+    return Effect.succeed<StepResult>([{ ...state, tools: result.tools }, result.events])
   }
-  return yield* ProviderShared.eventError(
-    ADAPTER,
-    `Unsupported Interactions delta: ${delta.type === "unknown" ? delta.rawType : delta.type}`,
-    encodeJson(delta),
+  return Effect.fail(
+    ProviderShared.eventError(
+      ADAPTER,
+      `Unsupported Interactions delta: ${delta.type === "unknown" ? delta.rawType : delta.type}`,
+      encodeJson(delta),
+    ),
   )
-})
+}
 
 const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
   const step = state.steps[index]
@@ -689,7 +694,17 @@ const failureReason = (route: string, code: string | undefined, message: string,
 // Marks a request boundary without adding another logical LLM step or finish.
 class NextRequest {}
 
-const step = Effect.fnUntraced(function* (state: ParserState, event: Event | NextRequest) {
+const step = (
+  state: ParserState,
+  event: Event | NextRequest,
+): Effect.Effect<StepResult, AIError> => {
+  if (!(event instanceof NextRequest) && event.event_type === "step.delta") {
+    return onDelta(state, event.index, event.delta)
+  }
+  return stepSlow(state, event)
+}
+
+const stepSlow = Effect.fnUntraced(function* (state: ParserState, event: Event | NextRequest) {
   if (event instanceof NextRequest) {
     const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
     const events = [...pending.events]
@@ -797,6 +812,38 @@ interface Resume {
 const sse = HttpTransport.sseJson.with<Body>()
 const WireEvent = Protocol.jsonEvent(Event)
 const decodeEvent = Schema.decodeUnknownEffect(WireEvent)
+const decodedEvents = new WeakSet<object>()
+
+const fastDecodeInteractions = (frame: string): Event | undefined => {
+  const parsed = parseJsonObject(frame)
+  if (parsed === undefined || typeof parsed.event_type !== "string") return undefined
+  if (parsed.event_type === "step.delta" && typeof parsed.index === "number" && isPlainObject(parsed.delta)) {
+    const delta = parsed.delta
+    if (delta.type === "text" && typeof delta.text === "string")
+      return { event_type: "step.delta", index: parsed.index, delta: { type: "text", text: delta.text } }
+    if (delta.type === "text_annotation_delta")
+      return { event_type: "step.delta", index: parsed.index, delta: { type: "text_annotation_delta" } }
+    if (delta.type === "arguments_delta" && typeof delta.arguments === "string")
+      return { event_type: "step.delta", index: parsed.index, delta: { type: "arguments_delta", arguments: delta.arguments } }
+    if (delta.type === "thought_signature" && typeof delta.signature === "string")
+      return { event_type: "step.delta", index: parsed.index, delta: { type: "thought_signature", signature: delta.signature } }
+    if (
+      delta.type === "thought_summary" &&
+      isPlainObject(delta.content) &&
+      delta.content.type === "text" &&
+      typeof delta.content.text === "string"
+    )
+      return {
+        event_type: "step.delta",
+        index: parsed.index,
+        delta: { type: "thought_summary", content: { type: "text", text: delta.content.text } },
+      }
+  }
+  if (parsed.event_type === "step.stop" && typeof parsed.index === "number") {
+    return { event_type: "step.stop", index: parsed.index }
+  }
+  return undefined
+}
 
 export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   id: sse.id,
@@ -817,56 +864,81 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
           let terminal = false
           let dropped: AIError | undefined
           const pendingTools = new Set<number>()
+          const trackEvent = (event: Event, frame: string): Event => {
+            raw.set(event, frame)
+            decodedEvents.add(event)
+            switch (event.event_type) {
+              case "interaction.created":
+                owner = event.interaction.id
+                break
+              case "interaction.status_update":
+                status = event.status
+                owner = event.interaction_id ?? owner
+                if (event.continuation_token && event.continuation_token !== token) {
+                  token = event.continuation_token
+                  contentSinceToken = false
+                }
+                break
+              case "interaction.completed":
+                terminal = true
+                status = event.interaction.status
+                owner = event.interaction.id ?? owner
+                if (event.interaction.continuation_token) {
+                  token = event.interaction.continuation_token
+                  contentSinceToken = false
+                }
+                break
+              case "step.start":
+                if (event.step.type === "function_call") pendingTools.add(event.index)
+                if (
+                  pendingTools.has(event.index) ||
+                  event.step.content?.length ||
+                  event.step.summary?.length ||
+                  event.step.signature
+                )
+                  contentSinceToken = true
+                break
+              case "step.delta":
+                contentSinceToken = true
+                break
+              case "step.stop":
+                if (pendingTools.delete(event.index)) contentSinceToken = true
+                break
+            }
+            return event
+          }
           return execution.frames.pipe(
-            Stream.mapEffect((frame) =>
-              decodeEvent(frame).pipe(
-                Effect.mapError((cause) =>
-                  ProviderShared.eventError(ADAPTER, `Invalid ${label} stream event`, frame, cause),
-                ),
-                Effect.map((event) => {
-                  raw.set(event, frame)
-                  switch (event.event_type) {
-                    case "interaction.created":
-                      owner = event.interaction.id
-                      break
-                    case "interaction.status_update":
-                      status = event.status
-                      owner = event.interaction_id ?? owner
-                      if (event.continuation_token && event.continuation_token !== token) {
-                        token = event.continuation_token
-                        contentSinceToken = false
-                      }
-                      break
-                    case "interaction.completed":
-                      terminal = true
-                      status = event.interaction.status
-                      owner = event.interaction.id ?? owner
-                      if (event.interaction.continuation_token) {
-                        token = event.interaction.continuation_token
-                        contentSinceToken = false
-                      }
-                      break
-                    case "step.start":
-                      if (event.step.type === "function_call") pendingTools.add(event.index)
-                      if (
-                        pendingTools.has(event.index) ||
-                        event.step.content?.length ||
-                        event.step.summary?.length ||
-                        event.step.signature
-                      )
-                        contentSinceToken = true
-                      break
-                    case "step.delta":
-                      contentSinceToken = true
-                      break
-                    case "step.stop":
-                      if (pendingTools.delete(event.index)) contentSinceToken = true
-                      break
+            Stream.mapArrayEffect((frames) => {
+              const out: Event[] = []
+              for (let i = 0; i < frames.length; i++) {
+                if (terminal) break
+                const frame = frames[i]!
+                const fast = fastDecodeInteractions(frame)
+                if (fast !== undefined) {
+                  out.push(trackEvent(fast, frame))
+                  continue
+                }
+                return Effect.gen(function* () {
+                  for (let j = i; j < frames.length; j++) {
+                    if (terminal) break
+                    const f = frames[j]!
+                    const quick = fastDecodeInteractions(f)
+                    if (quick !== undefined) {
+                      out.push(trackEvent(quick, f))
+                      continue
+                    }
+                    const decoded = yield* decodeEvent(f).pipe(
+                      Effect.mapError((cause) =>
+                        ProviderShared.eventError(ADAPTER, `Invalid ${label} stream event`, f, cause),
+                      ),
+                    )
+                    out.push(trackEvent(decoded, f))
                   }
-                  return event
-                }),
-              ),
-            ),
+                  return asNonEmpty(out)
+                })
+              }
+              return Effect.succeed(asNonEmpty(out))
+            }),
             Stream.takeUntil((event) => event.event_type === "interaction.completed"),
             Stream.catchIf(
               (error) => error.reason._tag === "Network",
@@ -952,6 +1024,18 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
 // =============================================================================
 // Protocol And Route
 // =============================================================================
+const StreamEventSchema = Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent])
+
+registerFastDecoder(StreamEventSchema, (frame) => {
+  if (frame instanceof NextRequest) return { value: frame }
+  if (typeof frame === "object" && frame !== null && decodedEvents.has(frame)) return { value: frame as Event }
+  if (typeof frame === "string") {
+    const fast = fastDecodeInteractions(frame)
+    if (fast !== undefined) return { value: fast }
+  }
+  return undefined
+})
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
@@ -959,7 +1043,7 @@ export const protocol = Protocol.make({
   nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
-    event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
+    event: StreamEventSchema,
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

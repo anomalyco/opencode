@@ -1,4 +1,5 @@
-import { Clock, Context, Duration, Effect, Layer, Stream } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, type Pull, Scope, Stream } from "effect"
+import type { NonEmptyReadonlyArray } from "effect/Array"
 import {
   FetchHttpClient,
   Headers,
@@ -10,6 +11,7 @@ import {
 import { AIError, HttpContext, HttpRateLimitDetails } from "../schema/errors.js"
 import { decodeTimeouts, type ClientTls, type RequestTimeout, type Timeouts } from "../schema/options.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
+import { rawResponseText, registerTimedStream } from "./fast-stream.js"
 import {
   BodyTimeoutError,
   ClientMiddleware,
@@ -122,7 +124,7 @@ const statusError = (response: HttpClientResponse.HttpClientResponse) =>
 /** The failure a failed response reports, classified from its status, headers and body. */
 export const failedResponse = (response: HttpClientResponse.HttpClientResponse) =>
   Effect.gen(function* () {
-    const result = yield* response.text.pipe(Effect.result)
+    const result = yield* rawResponseText(response).pipe(Effect.result)
     return httpFailure({
       message: providerMessage(
         response.request,
@@ -189,12 +191,178 @@ const NO_BODY = new Set([101, 204, 205, 304])
  * Re-wraps the body behind the chunk and whole-request limits, so every way of reading it (`stream`, `text`, `json`,
  * `formData`, ...) fails cleanly once it stalls.
  */
+const timedWebBodyStream = (
+  raw: HttpClientResponse.HttpClientResponse,
+  webBody: ReadableStream<Uint8Array>,
+  limits: { readonly chunk: Duration.Duration; readonly deadline: number | undefined },
+): Stream.Stream<Uint8Array, HttpClientError.HttpClientError> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const scope = yield* Scope.Scope
+      const clock = yield* Clock.Clock
+      const hasChunk = Duration.isFinite(limits.chunk)
+      const chunkMs = hasChunk ? Duration.toMillis(limits.chunk) : Infinity
+      const totalDeadline = limits.deadline
+
+      if (hasChunk && chunkMs <= 0) return Stream.fail(bodyTimeoutError(raw, "chunk"))
+      if (totalDeadline !== undefined && clock.currentTimeMillisUnsafe() >= totalDeadline)
+        return Stream.fail(bodyTimeoutError(raw, "total"))
+
+      const reader = webBody.getReader()
+      let closed = false
+      let timedOut: BodyTimeoutError["scope"] | undefined
+      let chunkDeadline: number | undefined = hasChunk ? clock.currentTimeMillisUnsafe() + chunkMs : undefined
+      type BodyPull = Pull.Pull<NonEmptyReadonlyArray<Uint8Array>, HttpClientError.HttpClientError, void>
+      let activeResume: ((effect: BodyPull) => void) | undefined
+
+      const cancelReader = () => {
+        if (closed) return
+        closed = true
+        reader.cancel().catch(() => {})
+      }
+
+      yield* Scope.addFinalizer(scope, Effect.sync(cancelReader))
+
+      const fireTimeout = (timeoutScope: BodyTimeoutError["scope"]) => {
+        if (timedOut !== undefined) return
+        timedOut = timeoutScope
+        cancelReader()
+        const resume = activeResume
+        activeResume = undefined
+        if (resume !== undefined) resume(Effect.fail(bodyTimeoutError(raw, timeoutScope)))
+      }
+
+      const watcher = Effect.gen(function* () {
+        while (!closed && timedOut === undefined) {
+          const now = clock.currentTimeMillisUnsafe()
+          if (totalDeadline !== undefined && now >= totalDeadline) {
+            fireTimeout("total")
+            return
+          }
+          if (chunkDeadline !== undefined && now >= chunkDeadline) {
+            fireTimeout("chunk")
+            return
+          }
+          const target = Math.min(
+            totalDeadline ?? Infinity,
+            chunkDeadline ?? (hasChunk ? now + chunkMs : Infinity),
+          )
+          if (!Number.isFinite(target)) return
+          yield* Effect.sleep(Duration.millis(Math.max(1, target - now)))
+        }
+      })
+
+      const watcherFiber = yield* Effect.forkIn(watcher, scope, { startImmediately: true })
+      const stopWatcher = () => {
+        closed = true
+        chunkDeadline = undefined
+        void Effect.runFork(Fiber.interrupt(watcherFiber))
+      }
+
+      const onReadFulfilled = (result: { readonly done: boolean; readonly value?: Uint8Array }) => {
+        const resume = activeResume
+        if (resume === undefined) return
+        activeResume = undefined
+        chunkDeadline = undefined
+        if (timedOut !== undefined) {
+          resume(Effect.fail(bodyTimeoutError(raw, timedOut)))
+          return
+        }
+        if (result.done || result.value === undefined) {
+          stopWatcher()
+          resume(Cause.done())
+          return
+        }
+        resume(Effect.succeed([result.value] as NonEmptyReadonlyArray<Uint8Array>))
+      }
+
+      const onReadRejected = (cause: unknown) => {
+        const resume = activeResume
+        if (resume === undefined) return
+        activeResume = undefined
+        stopWatcher()
+        if (timedOut !== undefined) {
+          resume(Effect.fail(bodyTimeoutError(raw, timedOut)))
+          return
+        }
+        resume(
+          Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.DecodeError({
+                request: raw.request,
+                response: raw,
+                cause,
+              }),
+            }),
+          ),
+        )
+      }
+
+      const onInterrupt = Effect.sync(() => {
+        activeResume = undefined
+        stopWatcher()
+      })
+
+      const pull: BodyPull =
+        Effect.callback((resume) => {
+          if (timedOut !== undefined) {
+            resume(Effect.fail(bodyTimeoutError(raw, timedOut)))
+            return
+          }
+          const now = clock.currentTimeMillisUnsafe()
+          if (totalDeadline !== undefined && now >= totalDeadline) {
+            fireTimeout("total")
+            resume(Effect.fail(bodyTimeoutError(raw, "total")))
+            return
+          }
+          if (hasChunk) chunkDeadline = now + chunkMs
+          activeResume = resume
+          reader.read().then(onReadFulfilled, onReadRejected)
+          return onInterrupt
+        })
+
+      return Stream.fromPull(Effect.succeed(pull))
+    }),
+  )
+
 const withBodyTimeouts = (
   raw: HttpClientResponse.HttpClientResponse,
   limits: { readonly chunk: Duration.Duration; readonly deadline: number | undefined },
 ): Effect.Effect<HttpClientResponse.HttpClientResponse> => {
   if (NO_BODY.has(raw.status) || (!Duration.isFinite(limits.chunk) && limits.deadline === undefined))
     return Effect.succeed(raw)
+  const webSource = (raw as { readonly source?: unknown }).source
+  if (webSource instanceof Response) {
+    const body = webSource.body ? timedWebBodyStream(raw, webSource.body, limits) : Stream.empty
+    // Lazy ReadableStream fallback only runs if a caller consumes the Web Response directly
+    // instead of going through `responseStream` / `responseBytes` / `responseText`.
+    let innerReader:
+      | {
+          readonly read: () => Promise<{ readonly done: boolean; readonly value?: Uint8Array }>
+          readonly cancel: (reason?: unknown) => Promise<void>
+        }
+      | undefined
+    const lazyReadable = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const reader = (innerReader ??= Stream.toReadableStream(body).getReader())
+        const next = await reader.read()
+        if (next.done || next.value === undefined) {
+          controller.close()
+          return
+        }
+        controller.enqueue(next.value)
+      },
+      async cancel(reason) {
+        if (innerReader !== undefined) await innerReader.cancel(reason)
+      },
+    }, { highWaterMark: 0 })
+    const wrapped = HttpClientResponse.fromWeb(
+      raw.request,
+      new Response(lazyReadable, { status: raw.status, headers: raw.headers }),
+    )
+    registerTimedStream(wrapped, body)
+    return Effect.succeed(wrapped)
+  }
   const chunked = raw.stream.pipe(
     Stream.catchIf(
       (error) => error.reason._tag === "EmptyBodyError",

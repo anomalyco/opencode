@@ -64,12 +64,11 @@ const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
   const raw = tool.input
   let parsed: unknown
   return {
-    ...StreamEvent.toolInputDelta({
-      id: tool.id,
-      name: tool.name,
-      namespace: tool.namespace,
-      text,
-    }),
+    type: "tool-input-delta",
+    id: tool.id,
+    name: tool.name,
+    namespace: tool.namespace,
+    text,
     get input() {
       return (parsed ??= Option.getOrElse(parsePartialInput(raw), () => ({})))
     },

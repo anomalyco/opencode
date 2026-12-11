@@ -1,6 +1,8 @@
-import { Effect, Stream } from "effect"
+import { Cause, Effect, Pull, Stream } from "effect"
+import type { NonEmptyReadonlyArray } from "effect/Array"
 import { makeParser } from "effect/encoding/Sse"
 import { AIError } from "../schema/index.js"
+import { isNonEmpty } from "./fast-stream.js"
 import { reportedCode } from "../utils/provider-codes.js"
 
 /**
@@ -41,44 +43,99 @@ export const sseFraming = (
   events?: ReadonlySet<string>,
   includeDone = false,
 ): Stream.Stream<string, AIError> =>
-  bytes.pipe(
-    Stream.decodeText(),
-    Stream.mapAccumEffect(
-      () => {
-        const output: string[] = []
-        return {
-          output,
-          parser: makeParser((event) => {
-            if (
-              event._tag === "Event" &&
-              (events === undefined || events.has(event.event)) &&
-              event.data.length > 0 &&
-              // Some OpenAI-compatible proxies serialize an empty flush as a bare
-              // `data: null`, between events or after `[DONE]`. No protocol has a
-              // null event, so it carries nothing and must not abort the stream.
-              event.data !== "null" &&
-              // Vertex AI partner models (e.g. `xai/grok-4.6`) send their SSE
-              // keepalive comment as `data: : keepalive` while reasoning.
-              event.data !== ": keepalive" &&
-              (event.data !== "[DONE]" || includeDone || (events !== undefined && event.event !== "message"))
-            )
-              output.push(event.data)
-          }),
-        }
-      },
-      (state, chunk) => {
-        const error = state.parser.feed(chunk)
-        if (!error) return Effect.succeed([state, state.output.splice(0)] as const)
-        const reason = new AIError.InvalidOutput({
-          route: "sse",
-          message: error.message,
-          body: chunk,
-          cause: error,
-          code: reportedCode(chunk, undefined),
+  Stream.transformPull(bytes, (pull) =>
+      Effect.sync(() => {
+        const decoder = new TextDecoder("utf-8")
+        let output: string[] = []
+        let finished = false
+        let pendingError: AIError | undefined
+        const parser = makeParser((event) => {
+          if (
+            event._tag === "Event" &&
+            (events === undefined || events.has(event.event)) &&
+            event.data.length > 0 &&
+            // Some OpenAI-compatible proxies serialize an empty flush as a bare
+            // `data: null`, between events or after `[DONE]`. No protocol has a
+            // null event, so it carries nothing and must not abort the stream.
+            event.data !== "null" &&
+            // Vertex AI partner models (e.g. `xai/grok-4.6`) send their SSE
+            // keepalive comment as `data: : keepalive` while reasoning.
+            event.data !== ": keepalive" &&
+            (event.data !== "[DONE]" || includeDone || (events !== undefined && event.event !== "message"))
+          )
+            output.push(event.data)
         })
-        return Effect.fail(new AIError({ reason }))
-      },
-    ),
+        const feedChunk = (chunk: string): AIError | undefined => {
+          const error = parser.feed(chunk)
+          if (!error) return undefined
+          const reason = new AIError.InvalidOutput({
+            route: "sse",
+            message: error.message,
+            body: chunk,
+            cause: error,
+            code: reportedCode(chunk, undefined),
+          })
+          return new AIError({ reason })
+        }
+        type FramePull = Pull.Pull<NonEmptyReadonlyArray<string>, AIError, void>
+        const pullStep: FramePull = Pull.matchEffect(pull, {
+          onSuccess: (chunks): FramePull => {
+            for (let i = 0; i < chunks.length; i++) {
+              const text = decoder.decode(chunks[i], { stream: true })
+              if (text.length === 0) continue
+              const error = feedChunk(text)
+              if (error !== undefined) {
+                if (isNonEmpty(output)) {
+                  const batch = output
+                  output = []
+                  pendingError = error
+                  return Effect.succeed(batch)
+                }
+                return Effect.fail(error)
+              }
+            }
+            if (isNonEmpty(output)) {
+              const batch = output
+              output = []
+              return Effect.succeed(batch)
+            }
+            return next
+          },
+          onFailure: Effect.failCause,
+          onDone: (): FramePull => {
+            finished = true
+            const tail = decoder.decode()
+            if (tail.length > 0) {
+              const error = feedChunk(tail)
+              if (error !== undefined) {
+                if (isNonEmpty(output)) {
+                  const batch = output
+                  output = []
+                  pendingError = error
+                  return Effect.succeed(batch)
+                }
+                return Effect.fail(error)
+              }
+            }
+            if (isNonEmpty(output)) {
+              const batch = output
+              output = []
+              return Effect.succeed(batch)
+            }
+            return Cause.done()
+          },
+        })
+        const next: FramePull = Effect.suspend(() => {
+          if (pendingError !== undefined) {
+            const error = pendingError
+            pendingError = undefined
+            return Effect.fail(error)
+          }
+          if (finished) return Cause.done()
+          return pullStep
+        })
+        return next
+      }),
   )
 
 /** Server-Sent Events framing. Used by every JSON-streaming HTTP provider. */

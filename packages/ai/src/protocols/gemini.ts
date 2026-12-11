@@ -1,8 +1,18 @@
 import { Effect, Option, Schema, Stream } from "effect"
+
 import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
+import {
+  asNonEmpty,
+  isOptionalNullBoolean,
+  isOptionalNullNumber,
+  isOptionalNullString,
+  isPlainObject,
+  parseJsonObject,
+  registerFastDecoder,
+} from "../route/fast-stream.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
@@ -643,7 +653,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
   let nextReasoningId = nextState.nextReasoningId
   let nextTextId = nextState.nextTextId
   // Supplier ids must be tracked across chunks of the same response, not just within one event's parts.
-  const seenCallIds = new Set(nextState.seenCallIds)
+  let seenCallIds: Set<string> | undefined
   const signed = (signature: string | undefined) => signatureMetadata(state.metadataKey, signature)
   const endReasoning = () => {
     if (reasoningId === undefined) return
@@ -667,12 +677,25 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       !("functionResponse" in input)
     )
       continue
-    const decoded = decodeGeminiContentPart(input)
-    if (Option.isNone(decoded))
-      return Effect.fail(
-        ProviderShared.eventError(ADAPTER, `Invalid ${state.route} stream event`, ProviderShared.encodeJson(event)),
-      )
-    const part = decoded.value
+    let part: GeminiContentPart
+    if (
+      isPlainObject(input) &&
+      typeof input.text === "string" &&
+      !("inlineData" in input) &&
+      !("functionCall" in input) &&
+      !("functionResponse" in input) &&
+      isOptionalNullBoolean(input.thought) &&
+      isOptionalNullString(input.thoughtSignature)
+    ) {
+      part = input as GeminiContentPart
+    } else {
+      const decoded = decodeGeminiContentPart(input)
+      if (Option.isNone(decoded))
+        return Effect.fail(
+          ProviderShared.eventError(ADAPTER, `Invalid ${state.route} stream event`, ProviderShared.encodeJson(event)),
+        )
+      part = decoded.value
+    }
     const signature = "thoughtSignature" in part && part.thoughtSignature ? part.thoughtSignature : undefined
     // Gemini attaches replay signatures to thought parts, visible text, or function calls;
     // each block kind must retain the signature attached to its own parts.
@@ -716,8 +739,9 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       // A repeated supplier id would replay as two identical calls, so only the first occurrence keeps it.
       // A `null` supplier id normalizes to absent so the generated-id fallback applies.
       const supplied = part.functionCall.id ?? undefined
-      const duplicate = supplied !== undefined && seenCallIds.has(supplied)
-      if (supplied !== undefined) seenCallIds.add(supplied)
+      if (supplied !== undefined) seenCallIds ??= new Set(nextState.seenCallIds)
+      const duplicate = supplied !== undefined && (seenCallIds?.has(supplied) ?? false)
+      if (supplied !== undefined) seenCallIds!.add(supplied)
       const id = supplied !== undefined && !duplicate ? supplied : `tool_${crypto.randomUUID().replaceAll("-", "")}`
       endReasoning()
       endText()
@@ -745,7 +769,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       textId,
       nextReasoningId,
       nextTextId,
-      seenCallIds,
+      seenCallIds: seenCallIds ?? nextState.seenCallIds,
     },
     events,
   ] as const)
@@ -794,19 +818,52 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
           let token: string | undefined
           let finishReason: string | undefined
           let dropped: AIError | undefined
+          const trackCheckpoint = (event: unknown, frame: string) => {
+            if (typeof event === "object" && event !== null) raw.set(event, frame)
+            let candidateFinish: string | null | undefined
+            let continuationToken: string | null | undefined
+            if (isPlainObject(event) && Array.isArray(event.candidates) && isPlainObject(event.candidates[0])) {
+              const first = event.candidates[0]
+              if (isOptionalNullString(first.finishReason) && isOptionalNullString(first.continuationToken)) {
+                candidateFinish = first.finishReason
+                continuationToken = first.continuationToken
+              } else {
+                const candidate = Option.getOrUndefined(decodeCheckpoint(event))?.candidates?.[0]
+                candidateFinish = candidate?.finishReason
+                continuationToken = candidate?.continuationToken
+              }
+            }
+            const candidateFinishReason = terminalFinishReason(candidateFinish)
+            token = continuationToken ?? (candidateFinishReason ? undefined : token)
+            finishReason = candidateFinishReason ?? finishReason
+            return event
+          }
           return execution.frames.pipe(
-            Stream.mapEffect((frame) =>
-              ProviderShared.parseJson(route, frame, `Invalid ${label} stream event`).pipe(
-                Effect.map((event) => {
-                  if (typeof event === "object" && event !== null) raw.set(event, frame)
-                  const candidate = Option.getOrUndefined(decodeCheckpoint(event))?.candidates?.[0]
-                  const candidateFinishReason = terminalFinishReason(candidate?.finishReason)
-                  token = candidate?.continuationToken ?? (candidateFinishReason ? undefined : token)
-                  finishReason = candidateFinishReason ?? finishReason
-                  return event
-                }),
-              ),
-            ),
+            Stream.mapArrayEffect((frames) => {
+              const out: unknown[] = []
+              for (let i = 0; i < frames.length; i++) {
+                const frame = frames[i]!
+                const parsed = parseJsonObject(frame)
+                if (parsed !== undefined) {
+                  out.push(trackCheckpoint(parsed, frame))
+                  continue
+                }
+                return Effect.gen(function* () {
+                  for (let j = i; j < frames.length; j++) {
+                    const f = frames[j]!
+                    const quick = parseJsonObject(f)
+                    if (quick !== undefined) {
+                      out.push(trackCheckpoint(quick, f))
+                      continue
+                    }
+                    const decoded = yield* ProviderShared.parseJson(route, f, `Invalid ${label} stream event`)
+                    out.push(trackCheckpoint(decoded, f))
+                  }
+                  return asNonEmpty(out)
+                })
+              }
+              return Effect.succeed(asNonEmpty(out))
+            }),
             Stream.catchIf(
               // A connection failure may resume; a timeout keeps its meaning and ends the response.
               (error) => error.reason._tag === "Network",
@@ -852,6 +909,63 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
  */
 export const nativeKeys = Object.keys(Options.fields)
 
+const GeminiStreamEvent = Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent])
+
+registerFastDecoder(GeminiStreamEvent, (frame) => {
+  if (frame instanceof NextRequest) return { value: frame }
+  if (!isPlainObject(frame)) return undefined
+  if (frame.error !== undefined) return undefined
+  if (frame.promptFeedback !== undefined && frame.promptFeedback !== null) return undefined
+  const candidates = frame.candidates
+  if (candidates !== undefined && candidates !== null) {
+    if (!Array.isArray(candidates)) return undefined
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i]
+      if (!isPlainObject(candidate) || !isOptionalNullString(candidate.finishReason)) return undefined
+      const content = candidate.content
+      if (content !== undefined && content !== null) {
+        if (!isPlainObject(content)) return undefined
+        // Intentionally strict: role must be "user" | "model" | null | undefined.
+        if (
+          content.role !== undefined &&
+          content.role !== null &&
+          content.role !== "user" &&
+          content.role !== "model"
+        )
+          return undefined
+        if (content.parts !== undefined && content.parts !== null && !Array.isArray(content.parts)) return undefined
+      }
+    }
+  }
+  const rawUsage = frame.usageMetadata
+  if (rawUsage !== undefined && rawUsage !== null) {
+    if (!isPlainObject(rawUsage) || rawUsage.cost !== undefined) return undefined
+    if (
+      !isOptionalNullNumber(rawUsage.cachedContentTokenCount) ||
+      !isOptionalNullNumber(rawUsage.thoughtsTokenCount) ||
+      !isOptionalNullNumber(rawUsage.promptTokenCount) ||
+      !isOptionalNullNumber(rawUsage.toolUsePromptTokenCount) ||
+      !isOptionalNullNumber(rawUsage.candidatesTokenCount) ||
+      !isOptionalNullNumber(rawUsage.totalTokenCount)
+    )
+      return undefined
+    const usageMetadata: Record<string, number | null | undefined> = {}
+    if ("cachedContentTokenCount" in rawUsage) usageMetadata.cachedContentTokenCount = rawUsage.cachedContentTokenCount
+    if ("thoughtsTokenCount" in rawUsage) usageMetadata.thoughtsTokenCount = rawUsage.thoughtsTokenCount
+    if ("promptTokenCount" in rawUsage) usageMetadata.promptTokenCount = rawUsage.promptTokenCount
+    if ("toolUsePromptTokenCount" in rawUsage) usageMetadata.toolUsePromptTokenCount = rawUsage.toolUsePromptTokenCount
+    if ("candidatesTokenCount" in rawUsage) usageMetadata.candidatesTokenCount = rawUsage.candidatesTokenCount
+    if ("totalTokenCount" in rawUsage) usageMetadata.totalTokenCount = rawUsage.totalTokenCount
+    return {
+      value: {
+        candidates: candidates as GeminiEvent["candidates"],
+        usageMetadata: usageMetadata as GeminiEvent["usageMetadata"],
+      } as GeminiEvent,
+    }
+  }
+  return { value: frame as GeminiEvent }
+})
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
@@ -863,7 +977,7 @@ export const protocol = Protocol.make({
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
   sanitizer: "gemini",
   stream: {
-    event: Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent]),
+    event: GeminiStreamEvent,
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

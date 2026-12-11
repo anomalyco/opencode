@@ -285,18 +285,26 @@ const stepStream = (
     let finish: Finish | undefined
     let started = false
     return Stream.unwrap(AI.Service.useSync((ai) => ai.stream(request, options))).pipe(
-      Stream.tap((event) =>
-        Effect.sync(() => {
-          state = ResponseFold.reduce(state, event)
-          if (event.type === "finish") finish = event
-        }),
+      Stream.mapAccumArray(
+        () => undefined,
+        (_, events) => {
+          const out: StreamEvent[] = []
+          for (let i = 0; i < events.length; i++) {
+            const event = events[i]!
+            state = ResponseFold.reduce(state, event)
+            if (event.type === "finish") {
+              finish = event
+              continue
+            }
+            if (index !== undefined && !started) {
+              started = true
+              out.push(StreamEvent.stepStart({ index }))
+            }
+            out.push(event)
+          }
+          return [undefined, out] as const
+        },
       ),
-      Stream.filter((event) => event.type !== "finish"),
-      Stream.mapArray((events) => {
-        if (index === undefined || started) return events
-        started = true
-        return [StreamEvent.stepStart({ index }), ...events]
-      }),
       Stream.mapError((error) => withPartial(error, ResponseFold.partial(state))),
       Stream.concat(
         Stream.suspend(() => {

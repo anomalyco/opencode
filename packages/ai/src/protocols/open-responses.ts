@@ -4,6 +4,12 @@ import { Api } from "../api.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
+  isOptionalNumber,
+  isOptionalString,
+  parseJsonObject,
+  registerFastDecoder,
+} from "../route/fast-stream.js"
+import {
   AIError,
   StreamEvent,
   Usage,
@@ -976,6 +982,10 @@ export const terminal = (event: Event) => TERMINAL_TYPES.has(event.type)
 const onOutputTextDelta = (state: ParserState, event: Event, id: string): StepResult => {
   if (!event.delta || state.message?.id !== id) return [state, NO_EVENTS]
   const events: StreamEvent[] = []
+  if (state.lifecycle.text.has(id)) {
+    const lifecycle = Lifecycle.textDelta(state.lifecycle, events, id, event.delta)
+    return [lifecycle === state.lifecycle ? state : { ...state, lifecycle }, events]
+  }
   const phase = state.message.phase
   const metadata = nativeMetadata(state, { itemId: id, ...(phase === undefined ? {} : { phase }) })
   const lifecycle = Lifecycle.textStart(state.lifecycle, events, id, metadata)
@@ -1034,11 +1044,15 @@ const resolveItem = (
 
 // Registered output slots are authoritative for `item_id` routing, and items
 // are resolved here so everything downstream can rely on `item.id`.
-export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => ({
-  ...input,
-  item_id: input.item_id === undefined ? undefined : outputItemID(state, input),
-  item: input.item ? resolveItem(state, input.item, input.output_index) : input.item,
-})
+export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => {
+  const item_id = input.item_id === undefined ? undefined : outputItemID(state, input)
+  if (!input.item && item_id === input.item_id) return input as NormalizedEvent
+  return {
+    ...input,
+    item_id,
+    item: input.item ? resolveItem(state, input.item, input.output_index) : input.item,
+  }
+}
 
 const startReasoningSummaryPart = (state: ParserState, itemID: string, index: number): StepResult => {
   const item = state.reasoningItems[itemID]
@@ -1088,11 +1102,15 @@ export const onReasoningDelta = (state: ParserState, event: Event, itemID: strin
   const [started, emitted] = startReasoningSummaryPart(state, itemID, index)
   const current = started.reasoningItems[itemID]
   if (!current) return [started, emitted]
-  const events: StreamEvent[] = [...emitted]
+  const events: StreamEvent[] = emitted.length === 0 ? [] : [...emitted]
+  const lifecycle = Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta)
+  if (current.deltaIndexes.has(index)) {
+    return [lifecycle === started.lifecycle ? started : { ...started, lifecycle }, events]
+  }
   return [
     {
       ...started,
-      lifecycle: Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta),
+      lifecycle,
       reasoningItems: {
         ...started.reasoningItems,
         [itemID]: { ...current, deltaIndexes: new Set([...current.deltaIndexes, index]) },
@@ -1243,20 +1261,23 @@ const onReasoningSummaryPartDone = (state: ParserState, event: Event): StepResul
   ]
 }
 
-const onFunctionCallArgumentsDelta = Effect.fnUntraced(function* (state: ParserState, event: Event) {
-  if (event.item_id === undefined) return [state, NO_EVENTS] satisfies StepResult
+const onFunctionCallArgumentsDelta = (
+  state: ParserState,
+  event: Event,
+): Effect.Effect<StepResult, AIError> => {
+  if (event.item_id === undefined) return Effect.succeed<StepResult>([state, NO_EVENTS])
   const tool = state.tools[event.item_id]
-  if (!tool) return [state, NO_EVENTS] satisfies StepResult
+  if (!tool) return Effect.succeed<StepResult>([state, NO_EVENTS])
   const final = event.type === "response.function_call_arguments.done" ? event.arguments : undefined
   if (event.type === "response.function_call_arguments.done" && final === undefined)
-    return [state, NO_EVENTS] satisfies StepResult
+    return Effect.succeed<StepResult>([state, NO_EVENTS])
   if (final !== undefined && !final.startsWith(tool.input))
-    return [
+    return Effect.succeed<StepResult>([
       { ...state, tools: ToolStream.start(state.tools, event.item_id, { ...tool, input: final }) },
       NO_EVENTS,
-    ] satisfies StepResult
+    ])
   const delta = final === undefined ? event.delta : final.slice(tool.input.length)
-  if (!delta) return [state, NO_EVENTS] satisfies StepResult
+  if (!delta) return Effect.succeed<StepResult>([state, NO_EVENTS])
   const result = ToolStream.appendExisting(
     state.id,
     state.tools,
@@ -1264,12 +1285,10 @@ const onFunctionCallArgumentsDelta = Effect.fnUntraced(function* (state: ParserS
     delta,
     `${state.name} tool argument delta is missing its tool call`,
   )
-  if (ToolStream.isError(result)) return yield* result
-  const events: StreamEvent[] = []
+  if (ToolStream.isError(result)) return Effect.fail(result)
   const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
-  events.push(...result.events)
-  return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
-})
+  return Effect.succeed<StepResult>([{ ...state, lifecycle, tools: result.tools }, result.events])
+}
 
 const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: NormalizedEvent["item"]) {
   if (!item) return [state, NO_EVENTS] satisfies StepResult
@@ -1601,6 +1620,42 @@ export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADA
   reasoningItems: {},
 })
 
+const FAST_EVENT_TYPES = new Set([
+  "response.output_text.delta",
+  "response.output_text.done",
+  "response.refusal.delta",
+  "response.refusal.done",
+  "response.reasoning.delta",
+  "response.reasoning.done",
+  "response.reasoning_summary_text.delta",
+  "response.reasoning_summary_text.done",
+  "response.reasoning_text.delta",
+  "response.reasoning_text.done",
+  "response.reasoning_summary_part.added",
+  "response.reasoning_summary_part.done",
+  "response.function_call_arguments.delta",
+  "response.function_call_arguments.done",
+  "response.custom_tool_call_input.delta",
+])
+
+const OpenResponsesWireEvent = Protocol.jsonEvent(Event)
+
+registerFastDecoder(OpenResponsesWireEvent, (frame) => {
+  const parsed = parseJsonObject(frame)
+  if (parsed === undefined || typeof parsed.type !== "string" || !FAST_EVENT_TYPES.has(parsed.type)) return undefined
+  if (parsed.item !== undefined || parsed.response !== undefined) return undefined
+  if (
+    !isOptionalString(parsed.item_id) ||
+    !isOptionalString(parsed.delta) ||
+    !isOptionalString(parsed.arguments) ||
+    !isOptionalString(parsed.text) ||
+    !isOptionalNumber(parsed.output_index) ||
+    !isOptionalNumber(parsed.summary_index)
+  )
+    return undefined
+  return { value: parsed as Event }
+})
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
@@ -1608,7 +1663,7 @@ export const protocol = Protocol.make({
   },
   nativeKeys,
   stream: {
-    event: Protocol.jsonEvent(Event),
+    event: OpenResponsesWireEvent,
     initial,
     step: (state: ParserState, event: Event) => step(state, normalize(state, event)),
     terminal,

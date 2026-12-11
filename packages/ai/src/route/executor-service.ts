@@ -2,6 +2,7 @@ import { Cause, Context, Effect, Option, Schema, Stream } from "effect"
 import { HttpClientError, type Headers, type HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { AIError, HttpContext } from "../schema/errors.js"
 import { decodeTimeouts, type ClientTls, type Timeouts } from "../schema/options.js"
+import { concatBytes, lookupTimedStream } from "./fast-stream.js"
 
 // The service tag lives in its own leaf module so `Media.Asset` (imported by the schema layer) can require the
 // executor without pulling the full executor implementation, and therefore the schema barrel, into a cycle.
@@ -240,23 +241,43 @@ export const httpError = (input: {
 }
 
 export const responseStream = (response: HttpClientResponse.HttpClientResponse): Stream.Stream<Uint8Array, AIError> =>
-  response.stream.pipe(
+  (lookupTimedStream(response) ?? response.stream).pipe(
     Stream.mapError((error) =>
       httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
     ),
   )
 
-export const responseBytes = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<Uint8Array, AIError> =>
-  response.arrayBuffer.pipe(
+export const responseBytes = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<Uint8Array, AIError> => {
+  const stream = lookupTimedStream(response)
+  if (stream !== undefined) {
+    return Stream.runCollect(stream).pipe(
+      Effect.map(concatBytes),
+      Effect.mapError((error) =>
+        httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
+      ),
+    )
+  }
+  return response.arrayBuffer.pipe(
     Effect.map((buffer) => new Uint8Array(buffer)),
     Effect.mapError((error) =>
       httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
     ),
   )
+}
 
-export const responseText = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<string, AIError> =>
-  response.text.pipe(
+export const responseText = (response: HttpClientResponse.HttpClientResponse): Effect.Effect<string, AIError> => {
+  const stream = lookupTimedStream(response)
+  if (stream !== undefined) {
+    return Stream.runCollect(stream).pipe(
+      Effect.map((chunks) => new TextDecoder().decode(concatBytes(chunks))),
+      Effect.mapError((error) =>
+        httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
+      ),
+    )
+  }
+  return response.text.pipe(
     Effect.mapError((error) =>
       httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
     ),
   )
+}

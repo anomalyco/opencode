@@ -332,26 +332,139 @@ const contentBlockID = (value: ContentBlockID | string) => ContentBlockID.make(v
 const toolCallID = (value: ToolCallID | string) => ToolCallID.make(value)
 const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const isOptionalString = (value: unknown): value is string | undefined => value === undefined || typeof value === "string"
+
+const isOptionalBoolean = (value: unknown): value is boolean | undefined =>
+  value === undefined || typeof value === "boolean"
+
+const isOptionalNative = (value: unknown): value is NativeMetadata | undefined => {
+  if (value === undefined) return true
+  if (!isPlainObject(value)) return false
+  for (const key in value) {
+    if (!isPlainObject(value[key])) return false
+  }
+  return true
+}
+
 export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
   stepStart: StepStart.make,
-  textStart: (input: WithID<TextStart, ContentBlockID>) => TextStart.make({ ...input, id: contentBlockID(input.id) }),
-  textDelta: (input: WithID<TextDelta, ContentBlockID>) => TextDelta.make({ ...input, id: contentBlockID(input.id) }),
-  textEnd: (input: WithID<TextEnd, ContentBlockID>) => TextEnd.make({ ...input, id: contentBlockID(input.id) }),
+  textStart: (input: WithID<TextStart, ContentBlockID>) =>
+    typeof input.id === "string" && isOptionalNative(input.native)
+      ? (("native" in input
+          ? { type: "text-start", id: input.id, native: input.native }
+          : { type: "text-start", id: input.id }) as ReturnType<typeof TextStart.make>)
+      : TextStart.make({ ...input, id: contentBlockID(input.id) }),
+  textDelta: (input: WithID<TextDelta, ContentBlockID>) =>
+    typeof input.id === "string" && typeof input.text === "string" && isOptionalNative(input.native)
+      ? (("native" in input
+          ? { type: "text-delta", id: input.id, text: input.text, native: input.native }
+          : { type: "text-delta", id: input.id, text: input.text }) as ReturnType<typeof TextDelta.make>)
+      : TextDelta.make({ ...input, id: contentBlockID(input.id) }),
+  textEnd: (input: WithID<TextEnd, ContentBlockID>) =>
+    typeof input.id === "string" && isOptionalString(input.text) && isOptionalNative(input.native)
+      ? ({
+          type: "text-end",
+          id: input.id,
+          ...("text" in input ? { text: input.text } : {}),
+          ...("native" in input ? { native: input.native } : {}),
+        } as ReturnType<typeof TextEnd.make>)
+      : TextEnd.make({ ...input, id: contentBlockID(input.id) }),
   reasoningStart: (input: WithID<ReasoningStart, ContentBlockID>) =>
-    ReasoningStart.make({ ...input, id: contentBlockID(input.id) }),
+    typeof input.id === "string" && isOptionalNative(input.native)
+      ? (("native" in input
+          ? { type: "reasoning-start", id: input.id, native: input.native }
+          : { type: "reasoning-start", id: input.id }) as ReturnType<typeof ReasoningStart.make>)
+      : ReasoningStart.make({ ...input, id: contentBlockID(input.id) }),
   reasoningDelta: (input: WithID<ReasoningDelta, ContentBlockID>) =>
-    ReasoningDelta.make({ ...input, id: contentBlockID(input.id) }),
+    typeof input.id === "string" && typeof input.text === "string" && isOptionalNative(input.native)
+      ? (("native" in input
+          ? { type: "reasoning-delta", id: input.id, text: input.text, native: input.native }
+          : { type: "reasoning-delta", id: input.id, text: input.text }) as ReturnType<typeof ReasoningDelta.make>)
+      : ReasoningDelta.make({ ...input, id: contentBlockID(input.id) }),
   reasoningEnd: (input: WithID<ReasoningEnd, ContentBlockID>) =>
-    ReasoningEnd.make({ ...input, id: contentBlockID(input.id) }),
+    typeof input.id === "string" && isOptionalString(input.text) && isOptionalNative(input.native)
+      ? ({
+          type: "reasoning-end",
+          id: input.id,
+          ...("text" in input ? { text: input.text } : {}),
+          ...("native" in input ? { native: input.native } : {}),
+        } as ReturnType<typeof ReasoningEnd.make>)
+      : ReasoningEnd.make({ ...input, id: contentBlockID(input.id) }),
   toolInputStart: (input: WithID<ToolInputStart, ToolCallID>) =>
-    ToolInputStart.make({ ...input, id: toolCallID(input.id) }),
+    typeof input.id === "string" &&
+    typeof input.name === "string" &&
+    isOptionalString(input.namespace) &&
+    isOptionalBoolean(input.providerExecuted) &&
+    isOptionalNative(input.native)
+      ? ({
+          type: "tool-input-start",
+          id: input.id,
+          name: input.name,
+          ...("namespace" in input ? { namespace: input.namespace } : {}),
+          ...("providerExecuted" in input ? { providerExecuted: input.providerExecuted } : {}),
+          ...("native" in input ? { native: input.native } : {}),
+        } as ReturnType<typeof ToolInputStart.make>)
+      : ToolInputStart.make({ ...input, id: toolCallID(input.id) }),
   toolInputDelta: (input: WithID<ToolInputDelta, ToolCallID>) =>
-    ToolInputDelta.make({ ...input, id: toolCallID(input.id) }),
-  toolInputEnd: (input: WithID<ToolInputEnd, ToolCallID>) => ToolInputEnd.make({ ...input, id: toolCallID(input.id) }),
+    typeof input.id === "string" &&
+    typeof input.name === "string" &&
+    isOptionalString(input.namespace) &&
+    typeof input.text === "string"
+      ? ({
+          type: "tool-input-delta",
+          id: input.id,
+          name: input.name,
+          ...("namespace" in input ? { namespace: input.namespace } : {}),
+          text: input.text,
+          ...("input" in input ? { input: input.input } : {}),
+        } as ReturnType<typeof ToolInputDelta.make>)
+      : ToolInputDelta.make({ ...input, id: toolCallID(input.id) }),
+  toolInputEnd: (input: WithID<ToolInputEnd, ToolCallID>) =>
+    typeof input.id === "string" &&
+    typeof input.name === "string" &&
+    isOptionalString(input.namespace) &&
+    isOptionalNative(input.native)
+      ? ({
+          type: "tool-input-end",
+          id: input.id,
+          name: input.name,
+          ...("namespace" in input ? { namespace: input.namespace } : {}),
+          ...("native" in input ? { native: input.native } : {}),
+        } as ReturnType<typeof ToolInputEnd.make>)
+      : ToolInputEnd.make({ ...input, id: toolCallID(input.id) }),
   toolInputError: (input: WithID<ToolInputError, ToolCallID>) =>
-    ToolInputError.make({ ...input, id: toolCallID(input.id) }),
-  toolCall: (input: WithID<ToolCall, ToolCallID>) => ToolCall.make({ ...input, id: toolCallID(input.id) }),
+    typeof input.id === "string" &&
+    typeof input.name === "string" &&
+    isOptionalString(input.namespace) &&
+    typeof input.raw === "string"
+      ? ({
+          type: "tool-input-error",
+          id: input.id,
+          name: input.name,
+          ...("namespace" in input ? { namespace: input.namespace } : {}),
+          raw: input.raw,
+        } as ReturnType<typeof ToolInputError.make>)
+      : ToolInputError.make({ ...input, id: toolCallID(input.id) }),
+  toolCall: (input: WithID<ToolCall, ToolCallID>) =>
+    typeof input.id === "string" &&
+    typeof input.name === "string" &&
+    isOptionalString(input.namespace) &&
+    isOptionalBoolean(input.providerExecuted) &&
+    isOptionalNative(input.native)
+      ? ({
+          type: "tool-call",
+          id: input.id,
+          name: input.name,
+          ...("namespace" in input ? { namespace: input.namespace } : {}),
+          input: input.input,
+          ...("providerExecuted" in input ? { providerExecuted: input.providerExecuted } : {}),
+          ...("native" in input ? { native: input.native } : {}),
+        } as ReturnType<typeof ToolCall.make>)
+      : ToolCall.make({ ...input, id: toolCallID(input.id) }),
   /**
    * A tool call whose input arrived as JSON text: a `tool-call` with the parsed input (empty text is `{}`), or a
    * `tool-input-error` carrying the text when it is not JSON.
@@ -406,13 +519,98 @@ interface ResponseState {
   readonly toolInputs: Readonly<Record<string, ToolInputAssembly>>
 }
 
-const emptyResponseState = (): ResponseState => ({
-  events: [],
-  message: Message.assistant([]),
-  textParts: {},
-  reasoningParts: {},
-  toolInputs: {},
-})
+type ContentKind = "text" | "reasoning"
+type AssistantPart = AssistantMessage["content"][number]
+
+interface ContentSlot {
+  readonly kind: ContentKind
+  readonly contentIndex: number
+  readonly chunks: string[]
+  text: string | undefined
+  native: NativeMetadata | undefined
+}
+
+interface ToolInputSlot {
+  name: string
+  namespace: string | undefined
+  readonly chunks: string[]
+  native: NativeMetadata | undefined
+}
+
+const slotText = (slot: ContentSlot): string => {
+  if (slot.text !== undefined) return slot.text
+  const joined = slot.chunks.length === 0 ? "" : slot.chunks.length === 1 ? slot.chunks[0]! : slot.chunks.join("")
+  slot.chunks.length = 0
+  slot.text = joined
+  return joined
+}
+
+const contentPart = (type: ContentKind, text: string, native: NativeMetadata | undefined): AssistantPart =>
+  native === undefined ? { type, text } : { type, text, native }
+
+const materializeSlots = (slots: Map<string, ContentSlot>): Record<string, ContentAssembly> => {
+  const out: Record<string, ContentAssembly> = {}
+  for (const [id, slot] of slots) {
+    out[id] =
+      slot.native === undefined
+        ? { contentIndex: slot.contentIndex, text: slotText(slot), native: undefined }
+        : { contentIndex: slot.contentIndex, text: slotText(slot), native: slot.native }
+  }
+  return out
+}
+
+class MutableResponseState implements ResponseState {
+  readonly events: StreamEvent[] = []
+  usage?: Usage
+  finish?: FinishDetails
+  readonly parts: Array<AssistantPart | ContentSlot> = []
+  readonly textSlots = new Map<string, ContentSlot>()
+  readonly reasoningSlots = new Map<string, ContentSlot>()
+  readonly toolInputSlots = new Map<string, ToolInputSlot>()
+
+  get message(): AssistantMessage {
+    const content: AssistantPart[] = new Array(this.parts.length)
+    for (let i = 0; i < this.parts.length; i++) {
+      const entry = this.parts[i]!
+      content[i] =
+        "kind" in entry ? contentPart(entry.kind, slotText(entry), entry.native) : entry
+    }
+    return Message.assistant(content)
+  }
+
+  get textParts(): Readonly<Record<string, ContentAssembly>> {
+    return materializeSlots(this.textSlots)
+  }
+
+  get reasoningParts(): Readonly<Record<string, ContentAssembly>> {
+    return materializeSlots(this.reasoningSlots)
+  }
+
+  get toolInputs(): Readonly<Record<string, ToolInputAssembly>> {
+    const out: Record<string, ToolInputAssembly> = {}
+    for (const [id, slot] of this.toolInputSlots) {
+      out[id] = {
+        name: slot.name,
+        namespace: slot.namespace,
+        text: slot.chunks.length === 1 ? slot.chunks[0]! : slot.chunks.join(""),
+        native: slot.native,
+      }
+    }
+    return out
+  }
+
+  partialText(): string {
+    const chunks: string[] = []
+    for (let i = 0; i < this.parts.length; i++) {
+      const entry = this.parts[i]!
+      if ("kind" in entry && entry.kind === "text") chunks.push(slotText(entry))
+      else if (!("kind" in entry) && entry.type === "text") chunks.push(entry.text)
+    }
+    return chunks.length === 1 ? chunks[0]! : chunks.join("")
+  }
+}
+
+const emptyResponseState = (): ResponseState => new MutableResponseState()
 
 const finishDetails = (event: FinishDetails): FinishDetails => ({
   reason: event.reason,
@@ -420,125 +618,59 @@ const finishDetails = (event: FinishDetails): FinishDetails => ({
   ...(event.raw === undefined ? {} : { raw: event.raw }),
 })
 
-const appendEvent = (state: ResponseState, event: StreamEvent): ResponseState => {
-  state.events.push(event)
-  if (event.type === "finish") {
-    return {
-      ...state,
-      usage: event.usage ?? state.usage,
-      finish: finishDetails(event),
-    }
+const ensureSlot = (
+  state: MutableResponseState,
+  kind: ContentKind,
+  id: string,
+  native: NativeMetadata | undefined,
+): ContentSlot => {
+  const slots = kind === "text" ? state.textSlots : state.reasoningSlots
+  const existing = slots.get(id)
+  if (existing !== undefined) return existing
+  const slot: ContentSlot = {
+    kind,
+    contentIndex: state.parts.length,
+    chunks: [],
+    text: "",
+    native,
   }
-  return {
-    ...state,
-    usage: "usage" in event && event.usage !== undefined ? event.usage : state.usage,
-  }
-}
-
-type ContentKind = "text" | "reasoning"
-type AssistantPart = AssistantMessage["content"][number]
-
-const contentPart = (type: ContentKind, text: string, native: NativeMetadata | undefined): AssistantPart =>
-  native === undefined ? { type, text } : { type, text, native }
-
-const contentWith = (state: ResponseState, content: ReadonlyArray<AssistantPart>): ResponseState => ({
-  ...state,
-  message: Message.assistant(content),
-})
-
-const appendContent = (state: ResponseState, part: AssistantPart) =>
-  contentWith(state, [...state.message.content, part])
-
-const replaceContent = (state: ResponseState, index: number, part: AssistantPart) =>
-  contentWith(
-    state,
-    state.message.content.map((item, itemIndex) => (itemIndex === index ? part : item)),
-  )
-
-const contentParts = (state: ResponseState, type: ContentKind) =>
-  type === "text" ? state.textParts : state.reasoningParts
-
-const withContentParts = (
-  state: ResponseState,
-  type: ContentKind,
-  parts: Readonly<Record<string, ContentAssembly>>,
-): ResponseState => (type === "text" ? { ...state, textParts: parts } : { ...state, reasoningParts: parts })
-
-const ensureContent = (state: ResponseState, type: ContentKind, id: string, native?: NativeMetadata): ResponseState => {
-  const parts = contentParts(state, type)
-  if (parts[id]) return state
-  return withContentParts(appendContent(state, contentPart(type, "", native)), type, {
-    ...parts,
-    [id]: { contentIndex: state.message.content.length, text: "", native },
-  })
+  state.parts.push(slot)
+  slots.set(id, slot)
+  return slot
 }
 
 const reduceContentDelta = (
-  state: ResponseState,
-  type: ContentKind,
+  state: MutableResponseState,
+  kind: ContentKind,
   event: TextDelta | ReasoningDelta,
-): ResponseState => {
-  const started = ensureContent(state, type, event.id, event.native)
-  const parts = contentParts(started, type)
-  const current = parts[event.id]
-  if (!current) return started
-  const text = current.text + event.text
-  const native = event.native ?? current.native
-  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
-    ...parts,
-    [event.id]: { ...current, text, native },
-  })
+): void => {
+  const slot = ensureSlot(state, kind, event.id, event.native)
+  if (event.text.length > 0) {
+    if (slot.text !== undefined) {
+      if (slot.text.length > 0) slot.chunks.push(slot.text)
+      slot.text = undefined
+    }
+    slot.chunks.push(event.text)
+  }
+  if (event.native !== undefined) slot.native = event.native
 }
 
-const reduceContentEnd = (state: ResponseState, type: ContentKind, event: TextEnd | ReasoningEnd): ResponseState => {
+const reduceContentEnd = (
+  state: MutableResponseState,
+  kind: ContentKind,
+  event: TextEnd | ReasoningEnd,
+): void => {
   // An end that carries the final text still counts when no start or delta came before it.
-  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.native)
-  const parts = contentParts(started, type)
-  const current = parts[event.id]
-  if (!current) return started
-  const text = event.text ?? current.text
-  const native = event.native ?? current.native
-  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
-    ...parts,
-    [event.id]: { ...current, text, native },
-  })
-}
-
-const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): ResponseState => ({
-  ...state,
-  toolInputs: {
-    ...state.toolInputs,
-    [event.id]: {
-      name: event.name,
-      namespace: event.namespace,
-      text: "",
-      native: event.native,
-    },
-  },
-})
-
-const reduceToolInputDelta = (state: ResponseState, event: ToolInputDelta): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, namespace: event.namespace, text: "" }
-  return {
-    ...state,
-    toolInputs: { ...state.toolInputs, [event.id]: { ...current, text: current.text + event.text } },
+  const slot =
+    event.text === undefined
+      ? (kind === "text" ? state.textSlots : state.reasoningSlots).get(event.id)
+      : ensureSlot(state, kind, event.id, event.native)
+  if (slot === undefined) return
+  if (event.text !== undefined) {
+    slot.chunks.length = 0
+    slot.text = event.text
   }
-}
-
-const reduceToolInputEnd = (state: ResponseState, event: ToolInputEnd): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, namespace: event.namespace, text: "" }
-  return {
-    ...state,
-    toolInputs: {
-      ...state.toolInputs,
-      [event.id]: {
-        ...current,
-        name: event.name,
-        namespace: event.namespace,
-        native: event.native ?? current.native,
-      },
-    },
-  }
+  if (event.native !== undefined) slot.native = event.native
 }
 
 const toolCallContent = (event: ToolCall): AssistantPart =>
@@ -561,52 +693,98 @@ const toolResultContent = (event: ToolResult): AssistantPart =>
     ...(event.native === undefined ? {} : { native: event.native }),
   })
 
-const reduceToolCall = (state: ResponseState, event: ToolCall): ResponseState => {
-  const { [event.id]: _finished, ...toolInputs } = state.toolInputs
-  return { ...appendContent(state, toolCallContent(event)), toolInputs }
-}
-
 const reduceResponseState = (state: ResponseState, event: StreamEvent): ResponseState => {
   if (event.type === "raw") return state
-  const next = appendEvent(state, event)
+  const mutable = state as MutableResponseState
+  mutable.events.push(event)
+  if (event.type === "finish") {
+    if (event.usage !== undefined) mutable.usage = event.usage
+    mutable.finish = finishDetails(event)
+    return mutable
+  }
+  if (event.type === "step-finish" && event.usage !== undefined) {
+    mutable.usage = event.usage
+    return mutable
+  }
   switch (event.type) {
     case "compaction":
-      return appendContent(next, event)
+      mutable.parts.push(event)
+      return mutable
     case "text-start":
-      return ensureContent(next, "text", event.id, event.native)
+      ensureSlot(mutable, "text", event.id, event.native)
+      return mutable
     case "text-delta":
-      return reduceContentDelta(next, "text", event)
+      reduceContentDelta(mutable, "text", event)
+      return mutable
     case "text-end":
-      return reduceContentEnd(next, "text", event)
+      reduceContentEnd(mutable, "text", event)
+      return mutable
     case "reasoning-start":
-      return ensureContent(next, "reasoning", event.id, event.native)
+      ensureSlot(mutable, "reasoning", event.id, event.native)
+      return mutable
     case "reasoning-delta":
-      return reduceContentDelta(next, "reasoning", event)
+      reduceContentDelta(mutable, "reasoning", event)
+      return mutable
     case "reasoning-end":
-      return reduceContentEnd(next, "reasoning", event)
+      reduceContentEnd(mutable, "reasoning", event)
+      return mutable
     case "tool-input-start":
-      return reduceToolInputStart(next, event)
-    case "tool-input-delta":
-      return reduceToolInputDelta(next, event)
-    case "tool-input-end":
-      return reduceToolInputEnd(next, event)
-    case "tool-input-error": {
-      const { [event.id]: _finished, ...toolInputs } = next.toolInputs
-      return { ...next, toolInputs }
+      mutable.toolInputSlots.set(event.id, {
+        name: event.name,
+        namespace: event.namespace,
+        chunks: [],
+        native: event.native,
+      })
+      return mutable
+    case "tool-input-delta": {
+      const existing = mutable.toolInputSlots.get(event.id)
+      if (existing !== undefined) {
+        if (event.text.length > 0) existing.chunks.push(event.text)
+        return mutable
+      }
+      mutable.toolInputSlots.set(event.id, {
+        name: event.name,
+        namespace: event.namespace,
+        chunks: event.text.length > 0 ? [event.text] : [],
+        native: undefined,
+      })
+      return mutable
     }
+    case "tool-input-end": {
+      const existing = mutable.toolInputSlots.get(event.id)
+      if (existing !== undefined) {
+        existing.name = event.name
+        existing.namespace = event.namespace
+        if (event.native !== undefined) existing.native = event.native
+        return mutable
+      }
+      mutable.toolInputSlots.set(event.id, {
+        name: event.name,
+        namespace: event.namespace,
+        chunks: [],
+        native: event.native,
+      })
+      return mutable
+    }
+    case "tool-input-error":
+      mutable.toolInputSlots.delete(event.id)
+      return mutable
     case "tool-call":
-      return reduceToolCall(next, event)
+      mutable.toolInputSlots.delete(event.id)
+      mutable.parts.push(toolCallContent(event))
+      return mutable
     case "tool-result":
-      return appendContent(next, toolResultContent(event))
+      mutable.parts.push(toolResultContent(event))
+      return mutable
     case "media":
-      return appendContent(
-        next,
+      mutable.parts.push(
         event.native === undefined
           ? { type: "media", media: event.media }
           : { type: "media", media: event.media, native: event.native },
       )
+      return mutable
     default:
-      return next
+      return mutable
   }
 }
 
@@ -643,7 +821,11 @@ export namespace ResponseFold {
 
   /** Output that arrived before a failure, or `undefined` if only `step-start` did. */
   export const partial = (state: State): PartialResponse | undefined =>
-    state.events.every((event) => event.type === "step-start") ? undefined : partialOf(state.message)
+    state.events.every((event) => event.type === "step-start")
+      ? undefined
+      : state instanceof MutableResponseState
+        ? { text: state.partialText() }
+        : partialOf(state.message)
 
   /** The serializable part of a response for `AIError.partial`: its answer text. */
   export const partialOf = (message: AssistantMessage): PartialResponse => ({ text: Message.text(message) })

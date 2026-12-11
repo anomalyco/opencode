@@ -1,5 +1,7 @@
 import { httpApi, internal, isCustom } from "../api-internal.js"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Cause, Effect, Exit, Option, Pull, Schema, Stream } from "effect"
+import type { NonEmptyReadonlyArray } from "effect/Array"
+import { asNonEmpty, isNonEmpty, lookupFastDecoder, lookupFastStep } from "./fast-stream.js"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
@@ -272,15 +274,24 @@ export const streamPrepared = (
 ): Stream.Stream<StreamEvent, AIError> => {
   const protocol = api.protocol
   const route = label(request.model)
+  const fastDecode = lookupFastDecoder(protocol.stream.event)
+  const fastStep = lookupFastStep(protocol.stream)
   const decodeEvent = Schema.decodeUnknownEffect(protocol.stream.event)
   return Stream.unwrap(
     api.transport.execute(prepared, request, runtime, options).pipe(
       Effect.map((execution) => {
         const terminal = protocol.stream.terminal
+        const onHalt = protocol.stream.onHalt
+        const includeRaw = request.includeRaw === true
+        const attachHttp = (error: AIError): AIError =>
+          error.reason.http !== undefined || execution.http === undefined
+            ? error
+            : new AIError({
+                reason: withContext(error.reason, { http: execution.http }),
+              })
         // Preserve assembled inputs; replace only serialized event fallbacks with their original wire data.
-        const frameError =
-          (frame: unknown, event: unknown = frame) =>
-          (error: AIError) =>
+        const frameError = (frame: unknown, event: unknown, error: AIError): AIError =>
+          attachHttp(
             new AIError({
               reason: withContext(error.reason, {
                 body:
@@ -289,55 +300,249 @@ export const streamPrepared = (
                     : (execution.body?.(frame) ??
                       (typeof frame === "string" ? frame : ProviderShared.encodeJson(frame))),
               }),
-            })
-        const events = execution.frames.pipe(
-          Stream.mapEffect((frame) =>
-            decodeEvent(frame).pipe(
-              Effect.mapError((cause) =>
-                ProviderShared.eventError(
-                  api.name,
-                  `Invalid ${route} stream event`,
-                  typeof frame === "string" ? frame : ProviderShared.encodeJson(frame),
-                  cause,
-                ),
-              ),
-              Effect.map((event) => ({ event, frame })),
-              Effect.mapError(frameError(frame)),
-            ),
-          ),
-          terminal ? Stream.takeUntil(({ event }) => terminal(event)) : (stream) => stream,
-        )
-        const stream = Stream.suspend(() => {
-          let state = protocol.stream.initial(request)
-          const parsed = events.pipe(
-            Stream.mapEffect(({ event, frame }) =>
-              protocol.stream.step(state, event).pipe(
-                Effect.map(([next, output]) => {
-                  state = next
-                  return request.includeRaw && isProviderFrame(frame)
-                    ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
-                    : output
-                }),
-                Effect.mapError(frameError(frame, event)),
-              ),
-            ),
-            Stream.flatMap(Stream.fromIterable),
+            }),
           )
-          const onHalt = protocol.stream.onHalt
-          return onHalt
-            ? parsed.pipe(
-                Stream.concat(Stream.suspend(() => Stream.unwrap(onHalt(state).pipe(Effect.map(Stream.fromIterable))))),
-              )
-            : parsed
-        }).pipe(
-          requireTerminalEvent(route),
-          Stream.mapError((error) =>
-            error.reason.http !== undefined || execution.http === undefined
-              ? error
-              : new AIError({
-                  reason: withContext(error.reason, { http: execution.http }),
-                }),
-          ),
+        const decodeFailure = (frame: unknown, cause: unknown): AIError =>
+          frameError(
+            frame,
+            frame,
+            ProviderShared.eventError(
+              api.name,
+              `Invalid ${route} stream event`,
+              typeof frame === "string" ? frame : ProviderShared.encodeJson(frame),
+              cause,
+            ),
+          )
+        const stream = Stream.transformPull(execution.frames, (pull) =>
+            Effect.sync(() => {
+              let state = protocol.stream.initial(request)
+              let sawFinish = false
+              let upstreamDone = false
+              let halted = false
+              let pendingError: AIError | undefined
+
+              const pushChecked = (out: StreamEvent[], event: StreamEvent): AIError | undefined => {
+                // Raw events carry provider frames that may trail the terminal event.
+                if (sawFinish && event.type !== "raw")
+                  return attachHttp(
+                    ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
+                  )
+                if (event.type === "finish") sawFinish = true
+                out.push(event)
+                return undefined
+              }
+
+              const appendOutput = (
+                out: StreamEvent[],
+                frame: unknown,
+                output: ReadonlyArray<StreamEvent>,
+              ): AIError | undefined => {
+                if (includeRaw && isProviderFrame(frame)) {
+                  const err = pushChecked(out, { type: "raw", data: execution.raw?.(frame) ?? rawFrame(frame) })
+                  if (err !== undefined) return err
+                }
+                for (let j = 0; j < output.length; j++) {
+                  const err = pushChecked(out, output[j]!)
+                  if (err !== undefined) return err
+                }
+                return undefined
+              }
+
+              type EventPull = Pull.Pull<NonEmptyReadonlyArray<StreamEvent>, AIError, void>
+              type StepTuple = readonly [unknown, ReadonlyArray<StreamEvent>]
+
+              const finishStream = (): EventPull => {
+                if (halted) return Cause.done()
+                halted = true
+                if (!onHalt) {
+                  if (!sawFinish) return Effect.fail(attachHttp(incompleteStreamError(route)))
+                  return Cause.done()
+                }
+                return onHalt(state).pipe(
+                  Effect.mapError(attachHttp),
+                  Effect.flatMap((haltEvents): EventPull => {
+                    const out: StreamEvent[] = []
+                    for (let i = 0; i < haltEvents.length; i++) {
+                      const err = pushChecked(out, haltEvents[i]!)
+                      if (err !== undefined) {
+                        if (isNonEmpty(out)) {
+                          pendingError = err
+                          return Effect.succeed(out)
+                        }
+                        return Effect.fail(err)
+                      }
+                    }
+                    if (!sawFinish) {
+                      const err = attachHttp(incompleteStreamError(route))
+                      if (isNonEmpty(out)) {
+                        pendingError = err
+                        return Effect.succeed(out)
+                      }
+                      return Effect.fail(err)
+                    }
+                    return isNonEmpty(out) ? Effect.succeed(out) : Cause.done()
+                  }),
+                )
+              }
+
+              const processAsync = (
+                frames: NonEmptyReadonlyArray<unknown>,
+                startIndex: number,
+                out: StreamEvent[],
+              ): EventPull =>
+                Effect.gen(function* () {
+                  for (let i = startIndex; i < frames.length; i++) {
+                    const frame = frames[i]
+                    const fastDecoded = fastDecode ? fastDecode(frame) : undefined
+                    let event: unknown
+                    if (fastDecoded !== undefined) {
+                      event = fastDecoded.value
+                    } else {
+                      const exit = yield* Effect.exit(decodeEvent(frame))
+                      if (Exit.isFailure(exit)) {
+                        const err = decodeFailure(frame, Cause.squash(exit.cause))
+                        if (isNonEmpty(out)) {
+                          pendingError = err
+                          return out
+                        }
+                        return yield* Effect.fail(err)
+                      }
+                      event = exit.value
+                    }
+                    const isTerminal = terminal !== undefined && terminal(event)
+                    const rawStep = fastStep ? fastStep(state, event) : protocol.stream.step(state, event)
+                    let nextState: unknown
+                    let stepEvents: ReadonlyArray<StreamEvent>
+                    if (Array.isArray(rawStep)) {
+                      nextState = rawStep[0]
+                      stepEvents = rawStep[1]
+                    } else if (rawStep instanceof AIError) {
+                      const err = frameError(frame, event, rawStep)
+                      if (isNonEmpty(out)) {
+                        pendingError = err
+                        return out
+                      }
+                      return yield* Effect.fail(err)
+                    } else {
+                      const stepEffect = rawStep as Effect.Effect<StepTuple, AIError>
+                      const exit: Exit.Exit<StepTuple, AIError> = Exit.isExit(stepEffect)
+                        ? (stepEffect as Exit.Exit<StepTuple, AIError>)
+                        : yield* Effect.exit(stepEffect)
+                      if (Exit.isFailure(exit)) {
+                        const squashed = Cause.squash(exit.cause)
+                        if (squashed instanceof AIError) {
+                          const err = frameError(frame, event, squashed)
+                          if (isNonEmpty(out)) {
+                            pendingError = err
+                            return out
+                          }
+                          return yield* Effect.fail(err)
+                        }
+                        return yield* Effect.failCause(exit.cause)
+                      }
+                      nextState = exit.value[0]
+                      stepEvents = exit.value[1]
+                    }
+                    state = nextState
+                    const err = appendOutput(out, frame, stepEvents)
+                    if (err !== undefined) {
+                      if (isNonEmpty(out)) {
+                        pendingError = err
+                        return out
+                      }
+                      return yield* Effect.fail(err)
+                    }
+                    if (isTerminal) {
+                      upstreamDone = true
+                      break
+                    }
+                  }
+                  if (isNonEmpty(out)) return out
+                  return yield* next
+                })
+
+              const pullStep: EventPull = Pull.matchEffect(pull, {
+                onSuccess: (frames): EventPull => {
+                  const out: StreamEvent[] = []
+                  for (let i = 0; i < frames.length; i++) {
+                    const frame = frames[i]
+                    const fastDecoded = fastDecode ? fastDecode(frame) : undefined
+                    if (fastDecoded === undefined) {
+                      return processAsync(frames, i, out)
+                    }
+                    const event = fastDecoded.value
+                    const isTerminal = terminal !== undefined && terminal(event)
+                    const rawStep = fastStep ? fastStep(state, event) : protocol.stream.step(state, event)
+                    let nextState: unknown
+                    let stepEvents: ReadonlyArray<StreamEvent>
+                    if (Array.isArray(rawStep)) {
+                      nextState = rawStep[0]
+                      stepEvents = rawStep[1]
+                    } else if (rawStep instanceof AIError) {
+                      const err = frameError(frame, event, rawStep)
+                      if (isNonEmpty(out)) {
+                        pendingError = err
+                        return Effect.succeed(out)
+                      }
+                      return Effect.fail(err)
+                    } else if (Exit.isExit(rawStep)) {
+                      const exit = rawStep as Exit.Exit<StepTuple, AIError>
+                      if (Exit.isFailure(exit)) {
+                        const squashed = Cause.squash(exit.cause)
+                        if (squashed instanceof AIError) {
+                          const err = frameError(frame, event, squashed)
+                          if (isNonEmpty(out)) {
+                            pendingError = err
+                            return Effect.succeed(out)
+                          }
+                          return Effect.fail(err)
+                        }
+                        return Effect.failCause(exit.cause)
+                      }
+                      nextState = exit.value[0]
+                      stepEvents = exit.value[1]
+                    } else {
+                      // Asynchronous/generator step: handle remaining frames from index i asynchronously.
+                      return processAsync(frames, i, out)
+                    }
+                    state = nextState
+                    const err = appendOutput(out, frame, stepEvents)
+                    if (err !== undefined) {
+                      if (isNonEmpty(out)) {
+                        pendingError = err
+                        return Effect.succeed(out)
+                      }
+                      return Effect.fail(err)
+                    }
+                    if (isTerminal) {
+                      upstreamDone = true
+                      break
+                    }
+                  }
+                  if (isNonEmpty(out)) return Effect.succeed(out)
+                  return next
+                },
+                onFailure: (cause): EventPull => {
+                  const squashed = Cause.squash(cause)
+                  return squashed instanceof AIError ? Effect.fail(attachHttp(squashed)) : Effect.failCause(cause)
+                },
+                onDone: (): EventPull => {
+                  upstreamDone = true
+                  return finishStream()
+                },
+              })
+
+              const next: EventPull = Effect.suspend(() => {
+                if (pendingError !== undefined) {
+                  const err = pendingError
+                  pendingError = undefined
+                  return Effect.fail(err)
+                }
+                if (upstreamDone) return finishStream()
+                return pullStep
+              })
+              return next
+            }),
         )
         return execution.complete ? stream.pipe(Stream.onEnd(execution.complete)) : stream
       }),
@@ -435,7 +640,11 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
         ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
         : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
-      return cost === undefined ? stream : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body)))
+      return cost === undefined
+        ? stream
+        : stream.pipe(
+            Stream.mapArray((events) => asNonEmpty(events.map((event) => priced(event, cost, compiled.body)))),
+          )
     }),
   )
 
@@ -451,7 +660,11 @@ export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
-      Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
+      Stream.runForEachArray((events) =>
+        Effect.sync(() => {
+          for (let i = 0; i < events.length; i++) state = ResponseFold.reduce(state, events[i]!)
+        }),
+      ),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
     if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)

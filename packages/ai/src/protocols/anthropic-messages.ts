@@ -5,6 +5,14 @@ import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
+import {
+  isOptionalNullString,
+  isOptionalNumber,
+  isOptionalString,
+  isPlainObject,
+  parseJsonObject,
+  registerFastDecoder,
+} from "../route/fast-stream.js"
 import { Headers } from "effect/http"
 import { HttpTransport } from "../route/transport/http.js"
 import {
@@ -1214,46 +1222,62 @@ const onContentBlockStart = (
   return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, [...events, result]]
 }
 
-const onContentBlockDelta = Effect.fnUntraced(function* (
+const isFastStreamDelta = (value: unknown): value is AnthropicStreamDelta => {
+  if (!isPlainObject(value)) return false
+  return (
+    isOptionalNullString(value.content) &&
+    isOptionalString(value.type) &&
+    isOptionalString(value.text) &&
+    isOptionalString(value.thinking) &&
+    isOptionalString(value.partial_json) &&
+    isOptionalString(value.signature) &&
+    isOptionalNullString(value.stop_reason) &&
+    isOptionalNullString(value.stop_sequence) &&
+    (value.stop_details === undefined || value.stop_details === null)
+  )
+}
+
+const onContentBlockDelta = (
   state: ParserState,
   event: AnthropicEvent & { readonly delta: AnthropicStreamDelta },
-) {
+): Effect.Effect<StepResult, AIError> => {
   const delta = event.delta
 
-  if (delta.type === "compaction_delta") {
-    if (event.index === undefined || !(event.index in state.compactions) || delta.content === undefined)
-      return yield* ProviderShared.eventError(ADAPTER, "Compaction delta is missing its block or content")
-    return [
-      { ...state, compactions: { ...state.compactions, [event.index]: delta.content } },
-      NO_EVENTS,
-    ] satisfies StepResult
-  }
-
   if (delta.type === "text_delta" && delta.text) {
-    if (!state.lifecycle.text.has(`text-${event.index ?? 0}`)) return [state, NO_EVENTS] satisfies StepResult
+    const id = `text-${event.index ?? 0}`
+    if (!state.lifecycle.text.has(id)) return Effect.succeed<StepResult>([state, NO_EVENTS])
     const events: StreamEvent[] = []
-    return [
-      { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, `text-${event.index ?? 0}`, delta.text) },
-      events,
-    ] satisfies StepResult
+    const lifecycle = Lifecycle.textDelta(state.lifecycle, events, id, delta.text)
+    return Effect.succeed<StepResult>([lifecycle === state.lifecycle ? state : { ...state, lifecycle }, events])
   }
 
   if (delta.type === "thinking_delta" && delta.thinking) {
-    if (!state.lifecycle.reasoning.has(`reasoning-${event.index ?? 0}`)) return [state, NO_EVENTS] satisfies StepResult
+    const id = `reasoning-${event.index ?? 0}`
+    if (!state.lifecycle.reasoning.has(id)) return Effect.succeed<StepResult>([state, NO_EVENTS])
     const events: StreamEvent[] = []
-    return [
-      {
-        ...state,
-        lifecycle: Lifecycle.reasoningDelta(state.lifecycle, events, `reasoning-${event.index ?? 0}`, delta.thinking),
-      },
-      events,
-    ] satisfies StepResult
+    const lifecycle = Lifecycle.reasoningDelta(state.lifecycle, events, id, delta.thinking)
+    return Effect.succeed<StepResult>([lifecycle === state.lifecycle ? state : { ...state, lifecycle }, events])
+  }
+
+  if (delta.type === "input_json_delta" && event.index !== undefined) {
+    if (!delta.partial_json) return Effect.succeed<StepResult>([state, NO_EVENTS])
+    if (!state.tools[event.index]) return Effect.succeed<StepResult>([state, NO_EVENTS])
+    const result = ToolStream.appendExisting(
+      ADAPTER,
+      state.tools,
+      event.index,
+      delta.partial_json,
+      "Anthropic Messages tool argument delta is missing its tool call",
+    )
+    if (ToolStream.isError(result)) return Effect.fail(result)
+    const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
+    return Effect.succeed<StepResult>([{ ...state, lifecycle, tools: result.tools }, result.events])
   }
 
   if (delta.type === "signature_delta" && delta.signature !== undefined) {
     const index = event.index ?? 0
-    if (!state.lifecycle.reasoning.has(`reasoning-${index}`)) return [state, NO_EVENTS] satisfies StepResult
-    return [
+    if (!state.lifecycle.reasoning.has(`reasoning-${index}`)) return Effect.succeed<StepResult>([state, NO_EVENTS])
+    return Effect.succeed<StepResult>([
       {
         ...state,
         reasoningSignatures: {
@@ -1267,28 +1291,20 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
         },
       },
       NO_EVENTS,
-    ] satisfies StepResult
+    ])
   }
 
-  if (delta.type === "input_json_delta" && event.index !== undefined) {
-    if (!delta.partial_json) return [state, NO_EVENTS] satisfies StepResult
-    if (!state.tools[event.index]) return [state, NO_EVENTS] satisfies StepResult
-    const result = ToolStream.appendExisting(
-      ADAPTER,
-      state.tools,
-      event.index,
-      delta.partial_json,
-      "Anthropic Messages tool argument delta is missing its tool call",
-    )
-    if (ToolStream.isError(result)) return yield* result
-    const events: StreamEvent[] = []
-    const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
-    events.push(...result.events)
-    return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
+  if (delta.type === "compaction_delta") {
+    if (event.index === undefined || !(event.index in state.compactions) || delta.content === undefined)
+      return Effect.fail(ProviderShared.eventError(ADAPTER, "Compaction delta is missing its block or content"))
+    return Effect.succeed<StepResult>([
+      { ...state, compactions: { ...state.compactions, [event.index]: delta.content } },
+      NO_EVENTS,
+    ])
   }
 
-  return [state, NO_EVENTS] satisfies StepResult
-})
+  return Effect.succeed<StepResult>([state, NO_EVENTS])
+}
 
 const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, event: AnthropicEvent) {
   if (event.index === undefined) return [state, NO_EVENTS] satisfies StepResult
@@ -1463,6 +1479,8 @@ const step = (state: ParserState, event: AnthropicEvent) => {
     if (!ProviderShared.isRecord(event.delta)) return invalidStreamEvent(event)
     if (typeof event.delta.type === "string" && !STREAM_DELTA_TYPES.has(event.delta.type))
       return Effect.succeed<StepResult>([state, NO_EVENTS])
+    if (isFastStreamDelta(event.delta))
+      return onContentBlockDelta(state, event as AnthropicEvent & { readonly delta: AnthropicStreamDelta })
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
     return onContentBlockDelta(state, { ...event, delta: decoded.value })
@@ -1488,6 +1506,26 @@ const step = (state: ParserState, event: AnthropicEvent) => {
  */
 export const nativeKeys = Object.keys(Options.fields)
 
+const AnthropicWireEvent = Protocol.jsonEvent(AnthropicEvent)
+
+registerFastDecoder(AnthropicWireEvent, (frame) => {
+  const parsed = parseJsonObject(frame)
+  if (parsed === undefined || typeof parsed.type !== "string") return undefined
+  if (
+    !isOptionalNumber(parsed.index) ||
+    parsed.message !== undefined ||
+    parsed.usage !== undefined ||
+    parsed.error !== undefined ||
+    parsed.content_block !== undefined
+  )
+    return undefined
+  const type = parsed.type
+  if (type === "content_block_delta") return { value: parsed as AnthropicEvent }
+  if ((type === "ping" || type === "content_block_stop" || type === "message_stop") && parsed.delta === undefined)
+    return { value: parsed as AnthropicEvent }
+  return undefined
+})
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
@@ -1495,7 +1533,7 @@ export const protocol = Protocol.make({
   },
   nativeKeys,
   stream: {
-    event: Protocol.jsonEvent(AnthropicEvent),
+    event: AnthropicWireEvent,
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},
