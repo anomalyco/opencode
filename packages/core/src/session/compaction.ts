@@ -1180,7 +1180,6 @@ export const recentUserMessages = (
       model.capabilities,
       model.model.provider,
       model.model.api.name,
-      model.model.id,
     ),
   )
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
@@ -1204,7 +1203,6 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
       context.model.capabilities,
       context.model.model.provider,
       context.model.model.api.name,
-      context.model.model.id,
     ),
   )
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
