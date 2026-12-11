@@ -229,15 +229,15 @@ fn hash_dep_unprobed(app: &App, plugins: &crate::plugin_host::PluginHost, dep: &
     }
 }
 
-/// Computes a surface/callback dep stamp without subscribing callers to `Tracked<PluginHost>`.
-/// Opt-in [`super::dep_stamps`] measures each dep per caller (`#[track_caller]`).
-#[track_caller]
 /// A Settings page that reads the updater says how far a check someone waits on is (Settings ›
 /// Updates): its stamp follows that progress too, which `Dep::Updater` elsewhere never does.
 fn page_progress(app: &App, deps: &[cx::Dep]) -> Option<u64> {
     deps.iter().any(|d| matches!(d, cx::Dep::Updater)).then(|| crate::updater::progress_revision_untracked(app))
 }
 
+/// Computes a surface/callback dep stamp without subscribing callers to `Tracked<PluginHost>`.
+/// Opt-in [`super::dep_stamps`] measures each dep per caller (`#[track_caller]`).
+#[track_caller]
 pub(crate) fn stamp_surface_deps(app: &App, plugins: &crate::plugin_host::PluginHost, deps: &[cx::Dep]) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     for dep in deps {
