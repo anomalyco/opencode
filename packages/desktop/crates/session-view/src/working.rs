@@ -1,19 +1,12 @@
-//! The Working row under a running turn: Desktop's label, with a smooth sweep
-//! of light across the words, tuned by the Working knobs (⌥⇧⌘K, Working).
+//! The Working row under a running turn: Desktop's label with a smooth light sweep (⌥⇧⌘K, Working).
 //!
-//! The sweep is loops the renderer runs by itself, so nothing lays out again per frame. Its
-//! rhythm is keyed to the run rather than to when a node mounted: [`sync`] notes when each
-//! session's run started, and a loop that mounts mid-run waits for its place (a slide's
-//! `delay`). On a word change, both the outgoing and incoming drum faces share the finishing
-//! pass's exact band position so the light carries across the roll without a flash or gap.
+//! Renderer-driven loops avoid per-frame relayout. Rhythm keys to the run: [`sync`] records each
+//! session's start and mid-run mounts wait via `delay`. On relabel, outgoing and incoming drum faces
+//! share the finishing pass's band position so light carries across the roll without a flash or gap.
+//! Under Reduce Motion the label stands still (avoiding `LoopTrack::offset` parking mid-word).
 //!
-//! Under Reduce Motion the label stands still: Rune holds an endless slide at its midpoint
-//! (`LoopTrack::offset`), which would leave the light parked mid-word.
-//!
-//! The active session's last lane fades Working and Interrupted on [`Fade`] tracks: what the
-//! server brings lands in a commit no input caused, which mounts and unmounts at once. Its
-//! words change in one slot ([`WordMorph`]), and only once the run has read steady a moment
-//! ([`Steady`]), so calls and thoughts back to back don't flap the line.
+//! The active session's last lane fades Working/Interrupted on [`Fade`] tracks; words morph in one
+//! slot ([`WordMorph`]) once steady ([`Steady`]) so back-to-back calls and thoughts don't flap.
 
 use rustc_hash::FxHashMap;
 
