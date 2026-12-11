@@ -2,25 +2,25 @@
   "generated_at": "2026-12-11",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "dfc4da2c28381e95c6129c4c3f164a75e91acaee",
+  "upstream_head": "cf1bd3bb3cdbd9107223c1d5ae93ed45d013fa4c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "93cc5820c2",
-  "post_1114_commit_count": 1826,
-  "post_1114_in_ledger": 551,
-  "post_1114_skipped": 1275,
+  "rune_desktop_head": "2fc88d2651",
+  "post_1114_commit_count": 1830,
+  "post_1114_in_ledger": 552,
+  "post_1114_skipped": 1278,
   "post_1114_skipped_breakdown": {
     "test-only": 116,
     "ci-bench-deps": 51,
     "docs-site-data": 176,
     "tui-only": 59,
     "cli-acp-only": 134,
-    "server-core-ai-codemode-internal": 739
+    "server-core-ai-codemode-internal": 742
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 572,
+  "total_ledger_rows": 573,
   "status_counts": {
-    "have it": 405,
+    "have it": 406,
     "not applicable": 160,
     "differs on purpose": 1,
     "partly": 2,
@@ -15734,6 +15734,52 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-552",
+      "window": "post-1120",
+      "pr": 69823,
+      "sha": "85d6d1dd6b",
+      "title": "fix(app): offer Go models when the free limit says Go is active",
+      "merged": "2026-12-11",
+      "packages": [
+        "ai",
+        "app",
+        "core"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/session/composer/go-limit-tray.tsx",
+        "packages/app/src/session/composer/region.tsx",
+        "packages/ai/src/provider-error.ts",
+        "packages/ai/src/schema/errors.ts",
+        "packages/core/src/plugin/provider/opencode.ts",
+        "packages/core/src/session/to-session-error.ts"
+      ],
+      "summary": "Handles provider.go-active (FreeLimitGoActiveError) when a free-model request hits the free limit while an OpenCode Go plan is active: recalls the failed turn prompt back into the composer and shows the Go composer tray with a Choose a Go model action that reloads providers and models, reveals connected opencode-go models, and opens the model picker filtered to opencode-go (falling back to the opencode connect flow when none are present).",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/composer/go_limit/mod.rs",
+        "apps/desktop/src/session/composer/go_limit/scenes.rs",
+        "apps/desktop/src/session/composer/go_limit/view.rs",
+        "apps/desktop/src/shell/menus/popup/mod.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/session-view/src/pickers/host.rs",
+        "crates/session-view/src/pickers/host/keys.rs",
+        "crates/session-view/src/pickers/host/models.rs",
+        "crates/session-view/src/pickers/items_cache.rs",
+        "crates/session-view/src/pickers/mod.rs",
+        "crates/session-view/src/pickers/view.rs",
+        "features/connect/src/catalog.rs",
+        "features/connect/src/lib.rs",
+        "features/history/src/rewind/take_back.rs"
+      ],
+      "status_evidence": "Ported in #3585 (2fc88d2651): adds session.goActive.{title,body,choose} strings in crates/opencode-i18n/locales/official/en.json; recalls provider.go-active step failures back into the composer in features/history/src/rewind/take_back.rs; adds GoNextKind::GoActive tray handling, choose_go provider/model catalog sync (features/connect/src/{catalog,lib}.rs), connected opencode-go model reveal, fallback to opencode connect when empty, and the go-notices-active preview scene in apps/desktop/src/session/composer/go_limit/{mod,view,scenes}.rs; adds provider-filtered model picker mode bypassing unpaid free-model dialogs and preset popovers in crates/session-view/src/pickers/{mod,items_cache,host,host/models,host/keys,view}.rs and apps/desktop/src/shell/menus/popup/mod.rs. Server/core error classification (packages/ai, packages/core) and SolidJS e2e tests are N/A on Rune desktop.",
+      "depends_on": "UP-549",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3585"
     }
   ],
   "browser_security_review": {
