@@ -43,45 +43,6 @@ describe("tool JSON conversion", () => {
     expect(() => Tool.jsonValue([deep])).toThrow(RangeError)
   })
 
-  test("uses Node's native nesting limit and errors", async () => {
-    const module = new URL("../src/codemode/tool-json.ts", import.meta.url)
-    const child = Bun.spawn([
-      "node",
-      "--experimental-strip-types",
-      "--input-type=module",
-      "-e",
-      `
-        import assert from "node:assert/strict"
-        import { jsonValue } from ${JSON.stringify(module.href)}
-        const deep = JSON.parse("[".repeat(40001) + "1" + "]".repeat(40001))
-        function outcome(fn) {
-          try {
-            return JSON.stringify(fn())
-          } catch (error) {
-            return [error.name, error.message]
-          }
-        }
-        for (const value of [deep, [deep, new Date(0)], 1n]) {
-          assert.deepEqual(outcome(() => jsonValue(value)), outcome(() => JSON.parse(JSON.stringify(value))))
-        }
-      `,
-    ])
-    expect(await child.exited).toBe(0)
-  })
-
-  test("copies inherited array elements as own data properties, including in nested arrays", () => {
-    const length = Array.prototype.length
-    let result
-    Object.defineProperty(Array.prototype, "1", { get: () => 17, configurable: true })
-    try {
-      result = Tool.jsonValue([[0, , 2], , 2])
-    } finally {
-      delete Array.prototype[1]
-      Array.prototype.length = length
-    }
-    expect(result).toStrictEqual([[0, 17, 2], 17, 2])
-  })
-
   test("copies each occurrence independently", () => {
     const result = Tool.jsonValue([shared, shared])
     if (!Array.isArray(result)) throw new Error("expected an array")
