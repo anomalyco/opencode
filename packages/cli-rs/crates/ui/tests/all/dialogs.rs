@@ -224,6 +224,46 @@ fn a_release_frees_the_open_dialog_without_its_close_handler() {
     }
 }
 
+/// A fitting dialog finds its place again when its panel keeps its height: after replacing a dialog as tall as itself
+/// (TS #70034), or after a resize. Its panel is `rows` plus a padding row; the label sits on the row after the top
+/// gap, or on row 0 once the dialog is tight.
+#[test]
+fn a_fitting_dialog_measures_itself_after_a_replace_or_resize() {
+    let open = |kit: &Kit, label: &'static str, rows: u32, fit: bool| {
+        kit.dialogs.replace(
+            move |cx| {
+                cx.dialogs.set_fit(fit);
+                View::new(&cx.app).height(rows).child(&Text::new(&cx.app, label))
+            },
+            None,
+            Default::default(),
+        );
+    };
+    // (rows, whether the dialog it replaces fits, terminal height when it opens, after, the label's row). The panel
+    // of a dialog that does not fit shrinks below the usual gap, so the resized ones start from a measured panel.
+    for (rows, before, from, to, want) in [
+        (20, false, 12, 12, 0),
+        (20, true, 12, 12, 0),
+        (10, true, 12, 12, 3),
+        (10, false, 12, 11, 2),
+        (10, false, 12, 10, 0),
+        (10, false, 11, 12, 3),
+    ] {
+        let kit = kit(60, from);
+        open(&kit, "BEFORE", rows, before);
+        kit.app.render();
+        open(&kit, "FITTING", rows, true);
+        kit.app.render();
+        if to != from {
+            kit.app.resize(60, to);
+        }
+        (0..3).for_each(|_| drop(kit.app.render()));
+        let screen = kit.app.render().text();
+        let row = screen.lines().position(|line| line.contains("FITTING"));
+        assert_eq!(row, Some(want), "{rows} rows after a fit={before} dialog, {from} -> {to} rows:\n{screen}");
+    }
+}
+
 fn toasts(kit: &Kit) -> toast::Toasts {
     toast::Toasts::new(&kit.app, theme(), &kit.app.root())
 }
