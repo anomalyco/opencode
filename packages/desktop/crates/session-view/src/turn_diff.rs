@@ -32,9 +32,10 @@ pub enum TurnDiffStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TurnDiffFile {
     pub file: Option<Box<str>>,
-    pub patch: Option<Box<str>>,
+    patch: Option<Box<str>>,
     pub additions: u64,
     pub deletions: u64,
+    patch_hash: u32,
     pub status: Option<TurnDiffStatus>,
     flags: u8,
 }
@@ -47,7 +48,7 @@ impl TurnDiffFile {
     /// strings without extra clones.
     pub fn from_value(mut value: Value) -> Self {
         let Some(map) = value.as_object_mut() else {
-            return Self { file: None, patch: None, additions: 0, deletions: 0, status: None, flags: 0 };
+            return Self { file: None, patch: None, additions: 0, deletions: 0, patch_hash: 0, status: None, flags: 0 };
         };
         let take_str = |m: &mut serde_json::Map<String, Value>, k: &str| match m.shift_remove(k) {
             Some(Value::String(s)) => Some(s.into_boxed_str()),
@@ -83,7 +84,20 @@ impl TurnDiffFile {
         };
         let file = take_str(map, "file");
         let patch = take_str(map, "patch");
-        Self { file, patch, additions, deletions, status, flags }
+        let patch_hash = patch.as_deref().map_or(0, |p| {
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            p.hash(&mut h);
+            let v = h.finish();
+            (v ^ (v >> 32)) as u32
+        });
+        Self { file, patch, additions, deletions, patch_hash, status, flags }
+    }
+
+    /// Borrowed unified diff patch text, kept read-only so `patch_hash` stays sound by construction.
+    #[inline]
+    pub fn patch(&self) -> Option<&str> {
+        self.patch.as_deref()
     }
 
     /// Approximate heap bytes owned by this file's boxed strings (excluding inline `size_of`).
@@ -136,6 +150,17 @@ const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
 /// Diff unavailable: 13 at 440 on the compact line.
 const NOTE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 
+/// Order-independent stamp of expanded diff-gap disclosures under one `TurnDiff` row (`id`).
+pub(crate) fn gap_stamp(expanded: &crate::disclosure::Disclosures, session: &str, id: &str) -> u64 {
+    expanded.stamp_matching(|k| {
+        k.strip_prefix(crate::disclosure::DIFF_GAP_PREFIX)
+            .and_then(|r| r.strip_prefix(session))
+            .and_then(|r| r.strip_prefix(":tool:turn-diff-"))
+            .and_then(|r| r.strip_prefix(id))
+            .is_some_and(|r| r.starts_with('/'))
+    })
+}
+
 /// Allocation-free content stamp of a [`State`] for `RowContent::TurnDiff` memoization.
 pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -158,7 +183,8 @@ pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
                     f.status,
                     f.additions_count(),
                     f.deletions_count(),
-                    f.patch.as_deref(),
+                    f.patch.as_deref().map(str::len),
+                    f.patch_hash,
                 )
                     .hash(&mut h);
             }

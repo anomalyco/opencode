@@ -204,7 +204,6 @@ impl TimelineRowCtx {
 /// (validated per-row on `TurnFooter`).
 fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    s.expanded().all_stamp().hash(&mut h);
     if let Some(map) = s.code_wrap_overrides().filter(|m| !m.is_empty()) {
         let mut sum = 0u64;
         for pair in map {
@@ -257,6 +256,12 @@ pub(super) struct CacheHit {
     pub(super) collect_math: bool,
 }
 
+enum RowDiscCheck {
+    None,
+    Calls(u64),
+    Group { stamp: u64, exact: Box<[Box<str>]> },
+}
+
 struct CachedRow {
     ver_hash: u64,
     shape: Option<u64>,
@@ -264,6 +269,7 @@ struct CachedRow {
     spec_sig: u64,
     find_ver: u64,
     action_stamp: u64,
+    disc_check: RowDiscCheck,
     shell_ver: Option<u64>,
     script_file_ver: Option<u64>,
     hold_math: bool,
@@ -364,14 +370,17 @@ pub(super) fn turn_dep_end(t: &Transcript, at: usize) -> usize {
         .map_or(usize::MAX, |n| at + 1 + n + 1)
 }
 
-/// Collects every tool/change id whose `tool_row_action_version` enters a `Group` or `Calls` row.
+/// Collects every tool/change/script id whose `tool_row_action_version` or disclosures enter a `Group` or `Calls` row.
 pub(super) fn collect_action_ids(steps: &[Step<'_>]) -> Box<[Box<str>]> {
-    let mut ids = Vec::new();
+    let mut ids: Vec<Box<str>> = Vec::new();
     for st in steps {
         if let Some(t) = st.tool_ref() {
             ids.push(Box::<str>::from(t.id));
         } else if let Step::Change { msg, script, index, .. } = st {
             ids.push(crate::tools::script::change_id(msg, script, *index).into_boxed_str());
+            if !script.is_empty() && !ids.iter().any(|x| &**x == *script) {
+                ids.push(Box::<str>::from(*script));
+            }
         }
     }
     ids.into_boxed_slice()
@@ -433,7 +442,7 @@ pub(super) fn spec_sig<S: TimelineHost>(
             let part_gen: NonZeroU64 = a.part_gen(*part)?;
             let hold = s.line_hold();
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() { return None; }
-            (TAG_TURN_TEXT, *message, *part, pt.to_bits(), part_gen, ctx.last_text_part == Some((*message, *part))).hash(&mut h);
+            (TAG_TURN_TEXT, *message, *part, pt.to_bits(), part_gen, ctx.last_text_part == Some((*message, *part)), s.expanded().stamp(&r.key)).hash(&mut h);
         }
         RowContent::User { message, above, below, top } => {
             if ctx.assistive { return None; }
@@ -441,7 +450,9 @@ pub(super) fn spec_sig<S: TimelineHost>(
             if s.user_glow_at(id).is_some() || s.user_menu_open_on(id) || !opencode_kit::mention::user_mentions(id).is_empty() {
                 return None;
             }
-            (TAG_USER, *message, *above, *below, top.to_bits(), s.user_status_version(id)).hash(&mut h);
+            let expanded = s.expanded();
+            let p_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id).map(|d| std::mem::discriminant(&d));
+            (TAG_USER, *message, *above, *below, top.to_bits(), s.user_status_version(id), p_state, expanded.stamp_parts("quote-open:", id, ":")).hash(&mut h);
         }
         RowContent::Turn { start, end, pt, detail: row } => {
             let turn_live = proj.turn_bounds(*start, *end, row.live).1;
@@ -450,17 +461,40 @@ pub(super) fn spec_sig<S: TimelineHost>(
             }
             match &row.kind {
                 TurnRowKind::Group { after_changes, group, .. } if !group.is_empty() && !(ctx.tiles() && r.disclosure().contains(":events:")) => {
-                    (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.as_ref()).hash(&mut h);
+                    let disc = r.disclosure();
+                    let open = crate::disclosure::is_open(s, &disc, disc.starts_with("r-") && ctx.detail.expanded(crate::detail::Category::Thinking));
+                    let shutting = !open && crate::disclosure::is_shutting(s, &disc);
+                    (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.as_ref(), [open, shutting], s.expanded().opening_tail_skip(&disc)).hash(&mut h);
                 }
                 TurnRowKind::Thought { thinking, group } if !group.is_empty() => {
-                    (TAG_THOUGHT, *start, pt.to_bits(), *thinking, group.as_ref()).hash(&mut h);
+                    let default_open = ctx.detail.expanded(crate::detail::Category::Thinking);
+                    let (open, shutting) = if s.expanded().none_touched() {
+                        (default_open, false)
+                    } else {
+                        let first = group[0];
+                        let hi = (*start + first.entry as usize + 1).min(t.messages.len());
+                        let Some(Step::Thought { msg, index, .. }) = first.step(t.messages.get(*start..hi)?, ctx.script_diffs) else { return None };
+                        let rkey = format!("r-{msg}-{index}");
+                        let o = crate::disclosure::is_open(s, &rkey, default_open);
+                        (o, !o && crate::disclosure::is_shutting(s, &rkey))
+                    };
+                    (TAG_THOUGHT, *start, pt.to_bits(), *thinking, group.as_ref(), [open, shutting]).hash(&mut h);
                 }
                 TurnRowKind::Calls { kind, after_changes, script_loc, group } if !group.is_empty() => {
-                    (TAG_CALLS, *start, pt.to_bits(), *kind, *after_changes, *script_loc, group.as_ref()).hash(&mut h);
+                    let files_geom = (*kind == crate::turns::Calls::Files)
+                        .then(|| (super::row_height::exact_col_w(s), rune::text::font_epoch()));
+                    (TAG_CALLS, *start, pt.to_bits(), *kind, *after_changes, *script_loc, group.as_ref(), files_geom).hash(&mut h);
                 }
-                TurnRowKind::Question { loc } => (TAG_QUESTION, *start, pt.to_bits(), *loc).hash(&mut h),
+                TurnRowKind::Question { loc } => {
+                    let hi = (*start + loc.entry as usize + 1).min(t.messages.len());
+                    let Some(Step::Tool { id, .. }) = loc.step(t.messages.get(*start..hi)?, ctx.script_diffs) else { return None };
+                    let expanded = s.expanded();
+                    (TAG_QUESTION, *start, pt.to_bits(), *loc, expanded.open_and_shutting_prefixed("question-", id, true), expanded.stamp_parts("tool:", id, "")).hash(&mut h);
+                }
                 TurnRowKind::Events { group } if !ctx.tiles() && !group.is_empty() => {
-                    (TAG_EVENTS, *start, pt.to_bits(), group.as_ref()).hash(&mut h);
+                    let open = s.expanded().contains(&r.key);
+                    let shutting = !open && crate::disclosure::is_shutting(s, &r.key);
+                    (TAG_EVENTS, *start, pt.to_bits(), group.as_ref(), [open, shutting]).hash(&mut h);
                 }
                 _ => return None,
             }
@@ -499,6 +533,19 @@ pub(super) fn lookup<S: TimelineHost>(
         }
         if let Some(fv) = row.script_file_ver && s.script_file_version(&t.session) != fv {
             return None;
+        }
+        match &row.disc_check {
+            RowDiscCheck::None => {}
+            RowDiscCheck::Calls(ds) => {
+                if super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, None, &row.action_ids, &[]) != *ds {
+                    return None;
+                }
+            }
+            RowDiscCheck::Group { stamp, exact } => {
+                if super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, Some(r.key.as_str()), &row.action_ids, exact) != *stamp {
+                    return None;
+                }
+            }
         }
         if !row.action_ids.is_empty() && action_stamp(s, &row.action_ids) != row.action_stamp {
             return None;
@@ -552,6 +599,29 @@ pub(super) fn store_with_files<S: TimelineHost>(
     let Some(version) = s.transcript_version(&t.session) else { return };
     let Some(sig) = spec_sig(s, t, r, proj, ctx) else { return };
     let action_st = action_stamp(s, &action_ids);
+    let disc_check = match &r.content {
+        RowContent::Turn { start, detail, .. } => match &detail.kind {
+            TurnRowKind::Group { group, .. } => {
+                let d = r.disclosure();
+                let open = crate::disclosure::is_open(s, &d, d.starts_with("r-") && ctx.detail.expanded(crate::detail::Category::Thinking));
+                if open || crate::disclosure::is_shutting(s, &d) {
+                    let Some(last) = group.last() else { return };
+                    let Some(slice) = t.messages.get(*start..(*start + last.entry as usize + 1).min(t.messages.len())) else { return };
+                    let Some(steps) = super::group_hash::steps_from_locs(group, slice, ctx.script_diffs) else { return };
+                    let exact: Box<[Box<str>]> = steps.iter().filter_map(|st| match st {
+                        Step::Thought { msg, index, .. } => Some(format!("r-{msg}-{index}").into_boxed_str()),
+                        Step::Notice(n) => Some(format!("ev-{}", n.id).into_boxed_str()),
+                        _ => None,
+                    }).collect();
+                    let stamp = super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, Some(r.key.as_str()), &action_ids, &exact);
+                    RowDiscCheck::Group { stamp, exact }
+                } else { RowDiscCheck::None }
+            }
+            TurnRowKind::Calls { .. } => RowDiscCheck::Calls(super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, None, &action_ids, &[])),
+            _ => RowDiscCheck::None,
+        },
+        _ => RowDiscCheck::None,
+    };
     let source_id = s.transcript_source_id();
     let lookup_key = (source_id, t.session.as_str());
     let cached = CachedRow {
@@ -561,6 +631,7 @@ pub(super) fn store_with_files<S: TimelineHost>(
         spec_sig: sig,
         find_ver: write.find_ver,
         action_stamp: action_st,
+        disc_check,
         shell_ver,
         script_file_ver,
         hold_math,

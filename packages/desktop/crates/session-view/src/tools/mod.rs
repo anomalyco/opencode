@@ -351,6 +351,8 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
     let flatten = s.flatten_code_mode();
     let flat = s.full_codemode(cx.session) && !flatten;
     (s.full_codemode(cx.session), flatten, after_changes, tag).hash(&mut h);
+    let expanded = s.expanded();
+    let any_touched = !expanded.none_touched();
     for c in calls {
         (c.id, c.name, std::mem::discriminant(c.status), s.tool_row_action_version(c.id)).hash(&mut h);
         (c.summary().input.input_hash, c.summary().metadata_hash).hash(&mut h);
@@ -369,10 +371,18 @@ fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_c
         // Each part of it the reader touched, and how it stands: open, shut or folding shut
         // read apart from one another, and from one never touched (a shut that opens by default
         // must rebuild as shut the moment its fold lands, or its console never unmounts).
-        s.expanded().stamp_parts("tool:", c.id, "").hash(&mut h);
+        if any_touched {
+            expanded.stamp_parts("tool:", c.id, "").hash(&mut h);
+            expanded.stamp_matching(|k| {
+                k.strip_prefix(crate::disclosure::DIFF_GAP_PREFIX)
+                    .and_then(|r| r.strip_prefix(cx.session))
+                    .and_then(|r| r.strip_prefix(":tool:"))
+                    .and_then(|r| r.strip_prefix(c.id))
+                    .is_some_and(|t| t.is_empty() || t.starts_with('/') || t.starts_with('-'))
+            }).hash(&mut h);
+        }
         crate::copied::stamp_containing(s, c.id).hash(&mut h);
     }
-    s.expanded().stamp_parts(crate::disclosure::DIFF_GAP_PREFIX, cx.session, ":").hash(&mut h);
     // The memo keys its root with its own id, so the row keeps its keys one level down.
     rune::memo(format!("tm-{}", first.id), h.finish(), || col().w_full().child(build()))
 }

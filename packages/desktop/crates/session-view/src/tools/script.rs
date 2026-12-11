@@ -138,6 +138,102 @@ fn estimate_entries_height<'a, S: TimelineHost>(
     Some(h)
 }
 
+/// Conservative lower-bound height (points) of a settled `Calls::Files` timeline row
+/// (matching `turns::blocks::file_runs` deduplication and `tools::diff::ROW = 24.0` minimum line
+/// height) without parsing raw tool JSON or touching async `FILES`/`TurnDiffs` stores. Returns
+/// `None` if any file call lacks pre-indexed `ToolFileSummary` metadata.
+pub(crate) fn estimate_files_row_lower_bound<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    steps: &[crate::turns::Step<'_>],
+) -> Option<f32> {
+    use std::borrow::Cow;
+    if steps.is_empty() { return None; }
+    let default_open = s.timeline_detail().expanded(crate::detail::Category::Edit);
+    let mut total = 0.0f32;
+    let mut i = 0usize;
+    let mut runs = 0usize;
+    while i < steps.len() {
+        if runs > 0 { total += CARD_GAP; }
+        runs += 1;
+        let is_change = matches!(steps[i], crate::turns::Step::Change { .. });
+        let n = steps[i..].iter().take_while(|st| matches!(st, crate::turns::Step::Change { .. }) == is_change).count();
+        let run = &steps[i..i + n];
+        i += n;
+        // (disc_id, path, patch_add, patch_del, patch_count, all_chain, key_uncertain)
+        let mut items: Vec<(Cow<'_, str>, &str, u64, u64, usize, bool, bool)> = Vec::new();
+        let mut deleted_plain: Vec<&str> = Vec::new();
+        if is_change {
+            for st in run {
+                let crate::turns::Step::Change { msg, script, index, file, .. } = st else { continue };
+                if !file.is_card() {
+                    if file.status == Some(opencode_kit::model::FileChangeStatus::Deleted) {
+                        if !items.iter().any(|it| it.1 == &*file.file) && !deleted_plain.contains(&&*file.file) {
+                            deleted_plain.push(&file.file);
+                        }
+                    } else if !items.iter().any(|it| it.1 == &*file.file) {
+                        // Patchless Added/Modified is expandable in `script::changes` and owns the
+                        // first-change disclosure key when a later patch-bearing edit merges in.
+                        let uncertain = deleted_plain.contains(&&*file.file);
+                        items.push((Cow::Owned(change_id(msg, script, *index)), &file.file, 0, 0, 0, true, uncertain));
+                    }
+                    continue;
+                }
+                match items.iter_mut().find(|it| it.1 == &*file.file) {
+                    Some(it) => {
+                        it.2 = it.2.saturating_add(file.additions);
+                        it.3 = it.3.saturating_add(file.deletions);
+                        it.4 += 1;
+                        it.5 &= file.chainable_patch;
+                    }
+                    None => {
+                        let uncertain = deleted_plain.contains(&&*file.file);
+                        items.push((Cow::Owned(change_id(msg, script, *index)), &file.file, file.additions, file.deletions, 1, file.chainable_patch, uncertain));
+                    }
+                }
+            }
+        } else {
+            let first_id = run.first().and_then(|st| st.tool_ref().map(|t| t.id))?;
+            for st in run {
+                let Some(t) = st.tool_ref() else { return None };
+                let sum = t.summary();
+                if sum.files_len().unwrap_or(0) == 0 { return None; }
+                for f in sum.files() {
+                    if !f.patch_card { continue; }
+                    match items.iter_mut().find(|it| it.1 == &*f.file) {
+                        Some(it) => {
+                            it.2 = it.2.saturating_add(f.additions);
+                            it.3 = it.3.saturating_add(f.deletions);
+                            it.4 += 1;
+                            it.5 &= f.chainable_patch;
+                        }
+                        None => items.push((Cow::Borrowed(first_id), &f.file, f.additions, f.deletions, 1, f.chainable_patch, false)),
+                    }
+                }
+            }
+        }
+        let mut run_h = 0.0f32;
+        for (idx, (disc_id, path, add, del, count, chain, uncertain)) in items.iter().enumerate() {
+            run_h += if idx == 0 { 32.0 } else { 31.0 };
+            if *count > 0 && !*uncertain {
+                let shown = super::session_relative(s, session, path);
+                if crate::disclosure::is_open(s, &sub_key(disc_id, format!("file:{shown}")), default_open) {
+                    let min_lines = if *count > 1 && *chain { add.abs_diff(*del) } else { add.saturating_add(*del) };
+                    run_h += (min_lines.min(180) as f32 * 24.0 - 1.0).max(0.0);
+                }
+            }
+        }
+        let plain_headers = deleted_plain.iter().copied().filter(|&p| !items.iter().any(|it| it.1 == p)).count();
+        if plain_headers > 0 {
+            let first_h = if items.is_empty() { 32.0 } else { 31.0 };
+            run_h += first_h + (plain_headers - 1) as f32 * 31.0;
+        }
+        total += run_h.max(28.0);
+        if total >= 4096.0 { return Some(4096.0); }
+    }
+    Some(total)
+}
+
 /// Conservative lower-bound height (points) of [`super::files::group`] for `calls`, deduplicating
 /// repeated paths and returning `28.0` when pending/empty calls draw only a single trigger.
 pub(crate) fn estimate_file_calls_height<S: TimelineHost>(s: &S, session: &str, calls: &[Call]) -> f32 {

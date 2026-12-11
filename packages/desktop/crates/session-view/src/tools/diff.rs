@@ -261,10 +261,22 @@ struct Look {
     plain_add: bool,
 }
 
+thread_local! {
+    static CODE_CH: std::cell::Cell<(u64, f32)> = const { std::cell::Cell::new((u64::MAX, 0.0)) };
+}
+
+fn code_ch(font: rune::TextStyle) -> f32 {
+    let ep = rune::text::font_epoch();
+    CODE_CH.with(|c| {
+        let (e, w) = c.get();
+        if e == ep { w } else { let w = rune::text::measure("0", &[], font, None).0; c.set((ep, w)); w }
+    })
+}
+
 impl Look {
     fn new(p: &Pal, fd: &FileDiff, plain_add: bool) -> Look {
         let font = CODE.lh(ROW);
-        let ch = rune::text::measure("0", &[], font, None).0;
+        let ch = code_ch(font);
         let most = fd.last_line().max(1);
         // Numbers sit 2ch in (room for the bar), right-aligned in at least 3ch; code starts 2ch on.
         let digits = most.checked_ilog10().map_or(1, |d| d as usize + 1).max(3);
@@ -505,37 +517,48 @@ pub(super) fn view<S: TimelineHost>(
         let rows = VirtualItems { prepared, expanded, expand_stamp };
         return virtual_view::<S>(look, fd, rows, Rc::from(gap_prefix), scope, out);
     }
-    let patch_hash = prepared.rows_version();
-    let mut out = out;
-    for &item in items {
-        let key = StackRowKey::unscoped(item);
-        let row_el = match item {
-            Item::Separator(_) => look.separator_el(),
-            Item::Gap(gi) | Item::GapCollapse(gi) => {
-                let gap = prepared.gaps()[gi];
-                look.gap_el::<S>(gap, gap_key_for(gap_prefix, gap, patch_hash), matches!(item, Item::GapCollapse(_)))
+    let build_inline = || {
+        let patch_hash = prepared.rows_version();
+        let mut inner = col().w_full();
+        for &item in items {
+            let key = StackRowKey::unscoped(item);
+            let row_el = match item {
+                Item::Separator(_) => look.separator_el(),
+                Item::Gap(gi) | Item::GapCollapse(gi) => {
+                    let gap = prepared.gaps()[gi];
+                    look.gap_el::<S>(gap, gap_key_for(gap_prefix, gap, patch_hash), matches!(item, Item::GapCollapse(_)))
+                }
+                Item::GapLine(gi, off) => {
+                    let gap = prepared.gaps()[gi];
+                    let old_no = gap.old_start.saturating_add(off as u32);
+                    let new_no = gap.new_start.saturating_add(off as u32);
+                    let highlights: &[Highlight] = prepared.gap_hunk(gi, &fd).map_or(&[], |c| c.line_highlights(off));
+                    look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights)
+                }
+                Item::Line(hi, li) => {
+                    let h = &fd.hunks[hi];
+                    let highlights: &[Highlight] = prepared.hunk(hi, h).map_or(&[], |c| c.line_highlights(li));
+                    look.line_el(&h.lines[li], highlights)
+                }
+            };
+            inner = inner.child(row_el.key(key.as_str()));
+        }
+        inner
+    };
+    if prepared.was_cached() {
+        let (mut bk, mut mh, gaps) = (StackRowKey::new(), FxHasher::default(), prepared.gaps());
+        bk.push_bytes(b"d"); bk.push_hex(scope); bk.push_bytes(b"-b");
+        for &item in items {
+            match item {
+                Item::Line(hi, li) => { let l = &fd.hunks[hi].lines[li]; (0u8, hi, li, if l.kind == LineKind::Removed { l.old } else { l.new }, l.changes.as_slice()).hash(&mut mh); }
+                Item::Gap(gi) | Item::GapCollapse(gi) => (1u8, gi, gaps[gi]).hash(&mut mh),
+                Item::GapLine(gi, off) => (2u8, gi, off, gaps[gi].new_start.saturating_add(off as u32)).hash(&mut mh),
+                Item::Separator(hi) => (3u8, hi).hash(&mut mh),
             }
-            Item::GapLine(gi, off) => {
-                let gap = prepared.gaps()[gi];
-                let old_no = gap.old_start.saturating_add(off as u32);
-                let new_no = gap.new_start.saturating_add(off as u32);
-                let highlights: &[Highlight] = prepared
-                    .gap_hunk(gi, &fd)
-                    .map_or(&[], |cached| cached.line_highlights(off));
-                let line_text = fd.context_line(old_no, new_no).unwrap_or("");
-                look.context_line_el(line_text, Some(new_no), highlights)
-            }
-            Item::Line(hi, li) => {
-                let h = &fd.hunks[hi];
-                let highlights: &[Highlight] = prepared
-                    .hunk(hi, h)
-                    .map_or(&[], |cached| cached.line_highlights(li));
-                look.line_el(&h.lines[li], highlights)
-            }
-        };
-        out = out.child(row_el.key(key.as_str()));
-    }
-    out
+        }
+        let ver = (prepared.id(), expand_stamp, mh.finish(), look.pal_stamp, look.plain_add, opencode_i18n::locale().id(), gap_prefix);
+        out.child(rune::memo(bk.as_str(), ver, build_inline))
+    } else { out.child(build_inline()) }
 }
 
 /// [`view`]'s rows built by index: each hunk coloured as a whole the first time one of its
@@ -662,7 +685,7 @@ fn virtual_view<S: TimelineHost>(
             },
         )
         .virtual_rows_version(version)
-        .virtual_overscan(0.5, 0.25)
+        .virtual_overscan(0.25, 0.125)
 }
 
 /// The theme a file's code colours by: Desktop's `syntax-*` tokens in every theme, as Pierre's

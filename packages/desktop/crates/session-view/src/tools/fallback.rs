@@ -55,7 +55,7 @@ pub(super) fn view<S: TimelineHost>(
     let can_open = s.can_open_script_file();
     match s.script_file_fallback(session, msg, path, true) {
         ScriptFileFallback::Diff(tf) => {
-            let patch = tf.patch.as_deref().unwrap_or("");
+            let patch = tf.patch().unwrap_or("");
             let mut h = FxHasher::default();
             (kind as u8, patch).hash(&mut h);
             let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {

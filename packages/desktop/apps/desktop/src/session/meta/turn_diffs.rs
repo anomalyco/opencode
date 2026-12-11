@@ -349,7 +349,7 @@ impl TurnDiffs {
         let want = canonical_diff_path(path, dir)?;
         diffs.iter().find(|tf| {
             let Some(file) = tf.file.as_deref() else { return false };
-            if !tf.patch.as_deref().is_some_and(|p| !p.is_empty()) {
+            if !tf.patch().is_some_and(|p| !p.is_empty()) {
                 return false;
             }
             canonical_diff_path(file, dir).is_some_and(|got| same_diff_path(&got, &want, dir, file, path))

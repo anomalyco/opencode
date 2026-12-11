@@ -146,7 +146,7 @@ fn cached_edit_counts(c: &Call, path: &str) -> Option<(u64, u64)> {
     })
 }
 
-const OPEN_DIFFS_CAP: usize = 8;
+const OPEN_DIFFS_CAP: usize = 32;
 const OPEN_DIFFS_MAX_BYTES: usize = 4 << 20;
 type OpenDiffKey = (Box<str>, u64, Box<str>);
 
@@ -388,7 +388,7 @@ fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
 
 /// One typed `FileDiff.Info` entry, when it is a change (`changedFileDiff`).
 fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
-    let (path, patch) = (f.file.as_deref()?, f.patch.as_deref()?);
+    let (path, patch) = (f.file.as_deref()?, f.patch()?);
     let (additions, deletions) = (f.additions_count()?, f.deletions_count()?);
     let kind = match f.status? {
         TurnDiffStatus::Added => Kind::Add,

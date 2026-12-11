@@ -615,8 +615,90 @@ pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [b
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 6], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, Option<(u8, Option<i64>, bool)>);
-pub(super) type GroupInnerStamp = (u64, u64, u64, u64);
-pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, u64, Option<GroupInnerStamp>, u64, u64);
+pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, Option<u64>, u64, u64);
+
+#[inline]
+fn tool_key_rest<'a>(k: &'a str, session: &str) -> Option<&'a str> {
+    k.strip_prefix("tool:").or_else(|| {
+        k.strip_prefix(crate::disclosure::DIFF_GAP_PREFIX)
+            .and_then(|r| r.strip_prefix(session))
+            .and_then(|r| r.strip_prefix(":tool:"))
+    })
+}
+
+#[inline]
+fn id_prefix_match(rest: &str, id: &str) -> bool {
+    rest.strip_prefix(id)
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with('/') || tail.starts_with('-'))
+}
+
+fn change_id_prefix_match(rest: &str, msg: &str, script: &str, index: usize) -> bool {
+    rest.strip_prefix(msg)
+        .and_then(|r| r.strip_prefix('-'))
+        .and_then(|r| r.strip_prefix(script))
+        .and_then(|r| r.strip_prefix("-file-"))
+        .and_then(|r| {
+            let digits = r.bytes().take_while(u8::is_ascii_digit).count();
+            (digits > 0 && r[..digits].parse::<usize>().ok() == Some(index)).then_some(&r[digits..])
+        })
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with('/') || tail.starts_with('-'))
+}
+
+/// Row-scoped disclosure stamp for a `Calls` or open `Group` row: hashes only touched
+/// disclosures belonging to `steps` (and `group_key`), so toggling an unrelated group, thought,
+/// or off-screen code diff never invalidates this row's `rune::memo`.
+pub(super) fn steps_disclosure_stamp(
+    expanded: &crate::disclosure::Disclosures,
+    session: &str,
+    group_key: Option<&str>,
+    steps: &[Step<'_>],
+) -> u64 {
+    if expanded.none_touched() {
+        return 0;
+    }
+    expanded.stamp_matching(|k| {
+        if let Some(gk) = group_key {
+            if k.strip_prefix(gk).is_some_and(|r| r.starts_with(":events:")) {
+                return true;
+            }
+            if let Some(rest) = k.strip_prefix("r-") {
+                return steps.iter().any(|st| {
+                    matches!(st, Step::Thought { msg, index, .. }
+                        if rest.strip_prefix(*msg).and_then(|r| r.strip_prefix('-')).is_some_and(|n| n.parse::<usize>().ok() == Some(*index)))
+                });
+            }
+            if let Some(rest) = k.strip_prefix("ev-") {
+                return steps.iter().any(|st| matches!(st, Step::Notice(n) if n.id == rest));
+            }
+        }
+        key_matches_step(k, session, steps)
+    })
+}
+
+fn key_matches_step(k: &str, session: &str, steps: &[Step<'_>]) -> bool {
+    let Some(rest) = tool_key_rest(k, session) else { return false };
+    steps.iter().any(|st| match st {
+        Step::Change { msg, script, index, .. } => id_prefix_match(rest, script) || change_id_prefix_match(rest, msg, script, *index),
+        _ => st.tool_ref().is_some_and(|t| id_prefix_match(rest, t.id)),
+    })
+}
+
+/// True when any disclosure belonging to `steps` is mid-close (`Disclosure::Shutting`).
+pub(super) fn steps_has_shutting_disclosure(expanded: &crate::disclosure::Disclosures, session: &str, steps: &[Step<'_>]) -> bool {
+    expanded.any_shutting_matching(|k| key_matches_step(k, session, steps))
+}
+
+/// Row-scoped disclosure stamp for cached `Calls` / open `Group` rows from pre-collected IDs.
+pub(super) fn ids_disclosure_stamp(
+    expanded: &crate::disclosure::Disclosures, session: &str, group_key: Option<&str>, ids: &[Box<str>], exact: &[Box<str>],
+) -> u64 {
+    if expanded.none_touched() || (group_key.is_none() && ids.is_empty() && exact.is_empty()) { return 0; }
+    expanded.stamp_matching(|k| {
+        if group_key.is_some_and(|gk| k.strip_prefix(gk).is_some_and(|r| r.starts_with(":events:"))) { return true; }
+        if !exact.is_empty() && exact.iter().any(|e| &**e == k) { return true; }
+        !ids.is_empty() && tool_key_rest(k, session).is_some_and(|rest| ids.iter().any(|id| id_prefix_match(rest, id)))
+    })
+}
 
 /// Shared memo-key context computed once per [`super::RowSpec::build`] so `TurnText`, `Group`,
 /// `Events`, `Subagent`, `Question`, `Thought`, `Calls`, `User`, `TurnFooter`, and `TurnTail`
@@ -634,21 +716,10 @@ impl<'a> RowMemoContext<'a> {
         group_key: Option<&str>,
         steps: &[Step<'_>],
     ) -> ToolsAuxStamp<'s> {
-        let expanded = s.expanded();
-        let group_inner = group_key.map(|gk| {
-            (
-                expanded.stamp("r-"),
-                expanded.stamp_parts(gk, ":events:", ""),
-                expanded.stamp("ev-"),
-                s.shell_output_version(),
-            )
-        });
         (
             s.session_directory(self.base.0),
-            expanded.stamp("tool:"),
-            expanded.stamp_parts(crate::disclosure::DIFF_GAP_PREFIX, self.base.0, ":"),
-            expanded.stamp("execute-details:"),
-            group_inner,
+            steps_disclosure_stamp(s.expanded(), self.base.0, group_key, steps),
+            group_key.map(|_| s.shell_output_version()),
             crate::copied::stamp(s),
             calls_aux_stamp(s, steps),
         )
