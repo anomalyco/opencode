@@ -5,7 +5,7 @@ mod rows;
 mod sections;
 
 use opencode_kit::model::{Model, effort_label};
-use rune::{Align, Color, El, Side, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, KeyPlatform, Side, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
 use super::actions::set_view;
 use super::state::{
@@ -31,15 +31,15 @@ const PROMO_FREE: TextStyle = TextStyle::new(11.0, 600.0).lh(14.0);
 pub(super) const ROW_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 
 pub(super) fn mod_label() -> &'static str {
-    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }
+    if KeyPlatform::current() == KeyPlatform::Mac { "⌘" } else { "Ctrl" }
 }
 
 pub(super) fn alt_label() -> &'static str {
-    if cfg!(target_os = "macos") { "⌥" } else { "Alt" }
+    if KeyPlatform::current() == KeyPlatform::Mac { "⌥" } else { "Alt" }
 }
 
 pub(super) fn keys_label(parts: &[&str]) -> String {
-    if cfg!(target_os = "macos") {
+    if KeyPlatform::current() == KeyPlatform::Mac {
         parts.concat()
     } else {
         parts.join("+")
@@ -260,7 +260,7 @@ fn search_header<S: PickerHost>(
             pm.speeds_open = None;
             tx.scroll_to_y("model-presets-scroll", 0.0);
         })
-        .on_input_key(|s: &mut S, ev, tx| super::keys::handle(s, ev, tx));
+        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
 
     let count = (!query.is_empty()).then(|| {
         let label = opencode_i18n::plural!("model.presets.count", row_count);
