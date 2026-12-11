@@ -7,11 +7,11 @@ mod example {
     use std::time::Duration;
 
     use opencode_ai::{
-        AwaitOptions, Client, MediaSource, PollConfig, Result, VideoRequest, providers::videos,
+        AwaitOptions, Client, MediaSource, PollConfig, Result, VideoRequest, providers::xai,
     };
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, &'static str)> {
-        let mut provider = videos::xai();
+        let mut provider = xai::provider();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

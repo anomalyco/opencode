@@ -22,7 +22,6 @@ use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub const PATH: &str = "/videos";
 
 const ROUTE: MediaIdentity =

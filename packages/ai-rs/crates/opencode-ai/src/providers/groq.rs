@@ -18,7 +18,7 @@ use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, Native
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
 
 const GROQ_NATIVE_KEYS: &[&str] = &[
     "store",

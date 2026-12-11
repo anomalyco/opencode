@@ -14,15 +14,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::media::job::{JobStatus, StartedJob, poll_stream, poll_wait};
 use opencode_ai::providers::{
     assemblyai, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, opencode,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiError, AiErrorReason, AwaitOptions, Client, FinishReason, HttpOptions, JobIncompleteState,
-    MediaAsset, MediaKind, PollConfig, ProgressEvent, ProviderProblem, TimeoutScope,
-    TranscriptionEvent, TranscriptionRequest, TranscriptionTimestamps, detect_media_type,
+    MediaAsset, MediaKind, PollConfig, ProviderProblem, TimeoutScope, TranscriptionEvent,
+    TranscriptionRequest, TranscriptionTimestamps, detect_media_type,
 };
 use opencode_ai_replay::{
     CassetteTransport, RedactOptions, ReplayOptions, RequestSnapshot, canonicalize_json,
@@ -1572,209 +1571,6 @@ async fn rejects_reading_assemblyai_result_before_finished_with_job_incomplete()
 // ===========================================================================
 
 #[tokio::test(start_paused = true)]
-async fn polling_running_to_completed_and_already_completed() {
-    let polls = Arc::new(AtomicUsize::new(0));
-    let p = polls.clone();
-    let res = poll_wait(
-        StartedJob {
-            id: "gen_1".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new().interval(Duration::from_secs(1)),
-        move || {
-            let n = p.fetch_add(1, Ordering::SeqCst) + 1;
-            async move {
-                if n < 3 {
-                    Ok(JobStatus::Running {
-                        progress: Some(n as f64 / 3.0),
-                    })
-                } else {
-                    Ok(JobStatus::Completed)
-                }
-            }
-        },
-        || async { Ok::<_, AiError>("done") },
-    )
-    .await
-    .unwrap();
-    assert_eq!(res, "done");
-    assert_eq!(polls.load(Ordering::SeqCst), 3);
-
-    // Already completed skips polling altogether.
-    let skipped = Arc::new(AtomicUsize::new(0));
-    let s = skipped.clone();
-    let res2 = poll_wait(
-        StartedJob {
-            id: "gen_2".into(),
-            status: JobStatus::Completed,
-        },
-        PollConfig::default(),
-        move || {
-            s.fetch_add(1, Ordering::SeqCst);
-            async { Ok(JobStatus::Completed) }
-        },
-        || async { Ok::<_, AiError>("instant") },
-    )
-    .await
-    .unwrap();
-    assert_eq!(res2, "instant");
-    assert_eq!(skipped.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn polling_timeout_and_sub_millisecond_timeout_non_retryable() {
-    let polls = Arc::new(AtomicUsize::new(0));
-    let p = polls.clone();
-    let err = poll_wait(
-        StartedJob {
-            id: "gen_1".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new()
-            .interval(Duration::from_secs(1))
-            .timeout(Duration::from_secs(5)),
-        move || {
-            p.fetch_add(1, Ordering::SeqCst);
-            async { Ok(JobStatus::Running { progress: None }) }
-        },
-        || async { Ok::<_, AiError>("never") },
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::Timeout {
-            scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(5000),
-            ..
-        }
-    ));
-    assert!(err.message().contains("gen_1"));
-    assert!(!err.is_retryable());
-    assert!(polls.load(Ordering::SeqCst) > 1);
-
-    // Sub-millisecond timeout rounds up to 1ms.
-    let sub_err = poll_wait(
-        StartedJob {
-            id: "gen_sub".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new()
-            .interval(Duration::from_secs(1))
-            .timeout(Duration::from_micros(500)),
-        || async { Ok(JobStatus::Running { progress: None }) },
-        || async { Ok::<_, AiError>("never") },
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        sub_err.reason(),
-        AiErrorReason::Timeout {
-            scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(1),
-            ..
-        }
-    ));
-    assert!(!sub_err.is_retryable());
-}
-
-#[tokio::test(start_paused = true)]
-async fn poll_stream_emits_progress_handles_hang_and_long_interval() {
-    // 1. Progress events followed by expanded result
-    let polls = Arc::new(AtomicUsize::new(0));
-    let p = polls.clone();
-    let mut s = poll_stream(
-        StartedJob {
-            id: "gen_1".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new().interval(Duration::from_secs(1)),
-        |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
-        move || {
-            let n = p.fetch_add(1, Ordering::SeqCst) + 1;
-            async move {
-                if n < 3 {
-                    Ok(JobStatus::Running {
-                        progress: Some(n as f64 / 3.0),
-                    })
-                } else {
-                    Ok(JobStatus::Completed)
-                }
-            }
-        },
-        || async { Ok::<_, AiError>("done".to_owned()) },
-    );
-    let mut collected = Vec::new();
-    while let Some(ev) = s.next().await {
-        collected.push(ev.unwrap());
-    }
-    assert_eq!(
-        collected,
-        vec![
-            TranscriptionEvent::GenerationProgress(ProgressEvent {
-                id: "gen_1".into(),
-                progress: Some(1.0 / 3.0),
-            }),
-            TranscriptionEvent::GenerationProgress(ProgressEvent {
-                id: "gen_1".into(),
-                progress: Some(2.0 / 3.0),
-            }),
-            TranscriptionEvent::TextDelta {
-                text: "done".into(),
-            },
-        ]
-    );
-
-    // 2. Hanging status poll still fails at deadline
-    let mut s_hang = poll_stream(
-        StartedJob {
-            id: "gen_hang".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new()
-            .interval(Duration::from_secs(1))
-            .timeout(Duration::from_secs(5)),
-        |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
-        || async {
-            futures_util::future::pending::<()>().await;
-            Ok(JobStatus::Completed)
-        },
-        || async { Ok::<_, AiError>("never".to_owned()) },
-    );
-    let err = s_hang.next().await.unwrap().unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::Timeout {
-            scope: Some(TimeoutScope::Poll),
-            ..
-        }
-    ));
-
-    // 3. Interval (30s) longer than timeout (10s) fails at deadline after 1 poll
-    let count = Arc::new(AtomicUsize::new(0));
-    let c = count.clone();
-    let mut s_long = poll_stream(
-        StartedJob {
-            id: "gen_long".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new()
-            .interval(Duration::from_secs(30))
-            .timeout(Duration::from_secs(10)),
-        |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
-        move || {
-            c.fetch_add(1, Ordering::SeqCst);
-            async { Ok(JobStatus::Running { progress: None }) }
-        },
-        || async { Ok::<_, AiError>("never".to_owned()) },
-    );
-    let _first_progress = s_long.next().await.unwrap().unwrap();
-    let err_long = s_long.next().await.unwrap().unwrap_err();
-    assert!(matches!(err_long.reason(), AiErrorReason::Timeout { .. }));
-    assert_eq!(count.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn queued_status_retries_transient_503_and_assemblyai_stream_emits_progress() {
     let get_hits = Arc::new(AtomicUsize::new(0));
     let gh = get_hits.clone();
@@ -1923,13 +1719,15 @@ fn detects_media_types_and_iso_bmff_brands_and_data_urls() {
     );
 
     // Data URLs
-    let jpeg = MediaAsset::from_data_url("data:image/jpeg;base64,/9j/").unwrap();
+    let jpeg = MediaAsset::parse_data_url("data:image/jpeg;base64,/9j/").unwrap();
     assert_eq!(jpeg.media_type, "image/jpeg");
     assert_eq!(jpeg.kind(), MediaKind::Image);
-    let text = MediaAsset::from_data_url("data:text/plain;charset=utf-8;base64,aGk=").unwrap();
+    let text = MediaAsset::parse_data_url("data:text/plain;charset=utf-8;base64,aGk=").unwrap();
     assert_eq!(text.media_type, "text/plain");
-    assert!(MediaAsset::from_data_url("https://example.test/a.png").is_none());
-    assert!(MediaAsset::from_data_url("data:image/png,rawtext").is_none());
+    assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_none());
+    assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_none());
+    assert!(MediaAsset::from_data_url("https://example.test/a.png").is_err());
+    assert!(MediaAsset::from_data_url("data:image/png,rawtext").is_err());
 }
 
 #[tokio::test]
@@ -2096,63 +1894,6 @@ async fn opencode_compat_vertex_transcription_and_google_max_tokens_partial() {
         recorded[2].1.get("authorization").map(String::as_str),
         Some("Bearer v-tok")
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn poll_wait_surfaces_route_failure_and_abort_drops_cleanly() {
-    let polls = Arc::new(AtomicUsize::new(0));
-    let p = polls.clone();
-    let err = poll_wait(
-        StartedJob {
-            id: "gen_fail".into(),
-            status: JobStatus::Running { progress: None },
-        },
-        PollConfig::new().interval(Duration::from_secs(1)),
-        move || {
-            let n = p.fetch_add(1, Ordering::SeqCst) + 1;
-            async move {
-                if n == 1 {
-                    Ok(JobStatus::Running {
-                        progress: Some(0.5),
-                    })
-                } else {
-                    Ok(JobStatus::Failed {
-                        error: AiError::invalid_output("test", "Generation ended failed", None),
-                    })
-                }
-            }
-        },
-        || async {
-            Err::<String, _>(AiError::invalid_output(
-                "test",
-                "Generation ended failed",
-                None,
-            ))
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-    assert!(err.message().contains("Generation ended failed"));
-
-    // Aborting a hung poll via `tokio::select!` / drop terminates cleanly without blocking.
-    let started = StartedJob {
-        id: "gen_abort".into(),
-        status: JobStatus::Running { progress: None },
-    };
-    let aborted = tokio::select! {
-        _ = poll_wait(
-            started,
-            PollConfig::new().interval(Duration::from_secs(10)),
-            || async {
-                futures_util::future::pending::<()>().await;
-                Ok(JobStatus::Completed)
-            },
-            || async { Ok::<_, AiError>("never") },
-        ) => false,
-        _ = tokio::time::sleep(Duration::from_millis(5)) => true,
-    };
-    assert!(aborted);
 }
 
 #[tokio::test(start_paused = true)]

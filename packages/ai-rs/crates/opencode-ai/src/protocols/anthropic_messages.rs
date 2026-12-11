@@ -1514,7 +1514,7 @@ fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result
 
 fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Result<MediaAsset> {
     if let Some(u) = uri {
-        if let Some(mut parsed) = MediaAsset::from_data_url(u) {
+        if let Some(mut parsed) = MediaAsset::parse_data_url(u) {
             parsed.media_type = mime.to_owned();
             return Ok(parsed);
         }

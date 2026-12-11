@@ -1,18 +1,18 @@
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
 use divan::counter::BytesCount;
-use opencode_ai::api::LanguageProtocol;
-use opencode_ai::protocols::openai_responses::OpenAiResponsesProtocol;
 use opencode_ai::providers::openai;
 use opencode_ai::schema::messages::{
     AssistantContentPart, AssistantMessage, Message, TextPart, ToolCallPart, ToolResultPart,
 };
 use opencode_ai::schema::tools::{ToolChoice, ToolDefinition, ToolResultValue};
-use opencode_ai::transport::websocket::{ChannelObservation, WebSocketChannelExecution};
-use opencode_ai::transport::{ExecutedResponse, TimedBodyStream};
-use opencode_ai::{Client, Request};
+use opencode_ai::transport::{
+    BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError, WebSocketChannel,
+    WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+};
+use opencode_ai::{Client, Request, RunOptions};
 use opencode_ai_replay::{Interaction, WebSocketEvent, WsDirection, load_cassette};
 use serde_json::{Map, json};
 
@@ -92,23 +92,69 @@ static RESPONSES_WS_FRAMES: LazyLock<(Vec<String>, usize)> = LazyLock::new(|| {
     first_ws_server_frames("openai-responses-websocket/continues-a-tool-call-over-one-socket")
 });
 
-fn chunked_body(raw: &Bytes, chunk_size: usize) -> TimedBodyStream {
-    let chunks: Vec<opencode_ai::Result<Bytes>> = (0..raw.len())
-        .step_by(chunk_size)
-        .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
-        .collect();
-    Box::pin(futures_util::stream::iter(chunks))
+struct StaticSseTransport {
+    raw: Bytes,
+    chunk_size: usize,
 }
 
-fn executed_response(url: &str, body: TimedBodyStream) -> ExecutedResponse {
-    ExecutedResponse {
-        url: url.to_owned(),
-        status: 200,
-        headers: BTreeMap::from([(
-            "content-type".to_owned(),
-            "text/event-stream; charset=utf-8".to_owned(),
-        )]),
-        body,
+impl Transport for StaticSseTransport {
+    fn send(
+        &self,
+        _request: HttpRequest,
+    ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+        let raw = self.raw.clone();
+        let chunk_size = self.chunk_size.max(1);
+        Box::pin(async move {
+            let chunks: Vec<std::result::Result<Bytes, TransportError>> = (0..raw.len())
+                .step_by(chunk_size)
+                .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
+                .collect();
+            let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
+            Ok(HttpResponse {
+                status: 200,
+                headers: BTreeMap::from([(
+                    "content-type".to_owned(),
+                    "text/event-stream; charset=utf-8".to_owned(),
+                )]),
+                body,
+            })
+        })
+    }
+}
+
+struct StaticWsChannel {
+    frames: VecDeque<String>,
+}
+
+impl WebSocketChannel for StaticWsChannel {
+    fn send<'a>(&'a mut self, _frame: WebSocketFrame) -> WsBoxFuture<'a, opencode_ai::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn recv<'a>(&'a mut self) -> WsBoxFuture<'a, opencode_ai::Result<Option<WebSocketFrame>>> {
+        let next = self.frames.pop_front().map(WebSocketFrame::Text);
+        Box::pin(async move { Ok(next) })
+    }
+
+    fn close<'a>(&'a mut self) -> WsBoxFuture<'a, opencode_ai::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct StaticWsConnector {
+    frames: Vec<String>,
+}
+
+impl WebSocketConnector for StaticWsConnector {
+    fn connect(
+        &self,
+        _session: &str,
+        _handshake: WebSocketHandshake,
+    ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+        let frames = VecDeque::from(self.frames.clone());
+        Box::pin(
+            async move { Ok(Box::new(StaticWsChannel { frames }) as Box<dyn WebSocketChannel>) },
+        )
     }
 }
 
@@ -168,18 +214,24 @@ mod responses_sse {
         let raw = &*RESPONSES_TOOL_LOOP_SSE;
         let model = openai::provider().api_key("bench").model("gpt-5.5");
         let req = Request::prompt(model, "bench");
-        let protocol = OpenAiResponsesProtocol;
+        let client = Client::builder()
+            .transport(Arc::new(StaticSseTransport {
+                raw: raw.clone(),
+                chunk_size: 256,
+            }))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://api.openai.com/v1/responses",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
-                    divan::black_box(stream.collect_response().await.expect("decode responses"))
+                    divan::black_box(
+                        client
+                            .generate(req.clone())
+                            .await
+                            .expect("decode responses"),
+                    )
                 })
             });
     }
@@ -189,18 +241,24 @@ mod responses_sse {
         let raw = &*RESPONSES_REASONING_SSE;
         let model = openai::provider().api_key("bench").model("gpt-5.5");
         let req = Request::prompt(model, "bench");
-        let protocol = OpenAiResponsesProtocol;
+        let client = Client::builder()
+            .transport(Arc::new(StaticSseTransport {
+                raw: raw.clone(),
+                chunk_size: 256,
+            }))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://api.openai.com/v1/responses",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
-                    divan::black_box(stream.collect_response().await.expect("decode reasoning"))
+                    divan::black_box(
+                        client
+                            .generate(req.clone())
+                            .await
+                            .expect("decode reasoning"),
+                    )
                 })
             });
     }
@@ -215,34 +273,24 @@ mod responses_ws {
         let (frames, total_bytes) = &*RESPONSES_WS_FRAMES;
         let model = openai::provider().api_key("bench").model("gpt-5.5");
         let req = Request::prompt(model, "What is the weather in Paris?");
-        let client = Client::builder().build().expect("client");
-        let compiled = client.compile_request(&req).expect("compile");
-        let ws_support = OpenAiResponsesProtocol
-            .websocket_support()
-            .expect("ws support");
+        let client = Client::builder()
+            .websocket_connector(Arc::new(StaticWsConnector {
+                frames: frames.clone(),
+            }))
+            .build()
+            .expect("client");
 
         bencher.counter(BytesCount::new(*total_bytes)).bench(|| {
-            let mut driver = (ws_support.make_driver)(&compiled.body).expect("driver");
-            let create = driver.create(None).expect("create");
-            let mut observed = Vec::with_capacity(frames.len());
-            for frame in frames {
-                match driver.observe(&create, frame).expect("observe") {
-                    ChannelObservation::Frame { frame } => observed.push(frame),
-                    ChannelObservation::Completed { frame, .. }
-                    | ChannelObservation::Incomplete { frame } => {
-                        observed.push(frame);
-                        break;
-                    }
-                    other => panic!("unexpected observation: {other:?}"),
-                }
-            }
             RUNTIME.block_on(async {
-                let exec = WebSocketChannelExecution::from_frames(
-                    Box::pin(futures_util::stream::iter(observed.into_iter().map(Ok))),
-                    None,
-                );
-                let stream = (ws_support.decode_ws_stream)(&req, exec);
-                divan::black_box(stream.collect_response().await.expect("decode ws"))
+                divan::black_box(
+                    client
+                        .generate_with(
+                            req.clone(),
+                            RunOptions::new().websocket(WebSocketOptions::session("bench")),
+                        )
+                        .await
+                        .expect("decode ws"),
+                )
             })
         });
     }

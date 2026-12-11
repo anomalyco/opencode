@@ -9,7 +9,10 @@ use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 use crate::schema::tools::ToolDefinition;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.meta.ai/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.meta.ai/v1";
+
+#[cfg(feature = "image")]
+pub use crate::protocols::meta_images::MetaImageOptions;
 
 /// Approximate user location for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
@@ -128,7 +131,7 @@ pub fn provider() -> Provider {
         json!({ "type": "adaptive", "display": "omitted" }),
     );
 
-    Provider::builder("meta")
+    let mut pb = Provider::builder("meta")
         .auth(AuthSource::bearer_env(["META_API_KEY"]))
         .api(meta_responses::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
@@ -148,8 +151,14 @@ pub fn provider() -> Provider {
         .api(meta_messages::api().with(|o| {
             o.base_url = Some(DEFAULT_BASE_URL.to_owned());
             o.native_defaults = messages_defaults;
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::meta_images::api().with(|o| {
+            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+        }));
+    }
+    pb.build_builtin()
 }
 
 /// Build a Responses model on a Meta [`Provider`].

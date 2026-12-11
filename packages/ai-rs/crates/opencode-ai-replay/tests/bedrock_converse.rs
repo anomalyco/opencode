@@ -10,13 +10,52 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::auth::aws_sigv4::{AwsAuthMode, AwsCredentialSource, AwsCredentials};
-use opencode_ai::protocols::anthropic_messages::THINKING_BINDING_BETA;
-use opencode_ai::protocols::bedrock_converse::{
-    BedrockConverseOptions, BedrockGuardrail, BedrockOutputFormat, BedrockThinking,
+use opencode_ai::providers::amazon_bedrock::{
+    self, AwsAuthMode, AwsCredentialSource, AwsCredentials, BedrockConverseOptions,
+    BedrockGuardrail, BedrockOutputFormat, BedrockThinking,
 };
-use opencode_ai::providers::amazon_bedrock;
-use opencode_ai::transport::aws_eventstream::encode_frame;
+
+const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
+    let mut header_bytes = Vec::new();
+    for (name, value) in headers {
+        let name_b = name.as_bytes();
+        let val_b = value.as_bytes();
+        header_bytes.push(name_b.len() as u8);
+        header_bytes.extend_from_slice(name_b);
+        header_bytes.push(7u8);
+        header_bytes.extend_from_slice(&(val_b.len() as u16).to_be_bytes());
+        header_bytes.extend_from_slice(val_b);
+    }
+    let total_len = (16 + header_bytes.len() + payload.len()) as u32;
+    let headers_len = header_bytes.len() as u32;
+    let mut frame = Vec::with_capacity(total_len as usize);
+    frame.extend_from_slice(&total_len.to_be_bytes());
+    frame.extend_from_slice(&headers_len.to_be_bytes());
+    let prelude_crc = crc32(&frame[0..8]);
+    frame.extend_from_slice(&prelude_crc.to_be_bytes());
+    frame.extend_from_slice(&header_bytes);
+    frame.extend_from_slice(payload);
+    let message_crc = crc32(&frame);
+    frame.extend_from_slice(&message_crc.to_be_bytes());
+    frame
+}
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
@@ -186,12 +225,17 @@ fn bearer_model(model_id: &str) -> opencode_ai::Model {
 }
 
 fn test_model(model_id: &str) -> opencode_ai::Model {
+    test_model_with(model_id, ModelDefinition::default())
+}
+
+fn test_model_with(model_id: &str, def: ModelDefinition) -> opencode_ai::Model {
     amazon_bedrock::builder()
         .base_url("https://bedrock-runtime.test")
         .api_key("test-bearer")
         .build()
         .unwrap()
-        .model(model_id)
+        .model_with(model_id, def)
+        .unwrap()
 }
 
 // =============================================================================
@@ -1065,8 +1109,10 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     }))
     .unwrap();
     let req_body_disabled = Request::prompt(
-        test_model("global.anthropic.claude-fable-5-1")
-            .with_http(HttpOptions::default().body(disabled_overlay)),
+        test_model_with(
+            "global.anthropic.claude-fable-5-1",
+            ModelDefinition::default().http(HttpOptions::default().body(disabled_overlay)),
+        ),
         "Hi",
     )
     .cache(CachePolicy::None);
@@ -1077,10 +1123,13 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
 
     // Capability override in both directions
     let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
-    let arn_enabled = test_model(arn).with_capabilities(Capabilities {
-        reasoning_block_binding: Some(true),
-        ..Capabilities::default()
-    });
+    let arn_enabled = test_model_with(
+        arn,
+        ModelDefinition::default().capabilities(Capabilities {
+            reasoning_block_binding: Some(true),
+            ..Capabilities::default()
+        }),
+    );
     assert_eq!(
         client
             .compile_request(&Request::prompt(arn_enabled, "Hi").cache(CachePolicy::None))
@@ -1091,11 +1140,13 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
             "anthropic_beta": beta
         })
     );
-    let claude_disabled =
-        test_model("global.anthropic.claude-fable-5-1").with_capabilities(Capabilities {
+    let claude_disabled = test_model_with(
+        "global.anthropic.claude-fable-5-1",
+        ModelDefinition::default().capabilities(Capabilities {
             reasoning_block_binding: Some(false),
             ..Capabilities::default()
-        });
+        }),
+    );
     assert!(
         client
             .compile_request(&Request::prompt(claude_disabled, "Hi").cache(CachePolicy::None))
@@ -1181,17 +1232,20 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     // Opaque ARN declaring Anthropic targets [Tools, System, Messages] emits cachePoint;
     // Qwen targets [System, Messages] omits cachePoint.
     let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
-    let arn_anthropic = test_model(arn).with_capabilities(Capabilities {
-        explicit_cache: Some(ExplicitCacheCapability::Configured {
-            max_breakpoints: None,
-            targets: Some(vec![
-                CacheTarget::Tools,
-                CacheTarget::System,
-                CacheTarget::Messages,
-            ]),
+    let arn_anthropic = test_model_with(
+        arn,
+        ModelDefinition::default().capabilities(Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::Configured {
+                max_breakpoints: None,
+                targets: Some(vec![
+                    CacheTarget::Tools,
+                    CacheTarget::System,
+                    CacheTarget::Messages,
+                ]),
+            }),
+            ..Capabilities::default()
         }),
-        ..Capabilities::default()
-    });
+    );
     assert!(
         serde_json::to_string(
             &client
@@ -1202,13 +1256,16 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
         .unwrap()
         .contains("cachePoint")
     );
-    let arn_qwen = test_model(arn).with_capabilities(Capabilities {
-        explicit_cache: Some(ExplicitCacheCapability::Configured {
-            max_breakpoints: None,
-            targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
+    let arn_qwen = test_model_with(
+        arn,
+        ModelDefinition::default().capabilities(Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::Configured {
+                max_breakpoints: None,
+                targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
+            }),
+            ..Capabilities::default()
         }),
-        ..Capabilities::default()
-    });
+    );
     assert!(
         !serde_json::to_string(
             &client

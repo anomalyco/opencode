@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::providers::images;
+use opencode_ai::providers::{google, google_vertex};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AwaitOptions, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset,
@@ -93,7 +93,7 @@ const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
 
 #[tokio::test]
 async fn google_interactions_images_start_masks_annotations_and_upscale() {
-    let model = images::google()
+    let model = google::provider()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image_with(
@@ -157,7 +157,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
         .unwrap();
 
     // Mask tags images[0] as base_image and appends mask
-    let img = MediaAsset::parse_data_url(&format!("data:image/png;base64,{PNG_B64}")).unwrap();
+    let img = MediaAsset::from_data_url(&format!("data:image/png;base64,{PNG_B64}")).unwrap();
     let style = MediaAsset::provider_ref(
         "google",
         "https://generativelanguage.googleapis.com/v1beta/files/style",
@@ -288,7 +288,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
 
 #[tokio::test]
 async fn google_interactions_images_polling_multi_output_files_cancel_errors_vertex_and_catalog() {
-    let model = images::google()
+    let model = google::provider()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image_with(
@@ -450,7 +450,11 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     );
 
     // Vertex project + Express Mode URLs & vertex metadata key
-    let gv_proj = images::google_vertex_for_project("vertex-project", "global", "vertex-token")
+    let gv_proj = google_vertex::provider()
+        .project("vertex-project")
+        .location("global")
+        .access_token("vertex-token")
+        .build()
         .image_with(
             "gemini-nano-banana-3",
             ModelDefinition::api("google-interactions-images"),
@@ -477,7 +481,9 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
             .contains_key("vertex")
     );
 
-    let gv_express = images::google_vertex_with_api_key("vertex-key")
+    let gv_express = google_vertex::provider()
+        .api_key("vertex-key")
+        .build()
         .image_with(
             "gemini-nano-banana-3",
             ModelDefinition::api("google-interactions-images"),
@@ -487,7 +493,11 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         gv_express.base_url(),
         Some("https://aiplatform.googleapis.com/v1beta1/locations/global")
     );
-    let gv_eu = images::google_vertex_for_project("vertex-project", "eu", "vertex-token")
+    let gv_eu = google_vertex::provider()
+        .project("vertex-project")
+        .location("eu")
+        .access_token("vertex-token")
+        .build()
         .image_with(
             "gemini-nano-banana-3",
             ModelDefinition::api("google-interactions-images"),
@@ -500,35 +510,36 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         )
     );
 
-    // Catalog-driven default API selection for image models
-    let catalog_provider = Provider::builder("google")
-        .base_url("https://google.test/v1beta")
-        .api(opencode_ai::apis::google_images())
-        .api(opencode_ai::apis::google_interactions_images())
-        .catalog_model(
-            "google-interactions-images",
-            "paper-volcano-eap",
-            ModelDefinition::default(),
-        )
-        .build()
-        .unwrap();
+    // Primary Google provider serves both google-images (default) and google-interactions-images
+    let google_provider = google::provider();
     assert_eq!(
-        catalog_provider.image("paper-volcano-eap").api().name(),
-        "google-interactions-images"
-    );
-    assert_eq!(
-        catalog_provider
-            .image("gemini-3.1-flash-image")
-            .api()
-            .name(),
+        google_provider.image("gemini-3.1-flash-image").api().name(),
         "google-images"
     );
     assert_eq!(
-        catalog_provider
-            .image_with("paper-volcano-eap", ModelDefinition::api("google-images"))
+        google_provider
+            .image_with(
+                "paper-volcano-eap",
+                ModelDefinition::api("google-interactions-images")
+            )
             .unwrap()
             .api()
             .name(),
-        "google-images"
+        "google-interactions-images"
+    );
+    let catalog_provider = Provider::builder("custom")
+        .base_url("https://custom.test/v1")
+        .api(opencode_ai::apis::chat_completions())
+        .api(opencode_ai::apis::responses())
+        .catalog_model("responses", "special-model", ModelDefinition::default())
+        .build()
+        .unwrap();
+    assert_eq!(
+        catalog_provider.model("special-model").api().name(),
+        "responses"
+    );
+    assert_eq!(
+        catalog_provider.model("default-model").api().name(),
+        "chat-completions"
     );
 }

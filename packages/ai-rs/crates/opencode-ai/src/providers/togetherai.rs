@@ -6,7 +6,7 @@ use crate::protocols::openai_chat;
 use crate::provider::{AuthSource, Provider};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.together.xyz/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.together.xyz/v1";
 
 /// Build the Together AI provider reading `TOGETHER_API_KEY` or `TOGETHER_AI_API_KEY` lazily.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {

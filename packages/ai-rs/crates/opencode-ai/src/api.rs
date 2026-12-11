@@ -53,15 +53,15 @@ pub struct CompiledRequest {
 }
 
 /// Factory constructing a protocol-specific [`WebSocketChannelDriver`] from the compiled wire body.
-pub type WebSocketDriverFactory =
+pub(crate) type WebSocketDriverFactory =
     Box<dyn Fn(&Map<String, Value>) -> Result<Box<dyn WebSocketChannelDriver>> + Send + Sync>;
 
 /// Decoder turning a [`WebSocketChannelExecution`] into a provider-neutral [`EventStream`].
-pub type WebSocketStreamDecoder =
+pub(crate) type WebSocketStreamDecoder =
     Box<dyn Fn(&Request, WebSocketChannelExecution) -> EventStream + Send + Sync>;
 
 /// WebSocket channel configuration supplied by a [`LanguageProtocol`] that supports WebSocket mode.
-pub struct WebSocketProtocolSupport {
+pub(crate) struct WebSocketProtocolSupport {
     /// Connection age after which a pooled socket rotates between calls (e.g. 55 minutes).
     pub rotate_after: Option<Duration>,
     /// Extra handshake headers (only applied when not already set).
@@ -73,7 +73,7 @@ pub struct WebSocketProtocolSupport {
 }
 
 /// Compaction operations supported by a [`LanguageProtocol`] (endpoint and/or trigger).
-pub trait CompactionProtocol: Send + Sync {
+pub(crate) trait CompactionProtocol: Send + Sync {
     fn supports_endpoint(&self) -> bool {
         false
     }
@@ -114,7 +114,7 @@ pub trait CompactionProtocol: Send + Sync {
 
 /// Pure wire protocol implemented by every built-in language API (`openai_chat`, `openai_responses`,
 /// `anthropic_messages`, `gemini`, `bedrock_converse`, etc.).
-pub trait LanguageProtocol: Send + Sync + 'static {
+pub(crate) trait LanguageProtocol: Send + Sync + 'static {
     /// Stable protocol identifier (e.g. `"openai-chat"`, `"openai-responses"`, `"anthropic-messages"`).
     fn id(&self) -> &'static str;
 
@@ -372,7 +372,7 @@ pub struct ApiOverrides {
     #[cfg(feature = "embedding")]
     pub(crate) max_values: Option<MaxValuesFn>,
     pub metadata_key: Option<String>,
-    pub config_error: Option<String>,
+    pub(crate) config_error: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
     pub http: HttpOptions,
@@ -382,7 +382,7 @@ pub struct ApiOverrides {
     pub model_compatibility: Option<ModelCompatibilityFn>,
     pub request_headers: Option<RequestHeadersFn>,
     pub native_defaults: NativeOptions,
-    pub native_defaults_fn: Option<NativeDefaultsResolver>,
+    pub(crate) native_defaults_fn: Option<NativeDefaultsResolver>,
     pub default_top_p: Option<f64>,
 }
 
@@ -419,7 +419,7 @@ pub struct Api {
 
 impl Api {
     /// Construct a language API backed by a built-in or crate-internal [`LanguageProtocol`].
-    pub fn language(name: impl Into<String>, protocol: Arc<dyn LanguageProtocol>) -> Self {
+    pub(crate) fn language(name: impl Into<String>, protocol: Arc<dyn LanguageProtocol>) -> Self {
         Self {
             name: name.into(),
             kind: ApiKind::Language,
@@ -507,7 +507,7 @@ impl Api {
 
     /// Construct an image API backed by an [`ImageRouteProtocol`].
     #[cfg(feature = "image")]
-    pub fn image(
+    pub(crate) fn image(
         name: impl Into<String>,
         protocol: Arc<dyn crate::media::protocol::ImageRouteProtocol>,
     ) -> Self {
@@ -521,7 +521,7 @@ impl Api {
 
     /// Construct a video API backed by a [`VideoRouteProtocol`].
     #[cfg(feature = "video")]
-    pub fn video(
+    pub(crate) fn video(
         name: impl Into<String>,
         protocol: Arc<dyn crate::media::protocol::VideoRouteProtocol>,
     ) -> Self {

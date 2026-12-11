@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::media::speech::collect_speech_events;
+use opencode_ai::SpeechEventStream;
 use opencode_ai::providers::{
     cartesia, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible,
 };
@@ -1125,7 +1125,10 @@ async fn parses_elevenlabs_timestamped_records_split_across_network_chunks() {
         ]
     );
 
-    let response = collect_speech_events(events).unwrap();
+    let response = SpeechEventStream::new(futures_util::stream::iter(events.into_iter().map(Ok)))
+        .collect_response()
+        .await
+        .unwrap();
     let ts = response.timestamps.unwrap();
     assert_eq!(ts.len(), 2);
     assert_eq!(ts[0].text, "H");

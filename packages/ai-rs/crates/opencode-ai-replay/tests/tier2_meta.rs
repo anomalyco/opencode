@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::meta::{self, ImageGenerationOptions, UserLocation, WebSearchOptions};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
@@ -84,16 +83,10 @@ fn lookup_weather_tool(description: &str) -> ToolDefinition {
 }
 
 async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
-    let mut stream = client.stream(req).await.expect("stream opens");
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let ev = ev.expect("stream event ok");
-        fold.push(ev.clone());
-        events.push(ev);
-    }
-    let response = fold.complete().expect("response finished");
-    (response, events)
+    let stream = client.stream(req).await.expect("stream opens");
+    opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .expect("response finished")
 }
 
 fn assert_usage(res: &TextResponse) {
@@ -201,16 +194,22 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
     let provider = meta::provider()
         .api_key("fixture")
         .base_url("https://gateway.example/v1")
-        .header("x-client", "test")
+        .header("x-client", "test");
+    let base_def = ModelDefinition::default()
         .http(HttpOptions::default().body(custom_body))
         .native_default("reasoningEffort", "future-effort");
 
     let responses = client
         .compile_request(
-            &Request::prompt(provider.model("future-model"), "Hello")
-                .max_tokens(64)
-                .native_entry("store", true)
-                .native_entry("include", json!([])),
+            &Request::prompt(
+                provider
+                    .model_with("future-model", base_def.clone())
+                    .unwrap(),
+                "Hello",
+            )
+            .max_tokens(64)
+            .native_entry("store", true)
+            .native_entry("include", json!([])),
         )
         .unwrap();
     assert_eq!(responses.body["store"], true);
@@ -230,12 +229,17 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
         Some("test")
     );
 
+    let mut chat_def = base_def;
+    chat_def.api = Some("chat-completions".into());
     let chat = client
         .compile_request(
-            &Request::prompt(meta::chat_model(&provider, "future-model"), "Hello")
-                .max_tokens(64)
-                .native_entry("store", true)
-                .native_entry("include", json!([])),
+            &Request::prompt(
+                provider.model_with("future-model", chat_def).unwrap(),
+                "Hello",
+            )
+            .max_tokens(64)
+            .native_entry("store", true)
+            .native_entry("include", json!([])),
         )
         .unwrap();
     assert_eq!(chat.body["max_completion_tokens"], 64);
@@ -861,4 +865,100 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
         assert_eq!(second.finish.reason, FinishReason::Stop, "{slug}");
         transport.assert_exhausted();
     }
+}
+
+#[tokio::test]
+async fn replays_meta_signed_image_handle_for_responses_edit() {
+    let (client, transport) =
+        client_for("meta-images/replays-a-signed-image-handle-for-a-responses-edit");
+    let model = meta::provider()
+        .api_key("fixture")
+        .model_with("muse-image-1.0", ModelDefinition::api("responses"))
+        .unwrap();
+    let tool = meta::image_generation(ImageGenerationOptions {
+        size: Some("1024x1024".into()),
+        output_format: None,
+        reasoning_strength: Some("low".into()),
+        enable_image_search: Some(false),
+        enable_web_search: Some(false),
+        enable_shell: Some(false),
+    });
+
+    let request = Request::prompt(
+        model.clone(),
+        "A simple flat black square centered on a plain white background. No text.",
+    )
+    .tools([tool.clone()])
+    .max_tokens(4096);
+
+    let compiled = client.compile_request(&request).unwrap();
+    assert_eq!(compiled.body["tools"][0]["type"], json!("image_generation"));
+    assert_eq!(compiled.body["tools"][0]["size"], json!("1024x1024"));
+    assert_eq!(
+        compiled.body["tools"][0]["reasoning_strength"],
+        json!("low")
+    );
+    assert_eq!(compiled.body["tools"][0]["enable_web_search"], json!(false));
+
+    let (first, first_events) = collect_events(&client, request.clone()).await;
+    let image = first_events
+        .iter()
+        .find_map(|ev| match ev {
+            StreamEvent::ToolResult(tr) if tr.name == "image_generation" => Some(tr),
+            _ => None,
+        })
+        .expect("expected hosted image_generation tool-result");
+    assert_eq!(image.provider_executed, Some(true));
+    match &image.result {
+        ToolResultValue::Content { value } => {
+            assert_eq!(value.len(), 1);
+            match &value[0] {
+                ToolResultContentPart::File { mime, uri, .. } => {
+                    assert_eq!(mime, "image/webp");
+                    assert!(
+                        uri.as_deref()
+                            .is_some_and(|u| u.starts_with("data:image/webp;base64,"))
+                    );
+                }
+                other => panic!("expected file content part, got {other:?}"),
+            }
+        }
+        other => panic!("expected content tool result, got {other:?}"),
+    }
+
+    let next = Request::messages(
+        model,
+        [
+            Message::user(
+                "A simple flat black square centered on a plain white background. No text.",
+            ),
+            Message::assistant(first.message),
+            Message::user("Change the square to blue. Keep the white background."),
+        ],
+    )
+    .tools([tool])
+    .max_tokens(4096);
+
+    let replay = client.compile_request(&next).unwrap();
+    let input = replay.body["input"].as_array().unwrap();
+    assert!(input.contains(&json!({
+        "type": "image_generation_call",
+        "id": image.id,
+        "status": "completed",
+        "result": null
+    })));
+    assert!(
+        !serde_json::to_string(&replay.body["input"])
+            .unwrap()
+            .contains("data:image")
+    );
+
+    let (second, second_events) = collect_events(&client, next).await;
+    assert!(second_events.iter().any(|ev| matches!(
+        ev,
+        StreamEvent::ToolResult(tr)
+            if tr.name == "image_generation" && tr.provider_executed == Some(true)
+    )));
+    assert_eq!(second.finish.reason, FinishReason::Stop);
+    transport.assert_exhausted();
 }

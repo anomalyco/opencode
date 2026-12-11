@@ -150,6 +150,7 @@ fn find_header_str<'a>(headers: &'a [(String, HeaderValue)], key: &str) -> Optio
 }
 
 /// Decoded single AWS event-stream frame ready for protocol-level interpretation.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventStreamFrame {
     /// Rewrapped JSON object (`{ "<event-type>": { ... } }` or `{ "exception": { "type": ..., "details": ... } }`).
@@ -159,6 +160,7 @@ pub struct EventStreamFrame {
 }
 
 /// Decoded raw frame before JSON payload parsing.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedRawFrame {
     pub headers: Map<String, Value>,
@@ -211,6 +213,7 @@ impl TypedEventStreamFrame {
 }
 
 /// Encode string headers and payload bytes into a valid AWS binary event-stream frame with CRC-32 checksums.
+#[cfg(test)]
 pub fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     let mut header_bytes = Vec::new();
     for (name, value) in headers {
@@ -291,6 +294,7 @@ fn decode_typed_frame(
 }
 
 /// Decode one complete AWS event-stream frame slice, verifying length bounds and both CRC-32 checksums.
+#[cfg(test)]
 pub fn decode_raw_frame(frame: &[u8]) -> std::result::Result<DecodedRawFrame, String> {
     let bytes = Bytes::copy_from_slice(frame);
     let (headers, payload) = decode_typed_frame(&bytes).map_err(|err| err.to_string())?;
@@ -557,10 +561,12 @@ impl Stream for TypedAwsEventStream {
 }
 
 /// Incremental AWS binary event-stream decoder over an async [`TimedBodyStream`].
+#[cfg(test)]
 pub struct AwsEventStream {
     inner: TypedAwsEventStream,
 }
 
+#[cfg(test)]
 impl AwsEventStream {
     pub fn new(inner: TimedBodyStream, route: &'static str, http: Option<HttpContext>) -> Self {
         Self {
@@ -569,6 +575,7 @@ impl AwsEventStream {
     }
 }
 
+#[cfg(test)]
 impl Stream for AwsEventStream {
     type Item = Result<EventStreamFrame>;
 

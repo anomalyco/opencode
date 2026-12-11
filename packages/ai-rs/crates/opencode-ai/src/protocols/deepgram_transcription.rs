@@ -19,7 +19,6 @@ use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.deepgram.com";
 pub const PATH: &str = "/v1/listen";
 
 /// Typed provider-native options for Deepgram Transcription; unknown keys pass through as query params.

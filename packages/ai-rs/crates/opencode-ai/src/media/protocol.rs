@@ -55,6 +55,7 @@ pub enum MediaBody {
         query: Vec<(String, String)>,
     },
     Multipart(MultipartForm),
+    #[allow(dead_code)]
     Binary {
         value: Bytes,
         content_type: String,
@@ -70,6 +71,7 @@ impl MediaBody {
         }
     }
 
+    #[allow(dead_code)]
     pub fn json_with_query(value: Map<String, Value>, query: Vec<(String, String)>) -> Self {
         Self::Json { value, query }
     }
@@ -78,6 +80,7 @@ impl MediaBody {
         Self::Multipart(form)
     }
 
+    #[allow(dead_code)]
     pub fn binary(value: impl Into<Bytes>, content_type: impl Into<String>) -> Self {
         Self::Binary {
             value: value.into(),
@@ -176,6 +179,7 @@ impl MediaIdentity {
     }
 
     /// Deserialize a single JSON stream frame, retaining the raw frame on `reason.body`.
+    #[allow(dead_code)]
     pub fn decode_frame<T: DeserializeOwned>(&self, frame: &str) -> Result<T> {
         serde_json::from_str::<T>(frame).map_err(|err| {
             self.frame_error(
@@ -434,6 +438,7 @@ impl PollContext {
 /// Wire protocol implemented by image APIs.
 #[cfg(feature = "image")]
 pub trait ImageRouteProtocol: Send + Sync {
+    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -530,6 +535,7 @@ pub trait ImageRouteProtocol: Send + Sync {
 /// Wire protocol implemented by video APIs.
 #[cfg(feature = "video")]
 pub trait VideoRouteProtocol: Send + Sync {
+    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -681,7 +687,7 @@ pub(crate) async fn submit_media_body(
 
     let timeouts = exchange.http.timeout.unwrap_or_default();
     client
-        .executor()
+        .executor()?
         .execute(req, timeouts, &exchange.call_middlewares)
         .await
 }
@@ -709,7 +715,7 @@ pub(crate) async fn call_followup(
         .apply_custom(&mut req, exchange.api_key.as_ref())?;
     let timeouts = exchange.http.timeout.unwrap_or_default();
     client
-        .executor()
+        .executor()?
         .execute(req, timeouts, &exchange.call_middlewares)
         .await
 }
@@ -990,7 +996,7 @@ pub fn image_output(
         && !raw_url.is_empty()
     {
         if raw_url.starts_with("data:") {
-            let mut asset = MediaAsset::from_data_url(raw_url)
+            let mut asset = MediaAsset::parse_data_url(raw_url)
                 .ok_or_else(|| invalid(format!("{label} has an invalid data URL")))?;
             if let Some(info) = info {
                 asset = asset.with_info(info);
@@ -1143,6 +1149,7 @@ pub fn total_tokens(
 }
 
 /// Helper for merging JSON objects while skipping `Value::Null` entries unless explicitly preserved.
+#[allow(dead_code)]
 pub fn merge_defined(
     base: Map<String, Value>,
     overlay: Option<&Map<String, Value>>,

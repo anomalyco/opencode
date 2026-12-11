@@ -23,7 +23,6 @@ use crate::schema::options::NativeOptions;
 
 const ID: &str = "google-embed-content";
 const NAME: &str = "Google embedContent";
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// `batchEmbedContents` takes at most 100 requests per HTTP call.
 pub const MAX_BATCH: usize = 100;
 

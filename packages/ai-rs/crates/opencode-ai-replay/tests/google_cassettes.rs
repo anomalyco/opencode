@@ -239,11 +239,12 @@ async fn replays_google_interactions_streams_reasoning_and_retains_thought_signa
     });
     assert!(has_sig, "expected reasoning-end with interactionSignature");
 
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    for ev in events {
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let res = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(Ok),
+    )))
+    .collect_response()
+    .await
+    .unwrap();
     assert!(!res.message.reasoning().is_empty());
     assert!(!res.message.text().is_empty());
     assert_eq!(res.finish.reason, FinishReason::Stop);
@@ -332,17 +333,14 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
         .native_entry("thinkingLevel", "low")
         .native_entry("store", true);
 
-    let mut stream = client.stream(first_req).await.unwrap();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    let mut finish_native = None;
-    while let Some(ev) = stream.next().await {
-        let ev = ev.unwrap();
-        if let StreamEvent::Finish(ref f) = ev {
-            finish_native = f.native.clone();
-        }
-        fold.push(ev);
-    }
-    let first = fold.complete().unwrap();
+    let stream = client.stream(first_req).await.unwrap();
+    let (first, first_events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .unwrap();
+    let finish_native = first_events.iter().find_map(|ev| match ev {
+        StreamEvent::Finish(f) => f.native.clone(),
+        _ => None,
+    });
     let interaction_id = finish_native
         .as_ref()
         .and_then(|m| m.get("google"))

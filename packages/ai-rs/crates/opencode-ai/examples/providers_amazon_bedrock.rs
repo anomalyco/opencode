@@ -9,9 +9,9 @@
 mod example {
     use std::collections::BTreeMap;
 
-    use opencode_ai::auth::aws_sigv4::AwsCredentials;
-    use opencode_ai::protocols::bedrock_converse::{BedrockConverseOptions, BedrockThinking};
-    use opencode_ai::providers::amazon_bedrock;
+    use opencode_ai::providers::amazon_bedrock::{
+        self, AwsCredentials, BedrockConverseOptions, BedrockThinking,
+    };
     use opencode_ai::{CachePolicy, Client, ReasoningEffort, Request};
 
     pub async fn run_converse(client: &Client) -> opencode_ai::Result<String> {

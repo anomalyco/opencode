@@ -33,7 +33,7 @@ async fn download_url(client: &Client, url: &str, asset: &MediaAsset) -> Result<
         &[]
     };
     client
-        .executor()
+        .executor()?
         .execute(request, TimeoutConfig::default(), middlewares)
         .await
 }

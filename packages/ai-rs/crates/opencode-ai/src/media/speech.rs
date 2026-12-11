@@ -255,7 +255,7 @@ pub enum SpeechEvent {
 }
 
 /// Fold a slice of speech events into a [`SpeechResponse`].
-pub fn collect_speech_events(events: Vec<SpeechEvent>) -> Result<SpeechResponse> {
+pub(crate) fn collect_speech_events(events: Vec<SpeechEvent>) -> Result<SpeechResponse> {
     let mut timestamps = Vec::new();
     let mut finish = None;
     for event in events {
@@ -314,7 +314,7 @@ impl Stream for SpeechEventStream {
 }
 
 /// Pure wire protocol implemented by every built-in speech API.
-pub trait SpeechProtocol: Send + Sync {
+pub(crate) trait SpeechProtocol: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
 
@@ -355,6 +355,15 @@ impl<'a> SpeechClient<'a> {
         request: SpeechRequest,
         options: RunOptions,
     ) -> Result<SpeechResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.speech.generate else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "speech.generate",
+                ));
+            };
+            return handler(request).await;
+        }
         self.run_mode(request, MediaMode::Generate, options)
             .await?
             .collect_response()
@@ -370,6 +379,15 @@ impl<'a> SpeechClient<'a> {
         request: SpeechRequest,
         options: RunOptions,
     ) -> Result<SpeechEventStream> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.speech.stream else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "speech.stream",
+                ));
+            };
+            return handler(request).await;
+        }
         self.run_mode(request, MediaMode::Stream, options).await
     }
 
@@ -411,7 +429,7 @@ impl<'a> SpeechClient<'a> {
             .unwrap_or_else(|| protocol.path(&resolved, mode));
 
         let response = execute_media_http(
-            self.client.executor(),
+            self.client.executor()?,
             &resolved.model,
             "POST",
             &path,

@@ -223,7 +223,7 @@ impl Stream for VideoEventStream {
 }
 
 /// Fold a completed sequence of [`VideoEvent`]s into a [`VideoResponse`].
-pub fn collect_video_response(events: &[VideoEvent]) -> Result<VideoResponse> {
+pub(crate) fn collect_video_response(events: &[VideoEvent]) -> Result<VideoResponse> {
     let finish = events.iter().find_map(|event| match event {
         VideoEvent::Finish(f) => Some((f.usage.clone(), f.native.clone())),
         _ => None,
@@ -289,6 +289,15 @@ impl<'a> VideoClient<'a> {
         await_options: AwaitOptions,
         run_options: RunOptions,
     ) -> Result<VideoResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.video.generate else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "video.generate",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         let poll = await_options.resolved_poll();
@@ -308,6 +317,13 @@ impl<'a> VideoClient<'a> {
         await_options: AwaitOptions,
         run_options: RunOptions,
     ) -> Result<VideoEventStream> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.video.stream else {
+                return Err(crate::testing::TestBackend::not_implemented("video.stream"));
+            };
+            return handler(request).await;
+        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         let poll = await_options.resolved_poll();
@@ -332,6 +348,13 @@ impl<'a> VideoClient<'a> {
         request: VideoRequest,
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.video.start else {
+                return Err(crate::testing::TestBackend::not_implemented("video.start"));
+            };
+            return handler(request).await;
+        }
         let protocol = video_protocol(&request.model)?;
         validate_video_request(&request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
@@ -354,6 +377,13 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
         run_options: RunOptions,
     ) -> Result<GenerationStatus> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.video.status else {
+                return Err(crate::testing::TestBackend::not_implemented("video.status"));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
     }
@@ -371,6 +401,13 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
         run_options: RunOptions,
     ) -> Result<VideoResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.video.result else {
+                return Err(crate::testing::TestBackend::not_implemented("video.result"));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
     }
@@ -388,6 +425,13 @@ impl<'a> VideoClient<'a> {
         job_options: JobOptions,
         run_options: RunOptions,
     ) -> Result<()> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.video.cancel else {
+                return Err(crate::testing::TestBackend::not_implemented("video.cancel"));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,

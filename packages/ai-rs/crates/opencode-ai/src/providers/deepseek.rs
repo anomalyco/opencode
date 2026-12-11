@@ -6,7 +6,7 @@ use crate::protocols::openai_chat;
 use crate::provider::{AuthSource, Provider};
 use crate::schema::options::{Compatibility, MaxTokensField};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.deepseek.com/v1";
 
 /// Build the DeepSeek provider reading `DEEPSEEK_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {

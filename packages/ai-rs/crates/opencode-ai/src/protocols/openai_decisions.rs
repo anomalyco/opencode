@@ -25,7 +25,6 @@ use crate::schema::options::NativeOptions;
 
 const ID: &str = "openai-decisions";
 const NAME: &str = "OpenAI Decisions";
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const PATH: &str = "/decisions";
 
 /// Typed prompt-cache options for OpenAI `/decisions`.

@@ -24,7 +24,6 @@ use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub const PATH: &str = "/audio/transcriptions";
 
 const RESERVED_FORM_FIELDS: &[&str] = &[

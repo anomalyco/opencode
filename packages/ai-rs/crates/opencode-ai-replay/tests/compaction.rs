@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use opencode_ai::providers::openai::{self, ContextManagementEntry, OpenAiResponsesOptions};
 use opencode_ai::providers::openai_compatible;
-use opencode_ai::response::ResponseFold;
+
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Api, AssistantContentPart, Client, CompactionMechanism, CompactionPart,
@@ -145,8 +145,8 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
     }
 }
 
-#[test]
-fn compaction_part_serialization_representation_and_fold_isolation() {
+#[tokio::test]
+async fn compaction_part_serialization_representation_and_fold_isolation() {
     let encrypted = CompactionPart::encrypted("openai", Some("cmp_1".into()), "opaque");
     assert!(encrypted.has_valid_representation());
     let summary = CompactionPart::summary("anthropic", None, Some("sum".into()));
@@ -161,15 +161,16 @@ fn compaction_part_serialization_representation_and_fold_isolation() {
     };
     assert!(!invalid.has_valid_representation());
 
-    let mut fold = ResponseFold::new();
-    fold.push(StreamEvent::Compaction(encrypted.clone()));
-    fold.push(StreamEvent::Finish(opencode_ai::FinishEvent {
-        finish: opencode_ai::FinishDetails::new(opencode_ai::FinishReason::Stop),
-        usage: None,
-        message: None,
-        native: None,
-    }));
-    let res = fold.complete().unwrap();
+    let stream = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter([
+        Ok(StreamEvent::Compaction(encrypted.clone())),
+        Ok(StreamEvent::Finish(opencode_ai::FinishEvent {
+            finish: opencode_ai::FinishDetails::new(opencode_ai::FinishReason::Stop),
+            usage: None,
+            message: None,
+            native: None,
+        })),
+    ])));
+    let res = stream.collect_response().await.unwrap();
     // Compaction part must never bleed into visible assistant text.
     assert_eq!(res.message.text(), "");
     assert_eq!(res.message.content.len(), 1);
@@ -402,8 +403,12 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         .api_key("test")
         .header("x-default", "configured")
         .header("x-override", "configured")
-        .http(HttpOptions::default().query_param("api-version", "fixture"))
-        .model("gpt-5.4-mini");
+        .model_with(
+            "gpt-5.4-mini",
+            ModelDefinition::default()
+                .http(HttpOptions::default().query_param("api-version", "fixture")),
+        )
+        .unwrap();
 
     let mut overlay = Map::new();
     overlay.insert("model".into(), json!("overlaid"));
@@ -831,10 +836,8 @@ impl WebSocketConnector for ScriptedWsConnector {
         &self,
         _session: &str,
         _handshake: WebSocketHandshake,
-    ) -> opencode_ai::transport::ws_trait::WsBoxFuture<
-        '_,
-        opencode_ai::Result<Box<dyn WebSocketChannel>>,
-    > {
+    ) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>>
+    {
         let sent = self.sent.clone();
         let responses = self.responses.clone();
         Box::pin(async move {
@@ -851,7 +854,7 @@ impl WebSocketChannel for ScriptedWsChannel {
     fn send(
         &mut self,
         frame: WebSocketFrame,
-    ) -> opencode_ai::transport::ws_trait::WsBoxFuture<'_, opencode_ai::Result<()>> {
+    ) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<()>> {
         let WebSocketFrame::Text(text) = frame else {
             panic!("expected text frame");
         };
@@ -867,17 +870,12 @@ impl WebSocketChannel for ScriptedWsChannel {
 
     fn recv(
         &mut self,
-    ) -> opencode_ai::transport::ws_trait::WsBoxFuture<
-        '_,
-        opencode_ai::Result<Option<WebSocketFrame>>,
-    > {
+    ) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
         let item = self.current_queue.pop_front().map(WebSocketFrame::Text);
         Box::pin(async move { Ok(item) })
     }
 
-    fn close(
-        &mut self,
-    ) -> opencode_ai::transport::ws_trait::WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn close(&mut self) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<()>> {
         Box::pin(async { Ok(()) })
     }
 }

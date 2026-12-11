@@ -19,7 +19,6 @@ use crate::protocols::image_sizing::{self, Limits, Shape};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.z.ai/api/paas/v4";
 pub const PATH: &str = "/images/generations";
 const OUTPUT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 

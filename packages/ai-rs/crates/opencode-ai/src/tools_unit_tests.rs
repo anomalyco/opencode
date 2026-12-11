@@ -99,18 +99,23 @@ fn run_def(freeform: Option<Freeform>) -> ToolDefinition {
 }
 
 fn model_with_updates(updates: Option<&[ToolUpdateKind]>) -> crate::Model {
-    let mut provider =
+    let provider =
         openai_compatible::provider_with_id("openai", "https://api.openai.test/v1").api_key("test");
-    if let Some(u) = updates {
-        provider = provider.capabilities(Capabilities {
-            tools: Some(ToolCapabilities {
-                updates: Some(u.to_vec()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+    match updates {
+        Some(u) => provider
+            .model_with(
+                "gpt-4.1-mini",
+                crate::ModelDefinition::default().capabilities(Capabilities {
+                    tools: Some(ToolCapabilities {
+                        updates: Some(u.to_vec()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .unwrap(),
+        None => provider.model("gpt-4.1-mini"),
     }
-    provider.model("gpt-4.1-mini")
 }
 
 // =============================================================================
@@ -796,14 +801,17 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
 
     let async_model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
         .api_key("test")
-        .capabilities(Capabilities {
-            tools: Some(ToolCapabilities {
-                async_tools: Some(true),
+        .model_with(
+            "gpt-6-luna",
+            crate::ModelDefinition::default().capabilities(Capabilities {
+                tools: Some(ToolCapabilities {
+                    async_tools: Some(true),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
-            ..Default::default()
-        })
-        .model("gpt-6-luna");
+        )
+        .unwrap();
 
     let req =
         Request::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);

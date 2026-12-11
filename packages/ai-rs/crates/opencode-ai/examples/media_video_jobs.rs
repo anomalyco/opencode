@@ -4,10 +4,10 @@
 
 #[cfg(feature = "video")]
 mod example {
-    use opencode_ai::{AiErrorReason, Client, Result, VideoRequest, providers::videos};
+    use opencode_ai::{AiErrorReason, Client, Result, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<usize> {
-        let mut provider = videos::xai();
+        let mut provider = xai::provider();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

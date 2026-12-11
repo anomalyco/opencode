@@ -1,13 +1,13 @@
 //! HTTP transport abstraction, middleware chain, per-phase timeouts, and SSE/WebSocket seams.
 
 #[cfg(feature = "amazon-bedrock")]
-pub mod aws_eventstream;
-pub mod continuation;
+pub(crate) mod aws_eventstream;
+pub(crate) mod continuation;
 #[cfg(feature = "reqwest-transport")]
-pub mod reqwest_transport;
-pub mod sse;
-pub mod websocket;
-pub mod ws_trait;
+pub(crate) mod reqwest_transport;
+pub(crate) mod sse;
+pub(crate) mod websocket;
+pub(crate) mod ws_trait;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -29,18 +29,27 @@ use crate::error::{
 };
 use crate::schema::options::TimeoutConfig;
 
-pub use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt, MemoryContinuation};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use continuation::MemoryContinuation;
+#[allow(unused_imports)]
+pub(crate) use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt};
+#[cfg(feature = "reqwest-transport")]
+pub use reqwest_transport::ReqwestTransport;
 #[cfg(feature = "websocket")]
 pub use websocket::TungsteniteConnector;
-pub use websocket::{
+#[allow(unused_imports)]
+pub(crate) use websocket::{
     ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
-    WebSocketChannelExchange, WebSocketChannelExecution, WebSocketEvent, WebSocketEventType,
-    WebSocketFallback, WebSocketHookContext, WebSocketPool, WebSocketPoolSettings, WebSocketSource,
-    to_websocket_url,
+    WebSocketChannelExchange, WebSocketChannelExecution, to_websocket_url,
+};
+pub use websocket::{
+    WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketHookContext, WebSocketPool,
+    WebSocketPoolSettings, WebSocketSource,
 };
 pub use ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
-    WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream,
+    WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream, WsBoxFuture,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -216,7 +225,7 @@ where
 pub type TimedBodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 /// Checked HTTP response whose status is `< 400` and whose body enforces chunk/total timeouts.
-pub struct ExecutedResponse {
+pub(crate) struct ExecutedResponse {
     pub url: String,
     pub status: u16,
     pub headers: BTreeMap<String, String>,
@@ -266,7 +275,7 @@ impl std::fmt::Debug for ExecutedResponse {
 
 /// Executes every HTTP request through one unified middleware + timeout + error-classification pipeline.
 #[derive(Clone)]
-pub struct RequestExecutor {
+pub(crate) struct RequestExecutor {
     transport: Arc<dyn Transport>,
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
 }

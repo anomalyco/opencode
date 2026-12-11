@@ -15,7 +15,7 @@ mod app {
         MediaAsset, Provider, Result, ScoreLevel,
     };
     // #region decisions
-    use opencode_ai::providers::decisions;
+    use opencode_ai::providers::openai;
     // #endregion
 
     pub async fn run(
@@ -61,7 +61,7 @@ mod app {
     }
 
     pub fn default_provider() -> Provider {
-        decisions::openai()
+        openai::provider()
     }
 }
 

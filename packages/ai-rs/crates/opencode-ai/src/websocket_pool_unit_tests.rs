@@ -11,21 +11,21 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
-use opencode_ai::transport::websocket::{
+use crate::transport::websocket::{
     ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
     WebSocketChannelExchange, to_websocket_url,
 };
-use opencode_ai::transport::ws_trait::{
+use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
     WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream, WsBoxFuture,
 };
-use opencode_ai::{
+use crate::{
     AiError, AiErrorReason, HttpContext, NetworkDelivery, NetworkPhase, NetworkRecovery, Timeout,
     TransportOperation, TransportType, WebSocketEventType, WebSocketFallback, WebSocketPool,
     WebSocketPoolSettings,
 };
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -41,7 +41,7 @@ struct RecordedSocket {
     headers: BTreeMap<String, String>,
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
-    inbound_tx: mpsc::UnboundedSender<opencode_ai::Result<Option<WebSocketFrame>>>,
+    inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
 }
 
 impl RecordedSocket {
@@ -95,13 +95,13 @@ struct DuplexChannel {
 }
 
 impl WebSocketChannel for DuplexChannel {
-    fn send(&mut self, _: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn send(&mut self, _: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+    fn recv(&mut self) -> WsBoxFuture<'_, crate::Result<Option<WebSocketFrame>>> {
         Box::pin(async { Ok(None) })
     }
-    fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
         Box::pin(async { Ok(()) })
     }
     fn http(&self) -> Option<&HttpContext> {
@@ -115,13 +115,13 @@ impl WebSocketChannel for DuplexChannel {
 struct MockSink {
     sent: Arc<Mutex<Vec<String>>>,
     closed: Arc<AtomicUsize>,
-    inbound_tx: mpsc::UnboundedSender<opencode_ai::Result<Option<WebSocketFrame>>>,
+    inbound_tx: mpsc::UnboundedSender<crate::Result<Option<WebSocketFrame>>>,
     auto_reply: bool,
     send_error: Option<Arc<dyn Fn() -> AiError + Send + Sync>>,
 }
 
 impl WebSocketSink for MockSink {
-    fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, crate::Result<()>> {
         let WebSocketFrame::Text(text) = frame else {
             return Box::pin(async { Ok(()) });
         };
@@ -138,7 +138,7 @@ impl WebSocketSink for MockSink {
         Box::pin(async { Ok(()) })
     }
 
-    fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+    fn close(&mut self) -> WsBoxFuture<'_, crate::Result<()>> {
         self.closed.fetch_add(1, Ordering::SeqCst);
         let _ = self.inbound_tx.send(Ok(None));
         Box::pin(async { Ok(()) })
@@ -146,11 +146,11 @@ impl WebSocketSink for MockSink {
 }
 
 struct MockStream {
-    rx: mpsc::UnboundedReceiver<opencode_ai::Result<Option<WebSocketFrame>>>,
+    rx: mpsc::UnboundedReceiver<crate::Result<Option<WebSocketFrame>>>,
 }
 
 impl WebSocketStream for MockStream {
-    fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+    fn recv(&mut self) -> WsBoxFuture<'_, crate::Result<Option<WebSocketFrame>>> {
         Box::pin(async move {
             match self.rx.recv().await {
                 Some(item) => item,
@@ -165,7 +165,7 @@ impl WebSocketConnector for DuplexMockConnector {
         &self,
         session: &str,
         handshake: WebSocketHandshake,
-    ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+    ) -> WsBoxFuture<'_, crate::Result<Box<dyn WebSocketChannel>>> {
         let session = session.to_owned();
         let delay = self.connect_delay;
         let connect_error = self.connect_error.clone();
@@ -220,10 +220,7 @@ struct TestDriver {
 }
 
 impl WebSocketChannelDriver for TestDriver {
-    fn create(
-        &mut self,
-        checkpoint: Option<&ChannelCheckpoint>,
-    ) -> opencode_ai::Result<ChannelCreate> {
+    fn create(&mut self, checkpoint: Option<&ChannelCheckpoint>) -> crate::Result<ChannelCreate> {
         if let Some(log) = &self.checkpoints {
             log.lock().unwrap().push(checkpoint.cloned());
         }
@@ -241,7 +238,7 @@ impl WebSocketChannelDriver for TestDriver {
         &mut self,
         _create: &ChannelCreate,
         frame: &str,
-    ) -> opencode_ai::Result<ChannelObservation> {
+    ) -> crate::Result<ChannelObservation> {
         if let Some(f) = &self.observe_override {
             return Ok(f(frame));
         }
@@ -275,7 +272,7 @@ fn make_exchange(
                 Ok(Box::pin(futures_util::stream::once(async move {
                     Ok(format!("fallback:{fb_id}"))
                 }))
-                    as opencode_ai::transport::websocket::FrameStream)
+                    as crate::transport::websocket::FrameStream)
             })
         }),
         driver: Box::new(TestDriver {
@@ -292,7 +289,7 @@ async fn run_pool(
     session: &str,
     exchange: WebSocketChannelExchange,
     idle_timeout: Option<Timeout>,
-) -> opencode_ai::Result<Vec<String>> {
+) -> crate::Result<Vec<String>> {
     let mut opts = WebSocketOptions::session(session);
     opts.idle_timeout = idle_timeout;
     let mut exec = pool.execute(&opts, exchange).await?;
@@ -890,7 +887,7 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
 #[cfg(feature = "websocket")]
 #[tokio::test]
 async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_rejected_upgrade() {
-    use opencode_ai::TungsteniteConnector;
+    use crate::TungsteniteConnector;
     use tokio_tungstenite::tungstenite::Message as WsMsg;
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HsReq, Response as HsResp};
 
@@ -967,7 +964,7 @@ async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_
                     Ok(Box::pin(futures_util::stream::once(async move {
                         Ok(format!("fallback:{fb_id}"))
                     }))
-                        as opencode_ai::transport::websocket::FrameStream)
+                        as crate::transport::websocket::FrameStream)
                 })
             }),
             driver: Box::new(TestDriver {
@@ -1038,7 +1035,7 @@ async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_
                 Ok(Box::pin(futures_util::stream::once(async {
                     Ok("http-fallback-ok".to_owned())
                 }))
-                    as opencode_ai::transport::websocket::FrameStream)
+                    as crate::transport::websocket::FrameStream)
             })
         }),
         driver: Box::new(TestDriver {

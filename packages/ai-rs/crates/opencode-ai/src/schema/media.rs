@@ -13,7 +13,7 @@ use crate::schema::ids::ProviderId;
 use crate::schema::options::NativeMetadata;
 use crate::transport::HttpMiddleware;
 
-pub const OCTET_STREAM: &str = "application/octet-stream";
+pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
 /// Coarse media category derived from a MIME type (mirrors `Media.kindOf` in TS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -251,7 +251,7 @@ impl MediaAsset {
     }
 
     /// Build a bytes asset, sniffing magic bytes when `media_type` is `None`, falling back to `application/octet-stream`.
-    pub fn bytes_opt(data: impl Into<Bytes>, media_type: Option<&str>) -> Self {
+    pub(crate) fn bytes_opt(data: impl Into<Bytes>, media_type: Option<&str>) -> Self {
         let data = data.into();
         let resolved = media_type
             .map(str::to_owned)
@@ -261,7 +261,8 @@ impl MediaAsset {
     }
 
     /// Build a bytes asset sniffing its media type from magic bytes when `media_type` is `None`.
-    pub fn bytes_sniffed(data: impl Into<Bytes>, media_type: Option<&str>) -> Self {
+    #[allow(dead_code)]
+    pub(crate) fn bytes_sniffed(data: impl Into<Bytes>, media_type: Option<&str>) -> Self {
         Self::bytes_opt(data, media_type)
     }
 
@@ -291,7 +292,7 @@ impl MediaAsset {
     }
 
     /// Build a URL asset with optional media type and optional epoch-millisecond expiry.
-    pub fn url_opt(
+    pub(crate) fn url_opt(
         url: impl Into<String>,
         media_type: Option<&str>,
         expires_at: Option<u64>,
@@ -476,7 +477,7 @@ impl MediaAsset {
 
     /// Whether this asset is valid as an image input: either `kind == Image`, or a `Url`/`Ref`
     /// whose media type was not explicitly stated (left for the provider to check).
-    pub fn is_valid_image(&self) -> bool {
+    pub(crate) fn is_valid_image(&self) -> bool {
         self.kind() == MediaKind::Image
             || (matches!(
                 self.source,
@@ -485,10 +486,12 @@ impl MediaAsset {
                 && self.media_type == OCTET_STREAM)
     }
 
-    /// Parse a `data:<media_type>[;...];base64,<payload>` URL into a [`MediaAsset`].
-    pub fn from_data_url(data_url: &str) -> Option<Self> {
-        let rest = if data_url.len() >= 5 && data_url[..5].eq_ignore_ascii_case("data:") {
-            &data_url[5..]
+    /// Parse a `data:<media_type>[;...];base64,<payload>` URL, returning `None` when the value is not a base64 data URL.
+    ///
+    /// Mirrors `Media.parseDataUrl` in `@opencode/ai`.
+    pub fn parse_data_url(value: &str) -> Option<Self> {
+        let rest = if value.len() >= 5 && value[..5].eq_ignore_ascii_case("data:") {
+            &value[5..]
         } else {
             return None;
         };
@@ -506,9 +509,11 @@ impl MediaAsset {
         Some(Self::base64(payload, media_type))
     }
 
-    /// Parse a `data:<mime>;base64,<data>` URL, failing with [`AiErrorReason::InvalidRequest`] if malformed.
-    pub fn parse_data_url(data_url: &str) -> Result<Self> {
-        Self::from_data_url(data_url).ok_or_else(|| {
+    /// Parse a `data:<mime>;base64,<data>` URL, failing with [`AiErrorReason::InvalidRequest`](crate::AiErrorReason::InvalidRequest) if malformed.
+    ///
+    /// Mirrors `Media.fromDataUrl` in `@opencode/ai`.
+    pub fn from_data_url(data_url: &str) -> Result<Self> {
+        Self::parse_data_url(data_url).ok_or_else(|| {
             AiError::invalid_request("Media data URLs must contain a MIME type and base64 data")
         })
     }
@@ -532,7 +537,7 @@ impl MediaAsset {
             }
             MediaAssetInput::Str(value) => {
                 if value.len() >= 5 && value[..5].eq_ignore_ascii_case("data:") {
-                    let mut asset = Self::parse_data_url(&value)?;
+                    let mut asset = Self::from_data_url(&value)?;
                     if let Some(mt) = media_type {
                         asset.media_type = mt.to_owned();
                     }
@@ -603,7 +608,7 @@ impl MediaAsset {
     }
 
     /// Return a `data:<mediaType>;base64,...` URL for inline sources, or the raw URL for `Url` sources.
-    pub fn wire_url(&self) -> Option<String> {
+    pub(crate) fn wire_url(&self) -> Option<String> {
         if let Some(inline) = self.inline() {
             return Some(inline.data_url);
         }
@@ -626,7 +631,7 @@ impl MediaAsset {
     }
 
     /// Decode base64 bytes synchronously for inline sources (`Bytes` or `Base64`).
-    pub fn decode_inline_bytes(&self) -> Result<Option<Bytes>> {
+    pub(crate) fn decode_inline_bytes(&self) -> Result<Option<Bytes>> {
         match &self.source {
             MediaSource::Bytes { data } => Ok(Some(data.clone())),
             MediaSource::Base64 { data } => {
@@ -682,7 +687,7 @@ impl MediaAsset {
             return Some(Self::base64(b64, mime));
         }
         let uri = uri?;
-        if let Some(mut asset) = Self::from_data_url(uri) {
+        if let Some(mut asset) = Self::parse_data_url(uri) {
             asset.media_type = mime.to_owned();
             return Some(asset);
         }
@@ -857,7 +862,7 @@ const EXTENSION_ALIASES: &[(&str, &str)] = &[
 ];
 
 /// Media type of a file's contents: sniffed magic bytes first, then the path's extension.
-pub fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> {
+pub(crate) fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> {
     detect_media_type(bytes).or_else(|| {
         let ext = path.rsplit('.').next()?.to_ascii_lowercase();
         EXTENSIONS
@@ -868,7 +873,11 @@ pub fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> {
 }
 
 /// File extension for a MIME type.
-pub fn media_type_extension(media_type: &str) -> Option<&'static str> {
+#[cfg_attr(
+    not(any(feature = "image", feature = "video", feature = "transcription")),
+    allow(dead_code)
+)]
+pub(crate) fn media_type_extension(media_type: &str) -> Option<&'static str> {
     let base = media_type.split(';').next()?.trim().to_ascii_lowercase();
     if let Some((_, ext)) = EXTENSION_ALIASES.iter().find(|(m, _)| *m == base) {
         return Some(*ext);
@@ -895,5 +904,49 @@ mod bytes_as_base64 {
             .decode(&s)
             .map(Bytes::from)
             .map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::AiErrorReason;
+
+    #[test]
+    fn parse_and_from_data_url_match_ts_semantics() {
+        let parsed: Option<MediaAsset> =
+            MediaAsset::parse_data_url("data:image/png;base64,iVBORw0KGgo=");
+        let asset = parsed.expect("valid data url returns Some");
+        assert_eq!(asset.media_type, "image/png");
+        assert_eq!(
+            asset.source,
+            MediaSource::Base64 {
+                data: "iVBORw0KGgo=".into()
+            }
+        );
+
+        let with_params =
+            MediaAsset::parse_data_url("DATA:text/plain;charset=utf-8;BASE64,aGk=").unwrap();
+        assert_eq!(with_params.media_type, "text/plain");
+
+        assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_none());
+        assert!(MediaAsset::parse_data_url("data:image/png,raw").is_none());
+        assert!(MediaAsset::parse_data_url("data:;base64,aGk=").is_none());
+
+        let strict: Result<MediaAsset> =
+            MediaAsset::from_data_url("data:image/png;base64,iVBORw0KGgo=");
+        assert_eq!(strict.unwrap(), asset);
+
+        for invalid in [
+            "https://example.test/a.png",
+            "data:image/png,raw",
+            "data:;base64,aGk=",
+        ] {
+            let err = MediaAsset::from_data_url(invalid).unwrap_err();
+            assert!(
+                matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+                "expected InvalidRequest for {invalid}, got {err:?}"
+            );
+        }
     }
 }

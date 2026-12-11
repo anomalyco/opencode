@@ -15,6 +15,12 @@ use crate::provider::{AuthSource, Provider};
 use crate::schema::tools::ToolDefinition;
 use crate::secret::Secret;
 
+#[cfg(feature = "decision")]
+pub use crate::protocols::openai_decisions::{OpenAiDecisionOptions, PromptCacheOptions};
+#[cfg(feature = "embedding")]
+pub use crate::protocols::openai_embeddings::OpenAiEmbeddingOptions;
+#[cfg(feature = "image")]
+pub use crate::protocols::openai_images::OpenAiImageOptions;
 pub use crate::protocols::openai_responses::{
     AllowedTools, ContextManagementEntry, OpenAiResponsesOptions, ReasoningContext, ReasoningMode,
     ServiceTier, StreamOptions, TextVerbosity, Truncation,
@@ -24,7 +30,7 @@ pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
 #[cfg(feature = "transcription")]
 pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 /// Build the default OpenAI provider reading `OPENAI_API_KEY` lazily on each request.
 ///
@@ -85,8 +91,11 @@ impl OpenAiProviderBuilder {
             Some(key) => AuthSource::bearer(key),
             None => AuthSource::bearer_env(["OPENAI_API_KEY"]),
         };
+        let base_url = self.base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
+        #[cfg(feature = "image")]
+        let is_chatgpt_backend = base_url.starts_with("https://chatgpt.com/");
         let mut pb = Provider::builder("openai")
-            .base_url(self.base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_owned()))
+            .base_url(base_url)
             .auth(auth)
             .api(openai_responses::api().with(|o| {
                 o.native_defaults_fn = Some(Arc::new(
@@ -99,6 +108,27 @@ impl OpenAiProviderBuilder {
                 o.capabilities.affinity = Some(true);
             }));
 
+        #[cfg(feature = "image")]
+        {
+            let image_api = if is_chatgpt_backend {
+                crate::protocols::openai_images::variant(
+                    None,
+                    crate::protocols::openai_images::OpenAiImageInput::JsonEdits,
+                    crate::protocols::openai_images::OpenAiImageField::ImageArray,
+                )
+            } else {
+                crate::protocols::openai_images::api()
+            };
+            pb = pb.api(image_api);
+        }
+        #[cfg(feature = "embedding")]
+        {
+            pb = pb.api(crate::protocols::openai_embeddings::api());
+        }
+        #[cfg(feature = "decision")]
+        {
+            pb = pb.api(crate::protocols::openai_decisions::api());
+        }
         #[cfg(feature = "speech")]
         {
             pb = pb.api(openai_speech::api());

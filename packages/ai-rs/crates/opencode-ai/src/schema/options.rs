@@ -17,7 +17,7 @@ pub type NativeOptions = Map<String, Value>;
 pub type NativeMetadata = BTreeMap<String, Map<String, Value>>;
 
 /// Deep-merge two JSON objects, with `overlay` winning on conflicts (recursively for nested objects).
-pub fn deep_merge_json(base: &mut Map<String, Value>, overlay: Map<String, Value>) {
+pub(crate) fn deep_merge_json(base: &mut Map<String, Value>, overlay: Map<String, Value>) {
     for (key, value) in overlay {
         match (base.get_mut(&key), value) {
             (Some(Value::Object(dst)), Value::Object(src)) => deep_merge_json(dst, src),
@@ -132,7 +132,7 @@ impl CacheHint {
 }
 
 /// Check whether `value` matches the models.dev cache TTL grammar (`^\d+(ms|s|m|h|d)$`).
-pub fn is_valid_cache_ttl(value: &str) -> bool {
+pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     let suffix_len = if value.ends_with("ms") {
         2
     } else if value.ends_with(['s', 'm', 'h', 'd']) {

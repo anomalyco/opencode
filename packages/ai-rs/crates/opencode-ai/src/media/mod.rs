@@ -9,11 +9,11 @@ pub mod embedding;
 pub mod extraction;
 #[cfg(feature = "image")]
 pub mod image;
-pub mod io;
+pub(crate) mod io;
 pub mod job;
-pub mod multipart;
+pub(crate) mod multipart;
 #[cfg(any(feature = "image", feature = "video"))]
-pub mod protocol;
+pub(crate) mod protocol;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(feature = "transcription")]
@@ -62,17 +62,17 @@ use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor};
 
 /// Whether a streaming media protocol was invoked via `generate` or `stream`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaMode {
+pub(crate) enum MediaMode {
     Generate,
     Stream,
 }
 
 /// Ordered query parameters supporting repeated keys (`keyterm=a&keyterm=b`).
-pub type MediaQuery = Vec<(String, String)>;
+pub(crate) type MediaQuery = Vec<(String, String)>;
 
 /// Encoded outbound media body produced by a protocol.
 #[derive(Debug, Clone)]
-pub enum MediaBody {
+pub(crate) enum MediaBody {
     Json {
         value: Map<String, Value>,
         query: MediaQuery,
@@ -85,6 +85,7 @@ pub enum MediaBody {
         content_type: String,
         query: MediaQuery,
     },
+    #[allow(dead_code)]
     Empty {
         query: MediaQuery,
     },
@@ -134,7 +135,7 @@ impl MediaBody {
 /// Lightweight metadata extracted from an encoded [`MediaBody`] before consuming it in transport,
 /// avoiding cloning large JSON or multipart payloads.
 #[derive(Debug, Clone, Default)]
-pub struct SentBodyMeta {
+pub(crate) struct SentBodyMeta {
     pub response_format: Option<String>,
     pub stream_format: Option<String>,
 }
@@ -241,7 +242,7 @@ pub(crate) fn build_media_url(
 
 /// Helper passed to queued protocols' `prepare` hook (e.g. AssemblyAI `/v2/upload`).
 #[derive(Clone)]
-pub struct MediaSender {
+pub(crate) struct MediaSender {
     pub(crate) executor: RequestExecutor,
     pub(crate) model: Model,
     pub(crate) http: HttpOptions,

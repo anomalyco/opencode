@@ -25,5 +25,5 @@ pub async fn generate_with(
     request: ExtractionRequest,
     options: RunOptions,
 ) -> Result<ExtractionResponse> {
-    crate::media::extraction::execute_extraction(client.executor(), request, options).await
+    crate::media::extraction::execute_extraction(client.executor()?, request, options).await
 }

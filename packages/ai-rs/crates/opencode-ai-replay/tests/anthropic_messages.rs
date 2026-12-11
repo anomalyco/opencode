@@ -893,7 +893,7 @@ fn thinking_signature_compatibility_inference_and_overrides() {
             .api_key("test")
             .model("k3"),
         anthropic_compatible::provider_with_id("moonshotai", "https://api.moonshot.ai/anthropic")
-            .auth_token("test")
+            .auth(opencode_ai::AuthSource::bearer("test"))
             .model("kimi-k2.6"),
         anthropic_compatible::provider_with_id("opencode", "https://compatible.test/v1")
             .api_key("test")
@@ -918,11 +918,14 @@ fn thinking_signature_compatibility_inference_and_overrides() {
         "https://api.kimi.com/coding/v1/",
     )
     .api_key("test")
-    .compatibility(Compatibility {
-        require_signature: Some(true),
-        ..Compatibility::default()
-    })
-    .model("k3");
+    .model_with(
+        "k3",
+        ModelDefinition::default().compatibility(Compatibility {
+            require_signature: Some(true),
+            ..Compatibility::default()
+        }),
+    )
+    .unwrap();
     let c = client
         .compile_request(&Request::messages(forced_sig, [unsigned_msg()]).cache(CachePolicy::None))
         .unwrap();
@@ -2019,10 +2022,16 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         assert_eq!(sys_count, usize::from(supported), "model {id}");
     }
 
-    let forced_off = opus5.with_capabilities(Capabilities {
-        reasoning_updates: Some(false),
-        ..Capabilities::default()
-    });
+    let forced_off = anthropic::provider()
+        .api_key("test")
+        .model_with(
+            opus5.id(),
+            ModelDefinition::default().capabilities(Capabilities {
+                reasoning_updates: Some(false),
+                ..Capabilities::default()
+            }),
+        )
+        .unwrap();
     let c = client
         .compile_request(
             &Request::messages(
@@ -2047,14 +2056,20 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
     let t2 = simple_tool("calc", "Calc");
 
     // With capabilities.tool_updates on Opus 4.8, emits tool_addition/tool_removal + beta header
-    let opus48 = anthropic_model("claude-opus-4-8").with_capabilities(Capabilities {
-        tool_updates: Some(vec![
-            ToolUpdateKind::Add,
-            ToolUpdateKind::Remove,
-            ToolUpdateKind::Replace,
-        ]),
-        ..Capabilities::default()
-    });
+    let opus48 = anthropic::provider()
+        .api_key("test")
+        .model_with(
+            "claude-opus-4-8",
+            ModelDefinition::default().capabilities(Capabilities {
+                tool_updates: Some(vec![
+                    ToolUpdateKind::Add,
+                    ToolUpdateKind::Remove,
+                    ToolUpdateKind::Replace,
+                ]),
+                ..Capabilities::default()
+            }),
+        )
+        .unwrap();
     let in_place = client
         .compile_request(
             &Request::messages(
@@ -2135,7 +2150,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
     let a_tok = client
         .compile_request(&Request::prompt(
             anthropic::provider()
-                .auth_token("tok-1")
+                .auth(opencode_ai::AuthSource::bearer("tok-1"))
                 .model("claude-haiku-4-5"),
             "hi",
         ))

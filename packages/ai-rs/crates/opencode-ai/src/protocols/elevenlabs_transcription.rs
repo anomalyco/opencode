@@ -21,7 +21,6 @@ use crate::schema::media::media_type_extension;
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 pub const PATH: &str = "/v1/speech-to-text";
 
 const RESERVED_FORM_FIELDS: &[&str] = &[

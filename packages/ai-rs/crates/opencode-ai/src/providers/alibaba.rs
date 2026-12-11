@@ -10,6 +10,9 @@ use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::Compatibility;
 use crate::schema::tools::ToolDefinition;
 
+#[cfg(feature = "image")]
+pub use crate::protocols::alibaba_images::AlibabaImageOptions;
+
 pub const REGION_AP_SOUTHEAST_1: &str = "ap-southeast-1";
 pub const REGION_CN_BEIJING: &str = "cn-beijing";
 pub const REGION_CN_HONGKONG: &str = "cn-hongkong";
@@ -70,9 +73,20 @@ impl AlibabaConfig {
 /// then `ALIBABA_API_KEY`.
 ///
 /// Serves `chat-completions` (default), `messages`, and `responses`.
+struct AlibabaUrls {
+    compatible: String,
+    messages: String,
+    #[cfg_attr(not(feature = "image"), allow(dead_code))]
+    images: String,
+}
+
 pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
-    let resolved_urls: (String, String, String) = if let Some(base_url) = config.base_url {
-        (base_url.clone(), base_url.clone(), base_url)
+    let urls = if let Some(base_url) = config.base_url {
+        AlibabaUrls {
+            compatible: base_url.clone(),
+            messages: base_url.clone(),
+            images: base_url,
+        }
     } else {
         let region = config.region.as_deref().ok_or_else(|| {
             AiError::new(AiErrorReason::ProviderConfiguration {
@@ -94,46 +108,49 @@ pub fn try_provider(config: AlibabaConfig) -> Result<Provider> {
         urls_for_host(&host)
     };
 
-    let (chat_base, messages_base, responses_base) = resolved_urls;
-    Ok(build_alibaba_provider(
-        chat_base,
-        messages_base,
-        responses_base,
-    ))
+    Ok(build_alibaba_provider(urls))
 }
 
-fn urls_for_host(host: &str) -> (String, String, String) {
-    (
-        format!("https://{host}/compatible-mode/v1"),
-        format!("https://{host}/apps/anthropic/v1"),
-        format!("https://{host}/compatible-mode/v1"),
-    )
+fn urls_for_host(host: &str) -> AlibabaUrls {
+    AlibabaUrls {
+        compatible: format!("https://{host}/compatible-mode/v1"),
+        messages: format!("https://{host}/apps/anthropic/v1"),
+        images: format!("https://{host}/api/v1"),
+    }
 }
 
-fn build_alibaba_provider(
-    chat_base: String,
-    messages_base: String,
-    responses_base: String,
-) -> Provider {
-    Provider::builder("alibaba")
+fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
+    let mut pb = Provider::builder("alibaba")
         .auth(AuthSource::bearer_env([
             "DASHSCOPE_API_KEY",
             "ALIBABA_API_KEY",
         ]))
         .api(alibaba_chat::api().with(|o| {
-            o.base_url = Some(chat_base);
+            o.base_url = Some(urls.compatible.clone());
         }))
         .api(alibaba_messages::api().with(|o| {
-            o.base_url = Some(messages_base);
+            o.base_url = Some(urls.messages);
             o.compatibility = Compatibility {
                 require_signature: Some(false),
                 ..Compatibility::default()
             };
         }))
         .api(alibaba_responses::api().with(|o| {
-            o.base_url = Some(responses_base);
-        }))
-        .build_builtin()
+            o.base_url = Some(urls.compatible.clone());
+        }));
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::alibaba_images::api().with(|o| {
+            o.base_url = Some(urls.images);
+        }));
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
+            o.base_url = Some(urls.compatible);
+        }));
+    }
+    pb.build_builtin()
 }
 
 /// Build an Alibaba Model Studio provider for a shared region (e.g. `ap-southeast-1`).
@@ -148,14 +165,17 @@ pub fn provider_workspace(region: impl Into<String>, workspace_id: impl Into<Str
         workspace_id.into(),
         region.into()
     );
-    let (chat_base, messages_base, responses_base) = urls_for_host(&host);
-    build_alibaba_provider(chat_base, messages_base, responses_base)
+    build_alibaba_provider(urls_for_host(&host))
 }
 
 /// Build an Alibaba Model Studio provider with a complete base URL override across all APIs.
 pub fn provider_base_url(base_url: impl Into<String>) -> Provider {
     let base_url = base_url.into();
-    build_alibaba_provider(base_url.clone(), base_url.clone(), base_url)
+    build_alibaba_provider(AlibabaUrls {
+        compatible: base_url.clone(),
+        messages: base_url.clone(),
+        images: base_url,
+    })
 }
 
 /// Alibaba's hosted `web_search` tool for Responses.

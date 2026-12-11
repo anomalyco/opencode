@@ -8,11 +8,11 @@ mod example {
 
     use futures_util::StreamExt;
     use opencode_ai::{
-        AwaitOptions, Client, PollConfig, Result, VideoEvent, VideoRequest, providers::videos,
+        AwaitOptions, Client, PollConfig, Result, VideoEvent, VideoRequest, providers::xai,
     };
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<&'static str>> {
-        let mut provider = videos::xai();
+        let mut provider = xai::provider();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

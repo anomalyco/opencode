@@ -64,8 +64,8 @@ mod tests {
 
     use opencode_ai::providers::openai_compatible;
     use opencode_ai::{
-        Client, Compatibility, FinishReason, JsonSchema, MaxTokensField, Message, Request, Tool,
-        ToolResultPart, ToolResultValue,
+        Client, Compatibility, FinishReason, JsonSchema, MaxTokensField, Message, ModelDefinition,
+        Request, Tool, ToolResultPart, ToolResultValue,
     };
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
     use serde::Deserialize;
@@ -94,12 +94,15 @@ mod tests {
         let model =
             openai_compatible::provider_with_id("deepinfra", "https://api.deepinfra.com/v1/openai")
                 .api_key("fixture")
-                .compatibility(Compatibility {
-                    max_tokens_field: Some(MaxTokensField::MaxTokens),
-                    require_reasoning: Some(true),
-                    ..Default::default()
-                })
-                .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+                .model_with(
+                    "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                    ModelDefinition::default().compatibility(Compatibility {
+                        max_tokens_field: Some(MaxTokensField::MaxTokens),
+                        require_reasoning: Some(true),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
 
         let weather =
             Tool::typed_decl::<WeatherInput>("get_weather", "Get current weather for a city.");

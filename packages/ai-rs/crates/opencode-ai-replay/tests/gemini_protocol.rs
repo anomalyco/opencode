@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
-use opencode_ai::protocols::gemini::{GeminiOptions, GeminiThinkingConfig, SafetySetting};
-use opencode_ai::providers::{google, google_vertex};
+use opencode_ai::providers::google::{self, GeminiOptions, GeminiThinkingConfig, SafetySetting};
+use opencode_ai::providers::google_vertex;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Client, FinishDetails, FinishReason,
     HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, Model, ModelDefinition,
@@ -166,15 +165,11 @@ async fn collect_events_and_response(
     client: &Client,
     request: Request,
 ) -> (Vec<StreamEvent>, opencode_ai::TextResponse) {
-    let mut stream = client.stream(request).await.unwrap();
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(item) = stream.next().await {
-        let ev = item.unwrap();
-        events.push(ev.clone());
-        fold.push(ev);
-    }
-    (events, fold.complete().expect("finish event emitted"))
+    let stream = client.stream(request).await.unwrap();
+    let (res, events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .expect("finish event emitted");
+    (events, res)
 }
 
 fn lookup_tool() -> ToolDefinition {

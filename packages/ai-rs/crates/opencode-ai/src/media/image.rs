@@ -203,7 +203,7 @@ impl Stream for ImageEventStream {
 /// Fold a completed sequence of [`ImageEvent`]s into an [`ImageResponse`].
 ///
 /// Fails with [`ProviderProblem::IncompleteStream`] if no `Finish` event is present.
-pub fn collect_image_response(events: &[ImageEvent]) -> Result<ImageResponse> {
+pub(crate) fn collect_image_response(events: &[ImageEvent]) -> Result<ImageResponse> {
     let finish = events.iter().find_map(|event| match event {
         ImageEvent::Finish(f) => Some((f.usage.clone(), f.native.clone(), f.warnings.clone())),
         _ => None,
@@ -270,6 +270,15 @@ impl<'a> ImageClient<'a> {
         await_options: AwaitOptions,
         run_options: RunOptions,
     ) -> Result<ImageResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.image.generate else {
+                return Err(crate::testing::TestBackend::not_implemented(
+                    "image.generate",
+                ));
+            };
+            return handler(request).await;
+        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         match protocol.kind() {
@@ -323,6 +332,13 @@ impl<'a> ImageClient<'a> {
         await_options: AwaitOptions,
         run_options: RunOptions,
     ) -> Result<ImageEventStream> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.image.stream else {
+                return Err(crate::testing::TestBackend::not_implemented("image.stream"));
+            };
+            return handler(request).await;
+        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         match protocol.kind() {
@@ -373,6 +389,13 @@ impl<'a> ImageClient<'a> {
         request: ImageRequest,
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.image.start else {
+                return Err(crate::testing::TestBackend::not_implemented("image.start"));
+            };
+            return handler(request).await;
+        }
         let protocol = image_protocol(&request.model)?;
         validate_image_request(&request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
@@ -395,6 +418,13 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
         run_options: RunOptions,
     ) -> Result<GenerationStatus> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.image.status else {
+                return Err(crate::testing::TestBackend::not_implemented("image.status"));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let route = self.attach(model, id, "status", job_options, run_options)?;
         route.status().await
     }
@@ -412,6 +442,13 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
         run_options: RunOptions,
     ) -> Result<ImageResponse> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.image.result else {
+                return Err(crate::testing::TestBackend::not_implemented("image.result"));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let route = self.attach(model, id, "result", job_options, run_options)?;
         route.result().await
     }
@@ -429,6 +466,13 @@ impl<'a> ImageClient<'a> {
         job_options: JobOptions,
         run_options: RunOptions,
     ) -> Result<()> {
+        self.client.ensure_not_disposed()?;
+        if let Some(test) = self.client.test_backend() {
+            let Some(handler) = &test.image.cancel else {
+                return Err(crate::testing::TestBackend::not_implemented("image.cancel"));
+            };
+            return handler(model.clone(), id.to_owned()).await;
+        }
         let route = self.attach(model, id, "cancel", job_options, run_options)?;
         match route.cancel() {
             Some(fut) => fut.await,

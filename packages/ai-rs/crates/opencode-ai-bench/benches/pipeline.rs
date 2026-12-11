@@ -3,19 +3,11 @@ use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
 use divan::counter::BytesCount;
-use opencode_ai::api::LanguageProtocol;
-use opencode_ai::protocols::anthropic_messages::{
-    AnthropicMessagesProtocol, AnthropicOptions, AnthropicThinking,
-};
-use opencode_ai::protocols::bedrock_converse::BedrockConverseProtocol;
-use opencode_ai::protocols::google_interactions::GoogleInteractionsProtocol;
-use opencode_ai::protocols::open_responses::OpenResponsesProtocol;
-use opencode_ai::protocols::openai_chat::OpenAiChatProtocol;
+use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
 use opencode_ai::providers::{amazon_bedrock, anthropic, google, openai_compatible, opencode};
-use opencode_ai::response::ResponseFold;
 use opencode_ai::schema::events::{
-    FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent, StreamEvent,
-    TextDeltaEvent, TextEndEvent, TextStartEvent,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
 };
 use opencode_ai::schema::finish::{FinishDetails, FinishReason};
 use opencode_ai::schema::messages::{
@@ -23,9 +15,9 @@ use opencode_ai::schema::messages::{
 };
 use opencode_ai::schema::options::CachePolicy;
 use opencode_ai::schema::tools::{ToolChoice, ToolDefinition, ToolResultValue};
-use opencode_ai::transport::sse::{SseDecoder, SseOptions};
-use opencode_ai::transport::{ExecutedResponse, TimedBodyStream};
-use opencode_ai::transport::{HttpRequest, Transport};
+use opencode_ai::transport::{
+    BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError,
+};
 use opencode_ai::{Client, ModelDefinition, Request};
 use opencode_ai_replay::{Cassette, CassetteTransport, Interaction, RedactOptions, load_cassette};
 use serde_json::{Map, json};
@@ -117,23 +109,50 @@ static OPENCODE_MESSAGES_CASSETTE: LazyLock<Cassette> = LazyLock::new(|| {
         .cassette
 });
 
-fn chunked_body(raw: &Bytes, chunk_size: usize) -> TimedBodyStream {
-    let chunks: Vec<opencode_ai::Result<Bytes>> = (0..raw.len())
-        .step_by(chunk_size)
-        .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
-        .collect();
-    Box::pin(futures_util::stream::iter(chunks))
+struct StaticChunkTransport {
+    raw: Bytes,
+    chunk_size: usize,
+    content_type: &'static str,
 }
 
-fn executed_response(url: &str, body: TimedBodyStream) -> ExecutedResponse {
-    ExecutedResponse {
-        url: url.to_owned(),
-        status: 200,
-        headers: BTreeMap::from([(
-            "content-type".to_owned(),
-            "text/event-stream; charset=utf-8".to_owned(),
-        )]),
-        body,
+impl StaticChunkTransport {
+    fn sse(raw: Bytes, chunk_size: usize) -> Arc<Self> {
+        Arc::new(Self {
+            raw,
+            chunk_size,
+            content_type: "text/event-stream; charset=utf-8",
+        })
+    }
+
+    fn eventstream(raw: Bytes, chunk_size: usize) -> Arc<Self> {
+        Arc::new(Self {
+            raw,
+            chunk_size,
+            content_type: "application/vnd.amazon.eventstream",
+        })
+    }
+}
+
+impl Transport for StaticChunkTransport {
+    fn send(
+        &self,
+        _request: HttpRequest,
+    ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+        let raw = self.raw.clone();
+        let chunk_size = self.chunk_size.max(1);
+        let content_type = self.content_type;
+        Box::pin(async move {
+            let chunks: Vec<std::result::Result<Bytes, TransportError>> = (0..raw.len())
+                .step_by(chunk_size)
+                .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
+                .collect();
+            let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
+            Ok(HttpResponse {
+                status: 200,
+                headers: BTreeMap::from([("content-type".to_owned(), content_type.to_owned())]),
+                body,
+            })
+        })
     }
 }
 
@@ -187,74 +206,33 @@ fn sample_conversation() -> Vec<Message> {
 }
 
 // =============================================================================
-// 1. SSE Parsing Throughput (real cassette bodies)
-// =============================================================================
-
-#[divan::bench_group(name = "sse_parse")]
-mod sse_parse {
-    use super::*;
-
-    fn run_sse(raw: &[u8], chunk_size: usize, include_done: bool) -> usize {
-        let mut decoder = SseDecoder::new(SseOptions {
-            include_done,
-            allowed_events: None,
-        });
-        let mut count = 0usize;
-        for chunk in raw.chunks(chunk_size) {
-            count += decoder.push(chunk).expect("valid sse").len();
-        }
-        count += decoder.finish().expect("valid sse finish").len();
-        count
-    }
-
-    #[divan::bench]
-    fn openai_chat_single_chunk(bencher: divan::Bencher) {
-        let raw = &*OPENAI_CHAT_SSE;
-        bencher
-            .counter(BytesCount::of_slice(raw.as_ref()))
-            .bench(|| run_sse(divan::black_box(raw.as_ref()), raw.len(), true));
-    }
-
-    #[divan::bench]
-    fn openai_chat_256b_chunks(bencher: divan::Bencher) {
-        let raw = &*OPENAI_CHAT_SSE;
-        bencher
-            .counter(BytesCount::of_slice(raw.as_ref()))
-            .bench(|| run_sse(divan::black_box(raw.as_ref()), 256, true));
-    }
-
-    #[divan::bench]
-    fn openai_responses_256b_chunks(bencher: divan::Bencher) {
-        let raw = &*OPENAI_RESPONSES_SSE;
-        bencher
-            .counter(BytesCount::of_slice(raw.as_ref()))
-            .bench(|| run_sse(divan::black_box(raw.as_ref()), 256, false));
-    }
-
-    #[divan::bench]
-    fn anthropic_messages_256b_chunks(bencher: divan::Bencher) {
-        let raw = &*ANTHROPIC_SSE;
-        bencher
-            .counter(BytesCount::of_slice(raw.as_ref()))
-            .bench(|| run_sse(divan::black_box(raw.as_ref()), 256, false));
-    }
-
-    #[divan::bench]
-    fn gemini_interactions_256b_chunks(bencher: divan::Bencher) {
-        let raw = &*GEMINI_INTERACTIONS_SSE;
-        bencher
-            .counter(BytesCount::of_slice(raw.as_ref()))
-            .bench(|| run_sse(divan::black_box(raw.as_ref()), 256, false));
-    }
-}
-
-// =============================================================================
-// 2. Protocol Stream Decoding + ResponseFold (real cassette bodies)
+// 1. Protocol Stream Decoding + Folding (real cassette bodies via public Client)
 // =============================================================================
 
 #[divan::bench_group(name = "protocol_decode")]
 mod protocol_decode {
     use super::*;
+
+    #[divan::bench]
+    fn openai_chat_single_chunk(bencher: divan::Bencher) {
+        let raw = &*OPENAI_CHAT_SSE;
+        let model = openai_compatible::provider_with_id("groq", "https://api.groq.com/openai/v1")
+            .api_key("bench")
+            .model("qwen/qwen3.6-27b");
+        let req = Request::prompt(model, "bench");
+        let client = Client::builder()
+            .transport(StaticChunkTransport::sse(raw.clone(), raw.len()))
+            .build()
+            .expect("client");
+
+        bencher
+            .counter(BytesCount::of_slice(raw.as_ref()))
+            .bench(|| {
+                RUNTIME.block_on(async {
+                    divan::black_box(client.generate(req.clone()).await.expect("decode chat"))
+                })
+            });
+    }
 
     #[divan::bench]
     fn openai_chat_decode_and_fold(bencher: divan::Bencher) {
@@ -263,18 +241,16 @@ mod protocol_decode {
             .api_key("bench")
             .model("qwen/qwen3.6-27b");
         let req = Request::prompt(model, "bench");
-        let protocol = OpenAiChatProtocol;
+        let client = Client::builder()
+            .transport(StaticChunkTransport::sse(raw.clone(), 256))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
-                    divan::black_box(stream.collect_response().await.expect("decode chat"))
+                    divan::black_box(client.generate(req.clone()).await.expect("decode chat"))
                 })
             });
     }
@@ -286,18 +262,21 @@ mod protocol_decode {
             .api_key("bench")
             .model("claude-sonnet-4-6");
         let req = Request::prompt(model, "bench");
-        let protocol = AnthropicMessagesProtocol;
+        let client = Client::builder()
+            .transport(StaticChunkTransport::sse(raw.clone(), 256))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://api.anthropic.com/v1/messages",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
-                    divan::black_box(stream.collect_response().await.expect("decode anthropic"))
+                    divan::black_box(
+                        client
+                            .generate(req.clone())
+                            .await
+                            .expect("decode anthropic"),
+                    )
                 })
             });
     }
@@ -305,20 +284,23 @@ mod protocol_decode {
     #[divan::bench]
     fn bedrock_converse_decode_and_fold(bencher: divan::Bencher) {
         let raw = &*BEDROCK_EVENTSTREAM;
-        let model = amazon_bedrock::provider().model("us.anthropic.claude-sonnet-4-6-v1:0");
+        let model = amazon_bedrock::builder()
+            .api_key("bench")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock provider")
+            .model("us.anthropic.claude-sonnet-4-6-v1:0");
         let req = Request::prompt(model, "bench");
-        let protocol = BedrockConverseProtocol;
+        let client = Client::builder()
+            .transport(StaticChunkTransport::eventstream(raw.clone(), 256))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://bedrock-runtime.us-east-1.amazonaws.com/model/bench/converse-stream",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
-                    divan::black_box(stream.collect_response().await.expect("decode bedrock"))
+                    divan::black_box(client.generate(req.clone()).await.expect("decode bedrock"))
                 })
             });
     }
@@ -328,18 +310,21 @@ mod protocol_decode {
         let raw = &*OPENAI_RESPONSES_SSE;
         let model = opencode::provider().api_key("bench").model("gpt-5.5");
         let req = Request::prompt(model, "bench");
-        let protocol = OpenResponsesProtocol;
+        let client = Client::builder()
+            .transport(StaticChunkTransport::sse(raw.clone(), 256))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://api.openai.com/v1/responses",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
-                    divan::black_box(stream.collect_response().await.expect("decode responses"))
+                    divan::black_box(
+                        client
+                            .generate(req.clone())
+                            .await
+                            .expect("decode responses"),
+                    )
                 })
             });
     }
@@ -352,20 +337,18 @@ mod protocol_decode {
             .model_with("gemini-2.5-flash", ModelDefinition::api("interactions"))
             .expect("google interactions model");
         let req = Request::prompt(model, "bench");
-        let protocol = GoogleInteractionsProtocol;
+        let client = Client::builder()
+            .transport(StaticChunkTransport::sse(raw.clone(), 256))
+            .build()
+            .expect("client");
 
         bencher
             .counter(BytesCount::of_slice(raw.as_ref()))
             .bench(|| {
                 RUNTIME.block_on(async {
-                    let resp = executed_response(
-                        "https://generativelanguage.googleapis.com/v1beta/interactions",
-                        chunked_body(raw, 256),
-                    );
-                    let stream = protocol.decode_stream(&req, resp);
                     divan::black_box(
-                        stream
-                            .collect_response()
+                        client
+                            .generate(req.clone())
                             .await
                             .expect("decode interactions"),
                     )
@@ -416,17 +399,19 @@ mod protocol_decode {
         }));
 
         bencher.bench_local(|| {
-            let mut fold = ResponseFold::new();
-            for ev in events.iter().cloned() {
-                fold.push(ev);
-            }
-            divan::black_box(fold.complete().expect("complete"))
+            let batch = events.clone();
+            let stream = EventStream::new(Box::pin(futures_util::stream::iter(
+                batch.into_iter().map(Ok),
+            )));
+            RUNTIME.block_on(async {
+                divan::black_box(stream.collect_response().await.expect("complete"))
+            })
         });
     }
 }
 
 // =============================================================================
-// 3. Request Lowering (Client::compile_request)
+// 2. Request Lowering (Client::compile_request)
 // =============================================================================
 
 #[divan::bench_group(name = "request_lower")]
@@ -470,7 +455,7 @@ mod request_lower {
 }
 
 // =============================================================================
-// 4. End-to-End Replay Transport (CassetteTransport + RequestExecutor + decode)
+// 3. End-to-End Replay Transport (CassetteTransport + RequestExecutor + decode)
 // =============================================================================
 
 #[divan::bench_group(name = "replay_e2e")]

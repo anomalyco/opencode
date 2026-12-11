@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{zai, zai_coding_plan};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
@@ -100,16 +99,10 @@ fn restroom_png() -> Vec<u8> {
 }
 
 async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
-    let mut stream = client.stream(req).await.expect("stream opens");
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let ev = ev.expect("stream event ok");
-        fold.push(ev.clone());
-        events.push(ev);
-    }
-    let response = fold.complete().expect("response finished");
-    (response, events)
+    let stream = client.stream(req).await.expect("stream opens");
+    opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .expect("response finished")
 }
 
 fn assert_usage(res: &TextResponse) {
@@ -357,8 +350,10 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
     for ty in ["enabled", "adaptive", "disabled"] {
         let model = zai_coding_plan::provider()
             .api_key("fixture")
-            .native_default("thinking", json!({ "type": ty }))
-            .model_with("glm-5.3", ModelDefinition::api("messages"))
+            .model_with(
+                "glm-5.3",
+                ModelDefinition::api("messages").native_default("thinking", json!({ "type": ty })),
+            )
             .unwrap();
         let compiled = client
             .compile_request(&Request::prompt(model, "Hello"))
@@ -422,8 +417,12 @@ fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning()
     let client = offline_client();
     let model = zai::provider()
         .api_key("fixture")
-        .native_default("thinking", json!({ "clear_thinking": "false" }))
-        .model("glm-5.3");
+        .model_with(
+            "glm-5.3",
+            ModelDefinition::default()
+                .native_default("thinking", json!({ "clear_thinking": "false" })),
+        )
+        .unwrap();
     let err = client
         .compile_request(&Request::prompt(model, "Hello"))
         .unwrap_err();
@@ -483,12 +482,16 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
         let model = zai::provider()
             .api_key("fixture")
             .base_url("https://gateway.example/custom")
-            .native_default(
-                "thinking",
-                json!({ "type": "enabled", "clear_thinking": true }),
+            .model_with(
+                "glm-5.3",
+                ModelDefinition::default()
+                    .native_default(
+                        "thinking",
+                        json!({ "type": "enabled", "clear_thinking": true }),
+                    )
+                    .native_default("reasoningEffort", "high"),
             )
-            .native_default("reasoningEffort", "high")
-            .model("glm-5.3");
+            .unwrap();
 
         client
             .generate(
@@ -555,12 +558,16 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             }))
             .build()
             .unwrap();
-        let coding = zai_coding_plan::provider()
+        let model = zai_coding_plan::provider()
             .api_key("fixture")
             .base_url("https://gateway.example/messages/v1")
-            .native_default("thinking", json!({ "type": "enabled" }))
-            .native_default("effort", "max");
-        let model = zai_coding_plan::messages_model(&coding, "glm-5.3");
+            .model_with(
+                "glm-5.3",
+                ModelDefinition::api("messages")
+                    .native_default("thinking", json!({ "type": "enabled" }))
+                    .native_default("effort", "max"),
+            )
+            .unwrap();
         client
             .generate(Request::prompt(model, "Hello").native_entry("effort", "high"))
             .await
@@ -591,14 +598,15 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
         ("zai-chat/glm-5-3-streams-max-effort", Some("max")),
     ] {
         let (client, transport) = client_for(slug);
-        let mut provider = zai::provider().api_key("fixture");
+        let provider = zai::provider().api_key("fixture");
+        let mut def = ModelDefinition::default();
         if let Some(e) = effort {
-            provider = provider.native_default("reasoningEffort", e);
+            def = def.native_default("reasoningEffort", e);
         }
         let (res, _) = collect_events(
             &client,
             Request::prompt(
-                provider.model("glm-5.3"),
+                provider.model_with("glm-5.3", def).unwrap(),
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
             .max_tokens(4096),
@@ -618,14 +626,18 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
     {
         let slug = "zai-chat/glm-5-3-preserves-reasoning-through-a-tool-loop-and-follow-up";
         let (client, transport) = client_for(slug);
-        let provider = zai::provider()
+        let model = zai::provider()
             .api_key("fixture")
-            .native_default("reasoningEffort", "high")
-            .native_default(
-                "thinking",
-                json!({ "type": "enabled", "clear_thinking": false }),
-            );
-        let model = zai::chat_model(&provider, "glm-5.3");
+            .model_with(
+                "glm-5.3",
+                ModelDefinition::api("chat-completions")
+                    .native_default("reasoningEffort", "high")
+                    .native_default(
+                        "thinking",
+                        json!({ "type": "enabled", "clear_thinking": false }),
+                    ),
+            )
+            .unwrap();
         let prompt = "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.";
         let make_req = |messages: Vec<Message>| {
             Request::messages(model.clone(), messages)
@@ -682,8 +694,12 @@ async fn replays_all_zai_capability_cassettes() {
         let (client, transport) = client_for("zai-chat/glm-5-3-rejects-disabled-thinking");
         let model = zai::provider()
             .api_key("fixture")
-            .native_default("thinking", json!({ "type": "disabled" }))
-            .model("glm-5.3");
+            .model_with(
+                "glm-5.3",
+                ModelDefinition::default()
+                    .native_default("thinking", json!({ "type": "disabled" })),
+            )
+            .unwrap();
         let err = client
             .generate(
                 Request::prompt(
@@ -730,8 +746,12 @@ async fn replays_all_zai_capability_cassettes() {
             let (client, transport) = client_for(slug);
             let model = zai::provider()
                 .api_key("fixture")
-                .native_default("thinking", json!({ "type": ty, "clear_thinking": true }))
-                .model(model_id);
+                .model_with(
+                    model_id,
+                    ModelDefinition::default()
+                        .native_default("thinking", json!({ "type": ty, "clear_thinking": true })),
+                )
+                .unwrap();
             let (res, _) = collect_events(
                 &client,
                 Request::prompt(
@@ -769,8 +789,11 @@ async fn replays_all_zai_capability_cassettes() {
         let (client, transport) = client_for(slug);
         let model = zai::provider()
             .api_key("fixture")
-            .native_default("reasoningEffort", effort)
-            .model("glm-5.2");
+            .model_with(
+                "glm-5.2",
+                ModelDefinition::default().native_default("reasoningEffort", effort),
+            )
+            .unwrap();
         let (res, _) = collect_events(
             &client,
             Request::prompt(
@@ -795,8 +818,11 @@ async fn replays_all_zai_capability_cassettes() {
         let (client, transport) = client_for("zai-chat/glm-5-3-flash-reads-image-bytes");
         let model = zai::provider()
             .api_key("fixture")
-            .native_default("reasoningEffort", "low")
-            .model("glm-5.3-flash");
+            .model_with(
+                "glm-5.3-flash",
+                ModelDefinition::default().native_default("reasoningEffort", "low"),
+            )
+            .unwrap();
         let (res, events) = collect_events(
             &client,
             Request::prompt_parts(
@@ -836,9 +862,13 @@ async fn replays_all_zai_capability_cassettes() {
         let (client, transport) = client_for("zai-chat/glm-5-3-returns-a-json-object");
         let model = zai::provider()
             .api_key("fixture")
-            .native_default("reasoningEffort", "low")
-            .native_default("responseFormat", json!({ "type": "json_object" }))
-            .model("glm-5.3");
+            .model_with(
+                "glm-5.3",
+                ModelDefinition::default()
+                    .native_default("reasoningEffort", "low")
+                    .native_default("responseFormat", json!({ "type": "json_object" })),
+            )
+            .unwrap();
         let (res, _) = collect_events(
             &client,
             Request::prompt(

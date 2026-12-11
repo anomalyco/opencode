@@ -180,12 +180,15 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
     let model =
         openai_compatible::provider_with_id("deepinfra", "https://api.deepinfra.com/v1/openai")
             .api_key("fixture")
-            .compatibility(Compatibility {
-                max_tokens_field: Some(MaxTokensField::MaxTokens),
-                require_reasoning: Some(true),
-                ..Compatibility::default()
-            })
-            .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+            .model_with(
+                "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+                    max_tokens_field: Some(MaxTokensField::MaxTokens),
+                    require_reasoning: Some(true),
+                    ..Compatibility::default()
+                }),
+            )
+            .unwrap();
 
     let weather = Tool::typed(
         "get_weather",
@@ -315,14 +318,17 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
     let (client, transport) = replay_client("groq-chat/continues-qwen-parallel-tool-calls");
     let model = openai_compatible::provider_with_id("groq", "https://api.groq.com/openai/v1")
         .api_key("fixture")
-        .capabilities(Capabilities {
-            tools: Some(ToolCapabilities {
-                strict: Some(false),
+        .model_with(
+            "qwen/qwen3.6-27b",
+            opencode_ai::ModelDefinition::default().capabilities(Capabilities {
+                tools: Some(ToolCapabilities {
+                    strict: Some(false),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
-            ..Default::default()
-        })
-        .model("qwen/qwen3.6-27b");
+        )
+        .unwrap();
 
     let schema: Map<String, Value> = serde_json::from_value(json!({
         "type": "object",
@@ -993,18 +999,21 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
 
     let ff_model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
         .api_key("test")
-        .capabilities(Capabilities {
-            tools: Some(ToolCapabilities {
-                freeform: Some(vec![
-                    FreeformFormat::Text,
-                    FreeformFormat::Lark,
-                    FreeformFormat::Regex,
-                ]),
+        .model_with(
+            "gpt-5.4",
+            opencode_ai::ModelDefinition::default().capabilities(Capabilities {
+                tools: Some(ToolCapabilities {
+                    freeform: Some(vec![
+                        FreeformFormat::Text,
+                        FreeformFormat::Lark,
+                        FreeformFormat::Regex,
+                    ]),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
-            ..Default::default()
-        })
-        .model("gpt-5.4");
+        )
+        .unwrap();
 
     #[allow(dead_code)]
     #[derive(Deserialize, DeriveJsonSchema)]
@@ -1131,11 +1140,14 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
 
     let kimi_model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
         .api_key("test")
-        .compatibility(Compatibility {
-            sanitizer: Some(ToolSchemaSanitizer::Moonshot),
-            ..Default::default()
-        })
-        .model("my-endpoint");
+        .model_with(
+            "my-endpoint",
+            opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+                sanitizer: Some(ToolSchemaSanitizer::Moonshot),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
     let k_body = client
         .compile_request(
             &Request::prompt(kimi_model, "Go")

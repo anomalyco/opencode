@@ -12,7 +12,12 @@ use crate::protocols::{open_responses, openai_chat, xai_responses};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::request::Request;
 
-pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
+
+#[cfg(feature = "image")]
+pub use crate::protocols::xai_images::XaiImageOptions;
+#[cfg(feature = "video")]
+pub use crate::protocols::xai_video::XaiVideoOptions;
 
 /// Build the xAI provider reading `XAI_API_KEY` lazily on each request.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
@@ -28,12 +33,20 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             map
         }));
     });
-    Provider::builder("xai")
+    let mut pb = Provider::builder("xai")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["XAI_API_KEY"]))
         .api(responses_api)
-        .api(chat_api)
-        .build_builtin()
+        .api(chat_api);
+    #[cfg(feature = "image")]
+    {
+        pb = pb.api(crate::protocols::xai_images::api());
+    }
+    #[cfg(feature = "video")]
+    {
+        pb = pb.api(crate::protocols::xai_video::api());
+    }
+    pb.build_builtin()
 });
 
 pub fn provider() -> Provider {

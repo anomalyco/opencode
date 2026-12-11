@@ -146,6 +146,24 @@ pub fn provider(config: CloudflareAiGatewayConfig) -> Provider {
         .api(responses_api)
         .api(messages_api);
 
+    #[cfg(feature = "decision")]
+    {
+        let run_base = crate::providers::cloudflare_shared::run_base_url(
+            config.account_id.as_deref(),
+            config.base_url.as_deref(),
+            "CloudflareAIGateway",
+        );
+        let decision_api = crate::protocols::cloudflare_run_decisions::api().with(|o| {
+            match run_base {
+                Ok(url) => o.base_url = Some(url),
+                Err(msg) => o.config_error = Some(msg),
+            }
+            o.headers
+                .insert("cf-aig-gateway-id".into(), gateway.clone());
+        });
+        builder = builder.api(decision_api);
+    }
+
     if let Some(url) = ai_v1_base_url(config.account_id.as_deref(), config.base_url.as_deref()) {
         builder = builder.base_url(url);
     }

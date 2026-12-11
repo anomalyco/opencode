@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::alibaba::{
     self, AlibabaConfig, REGION_AP_NORTHEAST_1, REGION_AP_SOUTHEAST_1, REGION_CN_BEIJING,
     REGION_CN_HONGKONG, REGION_EU_CENTRAL_1, REGION_US_EAST_1,
@@ -112,16 +111,10 @@ fn restroom_png() -> Vec<u8> {
 }
 
 async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
-    let mut stream = client.stream(req).await.expect("stream opens");
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let ev = ev.expect("stream event ok");
-        fold.push(ev.clone());
-        events.push(ev);
-    }
-    let response = fold.complete().expect("response finished");
-    (response, events)
+    let stream = client.stream(req).await.expect("stream opens");
+    opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .expect("response finished")
 }
 
 fn assert_usage(res: &TextResponse) {
@@ -567,19 +560,23 @@ async fn alibaba_serializes_messages_config_request_controls_and_http_overlay() 
         .build()
         .unwrap();
 
-    let provider = alibaba::provider_base_url("https://gateway.example/v1")
-        .api_key("fixture")
-        .native_default(
-            "thinking",
-            json!({ "type": "enabled", "budgetTokens": 512 }),
-        )
-        .native_default("effort", "high");
+    let provider = alibaba::provider_base_url("https://gateway.example/v1").api_key("fixture");
 
     let mut overlay = Map::new();
     overlay.insert("output_config".into(), json!({ "effort": "medium" }));
     overlay.insert("extension".into(), json!(true));
 
-    let model = alibaba::messages_model(&provider, "qwen3.8-max");
+    let model = provider
+        .model_with(
+            "qwen3.8-max",
+            ModelDefinition::api("messages")
+                .native_default(
+                    "thinking",
+                    json!({ "type": "enabled", "budgetTokens": 512 }),
+                )
+                .native_default("effort", "high"),
+        )
+        .unwrap();
     client
         .generate(
             Request::prompt(model, "Hello")

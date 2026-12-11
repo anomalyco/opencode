@@ -7,12 +7,12 @@ mod example {
     use std::time::Duration;
 
     use opencode_ai::{
-        AwaitOptions, Client, ImageRequest, ModelDefinition, PollConfig, Result, providers::images,
+        AwaitOptions, Client, ImageRequest, ModelDefinition, PollConfig, Result, providers::google,
     };
     use serde_json::json;
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, usize)> {
-        let mut provider = images::google();
+        let mut provider = google::provider();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }

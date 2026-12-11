@@ -24,7 +24,7 @@ use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::{Capabilities, Compatibility};
 use crate::schema::request::Request;
 
-pub const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
+pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
 
 const MESSAGES_NATIVE_KEYS: &[&str] = &[
     "contextManagement",
@@ -317,7 +317,7 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         o.request_headers = Some(affinity_header());
     });
 
-    Provider::builder("vercel-ai-gateway")
+    let mut pb = Provider::builder("vercel-ai-gateway")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env([
             "AI_GATEWAY_API_KEY",
@@ -325,8 +325,49 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         ]))
         .api(messages_api)
         .api(responses_api)
-        .api(chat_api)
-        .build_builtin()
+        .api(chat_api);
+    #[cfg(feature = "image")]
+    {
+        let sizing = Arc::new(
+            |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
+                let id = request.model.id();
+                if !id.starts_with("spacexai/") && !id.starts_with("xai/") {
+                    return crate::protocols::openai_images::pixel_size(request);
+                }
+                if request.aspect.is_none() && request.resolution.is_none() {
+                    return None;
+                }
+                let mut xai = Map::new();
+                if let Some(aspect) = &request.aspect {
+                    xai.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                }
+                if let Some(res) =
+                    crate::protocols::xai_images::resolution(request.resolution.as_deref())
+                {
+                    xai.insert("resolution".into(), Value::String(res.to_owned()));
+                }
+                let mut provider_options = Map::new();
+                provider_options.insert("xai".into(), Value::Object(xai));
+                let mut out = Map::new();
+                out.insert("providerOptions".into(), Value::Object(provider_options));
+                Some(out)
+            },
+        );
+        pb = pb.api(crate::protocols::openai_images::variant(
+            Some(sizing),
+            crate::protocols::openai_images::OpenAiImageInput::Edits,
+            crate::protocols::openai_images::OpenAiImageField::ImageArray,
+        ));
+    }
+    #[cfg(feature = "embedding")]
+    {
+        pb = pb.api(crate::protocols::openai_embeddings::api());
+    }
+    #[cfg(feature = "decision")]
+    {
+        pb = pb.api(crate::protocols::openai_decisions::api());
+    }
+    pb.build_builtin()
 });
 
 pub fn provider() -> Provider {
@@ -347,7 +388,7 @@ fn select_api(model_id: &str) -> &'static str {
     }
 }
 
-/// Build a model on `provider` using [`select_api`] to pick the best Gateway API for `model_id`.
+/// Build a model on `provider`, automatically selecting the recommended Gateway API for `model_id`.
 pub fn model_for(provider: &Provider, model_id: impl Into<String>) -> Model {
     let id = model_id.into();
     let api_name = select_api(&id);

@@ -13,31 +13,43 @@ pub mod api;
 pub(crate) mod async_tools;
 pub mod auth;
 pub(crate) mod catalog;
-pub mod classify;
+pub(crate) mod classify;
 pub mod client;
 pub mod error;
 #[cfg(feature = "experimental")]
 pub mod experimental;
-pub mod generation;
+pub(crate) mod generation;
 pub mod loop_runner;
 pub mod media;
 pub(crate) mod partial_json;
-pub mod protocols;
+pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
-pub mod response;
+pub(crate) mod response;
 pub mod schema;
 pub mod secret;
+pub mod testing;
 pub mod tool;
 pub mod transport;
 
+#[cfg(all(test, feature = "anthropic"))]
+mod anthropic_threads_unit_tests;
+#[cfg(all(
+    test,
+    feature = "image",
+    feature = "video",
+    feature = "openai",
+    feature = "google",
+    feature = "xai"
+))]
+mod media_unit_tests;
 #[cfg(test)]
 mod tools_unit_tests;
+#[cfg(test)]
+mod websocket_pool_unit_tests;
 
-/// Public API constructors (`apis::chat_completions()`, `apis::messages()`, `apis::responses()`, `apis::converse()`, `apis::gemini()`, `apis::openai_images()`, ...).
+/// Reusable public wire API constructors matching `@opencode/ai/apis`.
 pub mod apis {
-    #[cfg(feature = "image")]
-    pub use crate::protocols::alibaba_images::api as alibaba_images;
     #[cfg(any(
         feature = "alibaba",
         feature = "amazon-bedrock",
@@ -54,44 +66,14 @@ pub mod apis {
         feature = "zai-coding-plan"
     ))]
     pub use crate::protocols::anthropic_messages::api as messages;
-    #[cfg(feature = "transcription")]
-    pub use crate::protocols::assemblyai_transcription::api as assemblyai_transcription;
     #[cfg(feature = "amazon-bedrock")]
     pub use crate::protocols::bedrock_converse::api as converse;
-    #[cfg(feature = "speech")]
-    pub use crate::protocols::cartesia_speech::api as cartesia_speech;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::cloudflare_workers_ai_images::api as cloudflare_workers_ai_images;
     #[cfg(feature = "cohere")]
     pub use crate::protocols::cohere_chat::api as cohere_chat;
-    #[cfg(feature = "speech")]
-    pub use crate::protocols::deepgram_speech::api as deepgram_speech;
-    #[cfg(feature = "transcription")]
-    pub use crate::protocols::deepgram_transcription::api as deepgram_transcription;
-    #[cfg(feature = "speech")]
-    pub use crate::protocols::elevenlabs_speech::api as elevenlabs_speech;
-    #[cfg(feature = "transcription")]
-    pub use crate::protocols::elevenlabs_transcription::api as elevenlabs_transcription;
     #[cfg(feature = "google")]
     pub use crate::protocols::gemini::api as gemini;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::google_images::api as google_images;
     #[cfg(feature = "google")]
     pub use crate::protocols::google_interactions::api as google_interactions;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::google_interactions_images::api as google_interactions_images;
-    #[cfg(feature = "video")]
-    pub use crate::protocols::google_interactions_video::api as google_interactions_video;
-    #[cfg(feature = "speech")]
-    pub use crate::protocols::google_speech::api as google_speech;
-    #[cfg(feature = "transcription")]
-    pub use crate::protocols::google_transcription::api as google_transcription;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::meta_images::api as meta_images;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::minimax_images::api as minimax_images;
-    #[cfg(feature = "video")]
-    pub use crate::protocols::minimax_video::api as minimax_video;
     #[cfg(feature = "mistral")]
     pub use crate::protocols::mistral_chat::api as mistral_chat;
     #[cfg(any(
@@ -144,23 +126,8 @@ pub mod apis {
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
     #[cfg(feature = "image")]
     pub use crate::protocols::openai_images::api as openai_images;
-    #[cfg(feature = "speech")]
-    pub use crate::protocols::openai_speech::api as openai_speech;
-    #[cfg(feature = "transcription")]
-    pub use crate::protocols::openai_transcription::api as openai_transcription;
-    #[cfg(feature = "video")]
-    pub use crate::protocols::openrouter_video::api as openrouter_video;
-    #[cfg(feature = "video")]
-    pub use crate::protocols::seedance_video::api as seedance_video;
-
     #[cfg(feature = "decision")]
     pub use crate::protocols::system_one::api as system_one;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::xai_images::api as xai_images;
-    #[cfg(feature = "video")]
-    pub use crate::protocols::xai_video::api as xai_video;
-    #[cfg(feature = "image")]
-    pub use crate::protocols::zai_images::api as zai_images;
 }
 
 /// Top-level convenience verbs backed by a lazy default HTTP [`Client`].
@@ -209,7 +176,7 @@ pub mod ai {
         DEFAULT_CLIENT.generate_with(request, options).await
     }
 
-    /// Stream provider-neutral [`StreamEvent`]s for one model call.
+    /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for one model call.
     pub async fn stream(request: Request) -> Result<EventStream> {
         DEFAULT_CLIENT.stream(request).await
     }
@@ -224,12 +191,23 @@ pub mod ai {
         DEFAULT_CLIENT.loop_stream(request, options).await
     }
 
+    /// Run [`loop_stream`] with additional per-call [`RunOptions`].
+    pub async fn loop_stream_with(
+        request: Request,
+        options: LoopOptions,
+        run_options: RunOptions,
+    ) -> Result<EventStream> {
+        DEFAULT_CLIENT
+            .loop_stream_with(request, options, run_options)
+            .await
+    }
+
     /// Fold an [`EventStream`] from `stream` or `loop_stream` into a [`Collected`] result.
     pub async fn collect(stream: EventStream) -> Result<Collected> {
         DEFAULT_CLIENT.collect(stream).await
     }
 
-    /// Read a local media file into a [`MediaAsset`](crate::MediaAsset).
+    /// Read a local media file into a [`MediaAsset`].
     pub fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
         MediaAsset::from_file(path)
     }
@@ -468,18 +446,12 @@ pub mod ai {
     }
 }
 
-pub use api::{
-    Api, ApiKind, ApiOverrides, CompactionProtocol, CompiledRequest, LanguageProtocol,
-    WebSocketProtocolSupport,
-};
+pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest};
 pub use client::{Client, ClientBuilder, RunOptions};
 pub use error::{
     AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
     NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
     TransportType,
-};
-pub use generation::{
-    Clock, GenerationJob, GenerationRoute, GenerationStatus, StartedGeneration, SystemClock,
 };
 pub use loop_runner::{Collected, LoopOptions, LoopState};
 #[cfg(feature = "decision")]
@@ -495,27 +467,25 @@ pub use media::embedding::{
 #[cfg(feature = "image")]
 pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
-    collect_image_response,
 };
 pub use media::job::{
-    AwaitOptions, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
-    PollConfig, ProgressEvent,
+    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
+    PollConfig, ProgressEvent, SystemClock,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{
-    SpeechClient, SpeechEvent, SpeechEventStream, SpeechFinishEvent, SpeechProtocol, SpeechRequest,
-    SpeechResponse, SpeechSpeed, SpeechTimestamp, SpeechVoice,
+    SpeechClient, SpeechEvent, SpeechEventStream, SpeechFinishEvent, SpeechRequest, SpeechResponse,
+    SpeechSpeed, SpeechTimestamp, SpeechVoice,
 };
 #[cfg(feature = "transcription")]
 pub use media::transcription::{
     SpeakerCount, TranscriptionClient, TranscriptionEvent, TranscriptionEventStream,
-    TranscriptionFinishEvent, TranscriptionKind, TranscriptionProtocol, TranscriptionRequest,
-    TranscriptionResponse, TranscriptionSegment, TranscriptionTimestamps, TranscriptionWord,
+    TranscriptionFinishEvent, TranscriptionKind, TranscriptionRequest, TranscriptionResponse,
+    TranscriptionSegment, TranscriptionTimestamps, TranscriptionWord,
 };
 #[cfg(feature = "video")]
 pub use media::video::{
     VideoClient, VideoEvent, VideoEventStream, VideoFinishEvent, VideoRequest, VideoResponse,
-    collect_video_response,
 };
 pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
 pub use schema::events::{
@@ -527,7 +497,7 @@ pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::ids::{ModelId, ProviderId};
 pub use schema::media::{
     InlineMedia, MediaAsset, MediaAssetInput, MediaInfo, MediaKind, MediaSource, detect_media_type,
-    file_media_type, kind_of, media_type_extension,
+    kind_of,
 };
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, EffortPart, MediaPart, Message,
@@ -552,12 +522,13 @@ pub use secret::Secret;
 pub use tool::{
     IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolModelOutputInput, TypedToolBuilder,
 };
+#[cfg(feature = "reqwest-transport")]
+pub use transport::ReqwestTransport;
 #[cfg(feature = "websocket")]
 pub use transport::TungsteniteConnector;
 pub use transport::{
-    ChannelCheckpoint, Continuation, ContinuationAttempt, HttpMiddleware, HttpRequest,
-    HttpResponse, MemoryContinuation, Next, Transport, TransportError, WebSocketChannel,
-    WebSocketConnector, WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketFrame,
-    WebSocketHandshake, WebSocketHookContext, WebSocketOptions, WebSocketPool,
+    HttpMiddleware, HttpRequest, HttpResponse, Next, TimedBodyStream, Transport, TransportError,
+    WebSocketChannel, WebSocketConnector, WebSocketEvent, WebSocketEventType, WebSocketFallback,
+    WebSocketFrame, WebSocketHandshake, WebSocketHookContext, WebSocketOptions, WebSocketPool,
     WebSocketPoolSettings, WebSocketSource, middleware_fn,
 };

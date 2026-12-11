@@ -19,7 +19,6 @@ use crate::schema::media::MediaAsset;
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 pub const PATH: &str = "/images/generations";
 pub const EDIT_PATH: &str = "/images/edits";
 

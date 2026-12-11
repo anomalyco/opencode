@@ -6,9 +6,9 @@ use crate::protocols::{open_responses, zai_chat, zai_messages};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::Compatibility;
 
-pub const DEFAULT_CHAT_BASE_URL: &str = "https://api.z.ai/api/coding/paas/v4";
-pub const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.z.ai/api/anthropic/v1";
-pub const DEFAULT_RESPONSES_BASE_URL: &str = "https://api.z.ai/api/v1";
+pub(crate) const DEFAULT_CHAT_BASE_URL: &str = "https://api.z.ai/api/coding/paas/v4";
+pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.z.ai/api/anthropic/v1";
+pub(crate) const DEFAULT_RESPONSES_BASE_URL: &str = "https://api.z.ai/api/v1";
 
 /// Build the Z.AI Coding Plan provider reading `ZAI_API_KEY` lazily on each request.
 ///

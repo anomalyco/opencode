@@ -11,8 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use opencode_ai::providers::decisions::{
-    self, CloudflareAiGatewayDecisionSettings, CloudflareWorkersAiDecisionSettings,
+use opencode_ai::providers::{
+    baseten,
+    cloudflare_ai_gateway::{self, CloudflareAiGatewayConfig},
+    cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
+    digitalocean, google, openai, opencode, openrouter, typesafe_ai, vercel_ai_gateway,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
@@ -316,7 +319,7 @@ async fn replays_typesafe_decision() {
         "typesafe-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = decisions::typesafe_ai()
+    let model = typesafe_ai::provider()
         .api_key("fixture")
         .decision_with("jev-latest", ModelDefinition::api("system-one"))
         .unwrap();
@@ -330,7 +333,7 @@ async fn replays_opencode_decision() {
         "opencode-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = decisions::opencode()
+    let model = opencode::provider()
         .api_key("fixture")
         .decision_with("jev-1.13-free", ModelDefinition::api("system-one"))
         .unwrap();
@@ -344,7 +347,7 @@ async fn replays_openrouter_decision() {
         "openrouter-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = decisions::openrouter()
+    let model = openrouter::provider()
         .api_key("fixture")
         .decision_with("typesafe/jev-1.13", ModelDefinition::api("system-one"))
         .unwrap();
@@ -358,7 +361,7 @@ async fn replays_openai_decision_about_json_state() {
         "openai-decision/decides-choice-score-and-predicate-questions-about-json-state",
         ReplayOptions::default(),
     );
-    let model = decisions::openai()
+    let model = openai::provider()
         .api_key("fixture")
         .decision_with("gpt-6-luna", ModelDefinition::api("openai-decisions"))
         .unwrap();
@@ -386,7 +389,7 @@ async fn replays_google_decision() {
         "google-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = decisions::google()
+    let model = google::provider()
         .api_key("fixture")
         .decision_with(
             "gemini-decision-1",
@@ -410,15 +413,14 @@ async fn replays_cloudflare_workers_ai_decision() {
         "cloudflare-workers-ai-decision/decides-choice-score-and-predicate-questions",
         cloudflare_replay_options(),
     );
-    let model = decisions::cloudflare_workers_ai(
-        CloudflareWorkersAiDecisionSettings::account("fixture-account").api_key("fixture"),
-    )
-    .unwrap()
-    .decision_with(
-        "@cf/cloudflare/clef",
-        ModelDefinition::api("cloudflare-run-decisions"),
-    )
-    .unwrap();
+    let model =
+        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("fixture-account"))
+            .api_key("fixture")
+            .decision_with(
+                "@cf/cloudflare/clef",
+                ModelDefinition::api("cloudflare-run-decisions"),
+            )
+            .unwrap();
     assert_recorded_decision(&client, model, vec![DecisionPart::text(TICKET)]).await;
     transport.assert_exhausted();
 }
@@ -429,10 +431,9 @@ async fn replays_cloudflare_ai_gateway_decision() {
         "cloudflare-ai-gateway-decision/decides-choice-score-and-predicate-questions",
         cloudflare_replay_options(),
     );
-    let model = decisions::cloudflare_ai_gateway(
-        CloudflareAiGatewayDecisionSettings::account("fixture-account").gateway_api_key("fixture"),
+    let model = cloudflare_ai_gateway::provider(
+        CloudflareAiGatewayConfig::account("fixture-account").gateway_api_key("fixture"),
     )
-    .unwrap()
     .decision_with(
         "typesafe/jev",
         ModelDefinition::api("cloudflare-run-decisions"),
@@ -448,7 +449,7 @@ async fn replays_baseten_decision() {
         "baseten-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = decisions::baseten()
+    let model = baseten::provider()
         .api_key("fixture")
         .decision_with(
             "decision-models/baseten-elephant-9b-latest",
@@ -465,7 +466,7 @@ async fn replays_digitalocean_decision() {
         "digitalocean-decision/decides-choice-score-and-predicate-questions",
         ReplayOptions::default(),
     );
-    let model = decisions::digitalocean()
+    let model = digitalocean::provider()
         .api_key("fixture")
         .decision_with("typesafe-jev-1.13.0", ModelDefinition::api("system-one"))
         .unwrap();
@@ -538,12 +539,15 @@ async fn decides_through_system_one_with_typesafe_image_assets() {
     let mut req_body = Map::new();
     req_body.insert("request_metadata".into(), json!("value"));
 
-    let model = decisions::typesafe_ai()
+    let model = typesafe_ai::provider()
         .api_key("test")
         .base_url("https://typesafe.test/v1/")
         .header("x-default", "yes")
-        .http(HttpOptions::default().body(provider_body))
-        .decision("jev-latest");
+        .decision_with(
+            "jev-latest",
+            ModelDefinition::default().http(HttpOptions::default().body(provider_body)),
+        )
+        .unwrap();
 
     let response = client
         .decide(
@@ -627,7 +631,7 @@ async fn sends_lone_input_object_as_system_one_state_and_maps_boolean_choices_ba
         )
     });
 
-    let model = decisions::opencode()
+    let model = opencode::provider()
         .api_key("opencode-key")
         .base_url("https://opencode.test/v1")
         .decision("jev-1.13");
@@ -693,7 +697,7 @@ async fn sends_lone_input_object_as_system_one_state_and_maps_boolean_choices_ba
 
 #[tokio::test]
 async fn rejects_choice_with_both_boolean_and_string_of_same_text_for_system_one() {
-    let model = decisions::typesafe_ai()
+    let model = typesafe_ai::provider()
         .api_key("test")
         .decision("jev-latest");
     let err = offline_client()
@@ -745,7 +749,7 @@ async fn places_media_in_openrouter_state_and_downloads_url_media_first() {
         )
     });
 
-    let model = decisions::openrouter()
+    let model = openrouter::provider()
         .api_key("openrouter-key")
         .base_url("https://openrouter.test/api/v1")
         .decision("cloudflare/clef-omni");
@@ -807,7 +811,7 @@ async fn sends_pdfs_as_file_parts_and_audio_by_openrouter_format_name() {
         )
     });
 
-    let model = decisions::openrouter()
+    let model = openrouter::provider()
         .api_key("openrouter-key")
         .base_url("https://openrouter.test/api/v1")
         .decision("google/gemini-decision-1");
@@ -843,7 +847,7 @@ async fn returns_system_one_refusals_as_per_question_errors() {
         )
     });
 
-    let model = decisions::openrouter()
+    let model = openrouter::provider()
         .api_key("openrouter-key")
         .base_url("https://openrouter.test/api/v1")
         .decision("openai/gpt-6-luna-decisions");
@@ -904,7 +908,7 @@ async fn puts_media_in_user_message_inside_baseten_state() {
         )
     });
 
-    let model = decisions::baseten()
+    let model = baseten::provider()
         .api_key("baseten-key")
         .decision("decision-models/baseten-mammoth-27b-latest");
 
@@ -1015,11 +1019,14 @@ async fn decides_through_openai_decisions() {
         )
     });
 
-    let model = decisions::openai()
+    let model = openai::provider()
         .api_key("openai-key")
         .base_url("https://openai.test/v1")
-        .http(HttpOptions::default().query_param("api", "v1"))
-        .decision("gpt-6-luna");
+        .decision_with(
+            "gpt-6-luna",
+            ModelDefinition::default().http(HttpOptions::default().query_param("api", "v1")),
+        )
+        .unwrap();
 
     let response = client
         .decide(
@@ -1074,7 +1081,7 @@ async fn returns_openai_refusals_as_per_question_errors() {
         )
     });
 
-    let model = decisions::openai()
+    let model = openai::provider()
         .api_key("openai-key")
         .decision("gpt-6-luna");
     let response = client
@@ -1118,7 +1125,7 @@ async fn returns_openai_refusals_as_per_question_errors() {
 
 #[tokio::test]
 async fn rejects_audio_for_openai_decisions_before_network() {
-    let model = decisions::openai()
+    let model = openai::provider()
         .api_key("openai-key")
         .decision("gpt-6-luna");
     let err = offline_client()
@@ -1200,7 +1207,7 @@ async fn decides_through_google_decisions_with_every_media_kind() {
         PredicateCriteria::new(Some("They want money back."), Some("Anything else.")),
     );
 
-    let model = decisions::google()
+    let model = google::provider()
         .api_key("google-key")
         .base_url("https://google.test/v1beta")
         .decision("gemini-decision-1");
@@ -1270,7 +1277,7 @@ async fn sends_ultra_high_resolution_to_google_decisions_images_but_not_video() 
         )
     });
 
-    let model = decisions::google()
+    let model = google::provider()
         .api_key("google-key")
         .decision("gemini-decision-1");
 
@@ -1310,7 +1317,7 @@ async fn reports_google_decisions_safety_blocks_as_content_policy_errors() {
         )
     });
 
-    let model = decisions::google()
+    let model = google::provider()
         .api_key("google-key")
         .decision("gemini-decision-1");
     let err = client
@@ -1326,7 +1333,7 @@ async fn reports_google_decisions_safety_blocks_as_content_policy_errors() {
 
 #[tokio::test]
 async fn rejects_media_google_decisions_cannot_read_before_network() {
-    let model = decisions::google()
+    let model = google::provider()
         .api_key("google-key")
         .decision("gemini-decision-1");
     let q = [DecisionQuestion::predicate("readable", "Is it readable?")];
@@ -1401,7 +1408,7 @@ async fn decides_through_vercel_ai_gateway_openai_decisions_endpoint() {
         )
     });
 
-    let model = decisions::vercel_ai_gateway()
+    let model = vercel_ai_gateway::provider()
         .api_key("gateway-key")
         .base_url("https://gateway.test/v1/")
         .decision("typesafe-ai/jev");
@@ -1457,7 +1464,7 @@ async fn sends_predicate_criteria_as_system_one_criteria() {
         )
     });
 
-    let model = decisions::typesafe_ai()
+    let model = typesafe_ai::provider()
         .api_key("test")
         .decision("jev-latest");
     let response = client
@@ -1507,7 +1514,7 @@ async fn appends_predicate_criteria_to_openai_decisions_instructions() {
         )
     });
 
-    let model = decisions::openai()
+    let model = openai::provider()
         .api_key("openai-key")
         .decision("gpt-6-luna");
     client
@@ -1552,11 +1559,9 @@ async fn puts_media_in_clefs_top_level_lists_on_cloudflare_run() {
         )
     });
 
-    let model = decisions::cloudflare_workers_ai(
-        CloudflareWorkersAiDecisionSettings::account("test-account").api_key("cloudflare-key"),
-    )
-    .unwrap()
-    .decision("@cf/cloudflare/clef-omni");
+    let model = cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("test-account"))
+        .api_key("cloudflare-key")
+        .decision("@cf/cloudflare/clef-omni");
 
     let response = client
         .decide(DecisionRequest::new(
@@ -1604,11 +1609,9 @@ async fn surfaces_cloudflare_run_errors() {
         )
     });
 
-    let model = decisions::cloudflare_workers_ai(
-        CloudflareWorkersAiDecisionSettings::account("test-account").api_key("cloudflare-key"),
-    )
-    .unwrap()
-    .decision("@cf/cloudflare/clef");
+    let model = cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("test-account"))
+        .api_key("cloudflare-key")
+        .decision("@cf/cloudflare/clef");
 
     let err = client
         .decide(DecisionRequest::text(
@@ -1643,7 +1646,7 @@ async fn fails_when_answer_picks_unoffered_choice() {
         )
     });
 
-    let model = decisions::openai()
+    let model = openai::provider()
         .api_key("openai-key")
         .decision("gpt-6-luna");
     let err = client
@@ -1670,7 +1673,7 @@ async fn fails_when_system_one_leaves_question_unanswered() {
         )
     });
 
-    let model = decisions::typesafe_ai()
+    let model = typesafe_ai::provider()
         .api_key("test")
         .decision("jev-latest");
     let err = client
@@ -1689,7 +1692,7 @@ async fn fails_when_system_one_leaves_question_unanswered() {
 
 #[tokio::test]
 async fn rejects_duplicate_question_names_and_empty_questions_before_network() {
-    let model = decisions::typesafe_ai()
+    let model = typesafe_ai::provider()
         .api_key("test")
         .decision("jev-latest");
     let dup = offline_client()
@@ -1756,8 +1759,8 @@ async fn sends_cloudflare_ai_gateway_headers() {
         )
     });
 
-    let gw_model = decisions::cloudflare_ai_gateway(
-        CloudflareAiGatewayDecisionSettings::account("acct")
+    let gw_model = cloudflare_ai_gateway::provider(
+        CloudflareAiGatewayConfig::account("acct")
             .gateway_id("prod-gw")
             .gateway_api_key("tok")
             .cache_ttl(60)
@@ -1766,7 +1769,6 @@ async fn sends_cloudflare_ai_gateway_headers() {
             .collect_log(false)
             .metadata(json!({ "env": "test" })),
     )
-    .unwrap()
     .decision("typesafe/jev");
 
     client
@@ -1782,9 +1784,10 @@ async fn sends_cloudflare_ai_gateway_headers() {
 #[test]
 fn rejects_non_ai_v1_cloudflare_base_url() {
     assert!(matches!(
-        decisions::cloudflare_workers_ai(CloudflareWorkersAiDecisionSettings::base_url(
+        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::base_url(
             "https://example.com/custom"
         ))
+        .decision_with("@cf/cloudflare/clef", ModelDefinition::default())
         .unwrap_err()
         .reason(),
         AiErrorReason::ProviderConfiguration { .. }
@@ -1813,7 +1816,7 @@ async fn rejects_out_of_bounds_score_answer() {
     });
     let err = client
         .decide(DecisionRequest::text(
-            decisions::openai().api_key("k").decision("gpt-6-luna"),
+            openai::provider().api_key("k").decision("gpt-6-luna"),
             "hi",
             [DecisionQuestion::score(
                 "s",
@@ -1847,7 +1850,7 @@ async fn does_not_pass_call_middleware_to_third_party_media_downloads() {
         )
     });
 
-    let model = decisions::openrouter()
+    let model = openrouter::provider()
         .api_key("or-key")
         .base_url("https://openrouter.test/api/v1")
         .decision("cloudflare/clef-omni");
@@ -1893,7 +1896,7 @@ async fn enforces_fake_clock_headers_timeout_on_decide() {
     let err = hanging
         .decide(
             DecisionRequest::text(
-                decisions::openai().api_key("k").decision("gpt-6-luna"),
+                openai::provider().api_key("k").decision("gpt-6-luna"),
                 "hi",
                 [DecisionQuestion::predicate("ok", "OK?")],
             )

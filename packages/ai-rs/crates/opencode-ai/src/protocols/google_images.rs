@@ -20,8 +20,6 @@ use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-
 const ROUTE: MediaIdentity = MediaIdentity::new("google-images", "Google Images", "google");
 
 const CONTENT_FILTER_REASONS: &[&str] = &[

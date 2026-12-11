@@ -10,7 +10,7 @@ fn main() {}
 mod app {
     use opencode_ai::{Client, EmbeddingInputType, EmbeddingRequest, Provider, Result};
     // #region embeddings
-    use opencode_ai::providers::embeddings;
+    use opencode_ai::providers::openai;
     // #endregion
 
     #[derive(Debug, PartialEq, Eq)]
@@ -42,7 +42,7 @@ mod app {
     }
 
     pub fn default_provider() -> Provider {
-        embeddings::openai()
+        openai::provider()
     }
 }
 
