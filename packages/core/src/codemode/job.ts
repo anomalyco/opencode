@@ -9,6 +9,7 @@ import { CodeModeAgents } from "./agents.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeTool } from "./tool.js"
+import { WaitTool } from "../tool/plugin/wait.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import { SessionMessage } from "../session/message.js"
@@ -263,6 +264,8 @@ export const make = Effect.fnUntraced(function* (
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
+    // A subagent is not offered `wait`, so its receipt keeps the guidance it had before.
+    const wait = WaitTool.offered({ fullCodeMode: true, subagent: context.subagent })
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
     const worker = CodeModeAgents.isOpenWorker(sessionID)
@@ -328,9 +331,13 @@ export const make = Effect.fnUntraced(function* (
           scope,
           repl,
         })
-        const text = options?.background
-          ? `Script ${id} started in the background. Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll or run it again.`
-          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Do other work meanwhile, or call \`wait\` to block until it finishes and get its result; don't poll, sleep, or run it again.`
+        const text = wait
+          ? options?.background
+            ? `Script ${id} started in the background. Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll or run it again.`
+            : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Do other work meanwhile, or call \`wait\` to block until it finishes and get its result; don't poll, sleep, or run it again.`
+          : options?.background
+            ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
+            : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

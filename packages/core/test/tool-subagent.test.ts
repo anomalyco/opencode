@@ -12,6 +12,7 @@ import { Global } from "@opencode/util/global"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -127,6 +128,7 @@ const subagentPluginSupervisor = makeLocationNode({
   deps: [
     Agent.node,
     Config.node,
+    Flag.node,
     Model.node,
     Permission.node,
     Session.node,
@@ -228,6 +230,22 @@ const withSubagent = (location: Location.Ref) =>
   })
 
 describe("SubagentTool", () => {
+  it.effect("points a subagent launch at wait only when the session is offered it", () =>
+    Effect.sync(() => {
+      const sessionID = Session.ID.make("ses_text")
+      expect(SubagentTool.backgroundResult(sessionID, true).output).toContain(
+        "Keep working on other tasks, or call `wait` when you have nothing else to do.",
+      )
+      expect(SubagentTool.backgroundResult(sessionID, false).output).toContain(
+        "briefly tell the user what you launched and end your response",
+      )
+      expect(SubagentTool.description(true)).toContain(
+        "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do.",
+      )
+      expect(SubagentTool.description(false)).toContain("end your response")
+    }),
+  )
+
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>

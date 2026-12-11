@@ -170,6 +170,8 @@ export interface Snapshot {
     readonly cancel?: Effect.Effect<void>
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
+    /** True when the request runs in a subagent session, which is not offered the top-level `wait` tool. */
+    readonly subagent?: boolean
   }) => Effect.Effect<NormalizedResult, Tool.Error>
   /**
    * A restarted server resumes the execute call saved on its running part. None when no snapshot this build can resume
@@ -704,6 +706,7 @@ const layer = Layer.effect(
                 id: Tool.CallID.make(input.call.id),
                 progress: input.progress ?? (() => Effect.void),
                 cancel: input.cancel,
+                subagent: input.subagent,
               }
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name

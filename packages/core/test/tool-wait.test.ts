@@ -100,6 +100,9 @@ const codemodeEnv = (overrides: string) => {
   return { ...env, run }
 }
 
+const DESCRIPTION =
+  "Pause until a background job you started finishes. Call it only when you have no other work. It returns as soon as a job finishes, with that job's result, when a message from the user arrives, or right away if nothing is running. After about 4.5 minutes it returns with the jobs still running and how long each has run; call it again to keep waiting. A result returned here isn't sent again as a <background-result>."
+
 describe("WaitTool", () => {
   const off = makeEnv("")
   off.it.live("is not registered without full Code Mode, and subagents hide it", () =>
@@ -107,6 +110,16 @@ describe("WaitTool", () => {
       expect(yield* registerWait).toBeUndefined()
       expect(modelTools({ websearch: false, fullCodeMode: true, subagent: true }).hidden.has("wait")).toBe(true)
       expect(modelTools({ websearch: false, fullCodeMode: true, subagent: false }).hidden.has("wait")).toBe(false)
+      // Only a top-level full Code Mode session is offered `wait`.
+      expect(WaitTool.offered({ fullCodeMode: true })).toBe(true)
+      expect(WaitTool.offered({ fullCodeMode: true, subagent: false })).toBe(true)
+      expect(WaitTool.offered({ fullCodeMode: false })).toBe(false)
+      expect(WaitTool.offered({ fullCodeMode: true, subagent: true })).toBe(false)
+      // Image and video generation close their start result with this sentence.
+      expect(WaitTool.startedHint(true)).toBe(
+        "Keep working on other tasks, or call `wait` when you have nothing else to do.",
+      )
+      expect(WaitTool.startedHint(false)).toContain("end your response")
     }),
   )
 
@@ -115,6 +128,7 @@ describe("WaitTool", () => {
     Effect.gen(function* () {
       const waitTool = yield* registerWait
       expect(waitTool).toBeDefined()
+      expect(waitTool!.description).toBe(DESCRIPTION)
       expect(waitTool!.options?.codemode).toBe(false)
 
       const jobs = yield* Job.Service
@@ -160,6 +174,20 @@ describe("WaitTool", () => {
       const background = first.content.find((part) => part.type === "text")?.text ?? ""
       expect(background).toContain("`wait`")
       expect(background).not.toContain("end your turn")
+
+      // A subagent is not offered `wait`, so its receipt keeps the guidance that sends it to the end of the turn.
+      const subagentRun = yield* execute(
+        { ...ctxFor(session.id), subagent: true },
+        () =>
+          Deferred.await(gate2).pipe(
+            Effect.as({ content: [{ type: "text" as const, text: "child" }], output: "child", metadata: {} }),
+          ),
+        { background: true },
+      )
+      const subagentBackground = subagentRun.content.find((part) => part.type === "text")?.text ?? ""
+      expect(subagentBackground).toContain("end your turn")
+      expect(subagentBackground).not.toContain("`wait`")
+      yield* jobs.cancel(String(subagentRun.metadata?.jobID), { quiet: true })
 
       // Holding is the deterministic point where `wait` is blocked on the jobs, so the gate cannot race it.
       const holding = yield* Deferred.make<void>()

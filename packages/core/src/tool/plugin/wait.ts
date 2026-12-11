@@ -23,17 +23,26 @@ export const MaxWaitMs = EffectContext.Reference<number>("@opencode/WaitTool/Max
   defaultValue: () => MAX_WAIT_MS,
 })
 
+/**
+ * Whether a call is offered the `wait` tool: full Code Mode, and not a subagent. Registry-level text, which cannot tell
+ * a subagent apart, asks the same question without the session.
+ */
+export const offered = (input: { readonly fullCodeMode: boolean; readonly subagent?: boolean }) =>
+  input.fullCodeMode && input.subagent !== true
+
+/** What a tool that just started background work tells the model to do next. */
+export const startedHint = (offered: boolean) =>
+  offered
+    ? "Keep working on other tasks, or call `wait` when you have nothing else to do."
+    : "Work on other tasks, or briefly tell the user what you started and end your response."
+
 /** Test hook that runs once the wait holds the jobs it watches, before it blocks on them. */
 export const OnHolding = EffectContext.Reference<Effect.Effect<void>>("@opencode/WaitTool/OnHolding", {
   defaultValue: () => Effect.void,
 })
 
-const description = [
-  "Wait for this session's running background jobs to make progress.",
-  "Blocks until any background job finishes, a user message arrives, or the wait cap (~4.5 minutes) is reached.",
-  "Returns finished job results inline (which are then not sent again as <background-result>) along with any still-running jobs and their elapsed time.",
-  "Call this only when you have no independent work left to do; do not sleep or poll.",
-].join(" ")
+const description =
+  "Pause until a background job you started finishes. Call it only when you have no other work. It returns as soon as a job finishes, with that job's result, when a message from the user arrives, or right away if nothing is running. After about 4.5 minutes it returns with the jobs still running and how long each has run; call it again to keep waiting. A result returned here isn't sent again as a <background-result>."
 
 export const Input = Schema.Struct({})
 
