@@ -1,23 +1,21 @@
 import { Effect, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { AI, ai, AIError, Api, Provider, Secret, StreamEvent } from "@opencode/ai/effect"
+import { AI, ai, AIError, Api, Provider, StreamEvent } from "@opencode/ai/effect"
 
 // #region custom-api
 const Completion = Schema.Struct({
   choices: Schema.Array(Schema.Struct({ message: Schema.Struct({ content: Schema.String }) })),
 })
 
-// `stream` sends with the `HttpClient` in its context, which goes through the client.
+// `stream` sends with the `HttpClient` in its context, which goes through the client. `apiKey` is the request's key,
+// else the provider's key or its environment variable.
 const completions = Api.make({
   name: "plain-completions",
   kind: "language",
   stream: (request, { apiKey }) =>
     HttpClient.execute(
       HttpClientRequest.post("https://api.openai.com/v1/chat/completions").pipe(
-        HttpClientRequest.setHeader(
-          "authorization",
-          `Bearer ${apiKey === undefined ? process.env.OPENAI_API_KEY : Secret.value(apiKey)}`,
-        ),
+        HttpClientRequest.setHeader("authorization", `Bearer ${apiKey}`),
         HttpClientRequest.bodyJsonUnsafe({
           model: request.model.id,
           messages: request.messages.map((message) => ({
@@ -42,7 +40,7 @@ const completions = Api.make({
     ),
 })
 
-const custom = Provider.make({ id: "custom", apis: { language: completions } })
+const custom = Provider.make({ id: "custom", auth: Provider.apiKey("OPENAI_API_KEY"), apis: { language: completions } })
 
 export const program = ai.text({ model: custom().model("gpt-4.1-mini"), prompt: "Reply with the single word: custom." })
 // #endregion

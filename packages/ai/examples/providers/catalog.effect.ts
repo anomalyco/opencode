@@ -38,7 +38,6 @@ import {
   mistral,
   moonshot,
   openaiCompatible,
-  openaiCompatibleResponses,
   opencode,
   openrouter,
   togetherai,
@@ -79,9 +78,9 @@ const models = [
   mistral().model("mistral-small-latest"),
   moonshot().model("kimi-k3"),
   openaiCompatible({ provider: "local", baseURL: "http://localhost:8080/v1", apiKey: false }).model("llama-3.3-70b"),
-  openaiCompatibleResponses({ provider: "local", baseURL: "http://localhost:8080/v1", apiKey: false }).model(
-    "gpt-oss-120b",
-  ),
+  openaiCompatible({ provider: "local", baseURL: "http://localhost:8080/v1", apiKey: false }).model("gpt-oss-120b", {
+    api: "responses",
+  }),
   opencode().model("claude-opus-5-5"),
   openrouter().model("openai/gpt-4.1-mini"),
   togetherai().model("meta-llama/Llama-3.3-70B-Instruct-Turbo"),
