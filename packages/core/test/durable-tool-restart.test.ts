@@ -92,7 +92,7 @@ const makeWorld = (fullCodemode = true) =>
       repos: path.join(data, "repos"),
     })
     const database = yield* Layer.build(Database.layer())
-    const llm = yield* Layer.build(TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") }))
+    const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
     const project = (yield* tmpdirScoped()).path
     // Every command the servers spawn instead of handing to the daemon.
     const spawns: ChildProcess.Command[] = []

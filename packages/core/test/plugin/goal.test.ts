@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
-import { AIError, InvalidRequestError, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -25,7 +25,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Working on it", "work") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Working on it", "work") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -562,9 +562,7 @@ function withTools(verdicts: ReturnType<typeof reviewer>) {
 }
 
 function overflow() {
-  return TestLLM.failAfter(
-    new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
-  )
+  return TestLLM.failAfter(new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) }))
 }
 
 function isReview(request: LLMRequest) {

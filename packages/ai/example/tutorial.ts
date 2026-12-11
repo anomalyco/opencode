@@ -1,7 +1,7 @@
 import { Effect, Formatter, Schema, Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
 import { NodeFileSystem } from "@effect/platform-node"
-import { AI, ai, LanguageModel, Media, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
+import { AI, ai, LanguageModel, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
 import { tool } from "@opencode/ai/effect"
 import { Api } from "../src/api.js"
 import { Auth } from "../src/route/auth.js"
@@ -25,9 +25,9 @@ import { openai } from "@opencode/ai/providers"
 
 // 1. Create a provider from flat settings. Connection settings (`apiKey`,
 // `baseURL`, `headers`, ...) sit next to provider options such as `store`. The
-// API key defaults to `OPENAI_API_KEY`. `.model(id, { api })` picks the API:
-// the default language API (responses), `"chat-completions"`, or
-// `"openai-images"` for image generation.
+// API key defaults to `OPENAI_API_KEY`. `.model(id)` uses the default language
+// API (responses), `.model(id, { api: "chat-completions" })` picks another,
+// and `.image(id)` builds an image model.
 const provider = openai({ store: false })
 const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { maxTokens: 160 } })
 
@@ -43,7 +43,8 @@ const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { m
 //     OpenAI store behavior, Anthropic thinking, Gemini thinking config, or
 //     OpenRouter routing/reasoning.
 //   - `http`: last-resort serializable overlays for final request body, headers,
-//     and query params. Prefer typed `native` when a field is stable.
+//     and query params. Prefer typed `native` when a field is stable; `native`
+//     keys the API doesn't know are dropped, so send those with `http.body`.
 //
 // Model options are defaults. Request options override them for this call.
 const request = ai.request({
@@ -78,9 +79,10 @@ const streamText = ai.stream(request).pipe(
   Stream.runDrain,
 )
 
-// 5. Tools are typed with Effect Schema. Provider turns remain explicit:
-// advertise definitions on the request, stream one turn, dispatch local calls,
-// then persist/build follow-up history in the enclosing product flow.
+// 5. Tools are typed with Effect Schema. Here each model call stays explicit:
+// advertise definitions on the request, stream one call, dispatch local calls,
+// then persist/build follow-up history in the enclosing product flow. `ai.loop`
+// runs the tools and calls the model again for you.
 const tools = [
   tool({
     name: "get_weather",
@@ -108,7 +110,7 @@ const streamWithTools = Effect.gen(function* () {
     console.log("tool result", event.name, dispatched.result)
 
     // A durable agent would persist these messages before starting another
-    // raw model turn. This tutorial keeps the boundary visible instead.
+    // model call. This tutorial keeps the boundary visible instead.
     const followUp = {
       ...request,
       messages: [
@@ -210,10 +212,10 @@ const FakeEcho = {
   }),
 }
 
-// 7. Run the fake provider offline. `AI.middleware` sees every HTTP
+// 7. Run the fake provider offline. `AI.layerMiddleware` sees every HTTP
 // request before it is sent; here it answers with two SSE frames instead of
 // calling the network.
-const fakeClients = AI.middleware((request) =>
+const fakeClients = AI.layerMiddleware((request) =>
   Effect.succeed(
     HttpClientResponse.fromWeb(
       request,
@@ -229,8 +231,8 @@ const generateFake = Effect.gen(function* () {
 })
 
 // 8. Image generation uses the same provider and the same request/generate shape.
-// `response.images[0]` is a `Media.Asset`: bytes decode lazily and are cached, and
-// `Media.write` persists them through the Effect `FileSystem`.
+// `response.images[0]` is a `Media.Asset`: `ai.bytes` decodes it lazily and caches the bytes, and
+// `ai.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
   const response = yield* ai.image.generate({
     model: provider.image("gpt-image-1-mini", { api: "openai-images" }),
@@ -242,13 +244,13 @@ const generateImage = Effect.gen(function* () {
 
   console.log("\n== image ==")
   console.log("media type:", response.images[0].mediaType)
-  console.log("bytes:", (yield* response.images[0].bytes()).byteLength)
+  console.log("bytes:", (yield* ai.bytes(response.images[0])).byteLength)
   console.log("usage", Formatter.formatJson(response.usage, { space: 2 }))
-  yield* Media.write(response.images[0], "tutorial-image.jpg").pipe(Effect.provide(NodeFileSystem.layer))
+  yield* ai.write(response.images[0], "tutorial-image.jpg").pipe(Effect.provide(NodeFileSystem.layer))
 })
 
 // Provide every modality client and its HTTP client once with
-// `AI.fetchLayer`; `AI.middleware` hooks every request, as the
+// `AI.layerFetch`; `AI.layerMiddleware` hooks every request, as the
 // fake example does. One example runs at a time so the tutorial does not spend
 // tokens on every path.
 const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
@@ -267,4 +269,4 @@ const name = process.argv[2] ?? "tools"
 if (!Object.hasOwn(examples, name))
   throw new Error(`Unknown example ${name}; pick one of ${Object.keys(examples).join(", ")}`)
 
-Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? fakeClients : AI.fetchLayer)))
+Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? fakeClients : AI.layerFetch)))

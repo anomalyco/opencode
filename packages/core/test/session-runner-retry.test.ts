@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, ProviderInternalError, TransportError } from "@opencode/ai/effect"
+import { AIError, HttpContext } from "@opencode/ai/effect"
 import { ModelRetry } from "@opencode/core/model-retry"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
@@ -12,11 +12,11 @@ import { TestClock } from "effect/testing"
 import { it } from "./lib/effect"
 
 const timeout = new AIError({
-  reason: new TransportError({ message: "Timed out", transport: "http", operation: "request", code: "Timeout" }),
+  reason: new AIError.Timeout({ message: "Timed out", operation: "request" }),
 })
-const internal = new AIError({ reason: new ProviderInternalError({ message: "internal" }) })
+const internal = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "internal" }) })
 const dnsFailure = new AIError({
-  reason: new TransportError({
+  reason: new AIError.Network({
     message: "getaddrinfo ENOTFOUND opencode.ai",
     transport: "http",
     operation: "request",
@@ -25,7 +25,7 @@ const dnsFailure = new AIError({
   }),
 })
 const refused = new AIError({
-  reason: new TransportError({
+  reason: new AIError.Network({
     message: "Unable to connect",
     transport: "http",
     operation: "request",
@@ -106,7 +106,7 @@ describe("ModelRetry.retryOneShot", () => {
     Effect.gen(function* () {
       let calls = 0
       const cutOff = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "Network is down",
           transport: "http",
           operation: "read",
@@ -122,7 +122,7 @@ describe("ModelRetry.retryOneShot", () => {
     Effect.gen(function* () {
       let calls = 0
       const cutOff = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "Connection lost while reading the response: ECONNRESET",
           transport: "http",
           operation: "read",

@@ -69,8 +69,8 @@ fn open(tui: &Tui, session: SessionID, message: String, on_move: OnMove, jump: b
         tui.app.spawn(
             tui.data.message_window(&session, Window::Around(message.clone()), None),
             bind!(tui, |tui, _, result| match result {
-                Ok(()) if tui.dialogs.key().as_deref() == Some(KEY) => open(&tui, session, message, on_move, true),
-                Ok(()) => {}
+                Ok(_) if tui.dialogs.key().as_deref() == Some(KEY) => open(&tui, session, message, on_move, true),
+                Ok(_) => {}
                 Err(error) => tui.toasts.error(error.tui_message()),
             }),
         );

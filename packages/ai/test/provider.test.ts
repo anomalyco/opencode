@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Layer, Stream } from "effect"
 import { Api } from "../src/api.js"
-import { AI, ai, AIError, LanguageModel, ProviderConfigurationError, UnsupportedOperationError } from "../src/effect.js"
+import { AI, ai, AIError, LanguageModel } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIImages } from "../src/protocols/openai-images.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -18,7 +18,7 @@ import { it } from "./lib/effect.js"
 import { inProcessEnv } from "./lib/env.js"
 import { dynamicResponse, observe, type Call } from "./lib/http.js"
 
-const local = Provider.make({
+const localInput = {
   id: "local",
   baseURL: "https://local.test/v1",
   auth: Provider.apiKey("LOCAL_API_KEY"),
@@ -27,7 +27,9 @@ const local = Provider.make({
     image: OpenAIImages.api,
     decision: SystemOne.api,
   },
-})
+} as const
+
+const local = Provider.make(localInput)
 
 const thrown = (make: () => unknown) => {
   try {
@@ -87,7 +89,7 @@ describe("Provider.make", () => {
         }
       })()
       expect(error).toBeInstanceOf(AIError)
-      expect((error as AIError).reason).toBeInstanceOf(UnsupportedOperationError)
+      expect((error as AIError).reason).toBeInstanceOf(AIError.Unsupported)
       expect((error as AIError).message).toBe("local serves no language API named openai-images")
     }),
   )
@@ -118,6 +120,21 @@ describe("Provider.make", () => {
     Effect.sync(() => {
       const model = Provider.entrypoint(local)("m", { user: "someone", providerOptions: { query: { v: "2" } } })
       expect(model.options).toMatchObject({ native: { user: "someone", query: { v: "2" } } })
+      const named = Provider.entrypoint(local)("m", { provider: "console-local" })
+      expect(String(named.provider)).toBe("local")
+      expect(named.options?.native).toBeUndefined()
+      const image = local({ provider: "console-local" } as Provider.Settings).image("m")
+      expect(String(image.provider)).toBe("local")
+      expect(image.native).toBeUndefined()
+      const routed = Provider.entrypoint(local)("m", { provider: { order: ["fast"] } })
+      expect(routed.options?.native).toEqual({ provider: { order: ["fast"] } })
+      const generic = Provider.make({ ...localInput, idFromSettings: true })({
+        provider: "console-local",
+      } as Provider.Settings)
+      expect(String(generic.id)).toBe("console-local")
+      expect(generic.model("m").api.metadataKey).toBe("console-local")
+      expect(generic.model("m").options?.native).toBeUndefined()
+      expect(String(generic.image("m").provider)).toBe("console-local")
     }),
   )
 
@@ -182,7 +199,8 @@ describe("cloud providers", () => {
       const error = thrown(() =>
         AmazonBedrock.amazonBedrock({ apiKey: "k", auth: "sigv4" }).model("m", { api: "responses" }),
       )
-      expect(error).toBeInstanceOf(ProviderConfigurationError)
+      expect(error).toBeInstanceOf(AIError)
+      expect(error).toMatchObject({ reason: { _tag: "ProviderConfiguration", provider: "amazon-bedrock" } })
       expect(error).toMatchObject({ message: "Amazon Bedrock Mantle SigV4 auth does not accept apiKey" })
     }),
   )
@@ -209,7 +227,9 @@ describe("cloud providers", () => {
       expect(model.api.baseURL).toBe(
         "https://us-east5-aiplatform.googleapis.com/v1beta1/projects/env-project/locations/us-east5/publishers/google",
       )
-      const tuned = GoogleVertex.googleVertex({ accessToken: "t", project: "p", location: "global" }).model("endpoints/42")
+      const tuned = GoogleVertex.googleVertex({ accessToken: "t", project: "p", location: "global" }).model(
+        "endpoints/42",
+      )
       expect(tuned.api.baseURL).toBe("https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global")
     }),
   )

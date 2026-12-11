@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
@@ -209,7 +210,9 @@ export const openrouter = Provider.make({
         protocol,
         path: OpenAIChat.PATH,
         framing: OpenAIChat.framing,
-      }).with<OpenRouterNativeOptionsInput>({ capabilities: { cache: { affinity: true } }, cachePolicy: "gateway" }),
+      }).with<OpenRouterNativeOptionsInput>({
+        capabilities: (modelID) => ({ cache: { affinity: true, explicit: gatewayCache(modelID) } }),
+      }),
       Api.http({
         name: "responses",
         kind: "language",

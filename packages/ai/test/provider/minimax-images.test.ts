@@ -63,7 +63,7 @@ describe("MiniMax Images", () => {
       })
 
       expect(response.images).toHaveLength(2)
-      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       // MiniMax documents that output URLs expire after 24 hours; the test clock starts at 0.
       expect(response.images[1].source).toEqual({
         type: "url",
@@ -160,11 +160,11 @@ describe("MiniMax Images", () => {
   it.effect("fails with the closest size when MiniMax can't honor the shape", () =>
     Effect.gen(function* () {
       const tooLarge = yield* failure({ aspect: "16:9", resolution: "4K" })
-      expect(tooLarge.reason._tag).toBe("UnsupportedOperation")
+      expect(tooLarge.reason._tag).toBe("Unsupported")
       expect(tooLarge.message).toContain("closest size it takes is 2048x1152 (16:9)")
 
       const live = yield* failure({ aspect: "5:4" }, "image-01-live")
-      expect(live.reason._tag).toBe("UnsupportedOperation")
+      expect(live.reason._tag).toBe("Unsupported")
       expect(live.message).toContain("image-01-live can't render 5:4; the closest size it takes is 1152x864 (4:3)")
 
       const liveWide = yield* failure({ aspect: "21:9" }, "image-01-live")
@@ -186,7 +186,7 @@ describe("MiniMax Images", () => {
       const images = yield* failure({
         images: [Media.url("https://example.test/a.jpg"), Media.url("https://example.test/b.jpg")],
       })
-      expect(images.reason._tag).toBe("UnsupportedOperation")
+      expect(images.reason._tag).toBe("Unsupported")
 
       const both = yield* failure({ aspect: "16:9", native: { width: 1024, height: 512 } })
       expect(both.reason._tag).toBe("InvalidRequest")
@@ -201,9 +201,9 @@ describe("MiniMax Images", () => {
         [1002, "RateLimit"],
         [1004, "Authentication"],
         [1008, "QuotaExceeded"],
-        [1026, "ContentPolicy"],
+        [1026, "ContentFilter"],
         [2013, "InvalidRequest"],
-        [9999, "ProviderInternal"],
+        [9999, "Provider"],
       ] as const
       yield* Effect.forEach(cases, ([code, tag]) =>
         failure(
@@ -222,10 +222,10 @@ describe("MiniMax Images", () => {
           base_resp: { status_code: 0, status_msg: "success" },
         }),
       )
-      expect(blocked.reason._tag).toBe("ContentPolicy")
+      expect(blocked.reason._tag).toBe("ContentFilter")
 
       const empty = yield* failure({}, "image-01", JSON.stringify({ data: {}, base_resp: { status_code: 0 } }))
-      expect(empty.reason._tag).toBe("InvalidProviderOutput")
+      expect(empty.reason._tag).toBe("InvalidOutput")
     }),
   )
 })

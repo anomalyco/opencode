@@ -1,14 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
-import {
-  AIError,
-  InvalidRequestError,
-  StreamEvent,
-  LanguageModel,
-  Message,
-  ToolDefinition,
-  type LLMRequest,
-} from "@opencode/ai/effect"
+import { AIError, StreamEvent, LanguageModel, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
@@ -80,7 +72,7 @@ const client = TestAI.layer({
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
-          reason: new InvalidRequestError({ message: "prompt too long", classification: "context-overflow" }),
+          reason: new AIError.ContextOverflow({ message: "prompt too long" }),
         }),
       )
     }

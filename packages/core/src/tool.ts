@@ -654,24 +654,25 @@ const layer = Layer.effect(
                   catalogs.delete(key)
                   catalogs.set(key, cached)
                 }
-                const inventory = cached?.inventory ?? {
+                const inventory: CodeModeTool.Inventory = cached?.inventory ?? {
                   tools: new Map(codemodeEntries),
+                  registry: data.tools,
                   namespaces: data.namespaces,
                   definitions: data.definitions,
                 }
                 const tool = CodeModeTool.create({
                   inventory,
                   mode,
-                  executeTool: (name, item, input, context) =>
-                    run(inventory.tools, item, name, input, context, reachable),
+                  executeTool: (name, item, input, context) => run(reachable, item, name, input, context, reachable),
                   permission,
                   services: options?.services,
                   api: options?.api,
                   agents: options?.agents,
-                  durable: durableRunner(inventory.tools, reachable),
+                  durable: durableRunner(reachable, reachable),
                   handoff,
                   db: database?.db,
                   repl,
+                  offers: (id) => direct.has(id),
                 })
                 const entry = cached ?? {
                   inventory,
@@ -707,7 +708,18 @@ const layer = Layer.effect(
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
               const initial = initialName === "execute" && codemode ? codemode.tool : direct.get(initialName)
-              const event = yield* beforeExecute(input.call.name, initial, input.call.input, context)
+              let executeOffered: boolean | undefined
+              const offersExecute = () =>
+                (executeOffered ??=
+                  !input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
+              const initialCodemode =
+                codemode !== undefined && initialName !== "execute" && !direct.has(initialName) && offersExecute()
+              const event = yield* beforeExecute(
+                input.call.name,
+                initial,
+                input.call.input,
+                initialCodemode ? { ...context, codemode: true } : context,
+              )
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -716,10 +728,7 @@ const layer = Layer.effect(
               // A tool this request only offers inside Code Mode, called by the model at the top level or renamed there by
               // a plugin, runs as a Code Mode call when the request offered execute.
               const found =
-                codemode &&
-                name !== "execute" &&
-                !direct.has(name) &&
-                (!input.definitions || Array.from(input.definitions.values()).some((item) => item.name === "execute"))
+                codemode && name !== "execute" && !direct.has(name) && offersExecute()
                   ? CodeModeTool.find(codemode.inventory, name)
                   : undefined
               if (codemode && (name === "execute" || found)) {
@@ -727,11 +736,23 @@ const layer = Layer.effect(
                 // background receipt could start a job its script would never get to run.
                 if (mode.full && handoff.active()) return yield* new Tool.Error({ message: ServerHandoff.REFUSED })
                 // Like an execute program, it moves to the background when it runs long.
+                let advertised: Set<string> | undefined
+                const directOffers =
+                  found || !input.definitions
+                    ? undefined
+                    : (id: string) => {
+                        if (!direct.has(id)) return false
+                        advertised ??= new Set(Array.from(input.definitions!.values(), (item) => item.name))
+                        return advertised.has(id)
+                      }
                 const run = (ctx: Tool.Context) =>
                   (found
                     ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
                     : executeTool(codemode.tool, name, event.input, ctx, reachable)
-                  ).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
+                  ).pipe(
+                    Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                    Effect.provideService(CodeModeTool.DirectOffers, directOffers),
+                  )
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
                 if (found) return yield* background(context, run)

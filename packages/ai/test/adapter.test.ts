@@ -5,7 +5,8 @@ import { Api } from "../src/api.js"
 import { Protocol } from "../src/route/protocol.js"
 import type { Framing } from "../src/route/framing.js"
 import { compileRequest } from "../src/route/client.js"
-import { LanguageModel, LLMResponse } from "../src/schema/index.js"
+import { LanguageModel } from "../src/schema/index.js"
+import { responseOf } from "./lib/response.js"
 import { testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 
@@ -119,7 +120,7 @@ describe("llm route", () => {
       const llm = yield* AI.Service
       const events = Array.from(yield* llm.stream(request).pipe(Stream.runCollect))
       const response = yield* llm.generate(request)
-      const reduced = LLMResponse.fromEvents(events)
+      const reduced = responseOf(events)
 
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
       expect(reduced).toBeDefined()
@@ -135,7 +136,7 @@ describe("llm route", () => {
     Effect.gen(function* () {
       const error = yield* (yield* AI.Service).stream(request).pipe(Stream.runDrain, Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.message).toContain("The provider response ended unexpectedly.")
     }),
   )

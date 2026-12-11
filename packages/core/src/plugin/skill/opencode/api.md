@@ -5,6 +5,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.
 - Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.
 - Failed requests return a non-2xx status with `{ _tag, message }`.
+- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.
 
 ## api/agent.md
 

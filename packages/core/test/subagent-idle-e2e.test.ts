@@ -118,7 +118,7 @@ const modelLayer = Layer.succeed(
   }),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("parent ack", "parent-ack") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("parent ack", "parent-ack") })
 
 /** Dies on the first synthetic admission, as if the process died after the child's terminal commit. */
 const crashInbox = (crashed: Deferred.Deferred<void>) =>

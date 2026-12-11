@@ -112,6 +112,8 @@ const SourceModel = Schema.Struct({
     tools: Schema.Struct({ supported: Schema.Boolean }),
     reasoning: ConfigProvider.Reasoning,
     temperature: Schema.optional(Schema.Boolean),
+    // The faster and slower ways the provider serves the model, such as "priority" or "flex".
+    service_tier: Schema.optional(Schema.Array(Schema.String)),
   }),
   limit: Schema.optional(
     Schema.Struct({
@@ -163,6 +165,11 @@ export type VoiceModel = {
 export type Snapshot = {
   readonly info: Provider.Info
   readonly models: readonly Model.Info[]
+  /**
+   * The models when service tiers are offered as speeds of a model ("gpt-5.5-fast" marked as a speed of "gpt-5.5"),
+   * when that differs from `models`. Read through `get(true)`.
+   */
+  readonly speeds?: readonly Model.Info[]
   readonly voices?: readonly VoiceModel[]
   readonly environment: readonly string[]
   /** On `openai` only: the model IDs (modes included) each ChatGPT subscription sign-in can use; see `OPENAI_SUBSCRIPTIONS`. */
@@ -188,6 +195,7 @@ const Subscription = Schema.Struct({
 const decodeSubscription = Schema.decodeUnknownOption(Subscription)
 
 type Route = {
+  readonly protocol: string
   /** Unset for a realtime model: a voice session starts through its API, not a package. */
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
@@ -266,32 +274,73 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       package: packageName,
       ...(baseURL ? { settings: { baseURL } } : {}),
     } satisfies Provider.Info
-    const models = sources.flatMap((source) => {
-      const baseCost = cost(source.model.cost)
-      const id = Model.ID.make(source.model.id)
-      const base = modelInfo(providerID, { packageName, baseURL }, id, source, { cost: baseCost })
-      if (source.route.package === undefined) return [base]
-      const variants = Variant.resolve(
-        { ...base, package: source.route.package },
-        Variant.supports(source.model.capabilities.reasoning),
-      )
-      return [
-        { ...base, variants },
-        ...entries(source.model.experimental?.modes, decodeMode).map(([mode, options]) => {
-          const modeID = Model.ID.make(`${source.model.id}-${mode}`)
-          return modelInfo(providerID, { packageName, baseURL }, modeID, source, {
-            name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`,
-            cost: modeCost(providerID, modeID, source.model, baseCost, mode, options, today, dateCosts),
-            request: options,
-            variants,
-          })
-        }),
-      ]
-    })
+    const ids = new Set(sources.map((source) => source.model.id))
+    const build = (speeds: boolean) =>
+      sources.flatMap((source) => {
+        const baseCost = cost(source.model.cost)
+        const id = Model.ID.make(source.model.id)
+        // The base model's dated cases are added once, with the first list: the speeds list has the same base models.
+        const promotion =
+          speeds && dateCosts ? undefined : basePromotion(providerID, id, source.model, baseCost, today, dateCosts)
+        const base = modelInfo(providerID, { packageName, baseURL }, id, source, { cost: baseCost, promotion })
+        if (source.route.package === undefined) return [base]
+        const variants = Variant.resolve(
+          { ...base, package: source.route.package },
+          Variant.supports(source.model.capabilities.reasoning),
+        )
+        const modes = entries(source.model.experimental?.modes, decodeMode)
+        // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
+        // code of an @opencode/ai package knows where a tier goes in the request.
+        const tiers =
+          speeds && !Provider.isAISDK(source.route.package)
+            ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
+            : []
+        const speed = (name: string, tier: string) => ({
+          name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+          variants,
+          ...(speeds ? { speed: { base: id, id: name, faster: !SLOWER.has(tier) } } : {}),
+        })
+        return [
+          { ...base, variants },
+          ...tiers.flatMap((tier) => {
+            // A mode the catalog already lists for the tier keeps its ID ("oci-priority"), so saved IDs still work.
+            // Otherwise "priority" is named for what people know it as: fast.
+            const [key, mode] = modes.find(([key, options]) => (options.service_tier ?? key) === tier) ?? []
+            const name = key ?? (tier === "priority" && !tiers.includes("fast") ? "fast" : tier)
+            const speedID = Model.ID.make(`${source.model.id}-${name}`)
+            if (ids.has(speedID)) return []
+            return [
+              modelInfo(providerID, { packageName, baseURL }, speedID, source, {
+                ...speed(name, tier),
+                ...modeCost(providerID, speedID, source.model, baseCost, tier, { cost: mode?.cost }, today, dateCosts),
+                request: tierRequest(source.route.protocol, tier),
+              }),
+            ]
+          }),
+          // A mode says how to ask for it itself. models.dev keeps the modes of a service tier for versions that
+          // don't read the tiers, so here they only add what the tiers don't cover, such as OpenAI's "pro".
+          ...modes
+            .filter(([mode, options]) => !tiers.includes(options.service_tier ?? mode))
+            .map(([mode, options]) => {
+              const modeID = Model.ID.make(`${source.model.id}-${mode}`)
+              return modelInfo(providerID, { packageName, baseURL }, modeID, source, {
+                ...(TIERS.includes(mode)
+                  ? speed(mode, mode)
+                  : { name: `${source.model.name} ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, variants }),
+                ...modeCost(providerID, modeID, source.model, baseCost, mode, options, today, dateCosts),
+                request: options,
+              })
+            }),
+        ]
+      })
+    const models = build(false)
+    const speeds = build(true)
     return [
       {
         info,
         models,
+        // Only providers with a model served at other speeds carry the second list.
+        ...(speeds.some((model) => model.experimental?.speed) ? { speeds } : {}),
         ...(voices.length > 0 ? { voices } : {}),
         environment: [...item.env],
         ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
@@ -310,6 +359,22 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     })
   return snapshots as readonly Snapshot[]
 })
+
+// The service tiers models.dev names, slowest first. Any other tier counts as faster than the standard one.
+const TIERS = ["standby", "flex", "priority", "fast", "ultrafast"]
+const SLOWER = new Set(["standby", "flex"])
+const tierRank = (tier: string) => (TIERS.includes(tier) ? TIERS.indexOf(tier) : TIERS.length)
+
+// How a model is asked for a service tier. The request code of each API puts the `serviceTier` setting where
+// that API reads it.
+function tierRequest(protocol: string, tier: string) {
+  // The Messages API calls its fast tier a speed.
+  if (protocol === "messages" && tier === "fast") return { settings: { speed: "fast" } }
+  // Converse only names Bedrock's own tiers. A model reads its own tier as one of its request fields.
+  if (protocol === "converse" && tier !== "priority" && tier !== "flex")
+    return { body: { additionalModelRequestFields: { service_tier: tier } } }
+  return { settings: { serviceTier: tier } }
+}
 
 function entries<A>(record: Record<string, unknown> | undefined, decode: (input: unknown) => Option.Option<A>) {
   return Object.entries(record ?? {}).flatMap(([key, value]) =>
@@ -331,9 +396,9 @@ function route(
   )
   // A voice session starts through the model's first API, by the API's name, with no package.
   if (model.type === "realtime") {
-    const api = apis[0]?.[1]
-    if (!api) return undefined
-    return api.base_url ? { baseURL: api.base_url } : {}
+    const [protocol, api] = apis[0] ?? []
+    if (!protocol || !api) return undefined
+    return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
   // A transcription model names the transcription protocol of its `transcriptions` API
   // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
@@ -341,6 +406,7 @@ function route(
     const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
     if (!api?.sdk?.opencodeai) return undefined
     return {
+      protocol: "transcriptions",
       package: api.sdk.opencodeai,
       ...(api.base_url ? { baseURL: api.base_url } : {}),
     }
@@ -373,6 +439,7 @@ function route(
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
   }
   return {
+    protocol,
     package: packageName,
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
@@ -493,8 +560,8 @@ function scaleModeCost(base: Model.Info["cost"], factor: Factor): Model.Info["co
   ]
 }
 
-// A mode without its own cost takes the base prices scaled by its service tier's multiplier
-// (the mode name by default), or else the tier's own prices, context tiers included. The base
+// A mode (a speed, or a mode listed as its own model) without its own cost takes the base prices scaled by its
+// service tier's multiplier (the mode name by default), or else the tier's own prices, context tiers included. The base
 // context tiers are otherwise kept as they are.
 function modeCost(
   providerID: Provider.ID,
@@ -505,10 +572,10 @@ function modeCost(
   mode: SourceMode,
   today: string,
   dateCosts?: DateCost[],
-): Model.Info["cost"] {
+): Priced {
   const [baseDefault, ...baseTiers] = base
-  if (mode.cost) return [cost(mode.cost)[0], ...baseTiers]
-  if (!baseDefault) return base
+  if (mode.cost) return { cost: [cost(mode.cost)[0], ...baseTiers] }
+  if (!baseDefault) return { cost: base }
   const tier = mode.service_tier ?? name
   // A tier's multiplier may only hold for some dates (an introductory price); the one for today is used.
   const cases: { readonly date?: DateRange; readonly cost: Model.Info["cost"] }[] = []
@@ -531,12 +598,63 @@ function modeCost(
       ? last.cost
       : [baseDefault, ...baseTiers].map((prices) => tierPrices(model.cost, prices, tier))
   if (!last || last.date !== undefined) cases.push({ cost: fallback })
+  const priced = withPromotions(cases)
   if (dated && dateCosts) {
-    dateCosts.push({ providerID, modelID, cases })
+    dateCosts.push({ providerID, modelID, cases: priced })
     // Deterministic placeholder in compiled snapshots; runtime applies dateCosts for the current UTC day.
-    return fallback
+    return { cost: fallback }
   }
-  return cases.find((item) => !item.date || matchesDate(item.date, today))?.cost ?? fallback
+  const now = priced.find((item) => !item.date || matchesDate(item.date, today))
+
+  return { cost: now?.cost ?? fallback, promotion: now?.promotion }
+}
+
+type Priced = { readonly cost: Model.Info["cost"]; readonly promotion?: Model.Promotion }
+type DateCase = { readonly date?: DateRange; readonly cost: Model.Info["cost"]; readonly promotion?: Model.Promotion }
+
+// A price for a while that is below the price on the day it ends is a promotion: what it costs against that price,
+// until that day.
+function withPromotions(cases: readonly DateCase[]): DateCase[] {
+  const price = (item: DateCase | undefined) => item?.cost[0]?.input
+
+  return cases.map((item) => {
+    const until = item.date?.lt ?? (item.date?.lte && nextDay(item.date.lte))
+    const now = price(item)
+    const after = until && price(cases.find((other) => !other.date || matchesDate(other.date, until)))
+
+    if (!until || now === undefined || !after || now >= after) return item
+
+    return { ...item, promotion: { factor: Math.round((now / after) * 100) / 100, until } }
+  })
+}
+
+const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+
+// A model's own price for a while ("half price until December"). Its price here stays the base price, as it always
+// has; the promotion says what models.dev charges against it, and until when.
+function basePromotion(
+  providerID: Provider.ID,
+  modelID: Model.ID,
+  model: SourceModel,
+  base: Model.Info["cost"],
+  today: string,
+  dateCosts?: DateCost[],
+) {
+  const cases = (model.cost?.multipliers ?? []).flatMap((multiplier) => {
+    if (Object.keys(multiplier.when).length !== 1 || multiplier.when.date === undefined) return []
+    const date = Option.getOrUndefined(decodeDate(multiplier.when.date))
+
+    return date ? [{ date, cost: scaleModeCost(base, multiplier.factor) }] : []
+  })
+  if (cases.length === 0) return undefined
+  const priced = withPromotions([...cases, { cost: base }]).map((item) => ({ ...item, cost: base }))
+  if (dateCosts) {
+    dateCosts.push({ providerID, modelID, cases: priced })
+
+    return undefined
+  }
+
+  return priced.find((item) => !item.date || matchesDate(item.date, today))?.promotion
 }
 
 // Hosts such as DigitalOcean list a tier's prices instead of a multiplier, as overrides of the base prices. A context
@@ -581,6 +699,7 @@ const DateCostSchema = Schema.Struct({
     Schema.Struct({
       date: Schema.optional(DateCondition),
       cost: Schema.Array(Model.Cost),
+      promotion: Schema.optional(Model.Promotion),
     }),
   ),
 })
@@ -625,10 +744,13 @@ function modelInfo(
     readonly name?: string
     readonly cost?: Model.Info["cost"]
     readonly request?: {
+      readonly settings?: Provider.Settings
       readonly body?: Provider.Settings
       readonly headers?: Readonly<Record<string, string>>
     }
     readonly variants?: NonNullable<Model.Info["variants"]>
+    readonly speed?: NonNullable<Model.Info["experimental"]>["speed"]
+    readonly promotion?: Model.Promotion
   } = {},
 ): Model.Info {
   const model = source.model
@@ -639,6 +761,7 @@ function modelInfo(
       ? { baseURL: source.route.baseURL }
       : {}),
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
+    ...input.request?.settings,
   }
   return {
     id,
@@ -658,6 +781,14 @@ function modelInfo(
       temperature: model.capabilities.temperature,
     },
     variants: [...(input.variants ?? [])],
+    ...(input.speed || input.promotion
+      ? {
+          experimental: {
+            ...(input.speed ? { speed: input.speed } : {}),
+            ...(input.promotion ? { promotion: input.promotion } : {}),
+          },
+        }
+      : {}),
     time: { released: released(model.release_date) },
     cost: (input.cost ?? cost(model.cost)).map((item) => ({
       ...item,
@@ -675,7 +806,11 @@ function modelInfo(
 export { Event } from "@opencode/schema/models-dev"
 
 export interface Interface {
-  readonly get: () => Effect.Effect<readonly Snapshot[]>
+  /**
+   * `speeds` also lists each of a model's service tiers as a model of its own, marked as a speed of it; `promotions`
+   * keeps what models.dev says a model is on offer at.
+   */
+  readonly get: (speeds?: boolean, promotions?: boolean) => Effect.Effect<readonly Snapshot[]>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
 }
 
@@ -708,6 +843,27 @@ const defaultSource = "https://models.opencode.ai"
 
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
+
+/**
+ * One cached catalog serves every view: with `speeds`, a provider's models are the list that offers its service tiers
+ * as speeds of a model; without `promotions`, no model says it is on offer.
+ */
+export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] =>
+  snapshots.map(({ speeds: models, ...snapshot }) => {
+    const listed = speeds && models ? models : snapshot.models
+
+    return {
+      ...snapshot,
+      models: promotions ? listed : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
+    }
+  })
+
+const unpromoted = (model: Model.Info): Model.Info => {
+  const experimental = promoted(model.experimental, undefined)
+  const { experimental: _, ...rest } = model
+
+  return experimental ? { ...rest, experimental } : rest
+}
 
 export const decodeSnapshot = (text: string) =>
   decodeCatalog(text).pipe(Effect.flatMap((catalog) => normalize(catalog)))
@@ -750,25 +906,38 @@ function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
   )
 }
 
+// The day's promotion, if any, in place of the one a model had.
+function promoted(experimental: Model.Info["experimental"], promotion: Model.Promotion | undefined) {
+  const { promotion: _, ...rest } = experimental ?? {}
+  const next = promotion ? { ...rest, promotion } : rest
+
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
 function applyDateCosts(snapshots: readonly Snapshot[], overrides: readonly DateCost[], today: string) {
   if (overrides.length === 0) return snapshots
-  const byProvider = new Map<string, Map<string, Model.Info["cost"]>>()
+  const byProvider = new Map<string, Map<string, DateCost["cases"][number]>>()
   for (const override of overrides) {
     const matched = override.cases.find((item) => !item.date || matchesDate(item.date, today))
     if (!matched) continue
-    const models = byProvider.get(override.providerID) ?? new Map<string, Model.Info["cost"]>()
-    models.set(override.modelID, matched.cost)
+    const models = byProvider.get(override.providerID) ?? new Map<string, DateCost["cases"][number]>()
+    models.set(override.modelID, matched)
     byProvider.set(override.providerID, models)
   }
   return snapshots.map((snapshot) => {
     const models = byProvider.get(snapshot.info.id)
     if (!models) return snapshot
+    const priced = (list: readonly Model.Info[]) =>
+      list.map((model) => {
+        const updated = models.get(model.id)
+        return updated
+          ? { ...model, cost: updated.cost, experimental: promoted(model.experimental, updated.promotion) }
+          : model
+      })
     return {
       ...snapshot,
-      models: snapshot.models.map((model) => {
-        const updated = models.get(model.id)
-        return updated ? { ...model, cost: updated } : model
-      }),
+      models: priced(snapshot.models),
+      ...(snapshot.speeds ? { speeds: priced(snapshot.speeds) } : {}),
     }
   })
 }
@@ -798,9 +967,9 @@ const bundledSnapshot = Effect.suspend(() => {
 })
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
-// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies.
+// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v5:catalog" : `models-dev:v5:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v7:catalog" : `models-dev:v7:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -838,8 +1007,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:"].map((prefix) =>
-          key.replace("models-dev:v5:", prefix),
+        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:", "models-dev:v5:", "models-dev:v6:"].map(
+          (prefix) => key.replace("models-dev:v7:", prefix),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
@@ -971,7 +1140,8 @@ export const layer = (options?: Options) =>
       }, Effect.orDie)
 
       const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(populate(), Duration.infinity)
-      const get = () => cached
+      const get = (speeds = false, promotions = false) =>
+        cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock

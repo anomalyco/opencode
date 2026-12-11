@@ -5,12 +5,12 @@ import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   NativeMetadata,
   NativeOptions,
   Usage,
   type OpenString,
   type BaseRequest,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
@@ -64,13 +64,12 @@ export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
   typeof SpeechRequestSchema.Type,
   "model" | "native" | "format"
 > &
-  BaseRequest<Model, SpeechModelOptions<Model>> & { readonly format?: SpeechFormat }
-
-export type SpeechModelOptions<Model> = Model extends SpeechModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>> & { readonly format?: SpeechFormat }
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
 export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<SpeechRequest<Model>, "native"> & {
-  readonly native?: NoInfer<SpeechModelOptions<Model>>
+  /** Provider options. Keys the API doesn't type are sent as given, on purpose: media models take many model-specific parameters. */
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -117,9 +116,9 @@ export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effec
   if (finish === undefined)
     return Effect.fail(
       new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.Provider({
           message: "The speech stream completed without a finish event",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       }),
     )

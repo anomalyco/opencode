@@ -1,22 +1,16 @@
 export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import {
-  ai,
-  DecisionModelCompatibility,
-  LanguageModel,
-  ProviderConfigurationError,
-  type DecisionModel,
-  type ImageModel,
-  type VideoModel,
-} from "@opencode/ai/effect"
+import { ai, LanguageModel, type DecisionModel, type ImageModel, type VideoModel, AIError } from "@opencode/ai/effect"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
+import { Identity } from "./identity.js"
 import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
+import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -133,6 +127,8 @@ export interface Resolved {
   readonly transport?: Provider.Transport
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
+  /** An AI SDK provider's own `fetch`, which each request on the model sends through as its `http.fetch`. */
+  readonly fetch?: typeof globalThis.fetch
 }
 
 export type MediaError =
@@ -286,19 +282,40 @@ const CAPABILITY_KEYS = [
   "streamUsage",
   "supportsEffortUpdates",
   "supportsSystemUpdates",
+  "supportsThinkingBlockBinding",
+  "cacheFormat",
 ] as const
 
-const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => ({
-  ...base,
-  ...("supportsPromptCacheKey" in compatibility && base?.cache !== false
-    ? { cache: { ...base?.cache, affinity: compatibility.supportsPromptCacheKey } }
-    : {}),
-  ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
-  ...("supportsEffortUpdates" in compatibility
-    ? { reasoning: { ...base?.reasoning, updates: compatibility.supportsEffortUpdates } }
-    : {}),
-  ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
-})
+const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => {
+  // A cache format declares the endpoint takes inline markers: Anthropic's on tools, system and messages, Alibaba's
+  // without tools. It wins over the API's own placement.
+  const explicit =
+    compatibility.cacheFormat === undefined
+      ? {}
+      : { explicit: { targets: compatibility.cacheFormat === "alibaba" ? QWEN_TARGETS : ANTHROPIC_TARGETS } }
+  const affinity =
+    "supportsPromptCacheKey" in compatibility && base?.cache !== false
+      ? { affinity: compatibility.supportsPromptCacheKey }
+      : {}
+  const reasoning = {
+    ...("supportsEffortUpdates" in compatibility ? { updates: compatibility.supportsEffortUpdates } : {}),
+    ...("supportsThinkingBlockBinding" in compatibility
+      ? { blockBinding: compatibility.supportsThinkingBlockBinding }
+      : {}),
+  }
+  return {
+    ...base,
+    ...(compatibility.cacheFormat !== undefined || "affinity" in affinity
+      ? { cache: { ...(base?.cache === false ? {} : base?.cache), ...affinity, ...explicit } }
+      : {}),
+    ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
+    ...(Object.keys(reasoning).length > 0 ? { reasoning: { ...base?.reasoning, ...reasoning } } : {}),
+    ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
+  }
+}
+
+const ANTHROPIC_TARGETS = ["tools", "system", "messages"] as const
+const QWEN_TARGETS = ["system", "messages"] as const
 
 const gzipProviders = new Set<string>([Provider.ID.opencode, "opencode-go"])
 
@@ -323,6 +340,10 @@ const defaultEncoding = (
     : undefined
 }
 
+// AI SDK settings no native package reads. Core applies `extraBody` and `includeUsage` below; the rest configured the
+// AI SDK provider or call, and a package that forwards unknown options (OpenRouter) would send them in the body.
+const AISDK_KEYS = ["extraBody", "includeUsage", "name", "strictJsonSchema", "supportsStructuredOutputs"] as const
+
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
 const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(function* (
   model: RuntimeInfo,
@@ -338,13 +359,17 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     Effect.mapError((error) => initialization(resolved, "load", error.cause)),
   )
   const settings = {
-    ...(credential ? Struct.omit(mapped, ["accessToken", "apiKey", "authToken"]) : mapped),
+    ...Struct.omit(mapped, credential ? [...AISDK_KEYS, "accessToken", "apiKey", "authToken"] : AISDK_KEYS),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
     headers: resolved.headers,
-    body: resolved.body,
+    // `extraBody` is the AI SDK spelling of `body`; a key in both takes the `body` value.
+    body: isRecord(mapped.extraBody) ? Provider.mergeOverlay(mapped.extraBody, resolved.body) : resolved.body,
   }
-  return { resolved, configured, module, settings }
+  // The AI SDK's `includeUsage: false` turns off `stream_options` for hosts that reject it; `compatibility` wins.
+  const compatibility =
+    configured.includeUsage === false ? { streamUsage: false, ...resolved.compatibility } : resolved.compatibility
+  return { resolved: { ...resolved, compatibility }, configured, module, settings }
 })
 
 type MediaModel = ImageModel | VideoModel | DecisionModel
@@ -369,14 +394,15 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   const mediaInput = resolved.compatibility?.mediaInput
   const adapted =
     runtime.kind === "decision" && mediaInput !== undefined
-      ? { ...runtime, compatibility: DecisionModelCompatibility.make({ ...runtime.compatibility, mediaInput }) }
+      ? { ...runtime, compatibility: { ...runtime.compatibility, mediaInput } }
       : runtime
   if (!is(adapted)) return yield* unsupported(resolved)
   return {
     ...adapted,
-    transport: {
+    options: {
+      ...adapted.options,
       http: {
-        ...adapted.transport?.http,
+        ...adapted.options?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
       },
@@ -390,7 +416,7 @@ const byKind =
     model.kind === kind
 
 const constructionError = (model: RuntimeInfo, cause: unknown) =>
-  cause instanceof ProviderConfigurationError
+  cause instanceof AIError && cause.reason._tag === "ProviderConfiguration"
     ? new ModelConfigurationError({
         providerID: model.providerID,
         modelID: model.id,
@@ -516,6 +542,7 @@ export const layer = Layer.effect(
     const providers = yield* Provider.Service
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
+    const identities = yield* Identity.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
     const dependencies: Dependencies = {
@@ -524,15 +551,37 @@ export const layer = Layer.effect(
     }
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
       const provider = yield* providers.get(selected.providerID)
-      const connection = yield* integrations.connection.active(
-        provider?.integrationID ?? Integration.ID.make(selected.providerID),
-      )
+      // Read on every resolve, not when config loads, so each request carries the identity's current token.
+      const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
+        effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
+      // Only an identity the provider names explicitly is used; one it doesn't define fails rather than falling back.
+      const named = provider?.experimental?.identity
+      const token = named === undefined ? undefined : yield* authorized(identities.token(named))
+      const connection =
+        token === undefined
+          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
+          : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
-      const runtimeInfo: RuntimeInfo = {
-        ...selectedVariant,
-        settings: Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings)),
-      }
+      const headers = yield* authorized(identities.headers(selectedVariant.headers))
+      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      const runtimeInfo: RuntimeInfo =
+        token === undefined
+          ? { ...selectedVariant, headers, settings }
+          : {
+              ...selectedVariant,
+              // A header that already carries the identity's token replaces the bearer header.
+              headers:
+                named !== undefined && Identity.referenced(selectedVariant.headers).has(named)
+                  ? headers
+                  : Identity.bearer(headers, token),
+              // The identity's token replaces any configured key. AI SDK packages require a key, so they get a
+              // placeholder that their transport removes before the request leaves; see AISDK.IDENTITY_KEY.
+              settings: {
+                ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
+                apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
+              },
+            }
       return { provider, credential, runtimeInfo }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
@@ -565,6 +614,7 @@ export const layer = Layer.effect(
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
         transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
+        fetch: Provider.isAISDK(runtimeInfo.package) ? AISDK.requestFetch(runtimeInfo.settings ?? {}) : undefined,
       }
     })
     const loadMedia = Effect.fnUntraced(function* <K extends MediaModel["kind"]>(ref: Ref, kind: K) {
@@ -670,5 +720,5 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Npm.node, AISDK.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
 })

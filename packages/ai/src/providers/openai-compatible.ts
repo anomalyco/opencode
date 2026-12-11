@@ -8,16 +8,16 @@ import { Provider } from "../provider.js"
 import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 /** A host that serves the OpenAI API at `baseURL`. */
-export const openaiCompatible = ({
-  provider,
-  ...settings
-}: Provider.Settings<OpenAINativeOptionsInput> & {
-  readonly baseURL: string
-  /** The provider models report and `native` is keyed by. */
-  readonly provider?: string
-}) =>
+export const openaiCompatible = (
+  settings: Provider.Settings<OpenAINativeOptionsInput> & {
+    readonly baseURL: string
+    /** The provider models report and `native` is keyed by. */
+    readonly provider?: string
+  },
+) =>
   Provider.make({
-    id: provider ?? "openai-compatible",
+    id: "openai-compatible",
+    idFromSettings: true,
     name: "OpenAI-compatible",
     requireBaseURL: true,
     auth: Provider.apiKey([]),

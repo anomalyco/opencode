@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { ai, LanguageModel, StreamEvent, Message, Usage } from "../src/effect.js"
-import { LLMResponse } from "../src/schema/index.js"
+import { responseOf } from "./lib/response.js"
 import { addUsage, nextRequest, pendingCalls } from "../src/loop.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 
 const step = (...events: ReadonlyArray<StreamEvent>) =>
-  LLMResponse.fromEvents([...events, StreamEvent.finish({ reason: "tool-calls" })])!
+  responseOf([...events, StreamEvent.finish({ reason: "tool-calls" })])!
 const cutOff = (...events: ReadonlyArray<StreamEvent>) =>
-  LLMResponse.fromEvents([...events, StreamEvent.finish({ reason: "length" })])!
+  responseOf([...events, StreamEvent.finish({ reason: "length" })])!
 
 const read = StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } })
 const hosted = StreamEvent.toolCall({ id: "call-2", name: "web_search", input: {}, providerExecuted: true })
@@ -18,11 +18,11 @@ const answer = StreamEvent.toolCall({ id: "call-3", name: "generate_object", inp
 
 describe("pendingCalls", () => {
   test("returns client calls and skips provider-executed ones", () => {
-    expect(pendingCalls(step(read, hosted)).map((item) => item.call.id)).toEqual(["call-1"])
+    expect(pendingCalls(step(read, hosted), []).map((item) => item.call.id)).toEqual(["call-1"])
   })
 
   test("answers input that is not valid JSON with an error and an empty replayed call", () => {
-    expect(pendingCalls(step(invalid))).toEqual([
+    expect(pendingCalls(step(invalid), [invalid])).toEqual([
       {
         call: expect.objectContaining({ type: "tool-call", id: "call-4", name: "read_file", input: {} }),
         error: 'Invalid tool arguments: the input is not valid JSON. Received: {"path": "a',
@@ -31,13 +31,13 @@ describe("pendingCalls", () => {
   })
 
   test("returns nothing when the step hit the output token limit", () => {
-    expect(pendingCalls(cutOff(read, invalid))).toEqual([])
+    expect(pendingCalls(cutOff(read, invalid), [invalid])).toEqual([])
   })
 
   test("returns nothing when the answer tool is the step's only client call", () => {
-    expect(pendingCalls(step(answer), "generate_object")).toEqual([])
-    expect(pendingCalls(step(hosted, answer), "generate_object")).toEqual([])
-    expect(pendingCalls(step(answer)).map((item) => item.call.id)).toEqual(["call-3"])
+    expect(pendingCalls(step(answer), [], "generate_object")).toEqual([])
+    expect(pendingCalls(step(hosted, answer), [], "generate_object")).toEqual([])
+    expect(pendingCalls(step(answer), []).map((item) => item.call.id)).toEqual(["call-3"])
   })
 })
 
@@ -58,7 +58,7 @@ describe("nextRequest", () => {
   test("resets a forced toolChoice unless it is kept, and adds the replayed call for invalid input", () => {
     const request = ai.request({ model, prompt: "Read the file.", toolChoice: "required" })
     const response = step(invalid)
-    const calls = pendingCalls(response)
+    const calls = pendingCalls(response, [invalid])
     const results = [{ result: { type: "error", value: "bad" } as const, events: [] }]
 
     expect(nextRequest(request, response, calls, results, false).toolChoice?.type).toBe("auto")
@@ -69,7 +69,7 @@ describe("nextRequest", () => {
   test("does not replay an answer call the assistant message already holds", () => {
     const request = ai.request({ model, prompt: "Read the file." })
     const response = step(read, answer)
-    const calls = pendingCalls(response, "generate_object")
+    const calls = pendingCalls(response, [], "generate_object")
     const results = calls.map(() => ({ result: { type: "text", value: "ok" } as const, events: [] }))
     const next = nextRequest(request, response, calls, results, true)
 

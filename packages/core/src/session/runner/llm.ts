@@ -311,6 +311,7 @@ const layer = Layer.effect(
           tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
+          attachmentPaths: loaded.attachmentPaths,
         })
         const prepared = yield* context.request
           .primary({
@@ -334,6 +335,7 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
+              context: prepared.context,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
@@ -383,7 +385,7 @@ const layer = Layer.effect(
               Effect.sync(() => {
                 if (mediaRecoveries <= 0) return false
                 const media = SessionModelRequest.measureMedia(request.messages)
-                if (failure.details.kind === "media-limit") {
+                if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]
                     .filter((v): v is string => Boolean(v))
                     .join("\n")

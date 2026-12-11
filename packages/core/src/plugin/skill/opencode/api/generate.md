@@ -81,7 +81,7 @@ Returns: `GenerateDecisionsResponse`
 - `Generate.ImageFile`: `{ data: string; mime: string; name?: string }`
 - `Generate.ImageOutput`: `{ type: "image"; data: string; mime: string; name?: string }`
 - `Generate.ImageResolution`: `"1K" | "2K" | "4K" | string` Size tier such as 1K, 2K or 4K; 1K is about as many pixels as 1024x1024 at the requested aspect
-- `Generate.ImageResult`: `{ images: Generate.ImageOutput[]; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown> }`
+- `Generate.ImageResult`: `{ images: Generate.ImageOutput[]; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown>; warnings?: string[] }`
 - `Generate.PredicateAnswer`: `{ type: "predicate"; name: string; probability: number }`
 - `Generate.PredicateQuestion`: `{ type: "predicate"; name: string; instructions: string; criteria?: { true, false } }` The probability that a statement is true
 - `Generate.ScoreAnswer`: `{ type: "score"; name: string; score: number; probabilities: { value, label, probability }[]; confidence: number }`

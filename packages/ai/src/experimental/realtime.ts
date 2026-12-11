@@ -1,8 +1,10 @@
-import { Clock, Effect, Redacted, Schema } from "effect"
+import { Clock, Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { RequestExecutor } from "../route/executor.js"
-import { AIError, InvalidProviderOutputError, InvalidRequestError, type RequestTimeout } from "../schema/index.js"
+import { AIError, type RequestTimeout } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
+import { Secret, type ApiKeyInput } from "../secret.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 const OPENAI_BASE_URL = "https://api.openai.com/v1"
 const XAI_BASE_URL = "https://api.x.ai/v1"
@@ -23,7 +25,7 @@ export type RealtimeSession = Readonly<Record<string, unknown>>
 export interface RealtimeConnectInput {
   readonly engine: RealtimeEngine
   readonly model: string
-  readonly apiKey: Redacted.Redacted
+  readonly apiKey: ApiKeyInput
   /** Where a GPT-Live session starts, OpenAI by default: another host of its API, such as OpenCode's. */
   readonly baseURL?: string
   /** Headers that host needs besides the API key, such as OpenCode's workspace. */
@@ -152,12 +154,12 @@ const AuthTokenResponse = Schema.fromJsonString(
   }),
 )
 
-const invalidRequest = (message: string) => new AIError({ reason: new InvalidRequestError({ message }) })
+const invalidRequest = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 
 const post = <A>(
   route: string,
   url: string,
-  apiKey: Redacted.Redacted,
+  apiKey: ApiKeyInput,
   body: Record<string, unknown> | FormData,
   response: Schema.Codec<A, string>,
   options: {
@@ -175,8 +177,8 @@ const post = <A>(
       HttpClientRequest.post(url).pipe(
         HttpClientRequest.setHeaders(options.headers ?? {}),
         options.authHeader
-          ? HttpClientRequest.setHeader(options.authHeader, Redacted.value(apiKey))
-          : HttpClientRequest.bearerToken(apiKey),
+          ? HttpClientRequest.setHeader(options.authHeader, Secret.value(apiKey))
+          : HttpClientRequest.bearerToken(Secret.value(apiKey)),
         body instanceof FormData
           ? HttpClientRequest.bodyFormData(body)
           : HttpClientRequest.bodyText(encodeJson(body), "application/json"),
@@ -184,7 +186,9 @@ const post = <A>(
     )
     const http = RequestExecutor.responseHttp(res)
     const fail = (message: string, cause?: unknown, raw?: string) =>
-      new AIError({ reason: new InvalidProviderOutputError({ route, message, body: raw, http, cause }) })
+      new AIError({
+        reason: new AIError.InvalidOutput({ route, message, body: raw, http, cause, code: reportedCode(raw, http) }),
+      })
     const text = yield* RequestExecutor.responseText(res)
     return yield* Schema.decodeEffect(response)(text).pipe(
       Effect.mapError((cause) => fail(`${route} returned an invalid response`, cause, text)),
@@ -195,7 +199,7 @@ const clientSecret = (
   route: string,
   baseURL: string,
   model: string,
-  apiKey: Redacted.Redacted,
+  apiKey: ApiKeyInput,
   body: Record<string, unknown>,
   timeout?: RequestTimeout,
 ) =>

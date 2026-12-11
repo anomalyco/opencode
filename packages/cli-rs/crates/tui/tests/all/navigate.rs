@@ -88,7 +88,7 @@ deref_harness!(Nav);
 
 fn open(messages: Vec<Value>, info: Info) -> Nav {
     let last = format!("Answer {} three.", messages.len() / 2);
-    open_until(messages, info, &last, 25)
+    open_until(messages, info, &last, 24)
 }
 
 /// [`open`], `height` rows tall, waiting for `shown` instead of the last answer.
@@ -274,6 +274,46 @@ fn first_mounts_the_head_and_newer_rows_mount_on_the_way_down() {
     // `ensureAllRows` mounted every row first).
     let screen = settle(&h, h.dispatch("session.message.next"));
     assert_eq!(thumb(&screen), head_thumb, "{screen}");
+}
+
+/// At Low verbosity a run of reads folds into one row, so the first page can be shorter than the view: `Home` takes
+/// newer pages until the view fills, without a scroll, and stops reading at [`MAX_MESSAGES`].
+#[test]
+fn first_fills_a_view_the_folded_first_page_leaves_short() {
+    let first = |reads: u64| {
+        let mut messages = vec![user("msg_000a", 1, "Question 0")];
+        messages.extend((0..reads).map(|at| {
+            let message = assistant(&format!("msg_000b{at:03}"), 2 + at, json!([read(&format!("call_0_{at}"), "a")]));
+            support::merge(message, json!({ "finish": "tool-calls" }))
+        }));
+        // The newest page starts at a prompt, so no older page reads for a cut turn. A third newer page is there.
+        messages.extend(turns(30));
+        let h = open_until(messages, Info::default(), "Answer 30 three.", 25);
+        let screen = h.press("ctrl+g");
+        assert!(screen.contains("┃  Question 0\n"), "{screen}");
+        (h.older.load(Ordering::SeqCst), h.tui.data.read(|state| state.messages(&"ses_n".into()).len()), screen)
+    };
+    let (reads, _, screen) = first(150);
+    assert!(screen.contains("Answer 1 one."), "{screen}");
+    assert_eq!(reads, 2, "two newer pages fill the view");
+    let (reads, loaded, screen) = first(600);
+    assert!(!screen.contains("Question 1"), "{screen}");
+    assert_eq!((reads, loaded), (6, 420), "the reads stop at the window's cap");
+}
+
+/// A Timeline jump to the prompt that ends its page holds the window while newer pages fill the view below the prompt.
+#[test]
+fn a_jump_to_the_end_of_a_page_fills_the_view_below_it() {
+    let messages = [turns(150), vec![user("msg_999a", 9_000_000, "Last prompt")]].concat();
+    let h = open_until(messages, Info::default(), "Last prompt", 25);
+    h.dispatch("session.timeline");
+    h.wait_for("Search timeline");
+    h.app.type_text("Question 51");
+    h.press("return");
+    h.wait_for("Search actions");
+    h.press("escape");
+    let screen = h.wait_for("Answer 51 one.");
+    assert_eq!(Nav::row(&screen, "Question 51"), Some(TOP + 1), "{screen}");
 }
 
 #[test]
@@ -917,7 +957,7 @@ fn a_resize_in_the_frame_of_a_key_never_skips_rows() {
     let mut jumps = Vec::new();
     for step in 0..150 {
         h.app.press("pagedown");
-        h.app.resize(80, if step % 2 == 0 { 26 } else { 25 });
+        h.app.resize(80, if step % 2 == 0 { 25 } else { 24 });
         h.app.advance(Duration::from_millis(1));
         let after = h.idle();
         if shift(&before, &after).is_none_or(|moved| !(-15..0).contains(&moved)) {

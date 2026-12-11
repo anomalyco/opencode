@@ -401,6 +401,7 @@ export function SidebarCustomized(props: {
             label={showLabel(value().row, group())}
             depth={rowProps.flat ? 0 : depthOf(value().row, rowByKey())}
             project={avatarOf(value().row, group())}
+            selectionKey={`row:${value().row.key}`}
             onOpen={() => openSession(value().row)}
           />
         )}

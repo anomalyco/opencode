@@ -8,7 +8,6 @@ import {
   Message,
   SystemPart,
   ToolDefinition,
-  TransportError,
   Usage,
   type LLMRequest,
   type StreamOptions,
@@ -449,7 +448,7 @@ it.effect("regenerates a failed partial answer without mutating Session history"
     yield* llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
+          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "read" }),
         }),
         StreamEvent.textStart({ id: "failed" }),
         StreamEvent.textDelta({ id: "failed", text: "Discard this" }),
@@ -471,7 +470,7 @@ it.effect("regenerates a failed partial answer without mutating Session history"
     expect(yield* durableState(db, sessionID)).toEqual(before)
     // The retried attempt counts once.
     expect(recordedUsage(usageBefore, yield* usageState(db, sessionID))).toHaveLength(1)
-  }).pipe(Effect.provide(TestLLM.testLayer())),
+  }).pipe(Effect.provide(TestLLM.layer())),
 )
 
 it.effect(

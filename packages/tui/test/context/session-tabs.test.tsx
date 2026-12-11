@@ -17,14 +17,9 @@ import { createApi, createEventStream, createFetch, directory, json } from "../f
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { until } from "../fixture/turn"
 
-async function wait(fn: () => boolean | Promise<boolean>, timeout = 2_000, label = "condition") {
-  const start = Date.now()
-  while (!(await fn())) {
-    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${label}`)
-    await Bun.sleep(10)
-  }
-}
+const wait = until
 
 async function renderSessionTabs(
   initialSessionID: string,
@@ -150,39 +145,42 @@ async function renderSessionTabs(
     return <box />
   }
 
-  const app = await testRender(() => (
-    <TestTuiContexts paths={{ state }}>
-      <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
-        <StorageProvider>
-          <ConfigProvider
-            config={createTuiResolvedConfig(configuration)}
-            service={{
-              get: async () => configuration,
-              update: async (update) => {
-                configuration = structuredClone(configuration)
-                update(configuration)
-                return configuration
-              },
-            }}
-          >
-            <RouteProvider
-              initialRoute={options?.home ? { type: "home" } : { type: "session", sessionID: initialSessionID }}
+  const app = await testRender(
+    () => (
+      <TestTuiContexts paths={{ state }}>
+        <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
+          <StorageProvider>
+            <ConfigProvider
+              config={createTuiResolvedConfig(configuration)}
+              service={{
+                get: async () => configuration,
+                update: async (update) => {
+                  configuration = structuredClone(configuration)
+                  update(configuration)
+                  return configuration
+                },
+              }}
             >
-              <ClientProvider api={createApi(calls.fetch)}>
-                <DataProvider directory={options?.launchDirectory ?? directory}>
-                  <LocationProvider>
-                    <SessionTabsProvider>
-                      <Probe />
-                    </SessionTabsProvider>
-                  </LocationProvider>
-                </DataProvider>
-              </ClientProvider>
-            </RouteProvider>
-          </ConfigProvider>
-        </StorageProvider>
-      </TuiAppProvider>
-    </TestTuiContexts>
-  ), { targetFps: 240, maxFps: 1000 })
+              <RouteProvider
+                initialRoute={options?.home ? { type: "home" } : { type: "session", sessionID: initialSessionID }}
+              >
+                <ClientProvider api={createApi(calls.fetch)}>
+                  <DataProvider directory={options?.launchDirectory ?? directory}>
+                    <LocationProvider>
+                      <SessionTabsProvider>
+                        <Probe />
+                      </SessionTabsProvider>
+                    </LocationProvider>
+                  </DataProvider>
+                </ClientProvider>
+              </RouteProvider>
+            </ConfigProvider>
+          </StorageProvider>
+        </TuiAppProvider>
+      </TestTuiContexts>
+    ),
+    { targetFps: 240, maxFps: 1000 },
+  )
 
   await wait(() => client.connection.status() === "connected")
   return {
@@ -683,32 +681,24 @@ test("closing a tab is not undone by another TUI viewing the same session", asyn
     clients.push(first)
     const second = await renderSessionTabs("shared", { state: temporary.path })
     clients.push(second)
-    await wait(() => first.tabs.tabs().some((tab) => tab.sessionID === "shared"), 2_000, "first tab to open")
-    await wait(() => second.tabs.tabs().some((tab) => tab.sessionID === "shared"), 2_000, "second tab to open")
+    await wait(() => first.tabs.tabs().some((tab) => tab.sessionID === "shared"))
+    await wait(() => second.tabs.tabs().some((tab) => tab.sessionID === "shared"))
     await Promise.all([first.flush(), second.flush()])
     first.tabs.close()
-    await wait(() => first.route.data.type === "home", 2_000, "first client to navigate home")
+    await wait(() => first.route.data.type === "home")
     await first.flush()
-    await wait(
-      () => !second.tabs.tabs().some((tab) => tab.sessionID === "shared"),
-      2_000,
-      "second client to observe close",
-    )
+    await wait(() => !second.tabs.tabs().some((tab) => tab.sessionID === "shared"))
     await second.flush()
 
     const stored = await Bun.file(path.join(temporary.path, "test", "tui", "tabs.json")).json()
     expect(stored.cwd[directory].tabs).toEqual([])
 
     second.route.navigate({ type: "home" })
-    await wait(() => second.route.data.type === "home", 2_000, "second client to navigate home")
+    await wait(() => second.route.data.type === "home")
     second.route.navigate({ type: "session", sessionID: "shared" })
-    await wait(() => second.tabs.tabs().some((tab) => tab.sessionID === "shared"), 2_000, "second client to reopen tab")
+    await wait(() => second.tabs.tabs().some((tab) => tab.sessionID === "shared"))
     await second.flush()
-    await wait(
-      () => first.tabs.tabs().some((tab) => tab.sessionID === "shared"),
-      2_000,
-      "first client to observe reopen",
-    )
+    await wait(() => first.tabs.tabs().some((tab) => tab.sessionID === "shared"))
   } finally {
     await Promise.allSettled(clients.map((client) => client.destroy()))
   }
@@ -726,15 +716,11 @@ test("closing a session whose tab another TUI closed selects its former neighbou
     clients.push(first)
     const second = await renderSessionTabs("three", { state: temporary.path })
     clients.push(second)
-    await wait(() => second.tabs.tabs().length === 5, 2_000, "second client to load tabs")
+    await wait(() => second.tabs.tabs().length === 5)
 
     first.tabs.close("three")
     await first.flush()
-    await wait(
-      () => !second.tabs.tabs().some((tab) => tab.sessionID === "three"),
-      2_000,
-      "second client to observe close",
-    )
+    await wait(() => !second.tabs.tabs().some((tab) => tab.sessionID === "three"))
     // The other client's close leaves this view in place rather than switching sessions under the user.
     expect(second.route.data).toEqual({ type: "session", sessionID: "three" })
 

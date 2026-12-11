@@ -1524,7 +1524,7 @@ describe("Tool", () => {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service
       yield* transform(service, { echo: make(), constant: constant("renamed") })
-      yield* transform(service, { direct: constant("direct") }, { codemode: false })
+      yield* transform(service, { direct: constant("direct"), denied: constant("denied") }, { codemode: false })
       const seen: string[] = []
       yield* hooks.register("tool", "execute.before", (event) =>
         Effect.sync(() => {
@@ -1533,7 +1533,9 @@ describe("Tool", () => {
         }),
       )
       yield* hooks.register("tool", "execute.after", (event) => Effect.sync(() => void seen.push(event.tool)))
-      const snapshot = yield* service.snapshot()
+      const snapshot = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "denied", resource: "*", effect: "deny" }]),
+      )
       const program = (code: string) =>
         snapshot.execute({
           sessionID,
@@ -1545,8 +1547,11 @@ describe("Tool", () => {
         output: JSON.stringify({ text: "renamed" }),
       })
       expect(seen).toContain("constant")
-      // A program can only reach its own tools, however the call is renamed.
-      for (const name of ["direct", "missing"])
+      expect((yield* program('return await tools.echo({ text: "direct" })')).output).toMatchObject({
+        output: JSON.stringify({ text: "direct" }),
+      })
+      // A program can only reach tools offered by the request, however the call is renamed.
+      for (const name of ["denied", "missing"])
         expect(
           (yield* program(`try { await tools.echo({ text: "${name}" }) } catch (e) { return e.message }`)).output,
         ).toMatchObject({ output: `Tool is not available for this request: ${name}` })
@@ -2074,6 +2079,49 @@ describe("Tool", () => {
       expect(executed).toEqual(["old:request"])
       // The inner tool's own progress would replace the call rows, so it is not published.
       expect(progress).toEqual([{ toolCalls: [{ tool: "echo", status: "running", input: { text: "request" } }] }])
+    }),
+  )
+
+  it.effect("allows offered direct tools inside execute without exposing them or splitting catalog cache", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { visible: make() })
+      yield* transform(service, { direct: make(), secret: make() }, { codemode: false })
+      yield* transform(service, { echo: make() }, { codemode: false, namespace: "acme" })
+
+      const full = yield* service.snapshot()
+      const denied = yield* service.snapshot(
+        Permission.Policy.fromRules([{ action: "secret", resource: "*", effect: "deny" }]),
+      )
+      expect(full.codeModeCatalog).toBe(denied.codeModeCatalog)
+      expect(codeModeListings(full.codeModeCatalog!).map((i) => i.path)).toEqual(["visible"])
+
+      const exec = (snap: Tool.Snapshot, code: string, definitions?: Map<string, (typeof full.definitions)[number]>) =>
+        snap.execute({
+          ...call("execute"),
+          definitions,
+          call: { type: "tool-call", id: "call-ex", name: "execute", input: { code } },
+        })
+      const code = `return [Object.keys(tools), search({}).items.map((i) => i.path), await tools.direct({ text: "d" }), await tools.acme_echo({ text: "f" }), await tools.acme.echo({ text: "n" })]`
+      expect(JSON.parse(((yield* exec(full, code)).output as { output: string }).output)).toEqual([
+        ["visible"],
+        ["tools.visible"],
+        { text: "d" },
+        { text: "f" },
+        { text: "n" },
+      ])
+
+      const miss = (snap: Tool.Snapshot, name: string, defs?: Map<string, (typeof full.definitions)[number]>) =>
+        exec(snap, `return await tools.${name}({ text: "no" }).catch((e) => e.message)`, defs)
+      const onlyExec = new Map(full.definitions.filter((d) => d.name === "execute").map((d) => [d.name, d]))
+      expect((yield* miss(denied, "secret")).output).toMatchObject({
+        output: expect.stringContaining("Unknown tool 'secret'"),
+        toolCalls: [],
+      })
+      expect((yield* miss(full, "direct", onlyExec)).output).toMatchObject({
+        output: expect.stringContaining("Unknown tool 'direct'"),
+        toolCalls: [],
+      })
     }),
   )
 })

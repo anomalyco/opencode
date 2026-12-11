@@ -6,8 +6,8 @@ import type { ToolCallPart } from "./schema/messages.js"
 import {
   ToolDefinition,
   ToolEntry,
-  ToolOutput,
   type Freeform,
+  type ToolResultValue,
   type ToolDefinitionInput,
   type ToolEntryInput,
 } from "./schema/tools.js"
@@ -18,16 +18,16 @@ import { isRecord } from "./utils/record.js"
  * encoding services are allowed. Tools should be self-contained — anything
  * beyond pure data conversion belongs in the handler closure.
  */
-export type ToolSchema<T> = Schema.Codec<T, any, never, never>
+export type ToolSchema<T> = Schema.Codec<T, unknown, never, never>
 
 /**
  * A tool's `input`: an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...)
  * decodes and types it; a raw JSON Schema leaves it `unknown`.
  */
-export type ToolInput = ToolSchema<any> | StandardSchemaV1 | JsonSchema.JsonSchema
+export type ToolInput = ToolSchema<unknown> | StandardSchemaV1 | JsonSchema.JsonSchema
 
 /** A tool's `output` schema next to a typed `input`: an Effect Schema or a Standard Schema. */
-export type ToolOutputSchema = ToolSchema<any> | StandardSchemaV1
+export type ToolOutputSchema = ToolSchema<unknown> | StandardSchemaV1
 
 /** The value `execute` receives for a tool `input`. */
 export type ToolInputType<Input extends ToolInput> =
@@ -39,7 +39,7 @@ export type ToolOutputValue<Output extends ToolOutputSchema> =
 
 /** The encoded or validated `output` value the model and `toModelOutput` see. */
 export type ToolOutputEncoded<Output extends ToolOutputSchema> =
-  Output extends ToolSchema<any>
+  Output extends ToolSchema<unknown>
     ? Output["Encoded"]
     : Output extends StandardSchemaV1
       ? StandardSchemaV1.InferOutput<Output>
@@ -53,8 +53,14 @@ export interface ToolExecuteContext {
 
 export type ToolExecute<Input extends ToolInput, Success extends ToolOutputSchema> = (
   input: ToolInputType<Input>,
-  context?: ToolExecuteContext,
+  context: ToolExecuteContext,
 ) => Effect.Effect<ToolOutputValue<Success>, ToolFailure>
+
+/** What `execute` does in a `tool` from `@opencode/ai`: returns a value or a Promise, and throws to fail. */
+export type PromiseToolExecute<Input extends ToolInput, Success extends ToolOutputSchema> = (
+  input: ToolInputType<Input>,
+  context: ToolExecuteContext & { readonly signal: AbortSignal },
+) => ToolOutputValue<Success> | PromiseLike<ToolOutputValue<Success>>
 
 export interface ToolModelOutputInput<Input, Output> {
   readonly id: ToolCallPart["id"]
@@ -106,34 +112,53 @@ export type FreeformOption<Input extends ToolInput> =
  * once per tool object and cached outside it.
  */
 export interface Tool<
-  Input extends ToolInput = any,
+  Input extends ToolInput = any, // so a `Tool[]` holds tools of any schemas; `execute` is contravariant in its input
   Success extends ToolOutputSchema = any,
   Name extends string = string,
+  Execute = ToolExecute<Input, Success>,
 > {
   /** The tool name the model sees and calls. */
   readonly name: Name
   readonly description: string
   readonly input: Input
   readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema.JsonSchema
-  readonly execute?: ToolExecute<Input, Success>
+  readonly execute?: Execute
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
   readonly freeform?: Freeform
 }
 
+/** A tool from `@opencode/ai`: its `execute` returns a value or a Promise. */
+export type PromiseTool<
+  Input extends ToolInput = any, // as in `Tool`
+  Success extends ToolOutputSchema = any,
+  Name extends string = string,
+> = Tool<Input, Success, Name, PromiseToolExecute<Input, Success>>
+
+/** @internal A tool from either entry point, as requests and `Message.tools` take it. */
+export type AnyTool = Tool | PromiseTool
+
 /** Tool changes for `Message.tools`: `add` takes what a request's `tools` takes, `remove` the same tools or their names. */
 export interface ToolChangesInput {
-  readonly add?: ReadonlyArray<Tool | ToolEntryInput>
-  readonly remove?: ReadonlyArray<Tool | ToolEntryInput | string>
+  readonly add?: ReadonlyArray<AnyTool | ToolEntryInput>
+  readonly remove?: ReadonlyArray<AnyTool | ToolEntryInput | string>
 }
 
 /** A tool with an `execute` handler, which `ai.loop` and `ToolRuntime.dispatch` can run. */
 export type ExecutableTool<
-  Input extends ToolInput = any,
+  Input extends ToolInput = any, // as in `Tool`
   Success extends ToolOutputSchema = any,
   Name extends string = string,
-> = Tool<Input, Success, Name> & {
-  readonly execute: ToolExecute<Input, Success>
+  Execute = ToolExecute<Input, Success>,
+> = Tool<Input, Success, Name, Execute> & {
+  readonly execute: Execute
 }
+
+/** A tool from `@opencode/ai` with an `execute` handler. */
+export type PromiseExecutableTool<
+  Input extends ToolInput = any, // as in `Tool`
+  Success extends ToolOutputSchema = any,
+  Name extends string = string,
+> = ExecutableTool<Input, Success, Name, PromiseToolExecute<Input, Success>>
 
 /**
  * Options for `tool`, where `Execute` is the only part that differs between the Effect and Promise clients. Pass an
@@ -156,6 +181,13 @@ export type ToolOptions<
   readonly execute?: Execute
   readonly toModelOutput?: ToolToModelOutput<Input, Success>
 } & { readonly output?: Input extends ToolOutputSchema ? Success : JsonSchema.JsonSchema }
+
+/** Options for `tool` from `@opencode/ai`, whose `execute` returns a value or a Promise. */
+export type PromiseToolOptions<
+  Input extends ToolInput,
+  Success extends ToolOutputSchema,
+  Name extends string = string,
+> = ToolOptions<Input, Success, PromiseToolExecute<Input, Success>, Name>
 
 /**
  * Constructs a tool whose `execute` returns an Effect that fails with `ToolFailure`.
@@ -183,34 +215,52 @@ declare const noExecute: unique symbol
 /** @internal The inferred `execute` result when `execute` is omitted; no function can return it. */
 export type NoExecute = { readonly [noExecute]: never }
 
-/** @internal Builds a tool for both clients from its options and an Effect `execute`. */
-export function build<Input extends ToolInput, Success extends ToolOutputSchema, Result, Name extends string>(
+/**
+ * @internal Builds a tool for both clients from its options and the Effect `execute` the runtime calls. The tool keeps
+ * the options' own `execute`, which is typed `Execute`.
+ */
+export function build<
+  Input extends ToolInput,
+  Success extends ToolOutputSchema,
+  Result,
+  Name extends string,
+  Execute = ToolExecute<Input, Success>,
+>(
   config: ToolOptions<Input, Success, (...args: never) => Result, Name>,
-  execute: ((input: ToolInputType<Input>, context?: ToolExecuteContext) => unknown) | undefined,
+  execute: ((input: ToolInputType<Input>, context: ToolExecuteContext) => unknown) | undefined,
 ): 0 extends 1 & Result // `any`
-  ? ExecutableTool<Input, Success, Name>
+  ? ExecutableTool<Input, Success, Name, Execute>
   : [Result, NoExecute] extends [NoExecute, Result]
-    ? Tool<Input, Success, Name>
-    : ExecutableTool<Input, Success, Name>
+    ? Tool<Input, Success, Name, Execute>
+    : ExecutableTool<Input, Success, Name, Execute>
 export function build(
-  config: Omit<ToolOptions<ToolInput, ToolOutputSchema, unknown>, "output"> & {
+  config: Omit<ToolOptions<ToolInput, ToolOutputSchema, (...args: never) => unknown>, "output"> & {
     readonly output?: ToolOutputSchema | JsonSchema.JsonSchema
   },
-  execute: ((input: any, context?: ToolExecuteContext) => any) | undefined,
-): Tool {
-  const result: Tool = {
+  execute: ((input: unknown, context: ToolExecuteContext) => any) | undefined, // each overload types `execute`
+): Tool<any, any, string, unknown> {
+  const result: Tool<any, any, string, unknown> = {
     name: config.name,
     description: config.description,
     input: config.input,
     output: config.output,
-    execute,
+    execute: config.execute,
     toModelOutput: config.toModelOutput,
     freeform: config.freeform,
   }
+  if (config.execute !== undefined && execute !== undefined && execute !== config.execute)
+    executors.set(config.execute, execute)
   // Compiling now rejects an invalid `freeform` or a schema without JSON Schema when the tool is built.
   compiled(result)
   return result
 }
+
+// Keyed by the tool's own `execute`, so a spread copy of a Promise tool still runs.
+const executors = new WeakMap<(...args: never) => unknown, ToolExecute<any, any>>()
+
+/** @internal The Effect `execute` the runtime calls for a tool: its own, or the one `build` made from it. */
+export const executeOf = (tool: AnyTool): ToolExecute<any, any> | undefined =>
+  tool.execute && (executors.get(tool.execute) ?? (tool.execute as ToolExecute<any, any>))
 
 /** @internal What a tool's fields compile to. */
 export interface CompiledTool {
@@ -220,10 +270,10 @@ export interface CompiledTool {
   readonly definition: ToolDefinition
 }
 
-const compiledTools = new WeakMap<Tool, CompiledTool>()
+const compiledTools = new WeakMap<Omit<Tool, "execute">, CompiledTool>()
 
 /** @internal A tool's codecs and `ToolDefinition`, derived from its fields once per tool object. */
-export const compiled = (tool: Tool): CompiledTool => {
+export const compiled = (tool: Omit<Tool, "execute">): CompiledTool => {
   const cached = compiledTools.get(tool)
   if (cached) return cached
   const next = compile(tool)
@@ -232,24 +282,26 @@ export const compiled = (tool: Tool): CompiledTool => {
 }
 
 /** @internal Whether a request or `Message.tools` entry is a `Tool` rather than a tool definition or namespace. */
-export const isTool = (item: Tool | ToolEntryInput): item is Tool => "input" in item
+export const isTool = (item: AnyTool | ToolEntryInput): item is AnyTool => "input" in item
 
 /** @internal The wire entry for a `Tool` or tool entry input. */
-export const toEntry = (item: Tool | ToolEntryInput) =>
+export const toEntry = (item: AnyTool | ToolEntryInput) =>
   isTool(item) ? compiled(item).definition : ToolEntry.make(item)
 
 /** @internal The `ToolDefinition[]` for `tools`, in array order. Public callers pass `Tool` values to `ai.request`. */
-export const toDefinitions = (tools: ReadonlyArray<Tool>): ReadonlyArray<ToolDefinition> =>
+export const toDefinitions = (tools: ReadonlyArray<AnyTool>): ReadonlyArray<ToolDefinition> =>
   tools.map((item) => compiled(item).definition)
 
-/** @internal The `ToolOutput` for a tool's encoded result: `toModelOutput`'s content, or a string result as text. */
-export const project = (tool: Tool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolOutput =>
-  ToolOutput.make(
-    output,
-    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : []),
-  )
+/** @internal The result for a tool's encoded output: `toModelOutput`'s content, a string result as text, or JSON. */
+export const project = (tool: AnyTool, input: unknown, id: ToolCallPart["id"], output: unknown): ToolResultValue => {
+  const content: ReadonlyArray<Content> =
+    tool.toModelOutput?.({ id, input, output }) ?? (typeof output === "string" ? [{ type: "text", text: output }] : [])
+  if (content.length === 0) return { type: "json", value: output }
+  if (content.length === 1 && content[0]?.type === "text") return { type: "text", value: content[0].text }
+  return { type: "content", value: content }
+}
 
-const compile = (tool: Tool): CompiledTool => {
+const compile = (tool: Omit<Tool, "execute">): CompiledTool => {
   const input: ToolInput = tool.input
   const output: ToolOutputSchema | JsonSchema.JsonSchema | undefined = tool.output
   const outputSchema = Schema.isSchema(output)

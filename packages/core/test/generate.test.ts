@@ -1,20 +1,10 @@
 import { describe, expect } from "bun:test"
-import {
-  AI,
-  AIError,
-  AuthenticationError,
-  HttpContext,
-  InvalidRequestError,
-  LanguageModel,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  TransportError,
-} from "@opencode/ai/effect"
+import { AI, AIError, HttpContext, LanguageModel } from "@opencode/ai/effect"
 import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
+import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
@@ -30,6 +20,7 @@ import { Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { noIdentities } from "./fixture/identity"
 
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
@@ -82,16 +73,18 @@ const aisdk = Layer.mock(AISDK.Service, {
   },
   model: () => Effect.succeed(runtime),
 })
-const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
+const client = TestLLM.layer({ fallback: TestLLM.text("OK", "generate") })
 
-const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
+const resolver = ModelResolver.layer.pipe(
+  Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+)
 const aiHttp = (http: Layer.Layer<HttpClient.HttpClient>) =>
   Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http))
-const generateDeps = Layer.mergeAll(models, aiHttp(FetchHttpClient.layer))
+const generateDeps = Layer.mergeAll(App.layer(), models, aiHttp(FetchHttpClient.layer))
 const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
 const resolverIt = testEffect(resolver)
 const retryIt = testEffect(
-  Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.testLayer(), generateDeps))),
+  Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.layer(), generateDeps))),
 )
 
 it.effect("loads dynamic AI SDK models", () =>
@@ -113,7 +106,7 @@ retryIt.effect("retries a stateless call the provider never received", () =>
     yield* llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: "connect ECONNREFUSED",
             transport: "http",
             operation: "request",
@@ -137,9 +130,9 @@ retryIt.effect("retries a stateless call the provider never received", () =>
 
 // The provider may already have run (and billed) these, so a one-shot call doesn't repeat them.
 for (const reason of [
-  new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
-  new TransportError({ message: "Timed out", transport: "http", operation: "request", code: "Timeout" }),
-  new ProviderInternalError({ message: "Internal error" }),
+  new AIError.Network({ message: "Disconnected", transport: "http", operation: "read" }),
+  new AIError.Timeout({ message: "Timed out", operation: "request" }),
+  new AIError.Provider({ problem: "internal", message: "Internal error" }),
 ]) {
   retryIt.effect(`does not retry a stateless ${reason._tag} failure the provider may have run`, () =>
     Effect.gen(function* () {
@@ -154,11 +147,11 @@ for (const reason of [
 
 for (const [reason, expected] of [
   [
-    new AuthenticationError({ message: "Invalid credentials" }),
+    new AIError.Authentication({ message: "Invalid credentials" }),
     { _tag: "Generate.ProviderRequestError", reason: "authentication" },
   ],
-  [new QuotaExceededError({ message: "No quota" }), { _tag: "Generate.ProviderRequestError", reason: "rate_limit" }],
-  [new InvalidRequestError({ message: "Invalid prompt" }), { _tag: "Generate.InvalidRequestError" }],
+  [new AIError.QuotaExceeded({ message: "No quota" }), { _tag: "Generate.ProviderRequestError", reason: "rate_limit" }],
+  [new AIError.InvalidRequest({ message: "Invalid prompt" }), { _tag: "Generate.InvalidRequestError" }],
 ] as const) {
   retryIt.effect(`does not retry stateless ${reason._tag} failures`, () =>
     Effect.gen(function* () {
@@ -177,7 +170,7 @@ retryIt.effect("honors provider backoff and cancels without another generation",
     const generate = yield* Generate.Service
     const llm = yield* TestLLM.Test
     yield* llm.always(
-      TestLLM.failAfter(new AIError({ reason: new RateLimitError({ message: "Wait", retryAfterMs: 5_000 }) })),
+      TestLLM.failAfter(new AIError({ reason: new AIError.RateLimit({ message: "Wait", retryAfterMs: 5_000 }) })),
     )
     const result = yield* generate
       .text({ prompt: "Answer privately", model: reference })
@@ -196,7 +189,8 @@ retryIt.effect("retries an overloaded provider at most three times", () =>
   Effect.gen(function* () {
     const generate = yield* Generate.Service
     const llm = yield* TestLLM.Test
-    const overloaded = new ProviderInternalError({
+    const overloaded = new AIError.Provider({
+      problem: "internal",
       message: "Overloaded",
       http: new HttpContext({ url: "https://provider.example/v1", status: 529, headers: {} }),
     })
@@ -272,7 +266,11 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
           }),
         ).toBe("OK")
       }
-    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, aiHttp(http))))))
+    }).pipe(
+      Effect.provide(
+        Generate.layer.pipe(Layer.provide(Layer.mergeAll(App.layer(), resolver, native, models, aiHttp(http)))),
+      ),
+    )
     expect(sessions).toHaveLength(2)
     expect(sessions[0]).toStartWith("ses_")
     expect(sessions[1]).not.toBe(sessions[0])
@@ -441,11 +439,13 @@ describe("image and decision generation", () => {
     ),
   )
   const mediaResolver = ModelResolver.layer.pipe(
-    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
+    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, noIdentities, npm, aisdk)),
   )
   const mediaIt = testEffect(
     Generate.layer.pipe(
-      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(http)), mediaModels, aiHttp(http))),
+      Layer.provide(
+        Layer.mergeAll(App.layer(), mediaResolver, AI.layer.pipe(Layer.provide(http)), mediaModels, aiHttp(http)),
+      ),
     ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>
@@ -632,6 +632,7 @@ describe("image and decision generation", () => {
       })
       expect(requests[0]).toMatchObject({
         url: "https://gemini.test/v1beta/decisions",
+        headers: { "user-agent": App.useragent(App.make()) },
         body: {
           model: "decide-gemini",
           input: [

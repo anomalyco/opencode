@@ -309,9 +309,18 @@ describe("generate_image", () => {
       )
       expect(yield* Effect.promise(() => Bun.file(saved).exists())).toBe(true)
 
-      // An explicit path's extension is replaced too, and the notice gives the real path.
+      // An explicit path's extension is replaced too, and the notice gives the real path and any provider warning.
+      fixture.result = {
+        images: [
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+          { type: "image", data: JPEG, mime: "image/jpeg" },
+        ],
+        warnings: ["Image 2 of 3 was withheld by xAI moderation"],
+      }
       const explicit = yield* run({ prompt: "a cat", path: "cat.png" })
-      expect(yield* notice(explicit)).toContain(`Saved image: ${path.join(directory, "cat.jpg")} (test/painter).`)
+      expect(yield* notice(explicit)).toContain(
+        `Saved image: ${path.join(directory, "cat.jpg")} (test/painter).\nNote: Image 2 of 3 was withheld by xAI moderation.\nUse the read tool`,
+      )
       expect(yield* Effect.promise(() => Bun.file(path.join(directory, "cat.jpg")).exists())).toBe(true)
       // The edit prompt covered cat.png; the file actually written is still checked against deny rules.
       expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([

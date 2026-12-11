@@ -1521,7 +1521,7 @@ describe("Anthropic Messages route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+        reason: { _tag: "Provider", problem: "incomplete-stream" },
         message: "The provider response ended unexpectedly.",
       })
     }),
@@ -1613,7 +1613,7 @@ describe("Anthropic Messages route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Invalid anthropic/messages stream event",
       })
     }),
@@ -1637,7 +1637,7 @@ describe("Anthropic Messages route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Invalid anthropic/messages stream event",
       })
     }),
@@ -1661,7 +1661,7 @@ describe("Anthropic Messages route", () => {
           const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
 
           expect(error).toMatchObject({
-            reason: { _tag: "InvalidProviderOutput" },
+            reason: { _tag: "InvalidOutput" },
             message: "Invalid anthropic/messages stream event",
           })
         }),
@@ -1676,7 +1676,7 @@ describe("Anthropic Messages route", () => {
         .pipe(Effect.provide(fixedResponse(sseRaw(sseNamedEvent("message_start", "[DONE]")))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Invalid anthropic/messages stream event",
       })
     }),
@@ -2235,7 +2235,7 @@ describe("Anthropic Messages route", () => {
           Effect.flip,
         )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error: Overloaded" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "overloaded_error: Overloaded" })
     }),
   )
 
@@ -2265,7 +2265,7 @@ describe("Anthropic Messages route", () => {
           Effect.provide(fixedResponse(sseEvents({ error: { type: "overloaded_error", message: "Overloaded" } }))),
           Effect.flip,
         )
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error: Overloaded" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "overloaded_error: Overloaded" })
     }),
   )
 
@@ -2284,7 +2284,7 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "invalid_request_error: prompt is too long: 210000 tokens",
       })
     }),
@@ -2299,7 +2299,7 @@ describe("Anthropic Messages route", () => {
           Effect.flip,
         )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "overloaded_error" })
     }),
   )
 
@@ -2309,7 +2309,7 @@ describe("Anthropic Messages route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error" }))), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "Anthropic Messages stream error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "Anthropic Messages stream error" })
     }),
   )
 
