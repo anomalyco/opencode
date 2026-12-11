@@ -249,7 +249,7 @@ export const BlobRefTable = sqliteTable(
 )
 
 /**
- * The session asset index: one row per appearance of an image, video or audio file in a session's transcript, written
+ * The session asset index: one row per appearance of an image, video, audio file or document in a session's transcript, written
  * by `SessionAsset` after the messages are projected. `key` is shared by every appearance of one file, and `time_created`
  * is its message's. `message_id`
  * has no foreign key: a committed revert removes the rows of the messages it deleted itself, so it can report them.

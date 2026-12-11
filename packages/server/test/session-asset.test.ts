@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { expect, test } from "bun:test"
-import { OpenCode, type SessionMessageInfo } from "@opencode/client"
+import { OpenCode, type SessionMessageInfo, type SessionMessageToolStateCompleted } from "@opencode/client"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionAsset } from "@opencode/core/session/asset"
@@ -272,7 +272,7 @@ it.live("indexes a session's media and lists it by type, source, message and pag
       expect([...result.newest.data, ...result.older.data]).toEqual(result.all.data.toReversed())
       expect(result.older.cursor.next).toBeUndefined()
       expect(result.visual.data.map((asset) => asset.type)).not.toContain("audio")
-      expect(result.visual.counts).toEqual({ image: 4, video: 2, audio: 1 })
+      expect(result.visual.counts).toEqual({ image: 4, video: 2, audio: 1, document: 0 })
       // A row's time is its message's, not when it was indexed.
       expect(result.all.data.find((asset) => asset.id === "msg_b:text:0:0")?.time.created).toBe(110)
       expect(result.reverted.data.map((asset) => asset.messageID)).toEqual([
@@ -610,6 +610,145 @@ it.live(
     }),
 )
 
+it.live("indexes documents users attach, read reads, write writes and replies name, and no text file", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped("opencode-session-asset-documents-")).path
+    yield* Effect.gen(function* () {
+      const directory = path.join(root, "project")
+      const handler = yield* ServerFetch.make({
+        app: { version: "test" },
+        database: { path: path.join(root, "opencode.db") },
+        config: { directory: root, project: false, content: JSON.stringify({ experimental: { session_asset: true } }) },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      })
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign((input: string | URL | Request, init?: RequestInit) => handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const sessionID = Session.ID.create()
+      const at = (...parts: string[]) => path.join(directory, ...parts)
+      const pdf = Buffer.from("%PDF-1.7").toString("base64")
+      const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      const tool = (
+        id: string,
+        name: string,
+        input: Record<string, string>,
+        content: SessionMessageToolStateCompleted["content"],
+      ) => ({
+        type: "tool" as const,
+        id,
+        name,
+        executed: true,
+        state: { status: "completed" as const, input, content },
+        time: { created: 110, ran: 111, completed: 112 },
+      })
+
+      const result = yield* Effect.promise(async () => {
+        await fs.mkdir(at("out"), { recursive: true })
+        await fs.mkdir(at("src"))
+        await Promise.all(
+          ["spec.odt", "plan.docx", "paper.pdf", "out/summary.docx", "slides.pptx", "letter.rtf"]
+            .concat(["notes.md", "todo.txt", "src/app.ts"])
+            .map((file) => fs.writeFile(at(file), "bytes")),
+        )
+        const template = await client.session.create({ title: "Documents", location: { directory } })
+        const messages: SessionMessageInfo[] = [
+          {
+            id: "msg_a",
+            type: "user",
+            text: "Read these",
+            files: [
+              { data: pdf, mime: "application/pdf", source: inline, name: "brief.pdf" },
+              { data: pdf, mime: "text/markdown", source: inline, name: "notes.md" },
+              {
+                data: pdf,
+                mime: "application/vnd.oasis.opendocument.text",
+                source: { type: "uri", uri: pathToFileURL(at("spec.odt")).href },
+              },
+              { data: png, mime: "image/png", source: inline, name: "shot.png" },
+            ],
+            metadata: {
+              attachments: [
+                { name: "plan.docx", mime: docx, path: at("plan.docx") },
+                { name: "todo.txt", mime: "text/plain", path: at("todo.txt") },
+              ],
+            },
+            time: created,
+          },
+          {
+            id: "msg_b",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "test", id: "test" },
+            content: [
+              tool("call_pdf", "read", { path: at("paper.pdf") }, [
+                { type: "text", text: "PDF read successfully" },
+                { type: "file", uri: `data:application/pdf;base64,${pdf}`, mime: "application/pdf", name: "paper.pdf" },
+              ]),
+              tool("call_md", "read", { path: at("notes.md") }, [{ type: "text", text: "# Notes" }]),
+              // Only `read` reads the file at its path.
+              tool("call_grep", "grep", { path: at("letter.rtf") }, [{ type: "text", text: "Hi" }]),
+              tool("call_doc", "write", { path: "out/summary.docx", content: "" }, [{ type: "text", text: "Wrote" }]),
+              tool("call_ts", "write", { path: "src/app.ts", content: "" }, [{ type: "text", text: "Wrote" }]),
+              { type: "text", text: "See `slides.pptx`, `notes.md`, todo.txt and `src/app.ts`." },
+            ],
+            finish: "stop",
+            time: { created: 110, completed: 120 },
+          },
+          {
+            id: "msg_c",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "test", id: "test" },
+            // Read as text, and named nowhere else.
+            content: [tool("call_rtf", "read", { path: at("letter.rtf") }, [{ type: "text", text: "{\\rtf1 Hi}" }])],
+            finish: "stop",
+            time: { created: 110, completed: 120 },
+          },
+        ]
+        await client.experimental.session.import({
+          info: { ...template, id: sessionID },
+          location: { directory },
+          messages,
+        })
+        return {
+          all: await client.experimental.session.asset({ sessionID }),
+          documents: await client.experimental.session.asset({ sessionID, type: ["document"], counts: true }),
+        }
+      })
+
+      expect(result.all.data.map((asset) => [asset.id, asset.source, asset.type, asset.mime, asset.key])).toEqual([
+        ["msg_a:file:0", "user", "document", "application/pdf", sha(pdf)],
+        ["msg_a:file:2", "user", "document", "application/vnd.oasis.opendocument.text", `file:local:${at("spec.odt")}`],
+        ["msg_a:file:3", "user", "image", "image/png", sha(png)],
+        ["msg_a:attachment:0", "user", "document", docx, `file:local:${at("plan.docx")}`],
+        ["msg_b:tool:call_pdf:1", "tool", "document", "application/pdf", `file:local:${at("paper.pdf")}`],
+        ["msg_b:written:call_doc", "written", "document", docx, `file:local:${at("out", "summary.docx")}`],
+        [
+          "msg_b:text:0:0",
+          "reply",
+          "document",
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          `file:local:${at("slides.pptx")}`,
+        ],
+        ["msg_c:read:call_rtf", "tool", "document", "application/rtf", `file:local:${at("letter.rtf")}`],
+      ])
+      expect(result.all.data.find((asset) => asset.id === "msg_c:read:call_rtf")).toMatchObject({
+        callID: "call_rtf",
+        name: "letter.rtf",
+        path: at("letter.rtf"),
+      })
+      expect(result.documents.data.map((asset) => asset.id)).toEqual(
+        result.all.data.filter((asset) => asset.type === "document").map((asset) => asset.id),
+      )
+      // Counts leave the type filter out, for every tab's badge.
+      expect(result.documents.counts).toEqual({ image: 1, video: 0, audio: 0, document: 7 })
+    })
+  }),
+)
 it.live("keeps what it found while a session's environment can't be checked, and shows bytes meanwhile", () =>
   Effect.gen(function* () {
     const root = (yield* tmpdirScoped("opencode-session-asset-cold-")).path
@@ -861,4 +1000,12 @@ test("reads every file a generated-image notice saved, also when it stopped earl
     ),
   ).toEqual([["/o/a.png"]])
   expect(saved("Image request finished. Saved image: /o/c (copy).png (test/image).")).toEqual([["/o/c (copy).png"]])
+})
+
+test("takes a generated file with a document's name for the media the notice says it saved", () => {
+  expect(
+    SessionAsset.extract(notice("Image request finished. Saved image: /o/a.pdf (test/image)."), "/proj").map(
+      (draft) => [draft.type, draft.mime],
+    ),
+  ).toEqual([["image", "image/png"]])
 })

@@ -1,10 +1,11 @@
 import path from "node:path"
 
 /**
- * The images, videos and audio files that sessions show, and the files a reply names. Shared by the server's session
- * asset index and its clients, so they agree on what counts as media and which file a mention means.
+ * The images, videos, audio files and documents that sessions show, and the files a reply names. Shared by the server's
+ * session asset index and its clients, so they agree on what counts as an asset and which file a mention means. Text
+ * files, as Markdown, plain text and code, are not assets.
  */
-export type AssetType = "image" | "video" | "audio"
+export type AssetType = "image" | "video" | "audio" | "document"
 
 export const ASSET_EXTENSIONS: Record<string, string> = {
   ".avif": "image/avif",
@@ -39,7 +40,30 @@ export const ASSET_EXTENSIONS: Record<string, string> = {
   ".opus": "audio/ogg",
   ".wav": "audio/wav",
   ".weba": "audio/webm",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".epub": "application/epub+zip",
+  ".key": "application/vnd.apple.keynote",
+  ".numbers": "application/vnd.apple.numbers",
+  ".odp": "application/vnd.oasis.opendocument.presentation",
+  ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+  ".odt": "application/vnd.oasis.opendocument.text",
+  ".pages": "application/vnd.apple.pages",
+  ".pdf": "application/pdf",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".rtf": "application/rtf",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".zip": "application/zip",
 }
+
+// The document types, and the other names some senders give them.
+const DOCUMENT_MIMES: ReadonlySet<string> = new Set([
+  ...Object.values(ASSET_EXTENSIONS).filter((mime) => mime.startsWith("application/")),
+  "application/x-zip-compressed",
+  "text/rtf",
+])
 
 // A line is only tokenized when it holds one of these, so most reply lines cost one test.
 const ASSET_EXTENSION = new RegExp(
@@ -60,6 +84,7 @@ export function assetType(mime: string, name?: string): AssetType | undefined {
   if (type.startsWith("image/")) return "image"
   if (type.startsWith("video/")) return "video"
   if (type.startsWith("audio/")) return "audio"
+  if (DOCUMENT_MIMES.has(type)) return "document"
   if (type && type !== "application/octet-stream") return undefined
   const sniffed = name && assetMime(name)
   return sniffed ? assetType(sniffed) : undefined

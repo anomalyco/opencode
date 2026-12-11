@@ -3408,7 +3408,7 @@
               "enum": ["true", "false"]
             },
             "required": false,
-            "description": "When true, also return how many images, videos and audio files match the other filters, for tab badges."
+            "description": "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges."
           },
           {
             "name": "source",
@@ -3519,7 +3519,7 @@
             }
           }
         },
-        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos and audio files a session's transcript shows, oldest first: user attachments, tool files, generated media, files finished replies name that exist, and media files the write tool wrote. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
         "summary": "List session assets"
       }
     },
@@ -30100,9 +30100,12 @@
           },
           "audio": {
             "type": "number"
+          },
+          "document": {
+            "type": "number"
           }
         },
-        "required": ["image", "video", "audio"],
+        "required": ["image", "video", "audio", "document"],
         "additionalProperties": false
       },
       "SessionAsset.Info": {
@@ -30110,7 +30113,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>."
+            "description": "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:read:<callID>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>."
           },
           "sessionID": {
             "$ref": "#/components/schemas/Session.ID"
@@ -30219,7 +30222,7 @@
       "SessionAsset.Source": {
         "type": "string",
         "enum": ["user", "tool", "generated", "reply", "written"],
-        "description": "Where it came from: a user attachment (inline, or sent as a path), an image or video generation, a file a finished reply names, or a file the write tool wrote."
+        "description": "Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote."
       },
       "SessionAsset.Time": {
         "type": "object",
@@ -30238,7 +30241,8 @@
       },
       "SessionAsset.Type": {
         "type": "string",
-        "enum": ["image", "video", "audio"]
+        "enum": ["image", "video", "audio", "document"],
+        "description": "document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets."
       },
       "SessionBusyErrorEncoded": {
         "type": "object",

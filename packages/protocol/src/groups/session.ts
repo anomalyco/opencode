@@ -635,7 +635,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           }),
           counts: BooleanFromString.pipe(Schema.optional).annotateKey({
             description:
-              "When true, also return how many images, videos and audio files match the other filters, for tab badges.",
+              "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges.",
           }),
           source: SessionAsset.Source.pipe(Schema.optional),
           messageID: SessionMessage.ID.pipe(Schema.optional).annotateKey({
@@ -662,7 +662,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "experimental.session.asset",
           summary: "List session assets",
           description:
-            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos and audio files a session's transcript shows, oldest first: user attachments, tool files, generated media, files finished replies name that exist, and media files the write tool wrote. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
         }),
       ),
     )

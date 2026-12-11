@@ -7,13 +7,17 @@ import { optional, PositiveInt } from "./schema.js"
 import { SessionID } from "./session-id.js"
 import { SessionMessage } from "./session-message.js"
 
-export const Type = Schema.Literals(["image", "video", "audio"]).annotate({ identifier: "SessionAsset.Type" })
+export const Type = Schema.Literals(["image", "video", "audio", "document"]).annotate({
+  identifier: "SessionAsset.Type",
+  description:
+    "document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets.",
+})
 export type Type = typeof Type.Type
 
 export const Source = Schema.Literals(["user", "tool", "generated", "reply", "written"]).annotate({
   identifier: "SessionAsset.Source",
   description:
-    "Where it came from: a user attachment (inline, or sent as a path), an image or video generation, a file a finished reply names, or a file the write tool wrote.",
+    "Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote.",
 })
 export type Source = typeof Source.Type
 
@@ -21,7 +25,7 @@ export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: Schema.String.annotate({
     description:
-      "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>.",
+      "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:read:<callID>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>.",
   }),
   sessionID: SessionID,
   messageID: SessionMessage.ID,
@@ -59,9 +63,12 @@ export const Info = Schema.Struct({
 export const Order = Schema.Literals(["asc", "desc"]).annotate({ identifier: "SessionAsset.Order" })
 export type Order = typeof Order.Type
 
-export const Counts = Schema.Struct({ image: Schema.Finite, video: Schema.Finite, audio: Schema.Finite }).annotate({
-  identifier: "SessionAsset.Counts",
-})
+export const Counts = Schema.Struct({
+  image: Schema.Finite,
+  video: Schema.Finite,
+  audio: Schema.Finite,
+  document: Schema.Finite,
+}).annotate({ identifier: "SessionAsset.Counts" })
 export type Counts = typeof Counts.Type
 
 export const ListCursor = Schema.String.check(Schema.isPattern(/^\d+\.\d+$/)).pipe(

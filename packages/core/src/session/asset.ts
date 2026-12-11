@@ -278,6 +278,7 @@ const layer = Layer.effect(
               image: distinct.filter((row) => row.type === "image").length,
               video: distinct.filter((row) => row.type === "video").length,
               audio: distinct.filter((row) => row.type === "audio").length,
+              document: distinct.filter((row) => row.type === "document").length,
             }
           : undefined,
       } satisfies ListResult
@@ -385,7 +386,7 @@ interface Diff {
   readonly removed: ReadonlyArray<Row>
 }
 
-/** Indexes every message of a session that can hold media, and drops the rows of every other. */
+/** Indexes every message of a session that can hold an asset, and drops the rows of every other. */
 const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, place: Placement) {
   const parts = db
     .select({ id: SessionPartTable.message_id })
@@ -396,7 +397,11 @@ const indexSession = Effect.fnUntraced(function* (db: DatabaseService, sessionID
         or(
           and(
             eq(SessionPartTable.type, "tool"),
-            or(fileContent(SessionPartTable.data), writeCall(SessionPartTable.data)),
+            or(
+              fileContent(SessionPartTable.data),
+              writeCall(SessionPartTable.data),
+              and(readCall(SessionPartTable.data), namesMedia(SessionPartTable.data)),
+            ),
           ),
           and(eq(SessionPartTable.type, "text"), namesMedia(SessionPartTable.data)),
         ),
@@ -863,7 +868,21 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
           candidates: [flavor.resolve(directory, written)],
         },
       ]
-    return files
+    // `read` returns a document it can't attach, as an .rtf, as text: the path it read names it.
+    const read = part.name === "read" && files.length === 0 ? named : undefined
+    const document = read !== undefined ? assetMime(read, flavor) : undefined
+    if (read === undefined || !document || assetType(document) !== "document") return files
+    return [
+      {
+        slot: `read:${part.id}`,
+        position: ordinal(at, content.length),
+        source: "tool",
+        type: "document",
+        mime: document,
+        callID: part.id,
+        candidates: [flavor.resolve(directory, read)],
+      },
+    ]
   })
   // A reply is read once it is finished, not while it streams.
   if (message.time.completed === undefined) return tools
@@ -927,7 +946,9 @@ function generated(text: string, metadata: Readonly<Record<string, unknown>> | u
   return (images ?? videos ?? [])
     .filter((file) => /^(?:\/|[a-z]:[\\/])/i.test(file))
     .flatMap((file, index): Draft[] => {
-      const mime = assetMime(file, pathFlavor(file)) ?? (images ? "image/png" : "video/mp4")
+      // Only media is generated: a name with another extension is taken for what the notice says it saved.
+      const named = assetMime(file, pathFlavor(file))
+      const mime = named && assetType(named) !== "document" ? named : images ? "image/png" : "video/mp4"
       return [
         {
           slot: `generated:${index}`,
@@ -951,6 +972,7 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 
 const fileContent = (data: SQLiteColumn) => sql`instr(${data}, '"type":"file"')`
 const writeCall = (data: SQLiteColumn) => sql`instr(${data}, '"name":"write"')`
+const readCall = (data: SQLiteColumn) => sql`instr(${data}, '"name":"read"')`
 // LIKE folds ASCII case, as `.PNG` counts too. The extensions are constants written into the statement, so it binds
 // none of them.
 const namesMedia = (data: SQLiteColumn): SQL =>

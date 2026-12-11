@@ -196,7 +196,7 @@ export type SessionContextUsageRawRole = "system" | "tools" | "user" | "assistan
 
 export type SessionAssetSource = "user" | "tool" | "generated" | "reply" | "written"
 
-export type SessionAssetType = "image" | "video" | "audio"
+export type SessionAssetType = "image" | "video" | "audio" | "document"
 
 export type BlobID = string
 
@@ -206,7 +206,7 @@ export type SessionAssetTime = { created: number; updated: number }
 
 export type SessionAssetListCursor = string
 
-export type SessionAssetCounts = { image: number; video: number; audio: number }
+export type SessionAssetCounts = { image: number; video: number; audio: number; document: number }
 
 export type InstructionEntryKey = string
 
@@ -4607,7 +4607,7 @@ export type ExperimentalSessionContextRawOutput = { data: SessionContextUsageRaw
 
 export type ExperimentalSessionAssetInput = {
   readonly sessionID: string
-  readonly type?: ReadonlyArray<"image" | "video" | "audio"> | undefined
+  readonly type?: ReadonlyArray<"image" | "video" | "audio" | "document"> | undefined
   readonly order?: ("asc" | "desc") | undefined
   readonly counts?: boolean | undefined
   readonly source?: ("user" | "tool" | "generated" | "reply" | "written") | undefined

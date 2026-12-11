@@ -3236,6 +3236,7 @@ declare module "opencode:plugin" {
     image: number
     video: number
     audio: number
+    document: number
   }
 
   export type SessionAssetInfo = {
@@ -3274,7 +3275,7 @@ declare module "opencode:plugin" {
     assetID: string
   }>
 
-  /** Where it came from: a user attachment (inline, or sent as a path), an image or video generation, a file a finished reply names, or a file the write tool wrote. */
+  /** Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote. */
   export type SessionAssetSource = "user" | "tool" | "generated" | "reply" | "written"
 
   export type SessionAssetTime = {
@@ -3282,7 +3283,8 @@ declare module "opencode:plugin" {
     updated: number
   }
 
-  export type SessionAssetType = "image" | "video" | "audio"
+  /** document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets. */
+  export type SessionAssetType = "image" | "video" | "audio" | "document"
 
   export type SessionAssetUpdated = _Event1<"session.asset.updated", {
     sessionID: SessionID
@@ -5376,7 +5378,7 @@ declare module "opencode:plugin" {
       session: {
         asset: (input: {
           sessionID: string
-          type?: Array<"image" | "video" | "audio">
+          type?: Array<"image" | "video" | "audio" | "document">
           order?: "asc" | "desc"
           counts?: boolean
           source?: "user" | "tool" | "generated" | "reply" | "written"

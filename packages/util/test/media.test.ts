@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { assetType, mentionedAssets, networkPath } from "../src/media.js"
+import { assetMime, assetType, mentionedAssets, networkPath } from "../src/media.js"
 
 const files = (text: string, directory = "/work/app", home = "/home/me") =>
   mentionedAssets([text], directory, home)[0]!.map((mention) => [mention.text, mention.candidates])
@@ -63,6 +63,16 @@ describe("mentionedAssets", () => {
     ).toEqual([["file:///work/app/ok.png", ["/work/app/ok.png"]]])
   })
 
+  test("names documents, and no text file", () => {
+    expect(
+      files("Wrote `report.pdf`, deck.pptx and [the sheet](out/q3.xlsx). Not `notes.md`, notes.txt or `src/app.ts`."),
+    ).toEqual([
+      ["report.pdf", ["/work/app/report.pdf"]],
+      ["deck.pptx", ["/work/app/deck.pptx"]],
+      ["out/q3.xlsx", ["/work/app/out/q3.xlsx"]],
+    ])
+  })
+
   test("reads Windows server paths in their own flavor", () => {
     expect(files("`C:\\proj\\out\\a.png`", "C:\\proj")).toEqual([["C:\\proj\\out\\a.png", ["C:\\proj\\out\\a.png"]]])
   })
@@ -88,8 +98,42 @@ describe("assetType", () => {
     expect(assetType("", "take.mkv")).toBe("video")
     expect(assetType("", "memo.caf")).toBe("audio")
   })
-})
 
+  test("reads documents, and no text file, by mime type or name", () => {
+    const documents = {
+      "a.pdf": "application/pdf",
+      "a.doc": "application/msword",
+      "a.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "a.xls": "application/vnd.ms-excel",
+      "a.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "a.ppt": "application/vnd.ms-powerpoint",
+      "a.pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "a.rtf": "application/rtf",
+      "a.odt": "application/vnd.oasis.opendocument.text",
+      "a.ods": "application/vnd.oasis.opendocument.spreadsheet",
+      "a.odp": "application/vnd.oasis.opendocument.presentation",
+      "a.epub": "application/epub+zip",
+      "a.pages": "application/vnd.apple.pages",
+      "a.numbers": "application/vnd.apple.numbers",
+      "a.key": "application/vnd.apple.keynote",
+      "a.zip": "application/zip",
+    }
+    for (const [name, mime] of Object.entries(documents)) {
+      expect(assetMime(name.toUpperCase())).toBe(mime)
+      expect(assetType(mime)).toBe("document")
+      expect(assetType("application/octet-stream", name)).toBe("document")
+    }
+    expect(assetType("text/rtf")).toBe("document")
+    expect(assetType("application/x-zip-compressed")).toBe("document")
+    for (const name of ["a.md", "a.txt", "a.ts", "a.json", "a.html"]) {
+      expect(assetMime(name)).toBeUndefined()
+      expect(assetType("", name)).toBeUndefined()
+    }
+    expect(assetType("text/markdown", "a.md")).toBeUndefined()
+    expect(assetType("text/plain", "a.pdf")).toBeUndefined()
+    expect(assetType("application/json")).toBeUndefined()
+  })
+})
 test("tells paths on another host from the server's own", () => {
   expect(["\\\\host\\share\\a.png", "//host/share/a.png", "\\\\?\\C:\\a.png"].map(networkPath)).toEqual([
     true,

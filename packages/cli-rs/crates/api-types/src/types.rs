@@ -3400,6 +3400,7 @@ SessionAssetType {
     Image => "image",
     Video => "video",
     Audio => "audio",
+    Document => "document",
 }
 }
 
@@ -3507,6 +3508,8 @@ pub struct SessionAssetCounts {
     pub video: f64,
     #[serde(serialize_with = "crate::ser::number")]
     pub audio: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub document: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

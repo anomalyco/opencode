@@ -23,7 +23,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionStore } from "@opencode/core/session/store"
-import { BlobRefTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { BlobRefTable, SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
@@ -453,6 +453,43 @@ describe("SessionAsset", () => {
         })
         .run()
       expect(yield* blobs(kept.session)).toEqual([referenced])
+    }),
+  )
+  it.live("indexes a document read as text whose call is stored as its own part", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const split = yield* seed(
+        "wrk_split",
+        JSON.stringify({
+          time: { created: 110, completed: 120 },
+          agent: "build",
+          model: { providerID: "test", id: "test" },
+          content: [],
+          finish: "stop",
+        }),
+      )
+      yield* write(split.environment, "/p/letter.rtf")
+      yield* db
+        .insert(SessionPartTable)
+        .values({
+          message_id: SessionMessage.ID.make("msg_wrk_split"),
+          session_id: split.session.id,
+          ordinal: 0,
+          type: "tool",
+          call_id: "call_rtf",
+          time_created: 110,
+          time_updated: 110,
+          data: {
+            type: "tool",
+            id: "call_rtf",
+            name: "read",
+            executed: true,
+            state: { status: "completed", input: { path: "/p/letter.rtf" }, content: [{ type: "text", text: "Hi" }] },
+            time: { created: 110, ran: 111, completed: 112 },
+          },
+        })
+        .run()
+      expect(yield* listed(split.session)).toEqual(["file:wrk_split:/p/letter.rtf"])
     }),
   )
 })
