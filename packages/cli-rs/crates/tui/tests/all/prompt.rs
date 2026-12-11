@@ -851,3 +851,31 @@ fn interrupting_after_answer_with_draft_with_pending_or_already_stopping_only_in
         assert_eq!(h.app.text().matches("Reword this prompt").count(), 1);
     }
 }
+
+#[test]
+fn an_unavailable_model_submits_only_when_its_provider_uses_an_identity() {
+    let provider =
+        |name, extra| support::merge(json!({ "id": "p", "name": name, "activation": "auto", "package": "p" }), extra);
+    for (name, extra, submits) in
+        [("LiteLLM", json!({ "experimental": { "identity": "acme" } }), true), ("Demo", json!({}), false)]
+    {
+        let setup = Setup::serving(
+            support::session_route("ses_a"),
+            vec![
+                ("/api/model", list("/project", json!([]))),
+                ("/api/provider", list("/project", json!([provider(name, extra)]))),
+            ],
+            90,
+        );
+        setup.wait_for_all(&["m (unavailable)", name]);
+        setup.app.type_text("hello");
+        setup.app.press("return");
+        if submits {
+            setup.wait_request("POST", "/api/session/ses_a/prompt", 1);
+            assert!(!setup.app.text().contains("Model unavailable"));
+        } else {
+            setup.wait_for("Model unavailable");
+            assert!(setup.requests("POST", "/api/session/ses_a/prompt").is_empty());
+        }
+    }
+}
