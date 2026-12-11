@@ -7,7 +7,7 @@
 // names of the query's keys: never a value, since the address can carry a password), and the
 // page's `POST diag` (what a refused sign-in looked like, no password) is logged beside them.
 // Usage: bun scripts/web-serve.ts <folder> <port> [<log file>]
-import { appendFileSync } from "node:fs"
+import { appendFileSync, statSync } from "node:fs"
 import { resolve, sep } from "node:path"
 
 const root = resolve(process.argv[2] ?? "target/web")
@@ -37,7 +37,7 @@ Bun.serve({
   port,
   async fetch(request) {
     const url = new URL(request.url)
-    const response = await answer(request, url.pathname)
+    const response = await answer(request, url)
     // `from`: the device's address as a proxy in front reports it (Tailscale Serve sets it), so
     // one device's requests can be told from another's.
     log({ method: request.method, path: url.pathname, keys: [...new Set(url.searchParams.keys())], status: response.status, from: request.headers.get("x-forwarded-for") ?? "", ua: request.headers.get("user-agent") ?? "" })
@@ -46,9 +46,28 @@ Bun.serve({
 })
 console.log(`http://127.0.0.1:${port}/`)
 
-async function answer(request: Request, path: string) {
-  if (request.method === "POST" && path === "/diag") return diag(request)
-  const file = resolve(root, "." + (path.endsWith("/") ? path + "index.html" : path))
+async function answer(request: Request, url: URL) {
+  const path = url.pathname
+  if (request.method === "POST" && (path === "/diag" || path.endsWith("/diag"))) return diag(request)
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(path)
+  } catch {
+    return new Response("bad request", { status: 400 })
+  }
+  const target = resolve(root, "." + decoded)
+  if (target !== root && !target.startsWith(root + sep)) return new Response("forbidden", { status: 403 })
+  // Redirect bare directory/mount paths without a trailing slash (`/rune` -> `/rune/`) before
+  // serving HTML so relative assets (`slash.js`, `boot.js`) resolve inside the mount under strict CSP.
+  if (!path.endsWith("/")) {
+    try {
+      if (statSync(target).isDirectory()) {
+        const location = "/" + path.replace(/^\/+/, "") + "/" + url.search
+        return new Response(null, { status: 308, headers: { location } })
+      }
+    } catch {}
+  }
+  const file = path.endsWith("/") ? resolve(target, "index.html") : target
   if (file !== root && !file.startsWith(root + sep)) return new Response("forbidden", { status: 403 })
   const body = Bun.file(file)
   if (!(await body.exists())) return new Response("not found", { status: 404 })

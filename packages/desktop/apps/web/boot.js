@@ -1,0 +1,548 @@
+// The page's messages: English is in the page (`scripts/web-page.mjs` writes it from the
+// catalog), the user's language comes from its catalog beside the page, which the module reads
+// a moment later too. Until it's here the page shows nothing that has words.
+/* bounded-response-reader */
+// When `scripts/web-page.mjs` runs, it injects `crates/ureq-web/src/body.js` above (`boundedBody`).
+// Keep an inline fallback with identical limits and `{ status, headers, body }` shape so
+// `startFirstReads()` still works if this script is loaded directly without that build step.
+const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url) {
+  const path = new URL(url, location.href).pathname;
+  const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
+  const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
+  const office = path.includes('/api/fs/read/') && /\.(?:docx|xlsx|pptx)$/i.test(path);
+  const limit = response.status >= 300 ? 65536 : single ? 64 << 20 : message ? 32 << 20 : office ? 64 << 20 : path.includes('/api/fs/read/') ? 16 << 20 : 64 << 20;
+  const length = Number(response.headers.get('content-length'));
+  const budget = response.status >= 300 ? limit : length > limit ? (message ? 8192 : 0) : limit + 1;
+  const chunks = [];
+  let size = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    try {
+      while (size < budget) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const n = Math.min(budget - size, value.length);
+        chunks.push(n === value.length ? value : value.slice(0, n));
+        size += n;
+      }
+      if (size === budget) await reader.cancel();
+    } finally { reader.releaseLock(); }
+  }
+  const body = new Uint8Array(size);
+  let pos = 0;
+  for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
+  return { status: response.status, headers: [...response.headers], body };
+};
+const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
+const isPlayground = PAGE.playground === true;
+let messages = PAGE.en ?? {};
+const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name] ?? '');
+const status = document.querySelector('#status');
+const params = new URLSearchParams(location.search);
+// The browser's languages in order, as the app picks one when none is chosen: the full tag,
+// then its language alone. `?language=<id>` or a saved choice in localStorage wins, so the
+// catalog fetched here is the one the module's first frame needs (`opencodeInitialLocale`).
+function localeId() {
+  const tags = PAGE.locales ?? [];
+  const known = id => typeof id === 'string' && (id === 'en' || tags.some(([k]) => k === id));
+  const arg = params.get('language');
+  if (known(arg)) return arg;
+  if (!isPlayground) {
+    try {
+      const saved = JSON.parse(localStorage.getItem('opencode.global.dat:language') ?? 'null')?.locale;
+      if (known(saved)) return saved;
+    } catch {}
+  }
+  for (const wanted of navigator.languages ?? [navigator.language]) {
+    const w = wanted.toLowerCase();
+    const exact = tags.find(([, tag]) => tag.toLowerCase() === w);
+    if (exact) return exact[0];
+    if (w.startsWith('zh')) return /hant|-tw|-hk|-mo/.test(w) ? 'zht' : 'zh';
+    const base = tags.find(([id, tag]) => tag.toLowerCase() === w.split('-')[0] || id === w.split('-')[0]);
+    if (base) return base[0];
+  }
+  return 'en';
+}
+const messagesReady = (async () => {
+  const id = localeId();
+  const meta = (PAGE.locales ?? []).find(([k]) => k === id);
+  document.documentElement.lang = meta?.[1] ?? id;
+  document.documentElement.dir = meta?.[2] ? 'rtl' : 'ltr';
+  if (id !== 'en') {
+    try {
+      const response = await fetch(`i18n/${id}.json`);
+      if (response.ok) {
+        const raw = await response.text();
+        window.opencodeInitialLocale = [id, raw];
+        messages = JSON.parse(raw);
+      }
+    } catch {}
+  }
+  for (const el of document.querySelectorAll('[data-say]')) el.textContent = say(el.dataset.say);
+})();
+// How far the page got, for the phone check (`check.js`), which may load after the first ones:
+// the sign-in form shown (and why), signed in (and how), the module compiled, an error. Kinds and
+// counts only, never an address or a password.
+const stages = window.runeStages = [];
+const stage = (name, value = '') => {
+  const entry = { name, value: String(value).slice(0, 200), at: Math.round(performance.now()) };
+  stages.push(entry);
+  document.dispatchEvent(new CustomEvent('runestage', { detail: entry }));
+};
+// `?check=1`: the phone check over the app (`check.js`), started before the app so it reports
+// one that never draws too.
+if (params.has('check')) import('./check.js').then(check => check.start({ say, ready: messagesReady })).catch(error => console.error(error));
+// A password never stays in the address: taken out before anything loads, and kept only in
+// this page's memory (the app sends it as the Authorization header) unless the user asks to
+// stay signed in.
+// Matches `packages/app/src/runtime/server/api.ts:9-20` and
+// `packages/server/src/middleware/authorization.ts:22-38`: `?auth_token=` is
+// `base64("opencode:<password>")`, while `?password=` is raw plaintext.
+// Unlike official `authFromToken`, fall back to `raw` when not valid UTF-8 `user:password`
+// so legacy plaintext tokens still work without decoding alphanumeric strings into garbage.
+function decodeAuthToken(raw) {
+  if (raw === null) return null;
+  try {
+    const normalized = raw.trim().replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, '=');
+    const bytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const colon = decoded.indexOf(':');
+    return colon >= 0 ? decoded.slice(colon + 1) : raw;
+  } catch {
+    return raw;
+  }
+}
+const rawPassword = params.get('password');
+const rawAuthToken = params.get('auth_token');
+let password = rawPassword !== null ? rawPassword : decodeAuthToken(rawAuthToken);
+if (rawPassword !== null || rawAuthToken !== null) {
+  params.delete('password');
+  params.delete('auth_token');
+  history.replaceState(null, '', location.pathname + (params.size ? `?${params}` : ''));
+}
+// The module, fetched as the page starts so it downloads while app.js loads. Chrome compiles it
+// as it streams in and keeps the compiled code beside its cached copy for the next visit, both
+// only for the fetch's own response (`instantiateStreaming`). Nothing else reads it: counting
+// its bytes for a progress line took a clone, and the clone's copy of the module stayed in the
+// page's memory until its next garbage collection (about 58 MB).
+const download = url => fetch(url);
+// From the page's start, while it checks its server and asks for a password if it needs one.
+const fetched = download(new URL('app_bg.wasm', import.meta.url));
+// Chromium compiles each function of the module the first time it runs, on the thread that runs
+// it: about 7,000 before the first frame (180 ms of this page's thread) and 700 more under the
+// first click and key. Workers given the same compiled module share its code with the page, so
+// each calls a lane of those functions, in the order the page first runs them, while the page
+// reads its storage and server: each compiles, then traps at once on a stack pointer near 0
+// (`scripts/web-warm.mjs`, `warm.js`). Nothing they run reaches the page: their instances have
+// memories of their own (8 MB each, gone when they finish) and imports that throw. A lane that
+// stops answering is ended and goes on after the function it stopped in. Safari and Firefox
+// compile ahead of a function's first run, and a module without the lanes (`rune.warm`) has none.
+const warming = !!navigator.userAgentData && !(navigator.deviceMemory < 4);
+const warmer = warming && new URL('warm.js', import.meta.url);
+const spawnWarmer = () => {
+  try { return new Worker(warmer, { name: 'warm' }); } catch { return null; }
+};
+// Started now, so they're up by the time the module is.
+const lanes = warming ? [0, 1, 2].map(spawnWarmer).filter(Boolean) : [];
+const canWarm = lanes.length > 0;
+// A compile that fails (an old server's MIME type) falls back to the app's own load.
+const module = canWarm ? WebAssembly.compileStreaming(fetched).catch(() => download(new URL('app_bg.wasm', import.meta.url))) : fetched;
+if (canWarm) module.then((compiled) => {
+  if (!(compiled instanceof WebAssembly.Module) || !WebAssembly.Module.customSections(compiled, 'rune.warm').length) {
+    for (const worker of lanes) worker.terminate();
+    return;
+  }
+  lanes.forEach(function run(worker, lane, _, after = -1) {
+    let at = after, heard = performance.now();
+    const watch = setInterval(() => {
+      if (performance.now() - heard < 1000) return;
+      clearInterval(watch);
+      worker.terminate();
+      const next = spawnWarmer();
+      if (next) run(next, lane, null, at + 32);
+    }, 250);
+    worker.onmessage = ({ data }) => {
+      heard = performance.now();
+      if (data >= 0) { at = data; return; }
+      clearInterval(watch);
+      worker.terminate();
+    };
+    worker.onerror = () => { clearInterval(watch); worker.terminate(); };
+    worker.postMessage({ module: compiled, lane, after });
+  });
+}, () => {});
+const originOf = url => URL.parse(url)?.origin ?? '';
+const isSameOrigin = url => !!location.origin && location.origin !== 'null' && originOf(url) === location.origin;
+// The app's first reads (`boot.rs`'s FIRST_READS; keep the session path in sync with
+// `opencode_kit::client::SESSION_INDEX_PATH`), asked for now so the server answers while the
+// module downloads; the app takes the answers up via `ureq_web::start_get`, or reads again.
+function startFirstReads() {
+  const base = (server ?? params.get('server') ?? '').trim().replace(/\/+$/, '');
+  if (!base) return;
+  const auth = password?.trim() ? `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`opencode:${password.trim()}`)))}` : '';
+  const headers = auth ? { Authorization: auth } : {};
+  const fetchCredentials = isSameOrigin(base) ? 'include' : 'same-origin';
+  const paths = ['/api/project', '/api/session?parentID=null&archived=false&order=desc&limit=500', '/api/model', '/api/agent', '/api/provider', '/api/session/active', '/api/config'];
+  window.opencodeStarted = new Map(paths.map(path => {
+    // Read whole as it comes: `done` holds the answer once it's in, so the app takes it at once
+    // (`ureq_web::Started`), usually before its first frame.
+    const entry = { auth, done: undefined };
+    entry.promise = fetch(base + path, { headers, credentials: fetchCredentials }).then(async (r) => {
+      entry.done = await readBoundedBody(r, base + path);
+      return entry.done;
+    });
+    // Seen here so one nobody takes up isn't an unhandled rejection; the app's read still sees it fail.
+    entry.promise.catch(() => {});
+    return [base + path, entry];
+  }));
+}
+// True once we know this page is hosted directly by an OpenCode server (same-origin `/api/info`
+// answered as OpenCode, or auth-challenged), rather than the dev static harness (`web-serve.ts`).
+let hostedByServer = false;
+// A page that doesn't start says so to its server's log (`POST diag`, `web-serve.ts`): an error
+// on the way, or no first frame 45 s after it began, with the words it shows. No address or
+// password, as `report`'s. Suppressed quietly when hosted by an OpenCode server or once `diag`
+// answers 404/405.
+let diagSupported = true;
+function postDiag(payload) {
+  if (!diagSupported || hostedByServer) return Promise.resolve(false);
+  return fetch('diag', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    keepalive: true,
+    body: JSON.stringify(payload),
+  }).then(response => {
+    if (response.status === 404 || response.status === 405) {
+      diagSupported = false;
+      return false;
+    }
+    return response.ok;
+  }).catch(() => false);
+}
+const unstarted = (stage, words) => postDiag({ stage, source: String(words ?? '').slice(0, 300), ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true });
+async function boot() {
+  stage(isPlayground ? 'playground' : 'signedin', isPlayground ? 'preview' : signIn);
+  let drawn = false;
+  document.addEventListener('runepresent', () => { drawn = true; }, { once: true });
+  if (!isPlayground) {
+    setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status.textContent); }, 45000);
+    // Only a head start: the app reads for itself when this can't. It goes out before the page's
+    // messages are in, as the module did: a language other than English fetches its catalog first.
+    try { startFirstReads(); } catch {}
+  }
+  await messagesReady;
+  status.textContent = say('rune.web.loading');
+  try {
+    // The app's work waits on the network on fibers (JS Promise Integration).
+    if (!('Suspending' in WebAssembly)) throw new Error(say('rune.web.needsJspi'));
+    const app = await import('./app.js');
+    // The module's exports, for a measuring harness (its linear memory's size).
+    globalThis.__runeWasm = await app.default({ module_or_path: module });
+    stage('compiled');
+    // "Loading" stays until the first frame is on screen. Then the page offers to stay signed
+    // in, once, if this open came with a password; then the preview notice, until its OK is
+    // pressed once (suppressed when hosted directly by an OpenCode server).
+    const offer = !isPlayground && signIn === 'offer' && !readJson(DECLINED_KEY, []).includes(server) ? { server, password } : null;
+    document.addEventListener('runepresent', () => {
+      status.remove();
+      if (isPlayground) {
+        document.querySelector('#connect')?.remove();
+        document.querySelector('#stay')?.remove();
+        document.querySelector('#notice')?.remove();
+        return;
+      }
+      const notice = () => {
+        const box = document.querySelector('#notice');
+        if (!box) return;
+        if (hostedByServer) { box.remove(); return; }
+        try { if (localStorage.getItem(NOTICE_KEY)) { box.remove(); return; } } catch {}
+        box.style.display = 'block';
+        box.querySelector('button').onclick = () => {
+          box.remove();
+          try { localStorage.setItem(NOTICE_KEY, '1'); } catch {}
+        };
+      };
+      // The page's files on the device, once the first frame is up (`sw.js`).
+      navigator.serviceWorker?.register('sw.js', { scope: './' }).catch(() => {});
+      if (!offer) { notice(); return; }
+      const box = document.querySelector('#stay');
+      document.querySelector('#stay-body').textContent = say('rune.web.stay.body', { server: offer.server });
+      box.style.display = 'block';
+      document.querySelector('#stay-yes').onclick = async () => {
+        box.remove();
+        await keep(offer.server, offer.password);
+        notice();
+      };
+      document.querySelector('#stay-no').onclick = () => {
+        box.remove();
+        writeJson(DECLINED_KEY, [...readJson(DECLINED_KEY, []), offer.server]);
+        notice();
+      };
+    }, { once: true });
+    app.start(isPlayground ? undefined : (password ?? undefined));
+    password = null;
+  } catch (error) {
+    status.textContent = error instanceof Error ? error.message : String(error);
+    if (!isPlayground) unstarted('start-error', status.textContent);
+    stage('error', status.textContent);
+    console.error(error);
+  }
+}
+// The last server this page connected to: its URL only, never the password. An app on a
+// phone's Home Screen opens at the manifest's start (no `?server=`), with storage of its own:
+// iOS copies a tab's cookies, and nothing else, into one added from it, so the URL is in a
+// cookie of the page's folder too.
+const SERVER_KEY = 'opencode-rune.server';
+const SERVER_COOKIE = 'opencode-rune-server';
+const NOTICE_KEY = 'opencode-rune.notice-seen';
+// Stay signed in, only when the user says so: the password for a server, on this device, in
+// this page's storage and in a cookie of the page's folder, because iOS copies a tab's cookies,
+// and nothing else, into a Home Screen app added from it, which then opens signed in. The cookie
+// is renewed on each open (Safari keeps a script's cookie for 7 days). Sign out (Settings ›
+// Server) and a password the server turns down remove it. Where the browser has a password
+// store a page can offer to (`PasswordCredential`: Chrome, Edge, Android) it's offered there
+// too, so its own autofill has it, but never relied on: `store()` resolves whether or not the
+// user saved it, and a silent `get()` answers nothing without the browser's auto sign-in.
+const SIGNIN_KEY = 'opencode-rune.signin';
+const DECLINED_KEY = 'opencode-rune.signin-declined';
+const COOKIE = 'opencode-rune-signin';
+const folder = location.pathname.replace(/[^/]*$/, '');
+const credentials = 'PasswordCredential' in window && !!navigator.credentials;
+const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback; } catch { return fallback; } };
+const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+function readCookie(name) {
+  const found = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+  return found ? decodeURIComponent(found[1]) : null;
+}
+// `null` removes it.
+function writeCookie(name, value) {
+  const secure = location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = `${name}=${value === null ? '' : encodeURIComponent(value)}; Path=${folder}; Max-Age=${value === null ? 0 : 34560000}; SameSite=Strict${secure}`;
+}
+function cookieKept() {
+  try { return JSON.parse(readCookie(COOKIE) ?? '{}') ?? {}; } catch { return {}; }
+}
+const setCookie = kept => writeCookie(COOKIE, Object.keys(kept).length ? JSON.stringify(kept) : null);
+async function keptPassword(server) {
+  const page = readJson(SIGNIN_KEY, {});
+  // A Home Screen app's first open: nothing in its own storage, the cookie copied from Safari.
+  const kept = page[server] ?? cookieKept()[server] ?? null;
+  if (kept) {
+    writeJson(SIGNIN_KEY, { ...page, [server]: kept });
+    setCookie({ ...cookieKept(), [server]: kept });
+    return kept;
+  }
+  if (!credentials) return null;
+  const found = await navigator.credentials.get({ password: true, mediation: 'silent' }).catch(() => null);
+  return found?.id === 'opencode' && found.name === server ? found.password : null;
+}
+async function keep(server, pw) {
+  writeJson(SIGNIN_KEY, { ...readJson(SIGNIN_KEY, {}), [server]: pw });
+  setCookie({ ...cookieKept(), [server]: pw });
+  if (credentials) await navigator.credentials.store(new PasswordCredential({ id: 'opencode', password: pw, name: server })).catch(() => {});
+}
+async function forget(server) {
+  const page = readJson(SIGNIN_KEY, {});
+  delete page[server];
+  writeJson(SIGNIN_KEY, page);
+  const cookie = cookieKept();
+  delete cookie[server];
+  setCookie(cookie);
+  if (credentials) await navigator.credentials.preventSilentAccess().catch(() => {});
+}
+const remembered = () => { try { return localStorage.getItem(SERVER_KEY) ?? readCookie(SERVER_COOKIE); } catch { return readCookie(SERVER_COOKIE); } };
+const basic = pw => `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`opencode:${pw.trim()}`)))}`;
+const hostOf = at => at.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+// What the server says to this credential: 'ok' (an OpenCode server's `/api/info`: 200 JSON with
+// its version), 'password' (401/403: it wants one, or another), 'notServer' (the address answers,
+// but not as an OpenCode server), 'insecure' (this page is on https and the server's address is
+// http, which the browser won't let a page call) or 'unreachable'. What the last answer looked
+// like stays for `report`.
+let lastKnock = null;
+const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
+async function knock(server, pw) {
+  const base = server.trim().replace(/\/+$/, '');
+  lastKnock = { status: 0, challenge: false, bodyTag: '' };
+  if (location.protocol === 'https:' && /^http:\/\//i.test(base) && !loopback(URL.parse(base)?.hostname ?? '')) return 'insecure';
+  try {
+    const response = await fetch(`${base}/api/info`, {
+      headers: pw?.trim() ? { Authorization: basic(pw) } : {},
+      credentials: isSameOrigin(base) ? 'include' : 'same-origin',
+      cache: 'no-store',
+    });
+    lastKnock = { status: response.status, challenge: response.headers.has('www-authenticate'), bodyTag: '' };
+    if (response.status === 401 || response.status === 403) {
+      lastKnock.bodyTag = await response.json().then(b => String(b?._tag ?? ''), () => 'not-json');
+      return 'password';
+    }
+    // Official `packages/server/src/process.ts:223-226, 244-258` returns 503 while starting or
+    // stopping (and proxies return 502/504 during restarts): treat as unreachable so `open()`
+    // proceeds into the app's retry loop instead of rejecting as `'notServer'`.
+    if (response.status === 502 || response.status === 503 || response.status === 504) return 'unreachable';
+    if (!response.ok) return 'notServer';
+    const contentType = response.headers.get('content-type') ?? '';
+    if (contentType && !/\bjson\b/i.test(contentType)) return 'notServer';
+    const info = await response.json().catch(() => null);
+    return info && typeof info === 'object' && !Array.isArray(info) && typeof info.version === 'string' && info.version.length > 0 ? 'ok' : 'notServer';
+  } catch {
+    return 'unreachable';
+  }
+}
+// Why the form asks again, for an answer that isn't 'ok' or 'password'.
+const problem = answer => say({ unreachable: 'rune.web.connect.unreachable', notServer: 'rune.web.connect.notServer', insecure: 'rune.web.connect.insecure' }[answer]);
+// A pasted password often comes with quotes, spaces, a line break or invisible characters
+// around or inside it, or with its hyphens turned into dashes by the app it was copied from: the
+// password as given is tried first, then without them. A server that turns both down but
+// answers with no password at all (the browser's own sign-in to it, or the server's session
+// cookie) is used as it is.
+const tidy = pw => pw.replace(/\u2014/g, '--').replace(/[\u2010-\u2013\u2212]/g, '-').replace(/[\s\u00A0\u200B-\u200D\u2060\uFEFF]/g, '').replace(/^["'\u2018\u2019\u201C\u201D`]+|["'\u2018\u2019\u201C\u201D`]+$/g, '');
+async function knockAny(server, pw) {
+  const first = await knock(server, pw);
+  if (first !== 'password' || !pw) return { answer: first, pw };
+  if (tidy(pw) !== pw.trim() && await knock(server, tidy(pw)) === 'ok') return { answer: 'ok', pw: tidy(pw) };
+  const seen = lastKnock;
+  if (await knock(server, null) === 'ok') return { answer: 'ok', pw: null };
+  lastKnock = seen;
+  return { answer: first, pw };
+}
+// Which server turned the password down, and how long the password it was sent was, so a wrong
+// server or a partial paste shows.
+const refused = (server, pw) => say('rune.web.connect.refused', { host: hostOf(server), count: String([...pw.trim()].length) });
+// What a refused sign-in looked like, for the page's server log (`POST diag`, `web-serve.ts`):
+// never the password, nor anything made from it but its length.
+async function report(stage, server, pw, source) {
+  if (!diagSupported || hostedByServer) return;
+  const seen = lastKnock ?? {};
+  const bare = await knock(server, null);
+  const body = { stage, source, host: hostOf(server), status: seen.status ?? 0, bodyTag: seen.bodyTag ?? '', challenge: !!seen.challenge, length: [...(pw ?? '').trim()].length, tidied: !!pw && tidy(pw) !== pw.trim(), bare, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true };
+  postDiag(body);
+}
+// How this open signed in: 'offer' (with a password typed or in the address: the page offers to
+// keep it), 'kept' (with the one kept on the device) or 'none'.
+let signIn = 'none';
+let server = isPlayground ? null : (params.get('server') ?? remembered());
+// Settings › Server › Sign out (the app calls it): the kept password goes, and the page asks again.
+window.opencodeSignOut = async () => {
+  if (server) await forget(server);
+  location.replace(server ? `${folder}?server=${encodeURIComponent(server)}` : folder);
+};
+// Remembered only once it answered, so a mistyped address never becomes the next start.
+function connect(next, answered) {
+  server = next;
+  if (isSameOrigin(next)) hostedByServer = true;
+  params.set('server', next);
+  history.replaceState(null, '', `${location.pathname}?${params}`);
+  if (answered) {
+    try { localStorage.setItem(SERVER_KEY, next); } catch {}
+    writeCookie(SERVER_COOKIE, next);
+  }
+  boot();
+}
+// When neither `?server=` nor a saved server is present, probe `location.origin` with cookie
+// credentials (`opencode serve` / `opencode pair` after `/auth/connect/<code>`). If it answers
+// 200 JSON as an OpenCode server, auto-connect seamlessly; otherwise fall back to the form.
+async function probeSameOrigin() {
+  const origin = location.origin;
+  if (!origin || origin === 'null') {
+    ask(null, null, 'no server');
+    return;
+  }
+  const kept = password?.trim() ? null : await keptPassword(origin);
+  const given = password?.trim() ? password : kept;
+  const result = await knockAny(origin, given);
+  if (result.answer === 'ok') {
+    hostedByServer = true;
+    password = result.pw?.trim() ? result.pw : null;
+    signIn = kept && password === kept ? 'kept' : password ? 'offer' : 'none';
+    connect(origin, true);
+    return;
+  }
+  if (result.answer === 'password') {
+    hostedByServer = true;
+    if (given) report('open', origin, given, kept ? 'kept' : 'address');
+    if (kept) await forget(origin);
+    ask(origin, given ? () => refused(origin, given) : () => say('rune.web.connect.needsPassword'), given ? (kept ? 'kept password refused' : 'password in the address refused') : 'needs a password');
+    return;
+  }
+  ask(null, null, 'no server');
+}
+// Asks for a server URL and password (offering the page's origin when not on loopback), and
+// starts without reloading so the password never enters an address. A server that wants a
+// password and has none is asked for one here, before the app starts.
+// `error` says why it asks: a function of the page's messages, which may not be in yet.
+async function ask(at, error, why) {
+  await messagesReady;
+  const form = document.querySelector('#connect');
+  const url = document.querySelector('#server');
+  const field = document.querySelector('#password');
+  const message = document.querySelector('#connect-error');
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  url.value = at ?? (local ? '' : location.origin);
+  const useOrigin = document.querySelector('#use-origin');
+  useOrigin.onclick = () => {
+    url.value = location.origin;
+    useOrigin.hidden = true;
+    form.requestSubmit();
+  };
+  // An http address of this page's own host, which an https page can't call: its https
+  // address is one tap away.
+  const offerOrigin = address => {
+    const same = location.protocol === 'https:' && /^http:\/\//i.test(address ?? '') && URL.parse(address)?.hostname === location.hostname;
+    useOrigin.hidden = !same;
+    if (same) useOrigin.textContent = say('rune.web.connect.useOrigin', { origin: location.origin });
+  };
+  offerOrigin(at);
+  message.textContent = error ? error() : '';
+  message.style.display = error ? 'block' : 'none';
+  form.style.display = 'block';
+  stage('form', why);
+  (url.value ? field : url).focus();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const next = url.value.trim();
+    const typed = field.value || null;
+    const result = await knockAny(next, typed);
+    if (isSameOrigin(next) && (result.answer === 'ok' || result.answer === 'password')) hostedByServer = true;
+    if (result.answer !== 'ok') {
+      if (result.answer === 'password' && typed) report('form', next, typed, 'form');
+      stage('form', `refused: ${result.answer}${typed ? `, ${typed.length} characters` : ''}`);
+      message.textContent = result.answer !== 'password' ? problem(result.answer) : typed ? refused(next, typed) : say('rune.web.connect.needsPassword');
+      message.style.display = 'block';
+      offerOrigin(next);
+      (result.answer === 'password' ? field : url).focus();
+      return;
+    }
+    password = result.pw?.trim() ? result.pw : null;
+    signIn = password ? 'offer' : 'none';
+    form.remove();
+    connect(next, true);
+  };
+}
+// An address that came with its password, a server with none, or one whose password is kept
+// here starts at once; one that turns the credential down asks for its password first (and a
+// kept one it turned down is forgotten). A server that doesn't answer starts too: the app says
+// it can't reach it, and keeps trying.
+async function open(at) {
+  const kept = password?.trim() ? null : await keptPassword(at);
+  const given = password?.trim() ? password : kept;
+  const result = await knockAny(at, given);
+  if (isSameOrigin(at) && (result.answer === 'ok' || result.answer === 'password')) hostedByServer = true;
+  if (result.answer === 'password') {
+    if (given) report('open', at, given, kept ? 'kept' : 'address');
+    if (kept) await forget(at);
+    ask(at, given ? () => refused(at, given) : () => say('rune.web.connect.needsPassword'), given ? (kept ? 'kept password refused' : 'password in the address refused') : 'needs a password');
+    return;
+  }
+  // An address that isn't an OpenCode server, or that this page may not call, never starts the app.
+  if (result.answer === 'notServer' || result.answer === 'insecure') {
+    ask(at, () => problem(result.answer), result.answer);
+    return;
+  }
+  password = result.pw?.trim() ? result.pw : null;
+  signIn = kept && password === kept ? 'kept' : password ? 'offer' : 'none';
+  connect(at, result.answer === 'ok');
+}
+if (isPlayground) boot();
+else if (server) open(server);
+else probeSameOrigin();

@@ -108,7 +108,7 @@ if (-not $NoBuild) {
   $bindgen = @('--target', 'web', '--out-dir', $next, '--out-name', 'app')
   & wasm-bindgen @bindgen $wasm
   if ($LASTEXITCODE) { throw "wasm-bindgen failed ($LASTEXITCODE)" }
-  # The functions the page's warming workers compile ahead of it (`web-warm.mjs`, index.html), found
+  # The functions the page's warming workers compile ahead of it (`web-warm.mjs`, boot.js, warm.js), found
   # by the module's names, which a release then drops.
   $warm = @((Join-Path $next 'app_bg.wasm'), (Join-Path $root 'apps/web/warm.txt'))
   if ($Dev -or $Names) { $warm += '--keep-names' }
@@ -136,7 +136,7 @@ if (-not $NoBuild) {
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
   # What a phone's Home Screen reads: the web app manifest and the app's icons (`apps/web/pwa`).
   Copy-Item -Recurse (Join-Path $root 'apps/web/pwa/*') $next
-  # The page (with the module's size, the build's id and its English messages) and its service worker.
+  # The page (with its external CSP scripts, the build's id and English messages) and its service worker.
   $pageArgs = @($next)
   if ($Playground) { $pageArgs += '--playground' }
   & $js (Join-Path $PSScriptRoot 'web-page.mjs') @pageArgs

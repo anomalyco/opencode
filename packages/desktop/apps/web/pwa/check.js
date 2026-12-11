@@ -1,15 +1,16 @@
 // The phone check (`?check=1`): what only the device can tell, measured where the app runs and
 // sent as `diag` lines to the page's server log (`scripts/web-serve.ts`). Numbers and names only:
-// never the server's address, a password or a picture. The page (index.html) imports this before
+// never the server's address, a password or a picture. The page (boot.js) imports this before
 // the app starts, so it reports a page that never draws too. The page's stages come first, each
 // posted the moment it's reached, so a page that stops names where.
-const STEPS = ['loaded', 'signin', 'compiled', 'firstframe', 'handover', 'browser', 'jspi', 'webgpu', 'memory', 'frames', 'worker', 'standalone', 'textsize', 'safearea', 'keyboard', 'landscape'];
+const STEPS = ['loaded', 'signin', 'compiled', 'firstframe', 'handover', 'browser', 'referrer', 'jspi', 'webgpu', 'memory', 'frames', 'worker', 'standalone', 'textsize', 'safearea', 'keyboard', 'landscape'];
 
 export function start({ say, ready }) {
   const controlledAtLoad = !!navigator.serviceWorker?.controller;
   const results = new Map(STEPS.map(id => [id, { state: 'none', value: '' }]));
   const code = Array.from(crypto.getRandomValues(new Uint8Array(4)), b => 'ACDEFHJKMNPRTVWXY347'[b % 20]).join('');
   let sent = false;
+  let diagSupported = true;
   const set = (id, state, value) => { results.set(id, { state, value: String(value).slice(0, 240) }); render(); };
 
   const style = document.createElement('style');
@@ -86,10 +87,17 @@ export function start({ say, ready }) {
 
   // Each field of a diag line must be a number, a boolean or a short string (`web-serve.ts`).
   async function send() {
+    if (!diagSupported) {
+      status = 'error';
+      render();
+      $('.error').scrollIntoView({ block: 'center' });
+      return;
+    }
     status = 'sending'; render();
     const items = [...results].map(([item, r]) => ({ item, state: r.state, value: r.value }));
     try {
       const response = await fetch('diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ check: code, items }), keepalive: true });
+      if (response.status === 404 || response.status === 405) diagSupported = false;
       if (!response.ok) throw new Error(String(response.status));
       sent = true; status = 'sent';
     } catch { status = 'error'; }
@@ -98,7 +106,7 @@ export function start({ say, ready }) {
   }
   // A check left without Send still reports what it measured.
   addEventListener('pagehide', () => {
-    if (sent) return;
+    if (sent || !diagSupported) return;
     const items = [...results].map(([item, r]) => ({ item, state: r.state, value: r.value }));
     navigator.sendBeacon?.('diag', new Blob([JSON.stringify({ check: code, partial: true, items })], { type: 'application/json' }));
   });
@@ -111,6 +119,15 @@ export function start({ say, ready }) {
   const frozen = ios && safari && ios[1] === '18' && ios[2] === '7' && parseFloat(safari[1]) >= 26;
   const system = ios ? `iOS ${frozen ? safari[1] : ios.slice(1).filter(Boolean).join('.')}` : navigator.platform;
   set('browser', 'ok', [system, safari ? `Safari ${safari[1]}` : '', `${screen.width}×${screen.height} @${devicePixelRatio}`, ua].filter(Boolean).join(' · '));
+  const referrerMetas = [...document.querySelectorAll('meta[name="referrer" i]')];
+  const firstScript = document.querySelector('script');
+  const referrerNoLeak = referrerMetas.length > 0 && referrerMetas.every(m => m.getAttribute('content')?.trim().toLowerCase() === 'no-referrer');
+  const referrerFirst = referrerNoLeak && referrerMetas.some(m => !firstScript || (m.compareDocumentPosition(firstScript) & Node.DOCUMENT_POSITION_FOLLOWING));
+  set(
+    'referrer',
+    referrerFirst ? 'ok' : 'fail',
+    !referrerNoLeak ? 'missing or overridden <meta name="referrer" content="no-referrer">' : referrerFirst ? 'no-referrer precedes all <script> tags' : '<meta name="referrer" content="no-referrer"> appears after a <script> tag',
+  );
   const jspi = 'Suspending' in WebAssembly;
   set('jspi', jspi ? 'ok' : 'fail', jspi ? 'WebAssembly.Suspending' : 'missing: the app cannot start');
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -177,7 +194,12 @@ export function start({ say, ready }) {
   // come names the last one that did.
   const secs = ms => `${(ms / 1000).toFixed(1)} s`;
   const reached = [];
-  const post = (items, partial = true) => fetch('diag', { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: JSON.stringify({ check: code, partial, items }) }).catch(() => {});
+  const post = (items, partial = true) => {
+    if (!diagSupported) return;
+    fetch('diag', { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true, body: JSON.stringify({ check: code, partial, items }) })
+      .then(r => { if (r.status === 404 || r.status === 405) diagSupported = false; })
+      .catch(() => {});
+  };
   const stageSet = (id, state, value) => {
     set(id, state, value);
     if (state === 'ok') reached.push(id);

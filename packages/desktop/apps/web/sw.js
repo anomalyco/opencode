@@ -2,13 +2,13 @@
 // here instead of the network, and an open with no network still starts the app, which then says
 // it can't reach the server. Only this build's files under the page's folder are answered; the
 // server's API (on the same origin when the page is mounted beside it) always goes to the network.
-// `scripts/web.ps1` writes the build's id and its file list in place of the two names below.
+// `scripts/web-page.mjs` writes the build's id and its file list in place of the two names below.
 const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;
 // Kept the first time the page asks for one: fonts, catalogs, the dictionary and sounds.
 const LATER = /^(fonts|i18n|spell|sounds|icons|snippets)\//;
-const CACHE = `rune-${BUILD}`;
+const CACHE = `rune-v2-${BUILD}`;
 const scope = new URL(self.registration.scope);
 
 self.addEventListener('install', event => {
