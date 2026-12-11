@@ -17,10 +17,6 @@ fn compile_regex(pattern: &str) -> Option<Regex> {
     Regex::new(pattern).ok()
 }
 
-fn compile_all(patterns: &[&str]) -> Vec<Regex> {
-    patterns.iter().filter_map(|p| Regex::new(p).ok()).collect()
-}
-
 static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
     compile_set(&[
         r"(?i)prompt is too long",
@@ -90,23 +86,62 @@ static PAYLOAD_TOO_LARGE_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(||
     ])
 });
 
-// Rust's `regex` crate does not support lookahead, so media-unit exclusions are checked explicitly.
-static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    compile_all(&[
-        r"(?i)\btoo many (?:images?|pdfs?|videos?|audios?|media files?)\b",
-        r"(?i)\btoo much media\b",
-        r"(?i)\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b",
-        r"(?i)\brequest contains \d+ (?:images?|pdfs?|videos?|audios?),?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b",
-        r"(?i)\b(?:total )?number of (?:the )?(?:input )?(?:images?|pdfs?|videos?|audios?).{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b",
-        r"(?i)\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:number|count) of (?:images?|pdfs?|videos?|audios?)\b",
-        r"(?i)\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b",
-        r"(?i)\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b",
-        r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
-    ])
+#[derive(Clone, Copy)]
+enum MediaFollowExclusion {
+    None,
+    NonCountUnits,
+    NonCountOrSizeUnits,
+}
+
+// Rust's `regex` crate does not support lookahead, so media-unit exclusions are checked explicitly
+// right after the captured media noun (matching `mediaLimitPatterns` in `provider-error.ts`).
+static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = LazyLock::new(|| {
+    let specs: &[(&str, MediaFollowExclusion)] = &[
+        (
+            r"(?i)\btoo many (images?|pdfs?|videos?|audios?|media files?)\b",
+            MediaFollowExclusion::NonCountUnits,
+        ),
+        (r"(?i)\btoo much media\b", MediaFollowExclusion::None),
+        (
+            r"(?i)\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\brequest contains \d+ (?:images?|pdfs?|videos?|audios?),?\s*exceeding (?:the )?(?:max(?:imum)?|limit)\b",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\b(?:total )?number of (?:the )?(?:input )?(images?|pdfs?|videos?|audios?)\b.{0,20}\bexceeds?\b.{0,25}\b(?:max(?:imum)?|limit)\b",
+            MediaFollowExclusion::NonCountUnits,
+        ),
+        (
+            r"(?i)\bexceed(?:s|ed|ing) (?:the )?max(?:imum)? (?:allowed )?(?:number|count) of (images?|pdfs?|videos?|audios?)\b",
+            MediaFollowExclusion::NonCountUnits,
+        ),
+        (
+            r"(?i)\bat most \d+ (?:new )?((?:image|pdf|video|audio)(?:s|\(s\))?)\b",
+            MediaFollowExclusion::NonCountOrSizeUnits,
+        ),
+        (
+            r"(?i)\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
+            MediaFollowExclusion::None,
+        ),
+    ];
+    specs
+        .iter()
+        .filter_map(|(pattern, exclusion)| Regex::new(pattern).ok().map(|re| (re, *exclusion)))
+        .collect()
 });
 
-static MEDIA_NON_COUNT_FOLLOW: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    compile_regex(r"(?i)^\s*(?:pages?|tokens?|pixels?|px|mb|mib|kb|kib|gb|gib|bytes?)\b")
+static MEDIA_NON_COUNT_FOLLOW: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)^\s*(?:pages?|tokens?|pixels?|px|bytes?)\b"));
+
+static MEDIA_NON_COUNT_OR_SIZE_FOLLOW: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile_regex(r"(?i)^\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?)\b")
 });
 
 static GATEWAY_CODE_LABEL: LazyLock<Option<Regex>> =
@@ -333,14 +368,23 @@ fn is_payload_too_large(message: &str) -> bool {
 }
 
 fn is_media_limit(message: &str) -> bool {
-    MEDIA_LIMIT_PATTERNS.iter().any(|p| {
-        p.find_iter(message).any(|m| {
-            let tail = &message[m.end()..];
-            !MEDIA_NON_COUNT_FOLLOW
-                .as_ref()
-                .is_some_and(|re| re.is_match(tail))
+    MEDIA_LIMIT_PATTERNS
+        .iter()
+        .any(|(re, exclusion)| match exclusion {
+            MediaFollowExclusion::None => re.is_match(message),
+            MediaFollowExclusion::NonCountUnits => re.captures_iter(message).any(|caps| {
+                let end = caps.get(1).or_else(|| caps.get(0)).map_or(0, |m| m.end());
+                !MEDIA_NON_COUNT_FOLLOW
+                    .as_ref()
+                    .is_some_and(|follow| follow.is_match(&message[end..]))
+            }),
+            MediaFollowExclusion::NonCountOrSizeUnits => re.captures_iter(message).any(|caps| {
+                let end = caps.get(1).or_else(|| caps.get(0)).map_or(0, |m| m.end());
+                !MEDIA_NON_COUNT_OR_SIZE_FOLLOW
+                    .as_ref()
+                    .is_some_and(|follow| follow.is_match(&message[end..]))
+            }),
         })
-    })
 }
 
 fn is_quota_text(text: &str) -> bool {
@@ -359,21 +403,136 @@ fn is_quota_text(text: &str) -> bool {
     true
 }
 
-/// Parse `retry-after-ms` or `retry-after` (numeric seconds) headers into milliseconds.
+/// Parse `retry-after-ms` or `retry-after` (numeric seconds or HTTP-date) headers into milliseconds.
 pub fn parse_retry_after_ms(headers: &BTreeMap<String, String>) -> Option<u64> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    parse_retry_after_ms_at(headers, now_ms)
+}
+
+fn parse_retry_after_ms_at(headers: &BTreeMap<String, String>, now_epoch_ms: u64) -> Option<u64> {
     if let Some(raw) = headers.get("retry-after-ms")
         && let Ok(ms) = raw.trim().parse::<f64>()
         && ms.is_finite()
     {
         return Some(ms.max(0.0).ceil() as u64);
     }
-    if let Some(raw) = headers.get("retry-after")
-        && let Ok(secs) = raw.trim().parse::<f64>()
-        && secs.is_finite()
-    {
-        return Some((secs * 1000.0).max(0.0).ceil() as u64);
+    if let Some(raw) = headers.get("retry-after") {
+        let trimmed = raw.trim();
+        if let Ok(secs) = trimmed.parse::<f64>()
+            && secs.is_finite()
+        {
+            return Some((secs * 1000.0).max(0.0).ceil() as u64);
+        }
+        if let Some(target_ms) = parse_http_date_ms(trimmed) {
+            return Some(target_ms.saturating_sub(now_epoch_ms));
+        }
     }
     None
+}
+
+/// Parse an RFC 9110 HTTP-date (IMF-fixdate, obsolete RFC 850, or ANSI C `asctime()`) into
+/// Unix epoch milliseconds.
+fn parse_http_date_ms(raw: &str) -> Option<u64> {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    let (day, month, year, hms) = match parts.as_slice() {
+        // IMF-fixdate: "Wed, 21 Oct 2026 07:28:00 GMT"
+        [day_name, d, mon, y, hms, tz] if day_name.ends_with(',') && *tz == "GMT" => (
+            d.parse::<u32>().ok()?,
+            parse_month(mon)?,
+            y.parse::<i64>().ok()?,
+            *hms,
+        ),
+        // RFC 850: "Sunday, 06-Nov-94 08:49:37 GMT"
+        [day_name, dmy, hms, tz] if day_name.ends_with(',') && *tz == "GMT" => {
+            let mut segs = dmy.split('-');
+            let d = segs.next()?.parse::<u32>().ok()?;
+            let mon = parse_month(segs.next()?)?;
+            let y2 = segs.next()?.parse::<i64>().ok()?;
+            if segs.next().is_some() || !(0..=99).contains(&y2) {
+                return None;
+            }
+            let year = if y2 >= 70 { 1900 + y2 } else { 2000 + y2 };
+            (d, mon, year, *hms)
+        }
+        // ANSI C asctime(): "Sun Nov  6 08:49:37 1994"
+        [_day_name, mon, d, hms, y] => (
+            d.parse::<u32>().ok()?,
+            parse_month(mon)?,
+            y.parse::<i64>().ok()?,
+            *hms,
+        ),
+        _ => return None,
+    };
+
+    if year < 1970 || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    let mut time_segs = hms.split(':');
+    let hour: u64 = time_segs.next()?.parse().ok()?;
+    let minute: u64 = time_segs.next()?.parse().ok()?;
+    let second: u64 = time_segs.next()?.parse().ok()?;
+    if time_segs.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    let secs = (days as u64)
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)?;
+    secs.checked_mul(1_000)
+}
+
+fn parse_month(name: &str) -> Option<u32> {
+    match name {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
 }
 
 /// Extract OpenAI (`x-ratelimit-*`) and Anthropic (`anthropic-ratelimit-*`) headers.
@@ -685,6 +844,7 @@ mod tests {
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
         assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
+        assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
         assert!(AUTH_TEXT.is_some());
         assert!(RATE_LIMIT_TEXT.is_some());
@@ -694,5 +854,62 @@ mod tests {
         assert!(CONTENT_POLICY_TEXT.is_some());
         assert!(THINKING_SIGNATURE_TEXT.is_some());
         assert!(SERVER_ERROR_TEXT.is_some());
+    }
+
+    #[test]
+    fn excludes_non_count_units_after_media_noun() {
+        let token_err = classify(
+            Some(400),
+            r#"{"error":{"message":"The total number of input image tokens exceeds the limit"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(
+            token_err.reason(),
+            AiErrorReason::InvalidRequest { .. }
+        ));
+
+        let count_err = classify(
+            Some(400),
+            r#"{"error":{"message":"The total number of input images exceeds the limit"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(count_err.reason(), AiErrorReason::MediaLimit));
+
+        let size_err = classify(
+            Some(400),
+            r#"{"error":{"message":"Request allows at most 20 image mb"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(
+            size_err.reason(),
+            AiErrorReason::InvalidRequest { .. }
+        ));
+    }
+
+    #[test]
+    fn parses_http_date_retry_after_headers() {
+        assert_eq!(
+            parse_http_date_ms("Wed, 21 Oct 2026 07:28:00 GMT"),
+            Some(1_792_567_680_000)
+        );
+        assert_eq!(
+            parse_http_date_ms("Sunday, 06-Nov-94 08:49:37 GMT"),
+            Some(784_111_777_000)
+        );
+        assert_eq!(
+            parse_http_date_ms("Sun Nov  6 08:49:37 1994"),
+            Some(784_111_777_000)
+        );
+
+        let mut headers = BTreeMap::new();
+        headers.insert("retry-after".into(), "Wed, 21 Oct 2026 07:28:00 GMT".into());
+        assert_eq!(
+            parse_retry_after_ms_at(&headers, 1_792_567_675_500),
+            Some(4_500)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(&headers, 1_792_567_685_000),
+            Some(0)
+        );
     }
 }
