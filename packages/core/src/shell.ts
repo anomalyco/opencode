@@ -809,19 +809,24 @@ const layer = () =>
         }
         const size = sliced.size
         if (cursor >= size) return { output: "", cursor: size, size, truncated: false }
+        // A file that stopped at its limit ends at a cut, like a running command's: a character or secret it cuts into
+        // is left out. Nothing follows it, so the page that reaches what's left out skips it.
+        const kept = run.process.output.tail ? yield* run.process.output.tail(size) : undefined
+        const capped = kept !== undefined && kept.size > size
+        const cut = running || capped
         const bytes = sliced.bytes
         const from = start - offset
         const to = Math.min(bytes.length, from + limit)
         const first = splitCharacter(bytes, from, running)?.end ?? from
-        const last = splitCharacter(bytes, to, running)
-        const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
-        const nextCursor = offset + Math.max(first, end)
+        const split = splitCharacter(bytes, to, cut)
+        const end = split && split.start === first && split.end !== undefined ? split.end : (split?.start ?? to)
+        const nextCursor = capped && offset + to >= size ? size : offset + Math.max(first, end)
         if (!(yield* flags.enabled("env_secrets"))) {
           return {
             output: bytes.toString("utf8", first, end),
             cursor: nextCursor,
             size,
-            truncated: false,
+            truncated: capped,
           }
         }
         const redactor = yield* envSecrets.redactor(location.project.id)
@@ -830,22 +835,23 @@ const layer = () =>
             output: bytes.toString("utf8", first, end),
             cursor: nextCursor,
             size,
-            truncated: false,
+            truncated: capped,
           }
         }
         // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
         // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
         const overlap = redactor.maxNeedleLength
-        const safeByteLimit = running ? Math.max(start, size - overlap) : size
+        const safeByteLimit = cut ? Math.max(start, size - overlap) : size
         const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
-        const safeCursor = offset + Math.max(first, safeEnd)
+        const skip = capped && offset + to >= size - overlap
+        const safeCursor = skip ? size : offset + Math.max(first, safeEnd)
         const body = bytes.toString("utf8", first, safeEnd)
         if (body.length === 0) {
           return {
             output: "",
-            cursor: start,
+            cursor: skip ? size : start,
             size,
-            truncated: false,
+            truncated: capped,
           }
         }
         const absStart = offset + first
@@ -862,7 +868,7 @@ const layer = () =>
           }),
           cursor: safeCursor,
           size,
-          truncated: false,
+          truncated: capped,
         }
       })
 
@@ -948,17 +954,18 @@ const layer = () =>
                 [read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)), read(tailFrom, size - tailFrom)],
                 { concurrency: "unbounded" },
               )
-          // A file that stopped at its limit, apart from the kept tail, can end inside a character; leave it out.
+          // Where a file that stopped at its limit and the tail kept apart from it cut into the output, leave out a
+          // character or secret the cut falls inside: nothing is left on the other side to complete it.
+          const guard = redactor?.active ? redactor.maxNeedleLength : 0
+          const fileEnd = Math.max(0, fileSize - guard)
           const head =
-            reachable > 0 && endsRead[0]!.length === fileSize
-              ? endsRead[0]!.subarray(0, splitCharacter(endsRead[0]!, fileSize, true)?.start ?? fileSize)
+            reachable > 0 && endsRead[0]!.length >= fileEnd
+              ? endsRead[0]!.subarray(0, splitCharacter(endsRead[0]!, fileEnd, true)?.start ?? fileEnd)
               : endsRead[0]!
-          // A tail kept apart from the file starts at an arbitrary byte: start it at a whole character, after enough
-          // bytes to redact a secret it cuts into.
           const ending = endsRead[1]!
           const shift =
-            reachable > 0 && tailFrom === reachable
-              ? characterStart(ending, Math.min(ending.length, redactor?.active ? redactor.maxNeedleLength : 0))
+            reachable > 0 && tailFrom <= reachable + guard
+              ? characterStart(ending, Math.min(ending.length, reachable + guard - tailFrom))
               : 0
           const tail = ending.subarray(shift)
           const stoppedEarly = formatStoppedEarly()
