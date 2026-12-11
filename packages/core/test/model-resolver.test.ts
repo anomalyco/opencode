@@ -1119,6 +1119,27 @@ describe("ModelResolver", () => {
     ),
   )
 
+  it.effect("keeps Azure's resource settings out of its models on other packages", () =>
+    Effect.gen(function* () {
+      const resolved = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/anthropic-compatible", {
+          providerID: Provider.ID.azure,
+          settings: {
+            baseURL: "https://configured-resource.services.ai.azure.com/anthropic/v1",
+            resourceName: "configured-resource",
+            apiVersion: "2025-01-01-preview",
+          },
+          body: {},
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+      const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
+
+      expect(prepared.body).not.toHaveProperty("resourceName")
+      expect(prepared.body).not.toHaveProperty("apiVersion")
+    }),
+  )
+
   it.effect("does not project API key metadata into settings or the request body", () =>
     Effect.gen(function* () {
       // V1 auth.json stored connect-form answers as API key metadata, and the legacy import preserves them there.

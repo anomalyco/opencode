@@ -355,6 +355,22 @@ const defaultEncoding = (
 // AI SDK provider or call, and a package that forwards unknown options (OpenRouter) would send them in the body.
 const AISDK_KEYS = ["extraBody", "includeUsage", "name", "strictJsonSchema", "supportsStructuredOutputs"] as const
 
+// Connection settings a provider's plugin sets or reads for the whole provider, which only its own package paths take.
+// Its models on other packages (Azure's Claude models on anthropic-compatible) would send them as provider options.
+const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray<string> }> = {
+  [Provider.ID.azure]: {
+    package: "@opencode/ai/providers/azure",
+    keys: ["resourceName", "apiVersion", "useDeploymentBasedUrls"],
+  },
+  [Provider.ID.googleVertex]: { package: "@opencode/ai/providers/google-vertex", keys: ["project", "location"] },
+  "cloudflare-workers-ai": { package: "@opencode/ai/providers/cloudflare-workers-ai", keys: ["accountId"] },
+}
+
+const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
+  const connection = CONNECTION_SETTINGS[model.providerID]
+  return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
+}
+
 /** Settings and package loading shared by every model type: credentials, variables, canonical provider, overlays. */
 const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(function* (
   model: RuntimeInfo,
@@ -370,7 +386,11 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
     Effect.mapError((error) => initialization(resolved, "load", error.cause)),
   )
   const settings = {
-    ...Struct.omit(mapped, credential ? [...AISDK_KEYS, "accessToken", "apiKey", "authToken"] : AISDK_KEYS),
+    ...Struct.omit(mapped, [
+      ...AISDK_KEYS,
+      ...foreignConnectionKeys(resolved, specifier),
+      ...(credential ? ["accessToken", "apiKey", "authToken"] : []),
+    ]),
     ...(resolved.canonical === undefined ? {} : { provider: resolved.canonical }),
     ...nativeCredentialSettings(resolved, specifier, credential),
     headers: resolved.headers,
