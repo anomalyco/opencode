@@ -112,15 +112,21 @@ describe("cross-session tools", () => {
       const { root, child, run } = yield* setup
       const config = yield* Config.Test
       const subagent = yield* child((yield* root()).id)
-      const create = () => run(subagent.id, `tools.opencode.session.create({})`)
-      expect(yield* create()).toContain("Subagent depth limit reached (1), so this session can't reach other sessions.")
+      const nested = yield* child(subagent.id)
+      const create = (id: Session.ID) => run(id, `tools.opencode.session.create({})`)
+      expect(JSON.parse(yield* create(subagent.id))).toMatchObject({ directory: ref.directory })
+      expect(yield* create(nested.id)).toContain(
+        "Subagent depth limit reached (2), so this session can't reach other sessions.",
+      )
       yield* config.setEntries([
         new Document({
           type: "document",
-          info: new Info({ experimental: new ConfigExperimental.Info({ subagent_depth: 2 }) }),
+          info: new Info({ experimental: new ConfigExperimental.Info({ subagent_depth: 1 }) }),
         }),
       ])
-      expect(JSON.parse(yield* create())).toMatchObject({ directory: ref.directory })
+      expect(yield* create(subagent.id)).toContain(
+        "Subagent depth limit reached (1), so this session can't reach other sessions.",
+      )
     }),
   )
 

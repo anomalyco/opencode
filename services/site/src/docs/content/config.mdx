@@ -651,8 +651,8 @@ Set `todo` to `true` to give agents a `todowrite` tool for tracking multi-step w
 
 ### Subagent depth
 
-`subagent_depth` sets how deeply subagents can start their own subagents. Defaults to `1`, so a subagent cannot
-start another subagent.
+`subagent_depth` sets how deeply subagents can start their own subagents. Defaults to `2`, so a subagent can start its own
+subagents, but those cannot start any more.
 
 ### Image generation
 
