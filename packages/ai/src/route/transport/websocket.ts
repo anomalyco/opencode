@@ -8,7 +8,6 @@ import {
   type TransportOperation,
   withContext,
 } from "../../schema/index.js"
-import { causeChain } from "../executor-service.js"
 import type { ChannelObservation, WebSocketChannelExecutor } from "./websocket-channel.js"
 
 /** Where a socket connects: the URL and handshake headers. */
@@ -81,13 +80,9 @@ const eventMessage = (event: Socket.WebSocketEvent) => {
 }
 
 const systemCode = (cause: unknown) =>
-  causeChain(cause)
-    .map((item) =>
-      typeof item === "object" && item !== null && "code" in item && typeof item.code === "string"
-        ? item.code
-        : undefined,
-    )
-    .find((code) => code !== undefined)
+  typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
+    ? cause.code
+    : undefined
 
 const binaryMessage = (data: unknown) => {
   if (data instanceof Uint8Array) return data
