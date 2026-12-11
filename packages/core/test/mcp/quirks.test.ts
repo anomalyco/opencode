@@ -5,6 +5,7 @@ import FastCheck from "fast-check"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment } from "@opencode/core/environment/index"
+import { McpCooldown } from "@opencode/core/mcp/cooldown"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
@@ -13,10 +14,88 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve, type Era, type Fixture } from "./fixture/http"
 import { README, type Spec } from "./fixture/server"
+import { McpEvent } from "@opencode/schema/mcp-event"
 import { isRecord } from "@opencode/util/record"
-import { first, remote, stdio, world, type Place } from "./harness"
+import { DIRECTORIES, first, remote, stdio, until, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
+
+test("MCP cooldown parses Retry-After seconds and HTTP dates", () => {
+  const now = Date.parse("Thu, 01 Jan 2026 00:00:00 GMT")
+  expect(McpCooldown.delay("86400", now)).toBe(86_400_000n)
+  expect(McpCooldown.delay("Thu, 01 Jan 2026 00:00:02 GMT", now)).toBe(2_000n)
+  expect(McpCooldown.delay("Thursday, 01-Jan-26 00:00:02 GMT", now)).toBe(2_000n)
+  expect(McpCooldown.delay("Thu Jan  1 00:00:02 2026", now)).toBe(2_000n)
+  expect(McpCooldown.delay("Wed, 31 Dec 2025 23:59:59 GMT", now)).toBe(0n)
+  expect(McpCooldown.delay("1.5", now)).toBe(1_000n)
+  expect(McpCooldown.delay(null, now)).toBe(1_000n)
+})
+
+describe("MCP catalog load", () => {
+  it.live("shares catalog reads across a pooled connection, then reloads after a resource change", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const places = yield* world
+      const servers = { fixture: remote(server.url) }
+      const a = yield* places.open({ directory: DIRECTORIES[0], servers })
+      const b = yield* places.open({ directory: DIRECTORIES[1], servers })
+      expect(yield* a.settled("fixture")).toEqual({ status: "connected" })
+      expect(yield* b.settled("fixture")).toEqual({ status: "connected" })
+      const methods = () => server.seen.methods.filter((method) => method.startsWith("resources/"))
+      yield* until(
+        "the list-change subscription",
+        Effect.sync(() => server.seen.methods.includes("subscriptions/listen")),
+        Boolean,
+      )
+      const [catalog, resources] = yield* Effect.all(
+        [a.mcp.resourceCatalog(), b.mcp.resources({ server: "fixture" })],
+        { concurrency: "unbounded" },
+      )
+      expect(resources).toEqual(catalog)
+      expect((yield* b.mcp.resourceCatalog()).resources.map((resource) => resource.uri)).toEqual([README.uri])
+      expect(methods().sort()).toEqual(["resources/list", "resources/templates/list"])
+
+      const events = a.published(McpEvent.ResourcesChanged).length
+      server.resourcesChanged()
+      yield* until(
+        "the resource change",
+        Effect.sync(() => a.published(McpEvent.ResourcesChanged).length > events),
+        Boolean,
+      )
+      yield* a.mcp.resourceCatalog()
+      expect(methods().sort()).toEqual([
+        "resources/list",
+        "resources/list",
+        "resources/templates/list",
+        "resources/templates/list",
+      ])
+    }),
+  )
+
+  it.live("honors Retry-After across independent MCP connection attempts", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      server.intercept((_, body) =>
+        body?.method === "initialize"
+          ? new Response("Rate limited", { status: 429, headers: { "Retry-After": "60" } })
+          : undefined,
+      )
+      const places = yield* world
+      const servers = { fixture: remote(server.url, { pool: false, protocol: "legacy" }) }
+      const a = yield* places.open({ directory: DIRECTORIES[0], servers })
+      expect(yield* a.settled("fixture")).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("Rate limited"),
+      })
+      const b = yield* places.open({ directory: DIRECTORIES[1], servers })
+      expect(yield* b.settled("fixture")).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("cooldown"),
+      })
+      expect(server.seen.initializations).toBe(1)
+    }),
+  )
+})
 
 const hold = () => new Promise<Response>(() => {})
 const rpc = (id: unknown, result: Record<string, unknown>) => Response.json({ jsonrpc: "2.0", id, result })
