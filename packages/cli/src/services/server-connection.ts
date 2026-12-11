@@ -7,6 +7,7 @@ import { Env } from "../env"
 import { ServiceConfig } from "./service-config"
 import { start } from "./standalone"
 import { errorMessage } from "../util/error"
+import { older } from "./service-version"
 
 export type Args = {
   readonly server?: string
@@ -87,7 +88,9 @@ export const shutdownPersistentPty = Effect.fn("cli.server-connection.shutdown-p
 })
 
 const resolveManaged = Effect.fnUntraced(function* (options: EnsureOptions, mismatch: NonNullable<Args["mismatch"]>) {
-  if (mismatch === "replace") return yield* Service.ensure(options)
+  // Recheck every elected service, not just the first discovery: an older client must never downgrade it.
+  if (mismatch === "replace")
+    return yield* Service.ensure({ ...options, version: (version) => !older(version, OPENCODE_VERSION) })
   if (mismatch === "ignore") return yield* Service.ensure({ ...options, version: undefined })
 
   const compatible = yield* Service.discover(options)
