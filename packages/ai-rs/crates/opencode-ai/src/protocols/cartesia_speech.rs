@@ -19,7 +19,8 @@ use crate::media::speech::{
 use crate::media::{MediaBody, MediaMode, SentBodyMeta};
 use crate::protocols::shared::json_number_f64;
 use crate::protocols::speech_common::{
-    PcmEncoding, container, finish_audio, pcm, timestamps_event,
+    AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
+    timestamps_event,
 };
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
@@ -380,118 +381,102 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         let out_fmt = resolve_output_format(request, mode);
         let route_id = request.model.api().name().to_owned();
 
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<SpeechEvent>>(32);
-        tokio::spawn(async move {
-            let desc = match out_fmt {
-                Ok(CartesiaOutput::Raw {
-                    encoding,
-                    sample_rate,
-                }) => pcm(encoding, Some(sample_rate), None),
-                Ok(CartesiaOutput::Mp3 { sample_rate, .. }) => container("mp3", Some(sample_rate)),
-                Ok(CartesiaOutput::Wav { sample_rate, .. }) => container("wav", Some(sample_rate)),
-                Err(err) => {
-                    let _ = tx.send(Err(err)).await;
-                    return;
-                }
-            };
-
-            if sse_mode {
-                let mut state = CartesiaStreamState::Streaming { chunks: Vec::new() };
-                let mut sse = SseStream::new(response.body, SseOptions::default());
-                while let Some(item) = sse.next().await {
-                    let frame = match item {
-                        Ok(ev) => ev.data,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    let decoded = match parse_cartesia_frame(&route_id, &frame) {
-                        Ok(f) => f,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    match decoded {
-                        CartesiaFrame::Chunk(chunk) if !chunk.is_empty() => {
-                            match &mut state {
-                                CartesiaStreamState::Streaming { chunks }
-                                | CartesiaStreamState::Done { chunks } => {
-                                    chunks.push(chunk.clone())
-                                }
-                            }
-                            if tx
-                                .send(Ok(SpeechEvent::AudioDelta { chunk }))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                        CartesiaFrame::Chunk(_) | CartesiaFrame::Unknown => {}
-                        CartesiaFrame::Timestamps(items) => {
-                            if tx
-                                .send(Ok(SpeechEvent::Timestamps { items }))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                        CartesiaFrame::Done => {
-                            let chunks = match state {
-                                CartesiaStreamState::Streaming { chunks }
-                                | CartesiaStreamState::Done { chunks } => chunks,
-                            };
-                            state = CartesiaStreamState::Done { chunks };
-                        }
-                        CartesiaFrame::Error(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    }
-                }
-                let final_event = match state {
-                    CartesiaStreamState::Streaming { .. } => Err(AiError::incomplete_stream(
-                        "The provider response ended unexpectedly.",
-                    )),
-                    CartesiaStreamState::Done { chunks } => {
-                        finish_audio(&route_id, chunks, desc, None, None, None)
-                    }
-                };
-                let _ = tx.send(final_event).await;
-            } else {
-                let mut chunks = Vec::new();
-                let mut body_stream = response.body;
-                while let Some(item) = body_stream.next().await {
-                    let chunk = match item {
-                        Ok(b) => b,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    if !chunk.is_empty() {
-                        chunks.push(chunk.clone());
-                        if tx
-                            .send(Ok(SpeechEvent::AudioDelta { chunk }))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-                let _ = tx
-                    .send(finish_audio(&route_id, chunks, desc, None, None, None))
-                    .await;
+        let desc = match out_fmt {
+            Ok(CartesiaOutput::Raw {
+                encoding,
+                sample_rate,
+            }) => pcm(encoding, Some(sample_rate), None),
+            Ok(CartesiaOutput::Mp3 { sample_rate, .. }) => container("mp3", Some(sample_rate)),
+            Ok(CartesiaOutput::Wav { sample_rate, .. }) => container("wav", Some(sample_rate)),
+            Err(err) => {
+                return SpeechEventStream::new(futures_util::stream::once(async move { Err(err) }));
             }
-        });
+        };
 
-        SpeechEventStream::new(futures_util::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        }))
+        if !sse_mode {
+            return pull_raw_audio_stream(response.body, route_id, desc, None, None);
+        }
+
+        struct SseReading {
+            sse: SseStream<crate::transport::TimedBodyStream>,
+            state: CartesiaStreamState,
+            desc: AudioOutputDesc,
+        }
+
+        enum SsePhase {
+            Reading(Box<SseReading>),
+            Done,
+        }
+
+        let driver = (
+            route_id,
+            SsePhase::Reading(Box::new(SseReading {
+                sse: SseStream::new(response.body, SseOptions::default()),
+                state: CartesiaStreamState::Streaming { chunks: Vec::new() },
+                desc,
+            })),
+        );
+
+        SpeechEventStream::new(futures_util::stream::unfold(
+            driver,
+            |(route_id, mut phase)| async move {
+                loop {
+                    match phase {
+                        SsePhase::Done => return None,
+                        SsePhase::Reading(mut st) => match st.sse.next().await {
+                            Some(Ok(ev)) => match parse_cartesia_frame(&route_id, &ev.data) {
+                                Ok(CartesiaFrame::Chunk(chunk)) if !chunk.is_empty() => {
+                                    match &mut st.state {
+                                        CartesiaStreamState::Streaming { chunks }
+                                        | CartesiaStreamState::Done { chunks } => {
+                                            chunks.push(chunk.clone())
+                                        }
+                                    }
+                                    return Some((
+                                        Ok(SpeechEvent::AudioDelta { chunk }),
+                                        (route_id, SsePhase::Reading(st)),
+                                    ));
+                                }
+                                Ok(CartesiaFrame::Chunk(_) | CartesiaFrame::Unknown) => {
+                                    phase = SsePhase::Reading(st);
+                                }
+                                Ok(CartesiaFrame::Timestamps(items)) => {
+                                    return Some((
+                                        Ok(SpeechEvent::Timestamps { items }),
+                                        (route_id, SsePhase::Reading(st)),
+                                    ));
+                                }
+                                Ok(CartesiaFrame::Done) => {
+                                    let chunks = match st.state {
+                                        CartesiaStreamState::Streaming { chunks }
+                                        | CartesiaStreamState::Done { chunks } => chunks,
+                                    };
+                                    st.state = CartesiaStreamState::Done { chunks };
+                                    phase = SsePhase::Reading(st);
+                                }
+                                Ok(CartesiaFrame::Error(err)) | Err(err) => {
+                                    return Some((Err(err), (route_id, SsePhase::Done)));
+                                }
+                            },
+                            Some(Err(err)) => return Some((Err(err), (route_id, SsePhase::Done))),
+                            None => {
+                                let final_event = match st.state {
+                                    CartesiaStreamState::Streaming { .. } => {
+                                        Err(AiError::incomplete_stream(
+                                            "The provider response ended unexpectedly.",
+                                        ))
+                                    }
+                                    CartesiaStreamState::Done { chunks } => {
+                                        finish_audio(&route_id, chunks, st.desc, None, None, None)
+                                    }
+                                };
+                                return Some((final_event, (route_id, SsePhase::Done)));
+                            }
+                        },
+                    }
+                }
+            },
+        ))
     }
 }
 

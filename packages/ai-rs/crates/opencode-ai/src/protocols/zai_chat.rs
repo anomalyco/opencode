@@ -2,10 +2,8 @@
 //!
 //! Port of `packages/ai/src/protocols/zai-chat.ts`.
 
-use std::sync::{Arc, LazyLock};
-
-use regex::Regex;
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
@@ -43,24 +41,54 @@ pub const NATIVE_KEYS: &[&str] = &[
     "userID",
 ];
 
-static GLM_VERSION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|/)glm-(\d+)(?:\.(\d+))?(?:-|$)").expect("valid static GLM version regex")
-});
-
 /// Tool streaming was introduced in GLM-4.6; later versions inherit support.
 fn supports_tool_streaming(model_id: &str) -> bool {
-    let Some(caps) = GLM_VERSION_RE.captures(model_id) else {
+    let Some((major, minor)) = parse_glm_version(model_id) else {
         return false;
     };
-    let major: u64 = caps
-        .get(1)
-        .and_then(|m| m.as_str().parse().ok())
-        .unwrap_or(0);
-    let minor: u64 = caps
-        .get(2)
-        .and_then(|m| m.as_str().parse().ok())
-        .unwrap_or(0);
     major > 4 || (major == 4 && minor >= 6)
+}
+
+fn parse_glm_version(model_id: &str) -> Option<(u64, u64)> {
+    let bytes = model_id.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        let rest = &model_id[start..];
+        if rest.len() > 4 && rest.as_bytes()[..4].eq_ignore_ascii_case(b"glm-") {
+            let after_glm = &rest[4..];
+            let major_end = after_glm
+                .as_bytes()
+                .iter()
+                .position(|b| !b.is_ascii_digit())
+                .unwrap_or(after_glm.len());
+            if major_end > 0 {
+                let major: u64 = after_glm[..major_end].parse().ok()?;
+                let tail = &after_glm[major_end..];
+                let (minor, after_minor) = if let Some(digits) = tail.strip_prefix('.') {
+                    let minor_end = digits
+                        .as_bytes()
+                        .iter()
+                        .position(|b| !b.is_ascii_digit())
+                        .unwrap_or(digits.len());
+                    if minor_end > 0 {
+                        (digits[..minor_end].parse().ok()?, &digits[minor_end..])
+                    } else {
+                        (0, tail)
+                    }
+                } else {
+                    (0, tail)
+                };
+                if after_minor.is_empty() || after_minor.starts_with('-') {
+                    return Some((major, minor));
+                }
+            }
+        }
+        match rest.find('/') {
+            Some(sep) => start += sep + 1,
+            None => break,
+        }
+    }
+    None
 }
 
 struct ZaiThinking<'a> {

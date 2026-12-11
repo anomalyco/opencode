@@ -15,7 +15,9 @@ use crate::error::{AiError, Result};
 use crate::media::speech::{SpeechEvent, SpeechEventStream, SpeechProtocol, SpeechRequest};
 use crate::media::{MediaBody, MediaMode, SentBodyMeta};
 use crate::protocols::shared::json_number_f64;
-use crate::protocols::speech_common::{PcmEncoding, container, finish_audio, pcm};
+use crate::protocols::speech_common::{
+    AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
+};
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::ExecutedResponse;
@@ -128,7 +130,7 @@ fn parse_sse_frame(route_id: &str, metadata_key: &str, frame: &str) -> Result<Op
                 None => None,
                 Some(raw_usage) => {
                     let u: WireDoneUsage =
-                        serde_json::from_value(raw_usage.clone()).map_err(|err| {
+                        WireDoneUsage::deserialize(raw_usage).map_err(|err| {
                             AiError::invalid_output(
                                 route_id,
                                 format!("OpenAI Speech sent invalid usage: {err}"),
@@ -259,96 +261,111 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
         let route_id = request.model.api().name().to_owned();
         let metadata_key = request.model.metadata_key().to_owned();
 
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<SpeechEvent>>(32);
-        tokio::spawn(async move {
-            let desc = if format == "pcm" {
-                pcm(PcmEncoding::PcmS16le, Some(PCM_SAMPLE_RATE), None)
-            } else {
-                container(&format, None)
-            };
+        let desc = if format == "pcm" {
+            pcm(PcmEncoding::PcmS16le, Some(PCM_SAMPLE_RATE), None)
+        } else {
+            container(&format, None)
+        };
 
-            if sse_mode {
-                let mut state = SseStreamState::Streaming { chunks: Vec::new() };
-                let mut sse = SseStream::new(response.body, SseOptions::default());
-                while let Some(item) = sse.next().await {
-                    let frame = match item {
-                        Ok(ev) => ev.data,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    let decoded = match parse_sse_frame(&route_id, &metadata_key, &frame) {
-                        Ok(f) => f,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    match decoded {
-                        OpenAiSpeechFrame::AudioDelta(chunk) if !chunk.is_empty() => {
-                            match &mut state {
-                                SseStreamState::Streaming { chunks }
-                                | SseStreamState::Done { chunks, .. } => chunks.push(chunk.clone()),
+        if !sse_mode {
+            return pull_raw_audio_stream(response.body, route_id, desc, None, None);
+        }
+
+        struct SseReading {
+            sse: SseStream<crate::transport::TimedBodyStream>,
+            state: SseStreamState,
+            desc: AudioOutputDesc,
+        }
+
+        enum SsePhase {
+            Reading(Box<SseReading>),
+            Done,
+        }
+
+        let driver = (
+            route_id,
+            metadata_key,
+            SsePhase::Reading(Box::new(SseReading {
+                sse: SseStream::new(response.body, SseOptions::default()),
+                state: SseStreamState::Streaming { chunks: Vec::new() },
+                desc,
+            })),
+        );
+
+        SpeechEventStream::new(futures_util::stream::unfold(
+            driver,
+            |(route_id, metadata_key, mut phase)| async move {
+                loop {
+                    match phase {
+                        SsePhase::Done => return None,
+                        SsePhase::Reading(mut st) => match st.sse.next().await {
+                            Some(Ok(ev)) => {
+                                match parse_sse_frame(&route_id, &metadata_key, &ev.data) {
+                                    Ok(OpenAiSpeechFrame::AudioDelta(chunk))
+                                        if !chunk.is_empty() =>
+                                    {
+                                        match &mut st.state {
+                                            SseStreamState::Streaming { chunks }
+                                            | SseStreamState::Done { chunks, .. } => {
+                                                chunks.push(chunk.clone())
+                                            }
+                                        }
+                                        return Some((
+                                            Ok(SpeechEvent::AudioDelta { chunk }),
+                                            (route_id, metadata_key, SsePhase::Reading(st)),
+                                        ));
+                                    }
+                                    Ok(
+                                        OpenAiSpeechFrame::AudioDelta(_)
+                                        | OpenAiSpeechFrame::Unknown,
+                                    ) => {
+                                        phase = SsePhase::Reading(st);
+                                    }
+                                    Ok(OpenAiSpeechFrame::AudioDone(usage)) => {
+                                        let chunks = match st.state {
+                                            SseStreamState::Streaming { chunks }
+                                            | SseStreamState::Done { chunks, .. } => chunks,
+                                        };
+                                        st.state = SseStreamState::Done { chunks, usage };
+                                        phase = SsePhase::Reading(st);
+                                    }
+                                    Err(err) => {
+                                        return Some((
+                                            Err(err),
+                                            (route_id, metadata_key, SsePhase::Done),
+                                        ));
+                                    }
+                                }
                             }
-                            if tx
-                                .send(Ok(SpeechEvent::AudioDelta { chunk }))
-                                .await
-                                .is_err()
-                            {
-                                return;
+                            Some(Err(err)) => {
+                                return Some((Err(err), (route_id, metadata_key, SsePhase::Done)));
                             }
-                        }
-                        OpenAiSpeechFrame::AudioDelta(_) | OpenAiSpeechFrame::Unknown => {}
-                        OpenAiSpeechFrame::AudioDone(usage) => {
-                            let chunks = match state {
-                                SseStreamState::Streaming { chunks }
-                                | SseStreamState::Done { chunks, .. } => chunks,
-                            };
-                            state = SseStreamState::Done { chunks, usage };
-                        }
+                            None => {
+                                let final_event = match st.state {
+                                    SseStreamState::Streaming { .. } => {
+                                        Err(AiError::incomplete_stream(
+                                            "The provider response ended unexpectedly.",
+                                        ))
+                                    }
+                                    SseStreamState::Done { chunks, usage } => finish_audio(
+                                        &route_id,
+                                        chunks,
+                                        st.desc,
+                                        usage.map(|u| *u),
+                                        None,
+                                        None,
+                                    ),
+                                };
+                                return Some((
+                                    final_event,
+                                    (route_id, metadata_key, SsePhase::Done),
+                                ));
+                            }
+                        },
                     }
                 }
-                let final_event = match state {
-                    SseStreamState::Streaming { .. } => Err(AiError::incomplete_stream(
-                        "The provider response ended unexpectedly.",
-                    )),
-                    SseStreamState::Done { chunks, usage } => {
-                        finish_audio(&route_id, chunks, desc, usage.map(|u| *u), None, None)
-                    }
-                };
-                let _ = tx.send(final_event).await;
-            } else {
-                let mut chunks = Vec::new();
-                let mut body_stream = response.body;
-                while let Some(item) = body_stream.next().await {
-                    let chunk = match item {
-                        Ok(b) => b,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
-                        }
-                    };
-                    if !chunk.is_empty() {
-                        chunks.push(chunk.clone());
-                        if tx
-                            .send(Ok(SpeechEvent::AudioDelta { chunk }))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-                let _ = tx
-                    .send(finish_audio(&route_id, chunks, desc, None, None, None))
-                    .await;
-            }
-        });
-
-        SpeechEventStream::new(futures_util::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        }))
+            },
+        ))
     }
 }
 

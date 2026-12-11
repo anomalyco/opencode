@@ -99,31 +99,25 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
                 Some(body.to_owned()),
             )
         })?;
-        let result = envelope.result;
+        let mut result = envelope.result;
 
         let mut answers = BTreeMap::new();
         for (name, field) in &request.fields {
-            let Some(raw) = result.answers.get(name) else {
+            let Some(raw) = result.answers.remove(name) else {
                 return Err(AiError::invalid_output(
                     ID,
                     format!("{NAME} returned no answer for {name}"),
                     Some(body.to_owned()),
                 ));
             };
-            let Some(raw_obj) = raw.as_object() else {
+            let Value::Object(raw_obj) = raw else {
                 return Err(AiError::invalid_output(
                     ID,
                     format!("{NAME} returned an invalid answer for {name}"),
                     Some(body.to_owned()),
                 ));
             };
-            let decoded = decode_field_answer(&field.field_type, raw, raw_obj).map_err(|err| {
-                AiError::invalid_output(
-                    ID,
-                    format!("{NAME} returned an invalid answer for {name}: {err}"),
-                    Some(body.to_owned()),
-                )
-            })?;
+            let decoded = decode_field_answer(name, &field.field_type, raw_obj, body)?;
             answers.insert(name.clone(), decoded);
         }
 
@@ -161,46 +155,54 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
 }
 
 fn decode_field_answer(
+    name: &str,
     field_type: &str,
-    raw: &Value,
-    raw_obj: &Map<String, Value>,
-) -> std::result::Result<ExtractionAnswer, String> {
+    raw_obj: Map<String, Value>,
+    body: &str,
+) -> Result<ExtractionAnswer> {
+    let invalid = |detail: &dyn std::fmt::Display| {
+        AiError::invalid_output(
+            ID,
+            format!("{NAME} returned an invalid answer for {name}: {detail}"),
+            Some(body.to_owned()),
+        )
+    };
     match field_type {
         "text" | "date" | "time" | "datetime" => {
             if !raw_obj.contains_key("value") {
-                return Err("missing required `value` field".into());
+                return Err(invalid(&"missing required `value` field"));
             }
             let parsed: ExtractionValueAnswer<String> =
-                serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(Value::Object(raw_obj)).map_err(|e| invalid(&e))?;
             Ok(ExtractionAnswer::Text(parsed))
         }
         "number" | "duration" => {
             if !raw_obj.contains_key("value") {
-                return Err("missing required `value` field".into());
+                return Err(invalid(&"missing required `value` field"));
             }
             let parsed: ExtractionValueAnswer<f64> =
-                serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(Value::Object(raw_obj)).map_err(|e| invalid(&e))?;
             Ok(ExtractionAnswer::Number(parsed))
         }
         "list" => {
             if !raw_obj.contains_key("value") {
-                return Err("missing required `value` field".into());
+                return Err(invalid(&"missing required `value` field"));
             }
             let parsed: ExtractionListAnswer =
-                serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(Value::Object(raw_obj)).map_err(|e| invalid(&e))?;
             Ok(ExtractionAnswer::List(parsed))
         }
         "estimate" => {
             let parsed: ExtractionEstimateAnswer =
-                serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(Value::Object(raw_obj)).map_err(|e| invalid(&e))?;
             Ok(ExtractionAnswer::Estimate(parsed))
         }
         "forecast" => {
             let parsed: ExtractionForecastAnswer =
-                serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+                serde_json::from_value(Value::Object(raw_obj)).map_err(|e| invalid(&e))?;
             Ok(ExtractionAnswer::Forecast(parsed))
         }
-        _ => Ok(ExtractionAnswer::Custom(raw_obj.clone())),
+        _ => Ok(ExtractionAnswer::Custom(raw_obj)),
     }
 }
 

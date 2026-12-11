@@ -483,12 +483,7 @@ pub(crate) fn to_response(
     route_id: &str,
     raw_body: &str,
 ) -> Result<DecisionResponse> {
-    if data.answers.len() != request.questions.len()
-        || !request
-            .questions
-            .iter()
-            .all(|q| data.answers.contains_key(q.name()))
-    {
+    if data.answers.len() != request.questions.len() {
         return Err(AiError::invalid_output(
             route_id,
             "System One answers do not match the requested questions",
@@ -496,11 +491,20 @@ pub(crate) fn to_response(
         ));
     }
 
-    let mut answers = Vec::with_capacity(request.questions.len());
-    for question in &request.questions {
-        let wire = data.answers.get(question.name()).expect("checked above");
-        answers.push(to_answer(question, wire, route_id, raw_body)?);
-    }
+    let answers = request
+        .questions
+        .iter()
+        .map(|question| {
+            let wire = data.answers.get(question.name()).ok_or_else(|| {
+                AiError::invalid_output(
+                    route_id,
+                    "System One answers do not match the requested questions",
+                    Some(raw_body.to_owned()),
+                )
+            })?;
+            to_answer(question, wire, route_id, raw_body)
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     let usage = data.usage.as_ref().map(|u| {
         let input_tokens = u.get("input_tokens").and_then(Value::as_u64);

@@ -120,7 +120,7 @@ impl DecisionProtocol for OpenAiDecisionsProtocol {
                 }
                 "promptCacheOptions" => {
                     let _: PromptCacheOptions =
-                        serde_json::from_value(v.clone()).map_err(|err| {
+                        PromptCacheOptions::deserialize(v).map_err(|err| {
                             AiError::invalid_request(format!("Invalid promptCacheOptions: {err}"))
                         })?;
                     native_base.insert("prompt_cache_options".into(), v.clone());

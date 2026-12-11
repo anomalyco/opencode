@@ -992,13 +992,18 @@ struct ReasoningStreamItem {
 }
 
 #[derive(Debug, Clone)]
+enum ToolCallKind {
+    Function,
+    Custom { header: Option<String> },
+}
+
+#[derive(Debug, Clone)]
 struct OpenTool {
     id: String,
     name: String,
     namespace: Option<String>,
     input: String,
-    is_custom: bool,
-    header: Option<String>,
+    kind: ToolCallKind,
     native: Option<NativeMetadata>,
 }
 
@@ -1109,6 +1114,65 @@ impl ParserState {
             return Some(mapped.clone());
         }
         Some(raw_item_id.to_owned())
+    }
+
+    /// Fast path for the hottest Open Responses SSE delta frames: borrows `Cow<'_, str>`
+    /// directly from `raw_str` without allocating a `serde_json::Value` tree.
+    fn try_step_hot_delta(&mut self, raw_str: &str) -> Option<Result<Vec<StreamEvent>>> {
+        #[derive(serde::Deserialize)]
+        struct HotDelta<'a> {
+            #[serde(rename = "type", borrow)]
+            event_type: std::borrow::Cow<'a, str>,
+            #[serde(borrow, default)]
+            item_id: Option<std::borrow::Cow<'a, str>>,
+            #[serde(default)]
+            output_index: Option<usize>,
+            #[serde(borrow, default)]
+            delta: Option<std::borrow::Cow<'a, str>>,
+        }
+
+        let parsed: HotDelta<'_> = serde_json::from_str(raw_str).ok()?;
+        match parsed.event_type.as_ref() {
+            "response.output_text.delta" => {
+                let delta = parsed.delta?;
+                if delta.is_empty() {
+                    return Some(Ok(Vec::new()));
+                }
+                let item_id = parsed
+                    .output_index
+                    .and_then(|idx| self.output_items.get(&idx).map(String::as_str))
+                    .or(parsed.item_id.as_deref())
+                    .or_else(|| self.active_message.as_ref().map(|m| m.id.as_str()))?;
+                if !self.open_texts.contains(item_id) {
+                    return None;
+                }
+                Some(Ok(vec![StreamEvent::TextDelta(TextDeltaEvent {
+                    id: item_id.to_owned(),
+                    text: delta.into_owned(),
+                    native: None,
+                })]))
+            }
+            "response.function_call_arguments.delta" => {
+                let delta = parsed.delta?;
+                if delta.is_empty() {
+                    return Some(Ok(Vec::new()));
+                }
+                let item_id = parsed
+                    .output_index
+                    .and_then(|idx| self.output_items.get(&idx).map(String::as_str))
+                    .or(parsed.item_id.as_deref())?;
+                let tool = self.tools.get_mut(item_id)?;
+                tool.input.push_str(&delta);
+                Some(Ok(vec![StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    namespace: tool.namespace.clone(),
+                    text: delta.into_owned(),
+                    input: None,
+                })]))
+            }
+            _ => None,
+        }
     }
 
     fn step(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
@@ -1518,8 +1582,11 @@ impl ParserState {
                         name,
                         namespace,
                         input: initial_input,
-                        is_custom,
-                        header: None,
+                        kind: if is_custom {
+                            ToolCallKind::Custom { header: None }
+                        } else {
+                            ToolCallKind::Function
+                        },
                         native: meta,
                     },
                 );
@@ -1658,7 +1725,7 @@ impl ParserState {
         let Some(mut tool) = self.tools.remove(item_id) else {
             return;
         };
-        if tool.is_custom {
+        if let ToolCallKind::Custom { header: slot } = &mut tool.kind {
             let spec = self.custom_tools.get(&tool.name);
             let closed = format!("{}{}", tool.input, openai_freeform::STREAM_END);
             let streamed = serde_json::from_str::<Value>(&closed).ok().and_then(|v| {
@@ -1670,9 +1737,9 @@ impl ParserState {
             if let Some(final_raw) = final_override
                 && streamed.as_deref() != Some(final_raw)
             {
-                let (parsed, header) = openai_freeform::parse(spec, final_raw);
+                let (parsed, parsed_header) = openai_freeform::parse(spec, final_raw);
                 tool.input = parsed;
-                tool.header = header;
+                *slot = parsed_header;
             } else {
                 events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
                     id: tool.id.clone(),
@@ -1682,14 +1749,14 @@ impl ParserState {
                     input: None,
                 }));
                 if let Some(raw) = streamed {
-                    let (parsed, header) = openai_freeform::parse(spec, &raw);
+                    let (parsed, parsed_header) = openai_freeform::parse(spec, &raw);
                     tool.input = parsed;
-                    tool.header = header;
+                    *slot = parsed_header;
                 } else {
                     tool.input = closed;
                 }
             }
-            if let Some(header) = &tool.header {
+            if let Some(header) = slot.as_ref() {
                 let meta = tool.native.get_or_insert_with(NativeMetadata::new);
                 meta.entry(self.metadata_key.clone())
                     .or_default()
@@ -1852,8 +1919,11 @@ impl ParserState {
                             name: name.to_owned(),
                             namespace,
                             input: String::new(),
-                            is_custom,
-                            header: None,
+                            kind: if is_custom {
+                                ToolCallKind::Custom { header: None }
+                            } else {
+                                ToolCallKind::Function
+                            },
                             native: meta,
                         },
                     );
@@ -2250,65 +2320,70 @@ pub fn decode_stream_with_adapter(
         },
     );
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StreamPhase {
+        Reading,
+        Done,
+    }
+
     let stream = futures_util::stream::unfold(
         (
             sse,
             state,
             VecDeque::<StreamEvent>::new(),
-            false,
+            StreamPhase::Reading,
             include_raw,
         ),
-        |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
+        |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
             loop {
                 if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
+                    return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
                 }
-                if finished {
+                if phase == StreamPhase::Done {
                     return None;
                 }
                 match sse.next().await {
                     Some(Ok(frame)) => {
-                        let raw_json: Value = match serde_json::from_str(&frame.data) {
-                            Ok(v) => v,
-                            Err(err) => {
-                                finished = true;
-                                return Some((
-                                    Err(AiError::invalid_output(
-                                        state.adapter.id(),
-                                        format!("Invalid JSON in Open Responses SSE chunk: {err}"),
-                                        Some(frame.data),
-                                    )),
-                                    (sse, state, pending, finished, include_raw),
-                                ));
+                        let step_result = if !include_raw
+                            && let Some(fast) = state.try_step_hot_delta(&frame.data)
+                        {
+                            fast
+                        } else {
+                            match serde_json::from_str::<Value>(&frame.data) {
+                                Ok(raw_json) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json.clone(),
+                                        }));
+                                    }
+                                    state.step(&raw_json, &frame.data)
+                                }
+                                Err(err) => Err(AiError::invalid_output(
+                                    state.adapter.id(),
+                                    format!("Invalid JSON in Open Responses SSE chunk: {err}"),
+                                    Some(frame.data),
+                                )),
                             }
                         };
-                        if include_raw {
-                            pending.push_back(StreamEvent::Raw(RawEvent {
-                                data: raw_json.clone(),
-                            }));
-                        }
-                        match state.step(&raw_json, &frame.data) {
+                        match step_result {
                             Ok(events) => {
                                 pending.extend(events);
                                 if state.finished {
-                                    finished = true;
+                                    phase = StreamPhase::Done;
                                 }
                             }
                             Err(err) => {
-                                finished = true;
-                                return Some((
-                                    Err(err),
-                                    (sse, state, pending, finished, include_raw),
-                                ));
+                                phase = StreamPhase::Done;
+                                return Some((Err(err), (sse, state, pending, phase, include_raw)));
                             }
                         }
                     }
                     Some(Err(err)) => {
-                        finished = true;
-                        return Some((Err(err), (sse, state, pending, finished, include_raw)));
+                        phase = StreamPhase::Done;
+                        return Some((Err(err), (sse, state, pending, phase, include_raw)));
                     }
                     None => {
-                        finished = true;
+                        phase = StreamPhase::Done;
                         if !state.finished {
                             return Some((
                                 Err(AiError::new(AiErrorReason::Provider {
@@ -2322,7 +2397,7 @@ pub fn decode_stream_with_adapter(
                                     problem: ProviderProblem::IncompleteStream,
                                     retry_after_ms: None,
                                 })),
-                                (sse, state, pending, finished, include_raw),
+                                (sse, state, pending, phase, include_raw),
                             ));
                         }
                     }

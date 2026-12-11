@@ -208,20 +208,26 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
         );
         let sse = SseStream::new(response.body, SseOptions::default());
         let include_raw = request.include_raw;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum StreamPhase {
+            Reading,
+            Done,
+        }
+
         let stream = futures_util::stream::unfold(
             (
                 sse,
                 state,
                 VecDeque::<StreamEvent>::new(),
-                false,
+                StreamPhase::Reading,
                 include_raw,
             ),
-            |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
+            |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
                 loop {
                     if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
+                        return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
                     }
-                    if finished {
+                    if phase == StreamPhase::Done {
                         return None;
                     }
                     match sse.next().await {
@@ -229,14 +235,14 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                             let raw_json: Value = match serde_json::from_str(&frame.data) {
                                 Ok(v) => v,
                                 Err(_) => {
-                                    finished = true;
+                                    phase = StreamPhase::Done;
                                     return Some((
                                         Err(invalid_stream_event(
                                             &state.route,
                                             Some(frame.data),
                                             Some(state.http.clone()),
                                         )),
-                                        (sse, state, pending, finished, include_raw),
+                                        (sse, state, pending, phase, include_raw),
                                     ));
                                 }
                             };
@@ -249,28 +255,28 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                                 Ok((events, terminal)) => {
                                     pending.extend(events);
                                     if terminal {
-                                        finished = true;
+                                        phase = StreamPhase::Done;
                                     }
                                 }
                                 Err(err) => {
-                                    finished = true;
+                                    phase = StreamPhase::Done;
                                     return Some((
                                         Err(err),
-                                        (sse, state, pending, finished, include_raw),
+                                        (sse, state, pending, phase, include_raw),
                                     ));
                                 }
                             }
                         }
                         Some(Err(err)) => {
-                            finished = true;
-                            return Some((Err(err), (sse, state, pending, finished, include_raw)));
+                            phase = StreamPhase::Done;
+                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
                         }
                         None => {
-                            finished = true;
+                            phase = StreamPhase::Done;
                             if !state.terminal_emitted {
                                 return Some((
                                     Err(incomplete_stream_error(None, Some(state.http.clone()))),
-                                    (sse, state, pending, finished, include_raw),
+                                    (sse, state, pending, phase, include_raw),
                                 ));
                             }
                         }
@@ -679,7 +685,7 @@ pub(crate) fn execute_interactions_stream(
                         next_body.remove("input");
                         next_body.insert("previous_interaction_id".into(), Value::String(owner));
                     }
-                    let bytes = serde_json::to_vec(&Value::Object(next_body)).map_err(|err| {
+                    let bytes = serde_json::to_vec(&next_body).map_err(|err| {
                         AiError::invalid_request(format!(
                             "Failed to serialize Interactions continuation body: {err}"
                         ))

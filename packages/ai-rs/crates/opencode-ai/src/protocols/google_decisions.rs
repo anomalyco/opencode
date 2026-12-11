@@ -128,12 +128,7 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
             )
         })?;
 
-        if parsed.answers.len() != request.questions.len()
-            || !request
-                .questions
-                .iter()
-                .all(|q| parsed.answers.contains_key(q.name()))
-        {
+        if parsed.answers.len() != request.questions.len() {
             return Err(AiError::invalid_output(
                 ID,
                 format!("{NAME} answers do not match the requested questions"),
@@ -141,11 +136,20 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
             ));
         }
 
-        let mut answers = Vec::with_capacity(request.questions.len());
-        for question in &request.questions {
-            let wire = parsed.answers.get(question.name()).expect("checked above");
-            answers.push(system_one::to_answer(question, wire, ID, body)?);
-        }
+        let answers = request
+            .questions
+            .iter()
+            .map(|question| {
+                let wire = parsed.answers.get(question.name()).ok_or_else(|| {
+                    AiError::invalid_output(
+                        ID,
+                        format!("{NAME} answers do not match the requested questions"),
+                        Some(body.to_owned()),
+                    )
+                })?;
+                system_one::to_answer(question, wire, ID, body)
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         let usage = parsed.usage.as_ref().map(|u| {
             let input_tokens = u.get("total_input_tokens").and_then(Value::as_u64);

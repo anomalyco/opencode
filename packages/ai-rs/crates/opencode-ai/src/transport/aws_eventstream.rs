@@ -2,7 +2,7 @@
 //!
 //! Port of `packages/ai/src/protocols/bedrock-event-stream.ts` — validates IEEE CRC-32
 //! prelude and message checksums, decodes all 10 AWS event-stream header types, strips
-//! padding (`p`), and rewraps each JSON payload under its `:event-type` or `exception` key.
+//! padding (`p`), and yields typed zero-copy frames (with lazy JSON wrapping only when requested).
 
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -10,6 +10,7 @@ use std::task::{Context, Poll};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use bytes::{Bytes, BytesMut};
 use futures_core::Stream;
 use serde_json::{Map, Value, json};
 
@@ -50,6 +51,104 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
+/// Typed AWS binary event-stream decode error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum EventStreamError {
+    #[error("Frame length {len} is smaller than minimum {MIN_FRAME_LEN}")]
+    TooShort { len: usize },
+    #[error("Frame length mismatch: header says {declared}, slice has {actual}")]
+    LengthMismatch { declared: usize, actual: usize },
+    #[error("Prelude CRC mismatch: expected {expected:#010x}, computed {computed:#010x}")]
+    PreludeCrcMismatch { expected: u32, computed: u32 },
+    #[error("Headers length {headers_len} exceeds frame capacity {capacity}")]
+    HeadersOutOfBounds { headers_len: usize, capacity: usize },
+    #[error("Message CRC mismatch: expected {expected:#010x}, computed {computed:#010x}")]
+    MessageCrcMismatch { expected: u32, computed: u32 },
+    #[error("Truncated event-stream header name")]
+    TruncatedHeaderName,
+    #[error("Invalid UTF-8 in header name: {0}")]
+    InvalidHeaderNameUtf8(String),
+    #[error("Truncated event-stream header value")]
+    TruncatedHeaderValue,
+    #[error("Invalid UTF-8 in string header `{name}`: {detail}")]
+    InvalidHeaderStringUtf8 { name: String, detail: String },
+    #[error("Unsupported event-stream header type {0}")]
+    UnsupportedHeaderType(u8),
+}
+
+/// Typed AWS binary event-stream header value (all 10 wire types, without JSON allocations).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HeaderValue {
+    Boolean(bool),
+    Byte(i8),
+    Short(i16),
+    Integer(i32),
+    Long(i64),
+    Binary(Bytes),
+    String(String),
+    Timestamp(i64),
+    Uuid([u8; 16]),
+}
+
+impl HeaderValue {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Boolean(v) => json!({ "type": "boolean", "value": v }),
+            Self::Byte(v) => json!({ "type": "byte", "value": v }),
+            Self::Short(v) => json!({ "type": "short", "value": v }),
+            Self::Integer(v) => json!({ "type": "integer", "value": v }),
+            Self::Long(v) => json!({ "type": "long", "value": v }),
+            Self::Binary(v) => json!({ "type": "binary", "value": STANDARD.encode(v) }),
+            Self::String(v) => json!({ "type": "string", "value": v }),
+            Self::Timestamp(v) => json!({ "type": "timestamp", "value": v }),
+            Self::Uuid(b) => {
+                let uuid = format!(
+                    "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                    b[0],
+                    b[1],
+                    b[2],
+                    b[3],
+                    b[4],
+                    b[5],
+                    b[6],
+                    b[7],
+                    b[8],
+                    b[9],
+                    b[10],
+                    b[11],
+                    b[12],
+                    b[13],
+                    b[14],
+                    b[15]
+                );
+                json!({ "type": "uuid", "value": uuid })
+            }
+        }
+    }
+}
+
+fn headers_to_json_map(headers: &[(String, HeaderValue)]) -> Map<String, Value> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.to_json()))
+        .collect()
+}
+
+fn find_header_str<'a>(headers: &'a [(String, HeaderValue)], key: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| v.as_str())
+}
+
 /// Decoded single AWS event-stream frame ready for protocol-level interpretation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventStreamFrame {
@@ -64,6 +163,51 @@ pub struct EventStreamFrame {
 pub struct DecodedRawFrame {
     pub headers: Map<String, Value>,
     pub payload: Vec<u8>,
+}
+
+/// Zero-copy typed event-stream frame for hot-path protocol decoders (such as Bedrock Converse).
+#[derive(Debug, Clone)]
+pub(crate) enum TypedEventKind {
+    Event { event_type: String },
+    Exception { exception_type: String },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TypedEventStreamFrame {
+    pub kind: TypedEventKind,
+    pub headers: Vec<(String, HeaderValue)>,
+    pub payload: Bytes,
+}
+
+impl TypedEventStreamFrame {
+    /// Build the diagnostic `{"headers": ..., "body": "<utf8>"}` envelope lazily (error paths only).
+    pub(crate) fn diagnostic_raw_body(&self) -> String {
+        let payload = String::from_utf8_lossy(&self.payload);
+        serde_json::to_string(&json!({
+            "headers": headers_to_json_map(&self.headers),
+            "body": payload.as_ref(),
+        }))
+        .unwrap_or_default()
+    }
+
+    /// Build the wrapped JSON value lazily (only when `include_raw` is requested or on error).
+    pub(crate) fn to_wrapped_json(&self) -> std::result::Result<Value, serde_json::Error> {
+        let mut obj: Map<String, Value> = serde_json::from_slice(&self.payload)?;
+        obj.remove("p");
+        Ok(match &self.kind {
+            TypedEventKind::Exception { exception_type } => json!({
+                "exception": {
+                    "type": exception_type,
+                    "details": Value::Object(obj),
+                }
+            }),
+            TypedEventKind::Event { event_type } => {
+                let mut outer = Map::with_capacity(1);
+                outer.insert(event_type.clone(), Value::Object(obj));
+                Value::Object(outer)
+            }
+        })
+    }
 }
 
 /// Encode string headers and payload bytes into a valid AWS binary event-stream frame with CRC-32 checksums.
@@ -96,35 +240,35 @@ pub fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// Decode one complete AWS event-stream frame slice, verifying length bounds and both CRC-32 checksums.
-pub fn decode_raw_frame(frame: &[u8]) -> std::result::Result<DecodedRawFrame, String> {
+fn decode_typed_frame(
+    frame: &Bytes,
+) -> std::result::Result<(Vec<(String, HeaderValue)>, Bytes), EventStreamError> {
     if frame.len() < MIN_FRAME_LEN {
-        return Err(format!(
-            "Frame length {} is smaller than minimum {MIN_FRAME_LEN}",
-            frame.len()
-        ));
+        return Err(EventStreamError::TooShort { len: frame.len() });
     }
     let total_len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
     if total_len != frame.len() {
-        return Err(format!(
-            "Frame length mismatch: header says {total_len}, slice has {}",
-            frame.len()
-        ));
+        return Err(EventStreamError::LengthMismatch {
+            declared: total_len,
+            actual: frame.len(),
+        });
     }
     let headers_len = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
     let prelude_crc = u32::from_be_bytes([frame[8], frame[9], frame[10], frame[11]]);
     let computed_prelude = crc32(&frame[0..8]);
     if prelude_crc != computed_prelude {
-        return Err(format!(
-            "Prelude CRC mismatch: expected {prelude_crc:#010x}, computed {computed_prelude:#010x}"
-        ));
+        return Err(EventStreamError::PreludeCrcMismatch {
+            expected: prelude_crc,
+            computed: computed_prelude,
+        });
     }
 
-    if headers_len > total_len - MIN_FRAME_LEN {
-        return Err(format!(
-            "Headers length {headers_len} exceeds frame capacity {}",
-            total_len - MIN_FRAME_LEN
-        ));
+    let capacity = total_len - MIN_FRAME_LEN;
+    if headers_len > capacity {
+        return Err(EventStreamError::HeadersOutOfBounds {
+            headers_len,
+            capacity,
+        });
     }
 
     let message_crc = u32::from_be_bytes([
@@ -135,100 +279,100 @@ pub fn decode_raw_frame(frame: &[u8]) -> std::result::Result<DecodedRawFrame, St
     ]);
     let computed_message = crc32(&frame[0..total_len - 4]);
     if message_crc != computed_message {
-        return Err(format!(
-            "Message CRC mismatch: expected {message_crc:#010x}, computed {computed_message:#010x}"
-        ));
+        return Err(EventStreamError::MessageCrcMismatch {
+            expected: message_crc,
+            computed: computed_message,
+        });
     }
 
-    let headers_slice = &frame[12..12 + headers_len];
-    let headers = decode_headers(headers_slice)?;
-    let payload = frame[12 + headers_len..total_len - 4].to_vec();
-    Ok(DecodedRawFrame { headers, payload })
+    let headers = decode_typed_headers(frame, 12, 12 + headers_len)?;
+    let payload = frame.slice(12 + headers_len..total_len - 4);
+    Ok((headers, payload))
 }
 
-fn decode_headers(bytes: &[u8]) -> std::result::Result<Map<String, Value>, String> {
+/// Decode one complete AWS event-stream frame slice, verifying length bounds and both CRC-32 checksums.
+pub fn decode_raw_frame(frame: &[u8]) -> std::result::Result<DecodedRawFrame, String> {
+    let bytes = Bytes::copy_from_slice(frame);
+    let (headers, payload) = decode_typed_frame(&bytes).map_err(|err| err.to_string())?;
+    Ok(DecodedRawFrame {
+        headers: headers_to_json_map(&headers),
+        payload: payload.to_vec(),
+    })
+}
+
+fn decode_typed_headers(
+    frame: &Bytes,
+    start: usize,
+    end: usize,
+) -> std::result::Result<Vec<(String, HeaderValue)>, EventStreamError> {
+    let bytes = &frame[start..end];
     let mut pos = 0usize;
-    let mut headers = Map::new();
+    let mut headers = Vec::with_capacity(4);
     while pos < bytes.len() {
         let name_len = bytes[pos] as usize;
         pos += 1;
         if pos + name_len + 1 > bytes.len() {
-            return Err("Truncated event-stream header name".into());
+            return Err(EventStreamError::TruncatedHeaderName);
         }
         let name = std::str::from_utf8(&bytes[pos..pos + name_len])
-            .map_err(|e| format!("Invalid UTF-8 in header name: {e}"))?
+            .map_err(|e| EventStreamError::InvalidHeaderNameUtf8(e.to_string()))?
             .to_owned();
         pos += name_len;
         let value_type = bytes[pos];
         pos += 1;
 
-        let entry = match value_type {
-            0 => json!({ "type": "boolean", "value": true }),
-            1 => json!({ "type": "boolean", "value": false }),
-            2 => {
-                let b = take_bytes(bytes, &mut pos, 1)?[0] as i8;
-                json!({ "type": "byte", "value": b })
-            }
+        let value = match value_type {
+            0 => HeaderValue::Boolean(true),
+            1 => HeaderValue::Boolean(false),
+            2 => HeaderValue::Byte(take_bytes(bytes, &mut pos, 1)?[0] as i8),
             3 => {
                 let b = take_bytes(bytes, &mut pos, 2)?;
-                let v = i16::from_be_bytes([b[0], b[1]]);
-                json!({ "type": "short", "value": v })
+                HeaderValue::Short(i16::from_be_bytes([b[0], b[1]]))
             }
             4 => {
                 let b = take_bytes(bytes, &mut pos, 4)?;
-                let v = i32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-                json!({ "type": "integer", "value": v })
+                HeaderValue::Integer(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
             }
             5 => {
                 let b = take_bytes(bytes, &mut pos, 8)?;
-                let v = i64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-                json!({ "type": "long", "value": v })
+                HeaderValue::Long(i64::from_be_bytes([
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                ]))
             }
             6 => {
                 let len_b = take_bytes(bytes, &mut pos, 2)?;
                 let len = u16::from_be_bytes([len_b[0], len_b[1]]) as usize;
-                let data = take_bytes(bytes, &mut pos, len)?;
-                json!({ "type": "binary", "value": STANDARD.encode(data) })
+                let value_start = start + pos;
+                let _ = take_bytes(bytes, &mut pos, len)?;
+                HeaderValue::Binary(frame.slice(value_start..value_start + len))
             }
             7 => {
                 let len_b = take_bytes(bytes, &mut pos, 2)?;
                 let len = u16::from_be_bytes([len_b[0], len_b[1]]) as usize;
                 let data = take_bytes(bytes, &mut pos, len)?;
-                let text = std::str::from_utf8(data)
-                    .map_err(|e| format!("Invalid UTF-8 in string header `{name}`: {e}"))?;
-                json!({ "type": "string", "value": text })
+                let text = std::str::from_utf8(data).map_err(|e| {
+                    EventStreamError::InvalidHeaderStringUtf8 {
+                        name: name.clone(),
+                        detail: e.to_string(),
+                    }
+                })?;
+                HeaderValue::String(text.to_owned())
             }
             8 => {
                 let b = take_bytes(bytes, &mut pos, 8)?;
-                let ms = i64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-                json!({ "type": "timestamp", "value": ms })
+                HeaderValue::Timestamp(i64::from_be_bytes([
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                ]))
             }
             9 => {
                 let b = take_bytes(bytes, &mut pos, 16)?;
-                let uuid = format!(
-                    "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                    b[0],
-                    b[1],
-                    b[2],
-                    b[3],
-                    b[4],
-                    b[5],
-                    b[6],
-                    b[7],
-                    b[8],
-                    b[9],
-                    b[10],
-                    b[11],
-                    b[12],
-                    b[13],
-                    b[14],
-                    b[15]
-                );
-                json!({ "type": "uuid", "value": uuid })
+                let mut uuid = [0u8; 16];
+                uuid.copy_from_slice(b);
+                HeaderValue::Uuid(uuid)
             }
-            other => return Err(format!("Unsupported event-stream header type {other}")),
+            other => return Err(EventStreamError::UnsupportedHeaderType(other)),
         };
-        headers.insert(name, entry);
+        headers.push((name, value));
     }
     Ok(headers)
 }
@@ -237,90 +381,76 @@ fn take_bytes<'a>(
     bytes: &'a [u8],
     pos: &mut usize,
     len: usize,
-) -> std::result::Result<&'a [u8], String> {
+) -> std::result::Result<&'a [u8], EventStreamError> {
     if *pos + len > bytes.len() {
-        return Err("Truncated event-stream header value".into());
+        return Err(EventStreamError::TruncatedHeaderValue);
     }
     let slice = &bytes[*pos..*pos + len];
     *pos += len;
     Ok(slice)
 }
 
-fn header_str<'a>(headers: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    headers
-        .get(key)
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("value"))
-        .and_then(Value::as_str)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventStreamPhase {
+    Reading,
+    Done,
 }
 
-/// Incremental AWS binary event-stream decoder over an async [`TimedBodyStream`].
-pub struct AwsEventStream {
+/// Zero-copy incremental AWS binary event-stream decoder yielding typed frames without
+/// allocating JSON objects for binary headers or cloning payloads.
+pub(crate) struct TypedAwsEventStream {
     inner: TimedBodyStream,
     route: &'static str,
     http: Option<HttpContext>,
-    buf: Vec<u8>,
-    offset: usize,
-    pending: VecDeque<EventStreamFrame>,
-    done: bool,
+    buf: BytesMut,
+    pending: VecDeque<TypedEventStreamFrame>,
+    phase: EventStreamPhase,
 }
 
-impl AwsEventStream {
-    pub fn new(inner: TimedBodyStream, route: &'static str, http: Option<HttpContext>) -> Self {
+impl TypedAwsEventStream {
+    pub(crate) fn new(
+        inner: TimedBodyStream,
+        route: &'static str,
+        http: Option<HttpContext>,
+    ) -> Self {
         Self {
             inner,
             route,
             http,
-            buf: Vec::new(),
-            offset: 0,
+            buf: BytesMut::new(),
             pending: VecDeque::new(),
-            done: false,
+            phase: EventStreamPhase::Reading,
         }
-    }
-
-    fn append_chunk(&mut self, chunk: &[u8]) {
-        if self.offset > 0 {
-            self.buf.drain(..self.offset);
-            self.offset = 0;
-        }
-        self.buf.extend_from_slice(chunk);
     }
 
     fn drain_frames(&mut self) -> Result<()> {
-        while self.buf.len() - self.offset >= 4 {
-            let view = &self.buf[self.offset..];
-            let total_len = u32::from_be_bytes([view[0], view[1], view[2], view[3]]) as usize;
+        while self.buf.len() >= 4 {
+            let total_len =
+                u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]) as usize;
             if total_len < MIN_FRAME_LEN {
+                let preview_len = self.buf.len().min(64);
                 return Err(self.invalid_output(
                     format!(
                         "Failed to decode Bedrock Converse event-stream frame: invalid total length {total_len}"
                     ),
-                    Some(STANDARD.encode(&view[..view.len().min(64)])),
+                    Some(STANDARD.encode(&self.buf[..preview_len])),
                 ));
             }
-            if view.len() < total_len {
+            if self.buf.len() < total_len {
                 break;
             }
-            let frame_slice = &view[..total_len];
-            let decoded = decode_raw_frame(frame_slice).map_err(|err| {
+            let frame_bytes = self.buf.split_to(total_len).freeze();
+            let (headers, payload) = decode_typed_frame(&frame_bytes).map_err(|err| {
                 self.invalid_output(
                     format!("Failed to decode Bedrock Converse event-stream frame: {err}"),
-                    Some(STANDARD.encode(frame_slice)),
+                    Some(STANDARD.encode(&frame_bytes)),
                 )
             })?;
-            self.offset += total_len;
 
-            let payload = String::from_utf8_lossy(&decoded.payload).into_owned();
-            let raw_body = serde_json::to_string(&json!({
-                "headers": decoded.headers,
-                "body": payload,
-            }))
-            .unwrap_or_default();
-
-            let message_type = header_str(&decoded.headers, ":message-type");
+            let message_type = find_header_str(&headers, ":message-type");
             if message_type == Some("error") {
-                let code = header_str(&decoded.headers, ":error-code");
-                let message = header_str(&decoded.headers, ":error-message");
+                let code = find_header_str(&headers, ":error-code");
+                let message = find_header_str(&headers, ":error-message");
                 let combined = [code, message]
                     .into_iter()
                     .flatten()
@@ -331,52 +461,37 @@ impl AwsEventStream {
                 } else {
                     combined
                 };
+                let raw_body = serde_json::to_string(&json!({
+                    "headers": headers_to_json_map(&headers),
+                    "body": String::from_utf8_lossy(&payload).as_ref(),
+                }))
+                .unwrap_or_default();
                 return Err(self.invalid_output(err_msg, Some(raw_body)));
             }
 
-            let event_type = match message_type {
-                Some("event") => header_str(&decoded.headers, ":event-type"),
-                Some("exception") => header_str(&decoded.headers, ":exception-type"),
-                _ => None,
-            };
-            let Some(event_type) = event_type else {
-                continue;
+            let kind = match message_type {
+                Some("event") => match find_header_str(&headers, ":event-type") {
+                    Some(et) => TypedEventKind::Event {
+                        event_type: et.to_owned(),
+                    },
+                    None => continue,
+                },
+                Some("exception") => match find_header_str(&headers, ":exception-type") {
+                    Some(et) => TypedEventKind::Exception {
+                        exception_type: et.to_owned(),
+                    },
+                    None => continue,
+                },
+                _ => continue,
             };
             if payload.is_empty() {
                 continue;
             }
 
-            let parsed: Value = serde_json::from_str(&payload).map_err(|err| {
-                self.invalid_output(
-                    format!("Failed to parse Bedrock Converse event-stream payload: {err}"),
-                    Some(raw_body.clone()),
-                )
-            })?;
-            let Value::Object(mut obj) = parsed else {
-                return Err(self.invalid_output(
-                    "Failed to parse Bedrock Converse event-stream payload".to_owned(),
-                    Some(raw_body),
-                ));
-            };
-            // Drop AWS event-stream short-payload padding field `p`.
-            obj.remove("p");
-
-            let wrapped = if message_type == Some("exception") {
-                json!({
-                    "exception": {
-                        "type": event_type,
-                        "details": Value::Object(obj),
-                    }
-                })
-            } else {
-                let mut outer = Map::new();
-                outer.insert(event_type.to_owned(), Value::Object(obj));
-                Value::Object(outer)
-            };
-
-            self.pending.push_back(EventStreamFrame {
-                event: wrapped,
-                raw_body,
+            self.pending.push_back(TypedEventStreamFrame {
+                kind,
+                headers,
+                payload,
             });
         }
         Ok(())
@@ -394,8 +509,8 @@ impl AwsEventStream {
     }
 }
 
-impl Stream for AwsEventStream {
-    type Item = Result<EventStreamFrame>;
+impl Stream for TypedAwsEventStream {
+    type Item = Result<TypedEventStreamFrame>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -403,32 +518,31 @@ impl Stream for AwsEventStream {
             if let Some(frame) = this.pending.pop_front() {
                 return Poll::Ready(Some(Ok(frame)));
             }
-            if this.done {
+            if this.phase == EventStreamPhase::Done {
                 return Poll::Ready(None);
             }
             match Pin::new(&mut this.inner).poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(Ok(chunk))) => {
-                    this.append_chunk(&chunk);
+                    this.buf.extend_from_slice(&chunk);
                     if let Err(err) = this.drain_frames() {
-                        this.done = true;
+                        this.phase = EventStreamPhase::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
                 }
                 Poll::Ready(Some(Err(err))) => {
-                    this.done = true;
+                    this.phase = EventStreamPhase::Done;
                     return Poll::Ready(Some(Err(err)));
                 }
                 Poll::Ready(None) => {
-                    this.done = true;
-                    let remaining = &this.buf[this.offset..];
-                    if !remaining.is_empty() {
+                    this.phase = EventStreamPhase::Done;
+                    if !this.buf.is_empty() {
                         return Poll::Ready(Some(Err(AiError::new(AiErrorReason::Provider {
                             message: format!(
                                 "Incomplete Bedrock Converse event-stream frame: {} buffered bytes remain at end of stream",
-                                remaining.len()
+                                this.buf.len()
                             ),
-                            body: Some(STANDARD.encode(remaining)),
+                            body: Some(STANDARD.encode(&this.buf)),
                             http: this.http.clone(),
                             code: None,
                             problem: ProviderProblem::IncompleteStream,
@@ -442,16 +556,62 @@ impl Stream for AwsEventStream {
     }
 }
 
+/// Incremental AWS binary event-stream decoder over an async [`TimedBodyStream`].
+pub struct AwsEventStream {
+    inner: TypedAwsEventStream,
+}
+
+impl AwsEventStream {
+    pub fn new(inner: TimedBodyStream, route: &'static str, http: Option<HttpContext>) -> Self {
+        Self {
+            inner: TypedAwsEventStream::new(inner, route, http),
+        }
+    }
+}
+
+impl Stream for AwsEventStream {
+    type Item = Result<EventStreamFrame>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(Some(Ok(typed))) => {
+                let raw_body = typed.diagnostic_raw_body();
+                match typed.to_wrapped_json() {
+                    Ok(event) => Poll::Ready(Some(Ok(EventStreamFrame { event, raw_body }))),
+                    Err(err) => {
+                        this.inner.phase = EventStreamPhase::Done;
+                        Poll::Ready(Some(Err(this.inner.invalid_output(
+                            format!("Failed to parse Bedrock Converse event-stream payload: {err}"),
+                            Some(raw_body),
+                        ))))
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bytes::Bytes;
     use futures_util::StreamExt;
 
     fn body_from_chunks(chunks: Vec<Vec<u8>>) -> TimedBodyStream {
         Box::pin(futures_util::stream::iter(
             chunks.into_iter().map(|c| Ok(Bytes::from(c))),
         ))
+    }
+
+    fn header_str<'a>(headers: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+        headers
+            .get(key)
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("value"))
+            .and_then(Value::as_str)
     }
 
     #[test]

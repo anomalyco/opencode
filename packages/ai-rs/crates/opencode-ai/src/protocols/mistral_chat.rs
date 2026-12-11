@@ -280,32 +280,36 @@ pub fn is_valid_mistral_tool_id(id: &str) -> bool {
     id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn to_base36(mut value: u32) -> String {
+fn write_base36_padded_7(mut value: u32, dst: &mut [u8; 7]) {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".into();
-    }
-    let mut buf = Vec::with_capacity(8);
-    while value > 0 {
-        buf.push(DIGITS[(value % 36) as usize] as char);
+    *dst = [b'0'; 7];
+    let mut pos = 7;
+    while value > 0 && pos > 0 {
+        pos -= 1;
+        dst[pos] = DIGITS[(value % 36) as usize];
         value /= 36;
     }
-    buf.into_iter().rev().collect()
 }
 
 pub fn hash_mistral_tool_id(value: &str) -> String {
-    let run = |seed: u32| -> String {
+    let hash_with = |seed: u32| -> u32 {
         let mut result = seed;
         let mut utf16 = [0u16; 2];
         for ch in value.chars() {
             let code = ch.encode_utf16(&mut utf16)[0] as u32;
             result = (result ^ code).wrapping_mul(16_777_619);
         }
-        let s = to_base36(result);
-        format!("{s:0>7}")
+        result
     };
-    let combined = format!("{}{}", run(2_166_136_261), run(2_246_822_519));
-    combined[combined.len() - 9..].to_owned()
+    let mut first = [b'0'; 7];
+    let mut second = [b'0'; 7];
+    write_base36_padded_7(hash_with(2_166_136_261), &mut first);
+    write_base36_padded_7(hash_with(2_246_822_519), &mut second);
+    let mut out = String::with_capacity(9);
+    for &b in first[5..].iter().chain(second.iter()) {
+        out.push(b as char);
+    }
+    out
 }
 
 struct MistralIdNormalizer {
