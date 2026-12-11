@@ -683,7 +683,8 @@ fn claude_agent_is_listed_under_anthropic() {
     }
     kit.app.press("return");
     let methods = kit.wait_for("Connect Anthropic");
-    assert!(methods.find("Claude Agent") < methods.find("API key"), "{methods}");
+    let claude = methods.find("Claude Agent").expect("the Claude Agent sign-in");
+    assert!(methods[claude..].contains("API key"), "{methods}");
 }
 
 #[test]

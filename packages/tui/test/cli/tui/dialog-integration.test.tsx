@@ -340,7 +340,7 @@ test("lists Claude Agent's account and sign-in under Anthropic", async () => {
 
   fixture.app.mockInput.pressEnter()
   const methods = await fixture.app.waitForFrame((frame) => frame.includes("Connect Anthropic"))
-  expect(methods.indexOf("Claude Agent")).toBeLessThan(methods.indexOf("API key"))
+  expect(methods).toMatch(/Claude Agent[\s\S]*API key/)
 })
 
 async function renderMenu(integrationID?: string) {
@@ -786,9 +786,7 @@ test("needs 19 rows at 60 columns to show the field and submit", async () => {
   expect(frame).toMatch(/submit/i)
 
   await using short = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 18 })
-  const clipped = await short.app.waitForFrame(
-    (frame) => frame.includes("Redirect URL") && frame.includes("human review"),
-  )
+  const clipped = await short.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
   expect(clipped).not.toMatch(/submit/i)
 })
 

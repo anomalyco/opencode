@@ -471,7 +471,6 @@ fn build_manage(
         Rc::new(bind!(state, |state, _| state.options(&theme)))
     };
     let mut props = SelectProps::dynamic(state.members[0].name.clone(), options);
-    props.current = active.first().cloned().map(Account::Credential);
     props.focus_current = focus.is_some();
     props.focus_target = focus;
     props.preserve_selection = true;

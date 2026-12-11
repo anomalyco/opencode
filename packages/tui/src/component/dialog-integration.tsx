@@ -242,7 +242,6 @@ function manageConnections(
     return (
       <DialogSelect
         title={integration.name}
-        current={active()[0]}
         focusCurrent={false}
         preserveSelection
         onMove={(option) => {
@@ -873,7 +872,9 @@ function OAuthAuto(props: {
         description={() => (
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-            <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
+            <Show when={props.attempt.notice}>
+              {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
+            </Show>
             <LinkRows url={props.attempt.url} />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
@@ -935,7 +936,9 @@ function OAuthCode(props: {
       description={() => (
         <box gap={1}>
           <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-          <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
+          <Show when={props.attempt.notice}>
+            {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
+          </Show>
           <LinkRows url={props.attempt.url} />
           <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
         </box>
@@ -992,7 +995,9 @@ function OAuthView(props: {
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
               </Show>
-              <Show when={props.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
+              <Show when={props.notice}>
+                {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
+              </Show>
             </box>
           )}
         </Show>
