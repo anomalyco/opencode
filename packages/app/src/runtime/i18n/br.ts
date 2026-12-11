@@ -484,7 +484,7 @@ export const dict = {
   "error.page.action.checkUpdates": "Verificar atualizações",
   "error.page.action.updateTo": "Atualizar para {{version}}",
   "error.page.report.prefix": "Por favor, reporte este erro para a equipe do OpenCode",
-  "error.page.report.discord": "no Discord",
+  "error.page.report.github": "no GitHub",
   "error.page.version": "Versão: {{version}}",
   "error.dev.rootNotFound":
     "Elemento raiz não encontrado. Você esqueceu de adicioná-lo ao seu index.html? Ou talvez o atributo id foi escrito incorretamente?",
