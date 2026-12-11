@@ -400,6 +400,16 @@ export const stringify = (value: unknown) => {
   }
 }
 
+// Registry names normalize punctuation. Preserve the original MCP server on the registration across editor copies.
+const McpServer = Symbol("McpServer")
+export const mcpOrigin = (server: string) => ({ [McpServer]: server })
+
+export const replayIdentity = (tool: Tool.Info & { readonly [McpServer]?: string }) => ({
+  tool: tool.name,
+  ...(tool.options?.namespace === undefined ? {} : { namespace: tool.options.namespace }),
+  ...(tool[McpServer] === undefined ? {} : { server: tool[McpServer] }),
+})
+
 export const normalizedName = (tool: Pick<Tool.Info, "name">) => tool.name.replace(/[^a-zA-Z0-9_-]/g, "_")
 
 export const effectiveName = (tool: Pick<Tool.Info, "name" | "options">) =>

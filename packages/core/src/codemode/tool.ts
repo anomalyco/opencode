@@ -25,7 +25,7 @@ import {
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
-import { definition, normalizedName } from "../tool/runtime.js"
+import { definition, normalizedName, replayIdentity } from "../tool/runtime.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
@@ -120,6 +120,8 @@ export type Before = {
   readonly recorded?: { readonly tool: string; readonly input: unknown }
   /** Saves this run's before-hook outcome for a re-run on resume. */
   readonly record: (tool: string, input: unknown) => void
+  /** A redirect can't be replayed under the original tool's idempotency promise. */
+  readonly redirect: (tool: string) => Effect.Effect<void>
 }
 
 // Per-execution parts of a runtime shared by every execution against the same inventory.
@@ -134,6 +136,7 @@ class Run extends Context.Service<
     ) => Effect.Effect<unknown, unknown>
     readonly durable?: DurablePhases
     readonly hooks: CodeMode.Hooks
+    readonly idempotent?: Map<string, typeof PendingTool.Type>
     readonly offers: (id: string) => boolean
   }
 >()("@opencode/CodeModeTool/Run") {}
@@ -287,6 +290,7 @@ type LiveRun = {
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
+  readonly redirects: ReadonlyMap<string, string>
   /** Set while a suspend saves the run; done once the save ended, whether or not it wrote a snapshot. */
   saving?: Deferred.Deferred<void>
 }
@@ -322,16 +326,21 @@ const detached = new WeakSet<RunData>()
 // make it unsafe to replay a call or reconnect to its saved data.
 const RUN_STATE_VERSION = 1
 
-// Registry IDs flatten namespaces, so also keep the qualified path to distinguish e.g. files.read from files_read.
-const PendingTool = Schema.Struct({ name: Schema.String, path: Schema.String })
+// Registry IDs and VM paths both normalize punctuation. Neither identifies the original MCP server or tool.
+const Origin = Schema.Struct({
+  tool: Schema.String,
+  namespace: Schema.optionalKey(Schema.String),
+  server: Schema.optionalKey(Schema.String),
+})
+const PendingTool = Schema.Struct({ name: Schema.String, origin: Origin })
 
-// Keep this subset readable even when the rest of RunState changes. Older records predate the qualified path.
+// Keep this subset readable even when the rest of RunState changes. Older records predate raw tool identity.
 const CancelState = Schema.Struct({
   durable: Schema.Record(
     Schema.String,
     Schema.Struct({
       name: Schema.String,
-      path: Schema.optionalKey(Schema.String),
+      origin: Schema.optionalKey(Origin),
       data: Schema.optionalKey(Schema.Json),
     }),
   ),
@@ -387,7 +396,7 @@ type Resumable = {
 function compatible(state: RunState, tools: ReadonlyMap<string, Info>) {
   const matches = (call: typeof PendingTool.Type, kind: "idempotent" | "durable") => {
     const tool = tools.get(call.name)
-    return tool !== undefined && qualifiedName(tool) === call.path && replayKind(tool) === kind
+    return tool !== undefined && isDeepStrictEqual(replayIdentity(tool), call.origin) && replayKind(tool) === kind
   }
   return (
     Object.values(state.idempotent).every((call) => matches(call, "idempotent")) &&
@@ -410,7 +419,7 @@ const cancelWork = (input: {
     (call) => {
       const tool = input.tools.get(call.name)
       if (call.data === undefined || tool === undefined || durablePhases(tool.execute) === undefined) return Effect.void
-      if (call.path !== undefined && qualifiedName(tool) !== call.path) return Effect.void
+      if (call.origin !== undefined && !isDeepStrictEqual(replayIdentity(tool), call.origin)) return Effect.void
       return phases.cancel(call.name, tool, call.data).pipe(Effect.ignoreCause)
     },
     { discard: true },
@@ -428,6 +437,7 @@ const read = (input: {
   readonly context: ToolContext
   readonly tools: ReadonlyMap<string, Info>
   readonly durable: Durable | undefined
+  readonly repl?: CodeModeRepl.Interface
 }) =>
   Effect.gen(function* () {
     const sessionID = input.context.sessionID
@@ -455,6 +465,7 @@ const read = (input: {
         fingerprint: header.fingerprint,
         expected,
       })
+      if (header.repl && input.repl) yield* input.repl.dropResumed(sessionID, input.runID, saved.value.bytes)
       const work = Option.isSome(decoded) ? decoded : decodeCancelState(header.state)
       if (Option.isSome(work)) yield* cancelWork({ ...input, state: work.value }).pipe(Effect.ignoreCause)
       yield* input.store.remove(input.runID)
@@ -547,6 +558,14 @@ export const suspend: (
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
+      const redirects = group.flatMap(([, entry]) => Array.from(entry.redirects, ([key, path]) => ({ key, path })))
+      if (redirects.length > 0)
+        return yield* Effect.fail(
+          new CodeMode.SuspendError({
+            message: "The script can't be suspended while a redirected tool is running.",
+            running: redirects,
+          }),
+        )
       // Set on every live sibling sharing this REPL entry before the run stops so join() never discards one early.
       for (const [, entry] of group) entry.saving = saving
       // Fails while the state still reaches a fetch response with a live body, which a resumed run would find lost; the
@@ -697,7 +716,11 @@ export const create = (options: {
   const location = locationInfo
     ? { directory: locationInfo.directory, workspaceID: locationInfo.workspaceID }
     : undefined
-  const savedTools = { tools: options.inventory.registry ?? options.inventory.tools, durable: options.durable }
+  const savedTools = {
+    tools: options.inventory.registry ?? options.inventory.tools,
+    durable: options.durable,
+    repl: options.repl,
+  }
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
@@ -713,6 +736,7 @@ export const create = (options: {
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
       const shown = { chars: 0 }
+      const redirects = new Map<string, string>()
       const idempotent = new Map(Object.entries(restored?.idempotent ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
@@ -764,21 +788,12 @@ export const create = (options: {
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
-          // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
-          Effect.catch((error) =>
-            error instanceof CodeMode.SnapshotError
-              ? Effect.andThen(
-                  restored === undefined ? Effect.void : cancelWork({ ...savedTools, state: restored, context }),
-                  Effect.fail(lost(runID)),
-                )
-              : Effect.die(error),
-          ),
           Effect.provideService(Run, {
             offers,
+            idempotent,
             executeTool: (name, tool, input, callContext) =>
               Effect.gen(function* () {
                 const key = callContext.key
-                if (callContext.idempotent) idempotent.set(key, { name, path: qualifiedName(tool) })
                 const index = yield* nextIndex
                 // A call run again after a suspend reuses its ID and the input its before hook produced.
                 const recorded = callContext.again === true ? beforeCalls.get(key) : undefined
@@ -798,6 +813,14 @@ export const create = (options: {
                     cancel: undefined,
                     before: {
                       ...(recorded === undefined ? {} : { recorded: { tool: recorded.tool, input: recorded.input } }),
+                      redirect: (target) =>
+                        Effect.gen(function* () {
+                          if (!callContext.idempotent) return
+                          // If a suspend already started, don't enter the replacement until that attempt fails.
+                          const entry = runs.get(runID)
+                          if (entry?.status === "live" && entry.saving) yield* Deferred.await(entry.saving)
+                          redirects.set(key, target)
+                        }),
                       record: (tool, input) => {
                         // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
                         if (callContext.idempotent !== true) return
@@ -845,7 +868,7 @@ export const create = (options: {
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
                         const index = yield* nextIndex
-                        const call = { index, input: jsonClone(input), name, path: qualifiedName(tool) }
+                        const call = { index, input: jsonClone(input), name, origin: replayIdentity(tool) }
                         durableCalls.set(key, call)
                         return yield* phases.start(name, tool, input).pipe(
                           Effect.tap((data) => Effect.sync(() => durableCalls.set(key, { ...call, data }))),
@@ -862,7 +885,7 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, shown, (call, result) =>
+            hooks: progressHooks(record, keys, shown, redirects, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -878,6 +901,15 @@ export const create = (options: {
               }),
             ),
           }),
+          // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              if (!(error instanceof CodeMode.SnapshotError)) return yield* Effect.die(error)
+              if (options.repl) yield* options.repl.dropResumed(context.sessionID, runID)
+              if (restored) yield* cancelWork({ ...savedTools, state: restored, context })
+              return yield* lost(runID)
+            }),
+          ),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
           Effect.onError(() =>
             lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
@@ -944,9 +976,9 @@ export const create = (options: {
           runID,
           context,
           ...savedTools,
-          repl: options.repl,
         }),
         program: run,
+        redirects,
         repl: options.repl,
         fiber: yield* Effect.forkDetach(settled),
         state,
@@ -1015,6 +1047,7 @@ export const create = (options: {
               location,
               subagent: options.mode.subagent,
               state: bytes,
+              replay: { tools: savedTools.tools, accepts: (tools) => compatible(saved.value.state, tools) },
             })
           : runtime(options.inventory).resume(bytes, { extensions: selected }),
         saved.value.state,
@@ -1033,7 +1066,6 @@ export const create = (options: {
           runID: data.runID,
           context,
           ...savedTools,
-          repl: options.repl,
         })
 
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
@@ -1156,6 +1188,7 @@ function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
   shown: { chars: number },
+  redirects: Map<string, string>,
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
@@ -1183,7 +1216,10 @@ function progressHooks(
       const input = displayInput(call.input)
       return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
     },
-    "tool.after": (call, result) => Effect.andThen(settled(call, result), settle(call, result)),
+    "tool.after": (call, result) =>
+      Effect.andThen(settled(call, result), settle(call, result)).pipe(
+        Effect.ensuring(Effect.sync(() => redirects.delete(call.key))),
+      ),
     // Only listed extension functions get a row; anything else stays out of the TUI.
     "extension.before": (call) => {
       switch (call.name) {
@@ -1292,7 +1328,7 @@ function runtime(inventory: Inventory) {
     tools: inventoryTools(inventory),
     unlisted: unlisted(inventory),
     extensions,
-    hooks: runHooks,
+    hooks: runHooks(inventory),
   })
   runtimes.set(inventory, created)
   return created
@@ -1328,7 +1364,7 @@ export const check = (
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
-    hooks: runHooks,
+    hooks: runHooks(inventory),
     limits: input.limits,
   })
     .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
@@ -1349,13 +1385,9 @@ export const check = (
     )
 }
 
-/** Whether a registered tool's Code Mode call may run again after a suspend. */
-export const codeModeIdempotent = (tool: Info): boolean =>
-  isIdempotent(tool.execute) || codemodeOverrides(tool)?.idempotent === true
-
 function replayKind(tool: Info) {
   if (durablePhases(tool.execute) !== undefined) return "durable"
-  if (codeModeIdempotent(tool)) return "idempotent"
+  if (isIdempotent(tool.execute) || codemodeOverrides(tool)?.idempotent === true) return "idempotent"
 }
 
 function adaptTool(inventory: Inventory, name: string, registration: Info): Tool.Tool<Run> {
@@ -1419,12 +1451,20 @@ function resultValue(executed: Result) {
   return text === "" ? null : text
 }
 
-const runHooks = {
-  "tool.before": (call) => Run.use((run) => run.hooks["tool.before"]?.(call) ?? Effect.void),
+const runHooks = (inventory: Inventory): CodeMode.Hooks<Run> => ({
+  "tool.before": (call) =>
+    Run.use((run) => {
+      // Capture the dispatching runtime's registration before even the first progress update can suspend.
+      const name = call.name.replaceAll(".", "_")
+      const tool = inventory.tools.get(name) ?? inventory.registry?.get(name)
+      if (tool && replayKind(tool) === "idempotent")
+        run.idempotent?.set(call.key, { name, origin: replayIdentity(tool) })
+      return run.hooks["tool.before"]?.(call) ?? Effect.void
+    }),
   "tool.after": (call, result) => Run.use((run) => run.hooks["tool.after"]?.(call, result) ?? Effect.void),
   "extension.before": (call) => Run.use((run) => run.hooks["extension.before"]?.(call) ?? Effect.void),
   "extension.after": (call, result) => Run.use((run) => run.hooks["extension.after"]?.(call, result) ?? Effect.void),
-} satisfies CodeMode.Hooks<Run>
+})
 
 function getNode<T>(root: Node<T>, path: string) {
   return path.split(".").reduce((parent, name) => {

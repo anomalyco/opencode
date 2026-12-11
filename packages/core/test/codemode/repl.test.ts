@@ -1506,6 +1506,59 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.live("a resumed sibling checks the tools of the runtime that restored the shared REPL", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sessionID = Session.ID.make("ses_repl_replay")
+      yield* insertSession(sessionID)
+      const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+      const dispatched: string[] = []
+      const phases = (service: CodeModeRepl.Interface, plain = false) => {
+        const tools = ["a", "b"].map((name) => ({
+          name,
+          description: name,
+          input: Schema.Struct({}),
+          execute: plain && name === "b" ? () => Effect.never : idempotent(() => Effect.never),
+        }))
+        const tool = CodeModeTool.create({
+          inventory: { tools: new Map(tools.map((tool) => [tool.name, tool])) },
+          mode: { full: true, agents: false, repl: true },
+          executeTool: (name) => {
+            if (service === repl) {
+              entered[name === "a" ? 0 : 1].resolve()
+              return Effect.never
+            }
+            dispatched.push(name)
+            return Effect.succeed({ output: name })
+          },
+          permission: permissionService({ assert: () => Effect.void }),
+          db,
+          repl: service,
+        })
+        return durablePhases(tool.execute)!
+      }
+      const context = (id: string) => ({
+        ...toolIdentity,
+        sessionID,
+        id: CallID.make(id),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+      })
+      const first = phases(repl)
+      const a = yield* first.start({ code: "await tools.a({})" }, context("call_a"))
+      const b = yield* first.start({ code: "await tools.b({})" }, context("call_b"))
+      yield* Effect.promise(() => Promise.all(entered.map((item) => item.promise)))
+      const { runID } = Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(a)
+      expect(yield* CodeModeTool.suspend(runID)).toBe(true)
+      repl.forget(sessionID)
+      const restored = yield* CodeModeRepl.make
+      yield* phases(restored, true).wait(a, context("call_a"))
+      const result = yield* Effect.exit(phases(restored).wait(b, context("call_b")))
+      expect(dispatched).toEqual(["a"])
+      expect(Option.getOrUndefined(Exit.findErrorOption(result))?.message).toContain("was lost")
+    }).pipe(Effect.provide(CodeModeSnapshots.memoryLayer), Effect.scoped),
+  )
+
   it.live("hands off two suspended cells and resumes both on a fresh REPL", () =>
     Effect.gen(function* () {
       const { db, insertSession, repl } = yield* setupDb

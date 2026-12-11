@@ -5,7 +5,7 @@ import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Job } from "@opencode/core/job"
-import { effectiveName } from "@opencode/core/tool/runtime"
+import { effectiveName, mcpOrigin } from "@opencode/core/tool/runtime"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -365,6 +365,55 @@ describe("execute as a durable tool", () => {
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
+  test("a suspend during the first progress update still checks the pending tool", async () => {
+    const store = CodeModeSnapshots.memory()
+    const published = Promise.withResolvers<void>()
+    const original = executeTool(registration("slow", idempotent(unreached)), {})
+    const data = startData(
+      await run(
+        original.phases.start(
+          { code: "return await tools.slow({ value: 1 })" },
+          {
+            ...context,
+            progress: () => Effect.sync(() => published.resolve()).pipe(Effect.andThen(Effect.never)),
+          },
+        ),
+        store,
+      ),
+    )
+    await published.promise
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const replacement = executeTool(registration("slow", unreached), {})
+    const resumed = await run(replacement.created.resume({ store, runID: data.runID, context }), store)
+    expect(Option.isNone(resumed)).toBe(true)
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test.each([
+    ["acme.team", "slow.read", "acme.team", "slow_read"],
+    ["acme.team", "slow.read", "acme_team", "slow.read"],
+  ])("a pending MCP call to %s / %s rejects a replacement at %s / %s", async (server, name, other, renamed) => {
+    const store = CodeModeSnapshots.memory()
+    const first = slow()
+    const tool = (server: string, name: string) => ({
+      ...registration(name, idempotent(unreached)),
+      ...mcpOrigin(server),
+      options: { namespace: "acme_team" },
+    })
+    const original = executeTool(tool(server, name), first.runner)
+    const data = startData(
+      await run(
+        original.phases.start({ code: "return await tools.acme_team.slow_read({ value: 1 })" }, context),
+        store,
+      ),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const replacement = executeTool(tool(other, renamed), first.runner)
+    const resumed = await run(replacement.created.resume({ store, runID: data.runID, context }), store)
+    expect(Option.isNone(resumed)).toBe(true)
+  })
+
   test.each(["plain", "durable"])("does not replay an idempotent call as a %s tool", async (kind) => {
     const store = CodeModeSnapshots.memory()
     const first = slow()
@@ -390,13 +439,16 @@ describe("execute as a durable tool", () => {
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a durable replacement with the same flattened ID cannot receive the original work", async () => {
+  test.each(["jobs.slow", "jobs_slow"])("a durable replacement cannot receive the work of %s", async (name) => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
-    const tool = { ...registration("slow", durableTool), options: { namespace: "jobs" } }
+    const tool =
+      name === "jobs.slow"
+        ? { ...registration("slow", durableTool), options: { namespace: "jobs" } }
+        : registration("jobs.slow", durableTool)
     const original = executeTool(tool, { durable: shell.durable })
     const data = startData(
-      await run(original.phases.start({ code: "return await tools.jobs.slow({ value: 1 })" }, context), store),
+      await run(original.phases.start({ code: `return await tools.${name}({ value: 1 })` }, context), store),
     )
     await shell.waited()
     expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
@@ -728,7 +780,7 @@ describe("execute as a durable tool", () => {
           Schema.Struct({ state: Schema.Struct({ durable: Schema.Record(Schema.String, Schema.Unknown) }) }),
         )(saved.header).state.durable,
       ),
-    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", path: "sh", data: { id: 2 } }])
+    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", origin: { tool: "sh" }, data: { id: 2 } }])
   })
 
   test("a suspend saves an edit's change whose result left optional fields undefined", async () => {
@@ -856,7 +908,7 @@ describe("execute as a durable tool", () => {
     expect(state.diffs.files).toEqual([])
     expect(state.files).toEqual([])
     expect(Object.values(state.durable)).toEqual([
-      { index: 0, input: { value: 1 }, name: "edit", path: "edit", data: {} },
+      { index: 0, input: { value: 1 }, name: "edit", origin: { tool: "edit" }, data: {} },
     ])
 
     work = Promise.withResolvers<void>()

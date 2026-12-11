@@ -17,7 +17,7 @@ import { SessionErrors } from "../session/error.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 import { ReadToolFileSystem } from "./read-filesystem.js"
-import { effectiveName, normalizedName } from "./runtime.js"
+import { effectiveName, mcpOrigin, normalizedName } from "./runtime.js"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeAppResult = Schema.decodeUnknownEffect(Mcp.AppCallResult)
@@ -86,6 +86,7 @@ export const layer = Layer.effect(
               if (apps && !appView(tool).visibility.includes("model")) continue
               const view = apps ? appView(tool).resourceUri : undefined
               editor.add({
+                ...mcpOrigin(tool.server),
                 name: tool.name,
                 options: {
                   namespace: namespace(tool.server),
