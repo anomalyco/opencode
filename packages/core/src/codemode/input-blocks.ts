@@ -62,25 +62,19 @@ export function parse(source: string): Parsed {
 }
 
 /**
- * A program's parse failure, with a hint when an input block may have ended early, or else when the error's position
- * matches a common mistake: pasted text breaking a template literal or string, half-quoted JSON keys, or TypeScript.
+ * A program's parse failure with one hint as its last line, after the engine's location and code frame: that an input
+ * block may have ended early, or else that the error's position matches a common mistake: pasted text breaking a
+ * template literal or string, half-quoted JSON keys, or TypeScript.
  */
 export function explain(parsed: Extract<Parsed, { ok: true }>, error: CodeMode.Diagnostic): CodeMode.Diagnostic {
   if (error.kind !== "ParseError") return error
-  if (!parsed.collision) {
-    const hint = syntaxHint(parsed.code, error)
-    return hint === undefined ? error : { ...error, message: `${error.message}\n${hint}` }
-  }
-  // The hint goes after the error's text and before its `    at <program>:line:col` line, when it has one.
-  const at = error.message.indexOf("\n    at ")
-  const text = at === -1 ? error.message : error.message.slice(0, at)
-  return {
-    ...error,
-    message: `${text}${text.endsWith(".") ? "" : "."} Line ${parsed.collision.line} equals the tag of the input block opened at line ${parsed.collision.opener}; if the block ended early before line ${parsed.collision.line}, pick a tag the text doesn't contain.${at === -1 ? "" : error.message.slice(at)}`,
-  }
+  const hint = parsed.collision
+    ? `Line ${parsed.collision.line} equals the tag of the input block opened at line ${parsed.collision.opener}; if the block ended early before line ${parsed.collision.line}, pick a tag the text doesn't contain.`
+    : syntaxHint(parsed.code, error)
+  return hint === undefined ? error : { ...error, message: `${error.message}\n${hint}` }
 }
-
-const INPUT_BLOCK = "put the text in an input block (a `// @input: name <<'END'` line, the text, then a line `END`) and read it as `inputs.name`"
+const INPUT_BLOCK =
+  "put the text in an input block (a `// @input: name <<'END'` line, the text, then a line `END`) and read it as `inputs.name`"
 
 // Each pattern is checked against the code before the error's position and the line from there on.
 function syntaxHint(code: string, error: CodeMode.Diagnostic) {
@@ -93,7 +87,8 @@ function syntaxHint(code: string, error: CodeMode.Diagnostic) {
   if ((/[{,]\s*[\w$]+$/.test(before) && rest.startsWith('":')) || /[{,]\s*"[\w$]+:"\s*$/.test(before))
     return 'Object keys are JavaScript, not JSON: write `{ key: "value" }` with the key unquoted or fully quoted.'
   if (
-    (rest.startsWith(":") && /(?:\b(?:const|let|var)\s+[\w$]+|\bfunction\b[^{;]*\)|[(,]\s*[\w$]+\??)\s*$/.test(before)) ||
+    (rest.startsWith(":") &&
+      /(?:\b(?:const|let|var)\s+[\w$]+|\bfunction\b[^{;]*\)|[(,]\s*[\w$]+\??)\s*$/.test(before)) ||
     (/^as\s+[\w$[{]/.test(rest) && /[\w$)\]]\s+$/.test(before)) ||
     (/^![.)\];,]/.test(rest) && /[\w$)\]]$/.test(before)) ||
     /(?:^|\n)\s*(?:export\s+)?(?:type|interface)\s+$/.test(before)
