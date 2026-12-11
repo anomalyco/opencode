@@ -89,7 +89,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) detail: crate::detail::Detail,
     pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
-    pub(super) fold: [u32; 3],
+    pub(super) fold: [u32; 4],
     pub(super) fold_bounce_bits: u32,
     pub(super) turn_flags: [bool; 6],
     pub(super) tile_knobs: u16,
@@ -132,7 +132,7 @@ impl TimelineRowCtx {
         let (script_diffs, flatten_cm, wrap_code) = (s.full_codemode(session), s.flatten_code_mode(), s.wrap_code_blocks());
         let (reduced_motion, smooth_timeline, tiles) = (s.reduced_motion(), s.smooth_timeline(), s.timeline_tiles());
         let fold_sp = crate::disclosure::fold(k);
-        let fold = [sticky.to_bits(), fold_sp.duration.to_bits(), k.get(&crate::disclosure::FOLD_FEATHER).to_bits()];
+        let fold = [sticky.to_bits(), fold_sp.duration.to_bits(), k.get(&crate::disclosure::FOLD_FEATHER).to_bits(), k.get(&crate::knobs::ROW_GROWTH).to_bits()];
         let fold_bounce_bits = fold_sp.bounce.to_bits();
         let tile_knobs = if tiles { crate::activity::tiles::knobs_stamp(k) } else { 0 };
         let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);

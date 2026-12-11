@@ -606,7 +606,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
 
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, bool, u64);
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
-pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 3], crate::detail::Detail, [bool; 6], u16, u64);
+pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 6], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, Option<(u8, Option<i64>, bool)>);
 pub(super) type GroupInnerStamp = (u64, u64, u64, u64);
 pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, Option<GroupInnerStamp>, u64, u64);

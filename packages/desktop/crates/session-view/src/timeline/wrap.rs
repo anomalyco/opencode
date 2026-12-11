@@ -269,16 +269,20 @@ impl RowSpec {
         let row = col().w_full().max_w(max_w);
         let row = if pl > 0.0 { row.pl(pl) } else { row };
         let row = row.children(heading).child(el);
-        let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && s.smooth_timeline() {
+        let smooth = s.smooth_timeline();
+        let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && smooth {
             row.joined_row_face("bubble")
         } else { row };
         let k = s.knobs();
         if self.streaming {
             row.streaming(true).on_growth_settled_tx(crate::working::on_growth_settled::<S>)
         } else if matches!(self.content, RowContent::TurnTail { .. }) {
-            // The running turn's tail glides on the actions spring for normal status/footer
-            // transitions, and on the disclosure fold spring (matching standalone `th-` thoughts)
-            // for as long as its live thinking body is open or shutting.
+            // The running turn's tail glides on `growth(k)` (`0.32 s`) in smooth mode (matching
+            // arriving closed/compact rows) or `actions_tail(k)` (`0.34 s`) in plain mode for
+            // normal status/footer transitions, on `SLIDE` with zero feather while landing under a
+            // newly submitted prompt (matching `Gap` and `User` so `[gap, u-msg, tail]` link into
+            // one sequential growth run), and on the disclosure fold spring (matching standalone
+            // `th-` thoughts) for as long as its live thinking body is open or shutting.
             match tail_fold.unwrap_or(super::tail::TailFold::Actions) {
                 super::tail::TailFold::Closing => {
                     row.clip_soft(0.0).fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
@@ -286,8 +290,12 @@ impl RowSpec {
                 super::tail::TailFold::Open => {
                     row.fold_glide(crate::disclosure::fold(k)).fold_feather(0.0)
                 }
+                super::tail::TailFold::Landing => {
+                    row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(0.0)
+                }
                 super::tail::TailFold::Actions => {
-                    row.fold_glide(crate::knobs::actions_tail(k))
+                    let spring = if smooth { crate::knobs::growth(k) } else { crate::knobs::actions_tail(k) };
+                    row.fold_glide(spring)
                 }
             }
         } else if let Some(closing) = self.prompt_fold(s) {
@@ -302,7 +310,7 @@ impl RowSpec {
             // clears the footer band before "Pending" eases in, keeps opacity at 1.0 while mounted
             // across subsequent steers, and fades smoothly out on delivery unmount.
             let row = row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(12.0);
-            if s.smooth_timeline() && !s.reduced_motion() {
+            if smooth && !s.reduced_motion() {
                 let mut tr = rune::Transition::opacity()
                     .springs(rune::SpringPair::new(opencode_ui::roll::SLIDE, rune::Spring::new(0.16, 0.0)));
                 tr.insertion.opacity_window = (0.45, 1.0);
@@ -315,23 +323,30 @@ impl RowSpec {
             // a new prompt lands below) glide on SLIDE with zero feather mask over Copy/meta.
             row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(0.0)
         } else if self.folds() {
-            // A fold glides on its own quick spring, however long it is. Shutting, what it showed
-            // hangs below the header until it unmounts, and Rune clips a row only while its height
-            // moves: a short group lands first, and its steps flashed over the rows below (t1107).
-            // An open group is a container: a tool or file toggling inside it moves its height, so
-            // it feathers nothing and its cards and trailing Output rows are never faded or
-            // clipped by a child's fold (#1362). While closed (such as when mounting at the live
-            // tail), it keeps a proportional 10 pt feather instead of a 0 pt razor cut.
+            // Interactive open/close glides on the quick disclosure fold spring (`0.20 s`).
+            // Shutting, what it showed hangs below the header until it unmounts, and Rune clips a
+            // row only while its height moves: a short group lands first, and its steps flashed
+            // over the rows below (t1107). An open group is a container: a tool or file toggling
+            // inside it moves its height, so it feathers nothing and its cards and trailing Output
+            // rows are never faded or clipped by a child's fold (#1362). While closed (such as
+            // when mounting at the live tail), it keeps a proportional 10 pt feather; in smooth
+            // mode it glides on `growth(k)` (`0.32 s`, matching `TurnTail`) so newly arriving
+            // closed tool rows never outrun a shrinking `TurnTail` or reverse rows downward.
             let disc_state = s.expanded().get(&self.disclosure());
             let rising_tall = matches!(disc_state, Some(crate::disclosure::Disclosure::OpeningTail { skip, .. }) if skip > 0);
             let shutting_tail = matches!(disc_state, Some(crate::disclosure::Disclosure::Shutting { skip, .. }) if skip > 0);
             let fold_edge = k.get(&crate::disclosure::FOLD_FEATHER);
-            let (row, feather) = match self.fold_edge_state(s, body_open) {
+            let edge = self.fold_edge_state(s, body_open);
+            let (row, feather) = match edge {
                 FoldEdge::Closing => (row.clip_soft(0.0), if shutting_tail { 0.0 } else { fold_edge }),
                 FoldEdge::Open => (row, 0.0),
                 FoldEdge::Closed => (row, COMPACT_FEATHER.min(fold_edge)),
             };
-            let spring = if rising_tall { crate::knobs::growth(k) } else { crate::disclosure::fold(k) };
+            let spring = if rising_tall || (smooth && edge == FoldEdge::Closed) {
+                crate::knobs::growth(k)
+            } else {
+                crate::disclosure::fold(k)
+            };
             row.fold_glide(spring).fold_feather(feather)
         } else if matches!(self.content, RowContent::TurnDiff { .. }) {
             // Changed files open and shut their own height (`turn_diff`), so the row is their
@@ -342,12 +357,15 @@ impl RowSpec {
             row.fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
         } else if self.key.starts_with("a-") || matches!(self.content, RowContent::CompactionQueued(_)) {
             // Compact single-line subagent events and queued-compaction dividers use a proportional
-            // 10 pt bottom feather so a 24 pt stack mask never buries a 28 pt row on arrival.
+            // 10 pt bottom feather (on `growth(k)` in smooth mode so arrivals match `TurnTail`
+            // without overshoot, or `disclosure::fold(k)` in plain mode).
             let feather = COMPACT_FEATHER.min(k.get(&crate::disclosure::FOLD_FEATHER));
-            row.fold_glide(crate::disclosure::fold(k)).fold_feather(feather)
+            let spring = if smooth { crate::knobs::growth(k) } else { crate::disclosure::fold(k) };
+            row.fold_glide(spring).fold_feather(feather)
         } else if matches!(self.content, RowContent::TurnDivider(_)) {
             let feather = DIVIDER_FEATHER.min(k.get(&crate::disclosure::FOLD_FEATHER));
-            row.fold_glide(crate::disclosure::fold(k)).fold_feather(feather)
+            let spring = if smooth { crate::knobs::growth(k) } else { crate::disclosure::fold(k) };
+            row.fold_glide(spring).fold_feather(feather)
         } else {
             // Finished content opens in one quick glide, which a pinned timeline follows.
             row.arrives_whole()
