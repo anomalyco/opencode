@@ -595,7 +595,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>$ESC_ID</string><key>CFBundleURLSchemes</key><array><string>$ESC_SCHEME</string></array></dict></array>
-  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to OpenCode servers running on your local network.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to devices on your local network for SSH servers you add, commands you run in its terminals, and sites you open in the browser pane.</string>
   <key>NSMicrophoneUsageDescription</key><string>$ESC_PRODUCT uses the microphone when you dictate prompts or join voice sessions.</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

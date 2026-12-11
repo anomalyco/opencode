@@ -262,6 +262,7 @@
   "desktop.dialog.saveFile": "Save file",
   "desktop.documentsFolderUsage": "OpenCode uses files in your Documents folder for projects you open and commands you run there.",
   "desktop.downloadsFolderUsage": "OpenCode uses files in your Downloads folder for projects you open and commands you run there.",
+  "desktop.localNetworkUsage": "OpenCode connects to devices on your local network for SSH servers you add, commands you run in its terminals, and sites you open in the browser pane.",
   "desktop.menu.actualSize": "Actual Size",
   "desktop.menu.app": "OpenCode",
   "desktop.menu.ariaLabel": "OpenCode menu",
