@@ -183,6 +183,46 @@ describe("Watcher lifecycle", () => {
     ),
   )
 
+  it.effect("logs a native error with its directory and recovers on the next subscribe", () => {
+    const directory = path.resolve("/overflow")
+    const failure = new Error("ERROR_NOTIFY_ENUM_DIR")
+    const subscriptions: Array<() => Effect.Effect<void>> = []
+    const publishes: Array<(update: Watcher.Update) => void> = []
+    const errors: unknown[] = []
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Error") errors.push(message)
+    })
+    return Effect.gen(function* () {
+      const watcher = yield* Watcher.Service
+      const first = yield* watcher.subscribe({ path: directory, type: "directory" })
+      const drained = yield* first.pipe(Stream.runDrain, Effect.forkScoped({ startImmediately: true }))
+      yield* Effect.yieldNow
+      expect(subscriptions).toHaveLength(1)
+
+      yield* subscriptions[0]()
+      yield* Fiber.join(drained)
+      expect(errors).toEqual([["watcher callback failed", { path: directory, error: failure }]])
+
+      const recovered = yield* watcher.subscribe({ path: directory, type: "directory" })
+      const received = yield* recovered.pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+      yield* Effect.yieldNow
+      expect(subscriptions).toHaveLength(2)
+      const update = { path: path.join(directory, "recovered.ts"), type: "update" } as const
+      publishes[1](update)
+      expect(Option.getOrUndefined(yield* Fiber.join(received))).toEqual(update)
+    }).pipe(
+      withNative({
+        subscribe: (input) =>
+          Effect.sync(() => {
+            subscriptions.push(() => input.onError?.(failure) ?? Effect.void)
+            publishes.push(input.publish)
+            return { unsubscribe: () => Promise.resolve() }
+          }),
+      }),
+      Effect.provide(Logger.layer([logger])),
+    )
+  })
+
   it.effect("interrupting a consumer interrupts a pending acquisition", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
