@@ -155,6 +155,74 @@ function stitched(file: string, directory: string, flavor: typeof path.posix) {
   ]
 }
 
+/** One media file a reply names in another environment, as `linux:/work/a.png` or `win:C:\out\a.png`. */
+export interface PrefixedMention {
+  /** The mention as the reply wrote it. */
+  readonly text: string
+  readonly mime: string
+  /** The environment the file lives in, as `linux`, `macbook-m5` or `win`. */
+  readonly environment: string
+  /** The path in that environment, rooted. */
+  readonly path: string
+}
+
+/**
+ * The media files each of `texts` names in another environment, one list per text, each file once in it, first
+ * mention first. A mention is `environment:path`, as in `linux:/work/a.png`, `macbook-m5:~/renders/clip.mp4` or
+ * `win:C:\Users\me\deck.pptx`. A URL's scheme, a network path, a relative path and a drive-relative one name no file.
+ */
+export function mentionedPrefixedAssets(texts: ReadonlyArray<string>): PrefixedMention[][] {
+  return texts.map((text) => {
+    const found = new Map<string, PrefixedMention>()
+    // Code blocks hold commands and output, not files the reply shows.
+    for (const line of text.replace(FENCED_CODE, "").split("\n")) {
+      if (!ASSET_EXTENSION.test(line)) continue
+      for (const mention of mentions(line)) {
+        const prefixed = prefixedPath(mention)
+        if (!prefixed) continue
+        const key = `${prefixed.environment}:${prefixed.path}`
+        if (found.has(key)) continue
+        const mime = assetMime(prefixed.path, pathFlavor(prefixed.path))
+        if (!mime) continue
+        found.set(key, { text: mention, mime, environment: prefixed.environment, path: prefixed.path })
+      }
+    }
+    return [...found.values()]
+  })
+}
+
+// The URL schemes that name no file on an environment.
+const URL_SCHEMES: ReadonlySet<string> = new Set([
+  "http",
+  "https",
+  "file",
+  "data",
+  "media",
+  "ftp",
+  "mailto",
+  "ssh",
+  "ws",
+  "wss",
+])
+
+// `environment:path`, when the environment is a machine's name and the path is rooted in it.
+function prefixedPath(mention: string) {
+  // A glob, or a URL's query, names no one file; `@shot.png` is a mention of an attachment and `-o.mp4` a flag.
+  if (/[*?]/.test(mention) || /^[@-]/.test(mention)) return undefined
+  // The colon after one character is a drive's, as in C:/a.png, not an environment's.
+  const colon = mention.indexOf(":")
+  if (colon <= 1) return undefined
+  const environment = mention.slice(0, colon)
+  const rest = mention.slice(colon + 1)
+  // A scheme names no environment's file, and a doubled slash makes the rest a network path.
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(environment) || URL_SCHEMES.has(environment.toLowerCase())) return undefined
+  if (rest.startsWith("//") || networkPath(rest)) return undefined
+  const rooted =
+    rest.startsWith("/") || rest.startsWith("\\") || rest === "~" || /^~[\\/]/.test(rest) || /^[a-z]:[\\/]/i.test(rest)
+  if (!rooted) return undefined
+  return { environment, path: rest }
+}
+
 const FENCED_CODE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1[^\n]*$|(?![\s\S]))/gm
 
 /** The path module for a server's paths, which follow its own OS, judged from one of its absolute paths. */
