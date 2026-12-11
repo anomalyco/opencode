@@ -182,7 +182,7 @@ type Declared<T> = { [K in keyof T as string extends K ? never : number extends 
 /** Settings for a provider whose key an `authToken` can replace: one or the other, never both. */
 export type AuthTokenSettings =
   | { readonly authToken?: never }
-  | { readonly apiKey?: never; readonly authToken?: string }
+  | { readonly apiKey?: never; readonly authToken?: ApiKeyInput }
 
 export interface Input<A extends Apis, C extends Catalog = Catalog> {
   readonly id: string
@@ -274,7 +274,7 @@ const identify = <A extends Apis, C extends Catalog>(
  */
 const credential = <A extends Apis>(input: Input<A>, settings: Settings & ProviderPackage.Settings) => {
   const token = input.auth?.authToken === true ? settings.authToken : undefined
-  const bearer = typeof token === "string" ? custom(Auth.bearer(token)) : undefined
+  const bearer = isApiKeyInput(token) ? custom(Auth.bearer(token)) : undefined
   const key = keySource(settings.apiKey)
   const env = new Map<ReadonlyArray<string>, AuthSource>()
   return (auth: Auth.Authentication | undefined): AuthSource => {
@@ -290,6 +290,8 @@ const credential = <A extends Apis>(input: Input<A>, settings: Settings & Provid
 }
 
 const NONE: AuthSource = { type: "none" }
+
+const isApiKeyInput = (value: unknown): value is ApiKeyInput => typeof value === "string" || value instanceof Secret
 
 // An empty key reads the environment instead, as no key does.
 const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined =>
@@ -373,7 +375,7 @@ const bind = <A extends Apis, K extends Api.Kind>(
   const native = { ...rest, ...(isRecord(earlier) ? earlier : undefined), ...named }
   const connection = {
     baseURL:
-      token !== undefined && typeof token !== "string"
+      token !== undefined && !isApiKeyInput(token)
         ? invalid(input, "authToken must be a string")
         : apiKey !== undefined && token !== undefined
           ? invalid(input, "apiKey cannot be combined with authToken")

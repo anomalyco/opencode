@@ -35,6 +35,7 @@ export interface Credential {
 
 export interface Definition {
   readonly apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AuthError>
+  readonly withKey?: (credential: Credential) => Definition
   readonly andThen: (that: Definition) => Definition
   readonly orElse: (that: Definition) => Definition
   readonly pipe: <A>(f: (self: Definition) => A) => A
@@ -51,13 +52,26 @@ const credential = (load: Effect.Effect<Secret, CredentialError>): Credential =>
   return self
 }
 
-const auth = (apply: Definition["apply"]): Definition => {
+const auth = (apply: Definition["apply"], override?: (credential: Credential) => Definition): Definition => {
   const self: Definition = {
     apply,
-    andThen: (that) =>
-      auth((input) => apply(input).pipe(Effect.flatMap((headers) => that.apply({ ...input, headers })))),
+    ...(override === undefined ? {} : { withKey: override }),
+    andThen: (that) => {
+      const rightKey = that.withKey
+      return auth(
+        (input) => apply(input).pipe(Effect.flatMap((headers) => that.apply({ ...input, headers }))),
+        rightKey !== undefined
+          ? (credential) => auth(apply).andThen(rightKey(credential))
+          : override !== undefined
+            ? (credential) => override(credential).andThen(that)
+            : undefined,
+      )
+    },
     orElse: (that) =>
-      auth((input) => apply(input).pipe(Effect.catchTag("MissingCredentialError", () => that.apply(input)))),
+      auth(
+        (input) => apply(input).pipe(Effect.catchTag("MissingCredentialError", () => that.apply(input))),
+        override ?? that.withKey,
+      ),
     pipe: (f) => f(self),
   }
   return self
@@ -96,6 +110,9 @@ export const none = auth((input) => Effect.succeed(input.headers))
 export const remove = (name: string) => auth((input) => Effect.succeed(Headers.remove(input.headers, name)))
 
 export const custom = (apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AIError>) => auth(apply)
+
+export const withKey = (definition: Definition, override: (credential: Credential) => Definition): Definition =>
+  auth(definition.apply, override)
 
 const credentialInput = (source: ApiKeyInput | Credential) =>
   typeof source === "string" || source instanceof Secret ? optional(source, "value") : source
@@ -137,7 +154,7 @@ export const apiKey = (
     type: "api-key",
     env: typeof env === "string" ? [env] : env,
     header,
-    prefix: options.prefix ?? (header === "authorization" ? "Bearer " : ""),
+    prefix: options.prefix ?? (header.toLowerCase() === "authorization" ? "Bearer " : ""),
     ...(options.authToken === undefined ? {} : { authToken: options.authToken }),
   }
 }
@@ -155,11 +172,16 @@ export const apiKeyCredential = (env: ReadonlyArray<string>, key?: ApiKeyInput):
  * The definition for `auth` with the caller's key: `false` sends no credential, an explicit key wins over the
  * environment.
  */
+/** Renders a loaded `credential` with `format`'s header and prefix. */
+export const fromApiKey = (format: ApiKey, credential: Credential): Definition =>
+  fromCredential(credential, (secret) => ({ [format.header]: `${format.prefix}${secret}` }))
+
 export const fromAuthentication = (auth: Authentication | undefined, key?: ApiKeyInput | false): Definition => {
   if (auth === undefined) return none
   if (!isApiKey(auth)) return auth
-  if (key === false) return none
-  return fromCredential(apiKeyCredential(auth.env, key), (secret) => ({ [auth.header]: `${auth.prefix}${secret}` }))
+  const render = (credential: Credential) => fromApiKey(auth, credential)
+  if (key === false) return withKey(none, render)
+  return withKey(render(apiKeyCredential(auth.env, key)), render)
 }
 
 export const toAIError = (error: AuthError): AIError => {

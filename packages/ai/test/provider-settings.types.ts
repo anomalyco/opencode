@@ -2,9 +2,13 @@ import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Provider } from "../src/provider.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
 import { Azure } from "../src/providers/azure.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
+import { model as googleVertexMessages } from "../src/providers/google-vertex/messages.js"
 import { Groq } from "../src/providers/groq.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { Secret } from "../src/secret.js"
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
@@ -22,6 +26,11 @@ AmazonBedrock.amazonBedrock({ region: "us-west-2", profile: "dev", thinking: { t
 Azure.azure({ resourceName: "resource", apiVersion: "v1", reasoningEffort: "high" })
 OpenAI.openai({ organization: "org", reasoningEffort: "high" })
 Anthropic.anthropic({ authToken: "token", effort: "high" })
+Anthropic.anthropic({ authToken: Secret.make("token") })
+AnthropicCompatible.anthropicCompatible({ baseURL: "https://example.test/v1", authToken: Secret.make("token") })
+AmazonBedrock.amazonBedrock({ apiKey: Secret.make("key"), region: "us-east-1" })
+GoogleVertex.googleVertex({ accessToken: Secret.make("token"), project: "p", location: "us-central1" })
+googleVertexMessages("claude-sonnet-4-6", { accessToken: Secret.make("token"), project: "p", location: "us-central1" })
 
 // Options a provider doesn't declare go in `native`.
 Groq.groq({ native: { custom: true } })

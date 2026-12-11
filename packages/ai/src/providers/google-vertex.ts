@@ -49,7 +49,7 @@ export interface Location {
 /** Chat, Responses, Anthropic Messages and Mistral take project credentials only. */
 export type OAuthSettings<Options> = Provider.Settings<Options> &
   Location & {
-    readonly accessToken?: string
+    readonly accessToken?: ApiKeyInput
     readonly apiKey?: never
   }
 
@@ -201,7 +201,7 @@ export const googleVertex = (
   input: Provider.Settings<GeminiNativeOptionsInput> &
     Location &
     // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
-    (| { readonly accessToken?: string; readonly apiKey?: never }
+    (| { readonly accessToken?: ApiKeyInput; readonly apiKey?: never }
       | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput }
     ) = {},
 ) => {
@@ -234,26 +234,31 @@ export const googleVertex = (
       ),
     )
   const oauth = accessToken === undefined ? adc(scope) : Auth.bearer(accessToken)
-  const auth = Effect.isEffect(key)
-    ? Auth.custom((request) =>
-        key.pipe(
-          Effect.mapError(
-            (error) =>
-              new AIError({
-                reason: new AIError.Authentication({
-                  message: `Failed to resolve auth config: ${error.message}`,
-                  cause: error,
+  const expressKey = Provider.apiKey([], { header: "x-goog-api-key" })
+  const apiKeyAuth = (credential: Auth.Credential) => Auth.fromApiKey(expressKey, credential)
+  const auth = Auth.withKey(
+    Effect.isEffect(key)
+      ? Auth.custom((request) =>
+          key.pipe(
+            Effect.mapError(
+              (error) =>
+                new AIError({
+                  reason: new AIError.Authentication({
+                    message: `Failed to resolve auth config: ${error.message}`,
+                    cause: error,
+                  }),
                 }),
-              }),
+            ),
+            Effect.flatMap((resolved) =>
+              Auth.toEffect(resolved === undefined ? oauth : apiKeyAuth(Auth.apiKeyCredential([], resolved)))(request),
+            ),
           ),
-          Effect.flatMap((resolved) =>
-            Auth.toEffect(resolved === undefined ? oauth : Auth.header("x-goog-api-key", resolved))(request),
-          ),
-        ),
-      )
-    : key === undefined
-      ? oauth
-      : Auth.header("x-goog-api-key", key)
+        )
+      : key === undefined
+        ? oauth
+        : apiKeyAuth(Auth.apiKeyCredential([], key)),
+    apiKeyAuth,
+  )
   // Gemini, images and `:predict` embeddings; tuned models are deployed to `endpoints/{id}` outside `publishers/google`.
   const publisher = (modelID: string): Lazy<string> => {
     if (invalid !== undefined) return fail(invalid)

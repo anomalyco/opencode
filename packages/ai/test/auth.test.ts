@@ -110,4 +110,15 @@ describe("Auth", () => {
       expect(headers["x-existing"]).toBe("yes")
     }),
   )
+
+  it.effect("defaults Authorization header prefix to Bearer regardless of casing", () =>
+    Effect.gen(function* () {
+      const apiKey = Auth.apiKey("MY_KEY", { header: "Authorization" })
+      expect(apiKey.prefix).toBe("Bearer ")
+      expect(Auth.apiKey("MY_KEY", { header: "Authorization", prefix: "" }).prefix).toBe("")
+
+      const headers = yield* Auth.fromAuthentication(apiKey, "sk-test").apply(input)
+      expect(headers.authorization).toBe("Bearer sk-test")
+    }),
+  )
 })
