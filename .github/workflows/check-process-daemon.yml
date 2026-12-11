@@ -50,7 +50,7 @@ jobs:
 
   test:
     name: Core (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (github.repository == 'anomalyco/opencode' || !startsWith(matrix.os, 'blacksmith')) && matrix.os || (contains(matrix.os, 'windows') && 'windows-latest' || contains(matrix.os, 'macos') && 'macos-latest' || endsWith(matrix.os, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -82,7 +82,7 @@ jobs:
 
   windows:
     name: Windows (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (github.repository == 'anomalyco/opencode' || !startsWith(matrix.runner, 'blacksmith')) && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || contains(matrix.runner, 'macos') && 'macos-latest' || endsWith(matrix.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
     timeout-minutes: 45
     strategy:
       fail-fast: false

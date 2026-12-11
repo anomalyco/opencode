@@ -89,7 +89,7 @@ jobs:
             target: x86_64-apple-darwin
           - runner: blacksmith-6vcpu-macos-15
             target: aarch64-apple-darwin
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (github.repository == 'anomalyco/opencode' || !startsWith(matrix.runner, 'blacksmith')) && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || contains(matrix.runner, 'macos') && 'macos-latest' || endsWith(matrix.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
     env:
       PROTOCOL_VERSION: ${{ needs.checks.outputs.protocol }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -171,7 +171,7 @@ jobs:
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (github.repository == 'anomalyco/opencode' || !startsWith(matrix.runner, 'blacksmith')) && matrix.runner || (contains(matrix.runner, 'windows') && 'windows-latest' || contains(matrix.runner, 'macos') && 'macos-latest' || endsWith(matrix.runner, '-arm') && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
     timeout-minutes: 60
     defaults:
       run:
