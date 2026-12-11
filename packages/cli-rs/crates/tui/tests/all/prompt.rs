@@ -362,7 +362,7 @@ fn down_moves_through_a_multiline_prompt_when_history_is_unbound() {
     assert_eq!(textarea.cursor_offset(), "one\ntwo\n".len() as u32);
     assert!(setup.app.app().focused().is_some_and(|widget| widget.id() == textarea.id()));
     setup.app.press("down");
-    setup.wait("the subagent picker", || setup.app.text().contains("No active subagents"));
+    setup.wait("the subagent picker", || setup.app.text().contains("No subagents in this family yet"));
 }
 
 #[test]

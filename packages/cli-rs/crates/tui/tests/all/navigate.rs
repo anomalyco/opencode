@@ -553,7 +553,9 @@ fn home_and_end_navigate_a_subagent_transcript() {
     };
     let h = Nav { harness: support::mount(100, 30, deps), older: Arc::default(), failing: Arc::default() };
     let screen = h.wait_for("Message 19");
-    assert!(screen.contains("Subagents"), "{screen}");
+    // A child has no prompt: its strip stands in the prompt's place, its bottom cap on the screen's last row.
+    let rows: Vec<&str> = screen.lines().collect();
+    assert!(rows.len() == 30 && rows[28].contains("✓ done") && rows[29].starts_with("  ╹▀"), "{screen}");
     assert!(!screen.contains("Message 0\n") && !screen.contains("Message 0 "), "{screen}");
     h.press("home");
     let screen = h.wait_for("Message 0");

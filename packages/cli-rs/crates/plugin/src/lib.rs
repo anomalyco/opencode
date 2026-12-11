@@ -89,6 +89,11 @@ pub trait Host: 'static {
     /// The keymap plugin layers register on.
     fn keymap(&self) -> &DialogKeymap;
 
+    /// The frames `plugin`'s spinners turn through; `None` keeps the TUI's own.
+    fn spinner_frames(&self, _plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        None
+    }
+
     /// The JSON text of storage key `key` (already `plugin.<id>.<key>`), if stored.
     fn storage_read(&self, _key: &str) -> Option<String> {
         None

@@ -206,13 +206,14 @@ compact width ([`E12-vertical-tabs-stay-vertical.md`](../parity/deviations/E12-v
 ```text
 session frame (row)                              frame::SessionFrame, routes/session/
 ├── session pane (column)
+│   ├── child header    a subagent's breadcrumb      subagents::chrome
 │   ├── transcript      messages::list, sticky to the bottom
 │   ├── queued          the queued prompts
 │   ├── composer top    the `session.composer.top` plugin slot
-│   ├── composer        subagents, shell and terminals tabs; replaces what is below while it shows
 │   ├── permission      a pending permission request; the prompt hides while it shows
 │   ├── form            a pending form
-│   └── prompt          prompt::editor
+│   ├── prompt          prompt::editor; a subagent's session has none
+│   └── child strip     a subagent's state, usage and keys, in the prompt's place
 ├── right pane          a plugin's panel (panel::Host), or the selected terminal
 ├── pane handle         resizes the right pane
 └── sidebar             routes::session::sidebar, beside the session when the terminal is wide, or opened
@@ -237,7 +238,8 @@ toasts and view, and writes the name and mode to `cli.json` on a worker thread.
 - `routes/`: home, the session (transcript, tools, permission, forms, sidebar), a plugin's route;
 - `frame/`, `tabs/`, `panel/`: the shell and pane resizing, session tabs, plugin side panels;
 - `prompt/`: editor, autocomplete, history, stash, attachments, submit;
-- `composer/`, `terminal/`: the composer tabs, terminal panes;
+- `subagents/`, `terminal/`: the session popup (subagents, shells, scripts, terminals) and a subagent's chrome,
+  terminal panes;
 - `dialogs/`: one module for each dialog;
 - `features/`: startup, events, title, attention, links;
 - `plugins/`: the TUI's side of the plugin host, and the built-in plugins;

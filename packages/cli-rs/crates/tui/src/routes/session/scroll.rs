@@ -330,16 +330,6 @@ impl Inner {
                 inner.to_message(tui, false, true)
             }),
         ];
-        let unfocused = {
-            let app = tui.app.clone();
-            let textarea = tui.textarea.clone();
-            Condition::when(move || {
-                textarea
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|textarea| app.focused().is_none_or(|widget| widget.id() != textarea.id()))
-            })
-        };
         let layers = [
             KeymapLayer::global(commands),
             // Not while the media viewer covers the transcript.
@@ -353,11 +343,6 @@ impl Inner {
                     "session.half.page.up",
                     "session.half.page.down",
                 ]),
-            // In composer mode (a subagent session's open composer has no prompt), so Home and End still jump.
-            KeymapLayer::default()
-                .mode(crate::composer::MODE)
-                .enabled(unfocused)
-                .bindings(["session.first", "session.last"]),
             KeymapLayer::default().bindings([
                 "session.first",
                 "session.last",
