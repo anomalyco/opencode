@@ -302,6 +302,12 @@ export interface Capabilities {
      * stays declared, so list `remove` only for models that follow that announcement.
      */
     readonly updates?: ReadonlyArray<"add" | "remove" | "replace">
+    /**
+     * Accepts async tool calls: the model continues past a call whose result is `running` and takes the final result
+     * in a later request. Only protocols that lower async tools honor it, so far OpenAI Responses (`async: true` on the
+     * tool). Elsewhere, or unset, async tools are ordinary tools and running results fold into final ones.
+     */
+    readonly async?: boolean
   }
   readonly reasoning?: {
     readonly supported?: boolean

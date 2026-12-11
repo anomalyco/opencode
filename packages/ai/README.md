@@ -181,6 +181,27 @@ to JSON, so an unsupported model returns the provider's error. Calls, tool input
 use the `{ code }` object, and past calls replay the way the tool is declared in the current request, so the same
 history works with or without `freeform`.
 
+### Async tools
+
+A tool with `async: true` may answer after the model moves on. On OpenAI Responses models whose
+`capabilities.tools.async` is set (GPT-6 and later), it goes out with `async: true`, and a call answered with
+`running: true` gets no output until its final result arrives in a later request under the same `id`:
+
+```ts
+const messages = [
+  Message.user("Check the weather for Paris. Meanwhile, plan my day."),
+  first.message, // calls get_weather
+  Message.tool({ id: call.id, name: call.name, result: "Started.", resultType: "text", running: true }),
+]
+const second = await ai.generate({ model, tools: [get_weather], messages }) // the model keeps working
+messages.push(second.message, Message.tool({ id: call.id, name: call.name, result: "22°C and clear" }))
+```
+
+Replayed calls keep `async: true`. `loop` runs an async tool like any other and sends its final result. Other
+protocols and models send async tools as ordinary ones, and history folds each call's final result into its running
+result's place, so a model switch mid-session keeps the history valid. Anthropic's async tools aren't supported yet:
+Anthropic Messages folds them like any model without async tools, even when `capabilities.tools.async` is set.
+
 ### Structured output
 
 Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded

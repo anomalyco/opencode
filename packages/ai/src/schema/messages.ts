@@ -133,6 +133,8 @@ const toolResultPartSchema = Schema.Struct({
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   result: ToolResultValue,
+  /** Not the final result: the call is still running, and a later tool message carries its final result. */
+  running: Schema.optional(Schema.Literal(true)),
   providerExecuted: Schema.optional(Schema.Boolean),
   cache: Schema.optional(CacheHint),
   native: Schema.optional(NativeMetadata),
@@ -152,6 +154,7 @@ export const ToolResultPart = withStatics(decodesProviderMetadata(toolResultPart
     name: input.name,
     namespace: input.namespace,
     result: ToolResultValue.make(input.result, input.resultType),
+    ...(input.running ? { running: true } : {}),
     providerExecuted: input.providerExecuted,
     cache: input.cache,
     native: input.native ?? input.providerMetadata,
