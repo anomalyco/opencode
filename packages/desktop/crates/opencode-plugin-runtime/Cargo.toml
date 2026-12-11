@@ -21,12 +21,18 @@ opencode-plugin-spec = { path = "../opencode-plugin-spec" }
 opencode-ui = { path = "../opencode-ui" }
 rune.workspace = true
 rune-kit.workspace = true
-rune-psychoscript = { workspace = true, features = ["serde"] }
+# Precompiled-bytecode runtime only on wasm32 (drops all 15 oxc_* crates from app_bg.wasm);
+# native desktop re-enables `compiler` below for disk plugins, hot reload, and console eval.
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
 rune-theme-opencode.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.10"
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
+
+[build-dependencies]
+# Precompiles static host JS chunks (`chunk::eval` / `chunk::eval_call`) to stripped `.psbc`
+# bytecode on wasm32 so runtime JS compilation is omitted from the Wasm module.
+rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.3"
@@ -34,6 +40,8 @@ net-trust = { path = "../net-trust" }
 notify = "8"
 # The pairing QR code's encoder (Qr service), without its image or SVG renderers.
 qrcode = { version = "0.14", default-features = false }
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

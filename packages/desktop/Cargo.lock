@@ -3209,6 +3209,7 @@ dependencies = [
  "session-view",
  "sha2",
  "terminal",
+ "toml_edit",
  "ureq",
  "ureq-web",
  "url",

@@ -108,6 +108,7 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
 }
 
 fn setup(host: &mut Host<'_>, half: &Rc<Half>) -> JsResult<()> {
+    super::sources::register_host_chunks();
     let hot = opencode_plugin_runtime::contribs::register_modules(host)?;
     let sig_val = host.script_signal();
     let ctx = host.ctx();

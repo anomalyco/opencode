@@ -82,8 +82,9 @@ opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
-# The plugins (`plugin_host`), run on PsychoScript (JS).
-rune-psychoscript = { workspace = true, features = ["serde"] }
+# The plugins (`plugin_host`), run on PsychoScript (JS). Precompiled-bytecode runtime only on
+# wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
 rune-register.workspace = true
 rune = { workspace = true, features = ["avif"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
@@ -118,6 +119,7 @@ procwatch.workspace = true
 rune = { workspace = true, features = ["accessibility", "dbus", "keys-overlay", "metal-backend", "native-file-dialog", "svg", "tooling", "x11"] }
 rune-mac.workspace = true
 rune-notify.workspace = true
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
 win-install = { path = "../../crates/win-install" }
@@ -162,9 +164,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 [build-dependencies]
 # The exe's icon, version and manifest resources on Windows.
 win-install = { path = "../../crates/win-install", features = ["resources"] }
+# Built-in plugin manifest types + TOML parser for emitting wasm32 JSON manifests at build time.
+opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
 # The built-in plugins' `locales/*.json`, read into one table each at build time.
 serde_json.workspace = true
-# Precompiles built-in plugin JS modules to `.psbc` bytecode at build time (zero-GUI feature set).
+# Precompiles built-in plugin JS modules and host JS chunks to `.psbc` bytecode at build time (zero-GUI feature set).
 rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
 
 [lints]

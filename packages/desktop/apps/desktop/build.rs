@@ -1,7 +1,10 @@
 // The system DLLs loaded on first use: DELAY_LOADED, shared with the app as a library (apps/desktop-library).
 include!("delay_loaded.rs");
+// Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
+include!("host_chunks.rs");
 
 fn main() {
+    println!("cargo:rerun-if-changed=host_chunks.rs");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_WINDOW_TITLE");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_VERSION");
@@ -111,6 +114,8 @@ pub static CODE_LANGUAGES: &[(&str, &[&str])] = &[];
 #[allow(dead_code)]
 pub static HASHES: &[(&str, &str)] = &[];
 #[allow(dead_code)]
+pub static HOST_CHUNKS: &[(&str, u64, &[u8])] = &[];
+#[allow(dead_code)]
 pub static TSCONFIG: &str = \"\";
 ";
     let path = out.join("js_builtins.rs");
@@ -160,6 +165,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
     struct PluginBundle {
         id: String,
         files: Vec<(String, std::path::PathBuf)>,
+        manifest_json: Option<std::path::PathBuf>,
         scripts: Vec<(String, String)>,
         catalog: std::path::PathBuf,
     }
@@ -170,16 +176,24 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
             continue;
         }
         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut manifest_json: Option<std::path::PathBuf> = None;
         if wasm {
             if WASM_EXCLUDED_PLUGINS.contains(&id.as_str()) || (id == "microsoft-office" && !office) {
                 continue;
             }
             println!("cargo:rerun-if-changed={}", toml.display());
-            if let Ok(manifest_src) = std::fs::read_to_string(&toml)
-                && !manifest_runs_on_web(&manifest_src)
-            {
+            let manifest_src = std::fs::read_to_string(&toml)
+                .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
+            let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
+                .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
+            if !manifest.os.is_empty() && !manifest.os.contains(&opencode_plugin_spec::Platform::Web) {
                 continue;
             }
+            let json = serde_json::to_string(&manifest)
+                .unwrap_or_else(|e| panic!("serialize built-in plugin manifest {id}: {e}"));
+            let json_path = out.join(format!("manifest-{id}.json"));
+            write_if_changed(&json_path, json.as_bytes());
+            manifest_json = Some(json_path);
         }
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
@@ -233,16 +247,17 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
         if let Some(langs) = code_languages(&js_sources) {
             writeln!(languages, "    ({id:?}, &{langs:?}),").ok();
         }
-        bundles.push(PluginBundle { id, files, scripts, catalog });
+        bundles.push(PluginBundle { id, files, manifest_json, scripts, catalog });
     }
 
     // Precompile every built-in script module in parallel across host cores into `.psbc`.
+    // On wasm32, strip embedded JS source text from `.psbc` bytecode to save ~504 KB raw.
     let jobs: Vec<(usize, &str, &str, &str)> = bundles
         .iter()
         .enumerate()
         .flat_map(|(idx, b)| b.scripts.iter().map(move |(rel, src)| (idx, b.id.as_str(), rel.as_str(), src.as_str())))
         .collect();
-    let compiled = precompile_jobs(&jobs);
+    let compiled = precompile_jobs(&jobs, wasm);
     let mut psbc_by_plugin: Vec<Vec<(&str, std::path::PathBuf)>> = vec![Vec::new(); bundles.len()];
     for ((plugin_idx, id, rel, _), result) in jobs.iter().zip(compiled) {
         let bytes = result.unwrap_or_else(|msg| panic!("failed to precompile built-in plugin {id}/{rel}: {msg}"));
@@ -273,9 +288,19 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
             if compiled_paths.contains(rel.as_str()) {
                 continue;
             }
+            // On wasm32, replace raw `plugin.toml` with its build-time serialized
+            // `plugin.manifest.json` so `opencode-plugin-runtime` omits `toml_edit` / `winnow`.
+            if wasm && rel == "plugin.toml" {
+                continue;
+            }
             let name = format!("FILE_{}", consts.lines().count());
             writeln!(consts, "const {name}: &str = include_str!({:?});", path.display().to_string()).ok();
             writeln!(code, "        ({rel:?}, {name}),").ok();
+        }
+        if let Some(manifest_path) = &bundle.manifest_json {
+            let name = format!("FILE_{}", consts.lines().count());
+            writeln!(consts, "const {name}: &str = include_str!({:?});", manifest_path.display().to_string()).ok();
+            writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
         }
         code.push_str("    ], &[\n");
         for (rel, psbc_path) in psbc_files {
@@ -289,20 +314,17 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
     languages.push_str("];\n");
     hashes.push_str("];\n");
     code = consts + &code + &contributions + &signals + &languages + &hashes;
+    if wasm {
+        emit_wasm_host_chunks(manifest_dir, out, &mut code);
+    } else {
+        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, u64, &[u8])] = &[];\n");
+    }
     let tsconfig = root.join("tsconfig.json");
     println!("cargo:rerun-if-changed={}", tsconfig.display());
     writeln!(code, "#[allow(dead_code)]\npub static TSCONFIG: &str = include_str!({:?});", tsconfig.display().to_string()).ok();
     write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
 
-    fn write_if_changed(path: &std::path::Path, bytes: &[u8]) {
-        if std::fs::read(path).ok().as_deref() != Some(bytes)
-            && let Err(e) = std::fs::write(path, bytes)
-        {
-            panic!("write {}: {e}", path.display());
-        }
-    }
-
-    fn precompile_jobs(jobs: &[(usize, &str, &str, &str)]) -> Vec<Result<Vec<u8>, String>> {
+    fn precompile_jobs(jobs: &[(usize, &str, &str, &str)], strip_source: bool) -> Vec<Result<Vec<u8>, String>> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         if jobs.is_empty() {
             return Vec::new();
@@ -321,7 +343,12 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
                     break;
                 }
                 let (_, _, rel, src) = jobs[idx];
-                let res = rune_psychoscript::precompile_module(rel, src).map_err(|e| e.message);
+                let res = if strip_source {
+                    rune_psychoscript::precompile_module_stripped(rel, src)
+                } else {
+                    rune_psychoscript::precompile_module(rel, src)
+                }
+                .map_err(|e| e.message);
                 local.push((idx, res));
             }
             local
@@ -422,103 +449,6 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
             }
         }
     }
-}
-
-/// Whether a `plugin.toml` manifest allows running on `web` (`wasm32`): `true` when top-level
-/// `os` is omitted, empty, or includes `"web"`, and `false` when `os` restricts the plugin to
-/// native platforms (for example `os = ["windows"]` or `os = ["macos", "linux", "windows"]`).
-fn manifest_runs_on_web(toml: &str) -> bool {
-    let mut in_os_array = false;
-    let mut in_multiline: Option<&'static str> = None;
-    let mut array_buf = String::new();
-    for raw_line in toml.lines() {
-        if let Some(delim) = in_multiline {
-            if raw_line.contains(delim) {
-                in_multiline = None;
-            }
-            continue;
-        }
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        for delim in ["\"\"\"", "'''"] {
-            if line.matches(delim).count() % 2 == 1 {
-                in_multiline = Some(delim);
-            }
-        }
-        if !in_os_array {
-            if line.starts_with('[') {
-                // Reached a `[table]` or `[[array]]` header; top-level manifest keys are done.
-                break;
-            }
-            let Some((key, rest)) = line.split_once('=') else {
-                continue;
-            };
-            if key.trim() != "os" {
-                continue;
-            }
-            let Some(after_open) = rest.trim_start().strip_prefix('[') else {
-                return true;
-            };
-            if let Some((inside, _)) = after_open.split_once(']') {
-                return os_list_allows_web(inside);
-            }
-            in_os_array = true;
-            array_buf.push_str(after_open);
-            array_buf.push(' ');
-        } else if let Some((inside, _)) = line.split_once(']') {
-            array_buf.push_str(inside);
-            return os_list_allows_web(&array_buf);
-        } else {
-            array_buf.push_str(line);
-            array_buf.push(' ');
-        }
-    }
-    true
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    for (i, &b) in line.as_bytes().iter().enumerate() {
-        if let Some(q) = quote {
-            if q == b'"' && escaped {
-                escaped = false;
-                continue;
-            }
-            if q == b'"' && b == b'\\' {
-                escaped = true;
-            } else if b == q {
-                quote = None;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = Some(b);
-        } else if b == b'#' {
-            return &line[..i];
-        }
-    }
-    line
-}
-
-fn os_list_allows_web(items: &str) -> bool {
-    let mut any = false;
-    for raw in items.split(',') {
-        let item = raw.trim();
-        if item.is_empty() {
-            continue;
-        }
-        let platform = item
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-            .unwrap_or(item);
-        any = true;
-        if platform == "web" {
-            return true;
-        }
-    }
-    !any
 }
 
 /// A plugin's catalogs (`locales/<lang>.json` over `locales/fill/<lang>.json`, flat objects of strings) as one table of

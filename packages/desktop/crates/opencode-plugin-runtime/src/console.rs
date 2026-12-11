@@ -255,6 +255,13 @@ pub fn eval_here(ctx: &mut HostCtx<'_>, source: &str) -> Result<String, String> 
 
 /// Compiles `source` as an expression (`return (<source>);`) first, else as statements.
 pub fn compile(ctx: &mut HostCtx<'_>, source: &str) -> Result<JsFn, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (ctx, source);
+        return Err("console evaluation is disabled in web builds (no runtime JS compiler)".to_owned());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let expr = format!("return (function(require) {{ return (function() {{ return ({source}); }}); }});");
     let block = format!("return (function(require) {{ return (function() {{\n{source}\n}}); }});");
     let factory = ctx
@@ -265,6 +272,7 @@ pub fn compile(ctx: &mut HostCtx<'_>, source: &str) -> Result<JsFn, String> {
     let val = crate::js::call_fn_val(ctx, factory, Val::UNDEFINED, &[req])
         .map_err(|e| e.message)?;
     JsFn::pin(ctx, val).ok_or_else(|| "console: compiled snippet was not callable".to_owned())
+    }
 }
 
 /// Borrows a [`Data`] tree and implements [`serde::Serialize`] directly with the exact same JSON
