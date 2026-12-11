@@ -38,14 +38,15 @@ export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatal
   const after = new Set(current.blocks.map(CodeModeCatalog.key))
   const upserted = current.blocks.filter((block) => before.get(CodeModeCatalog.key(block)) !== block.text)
   const removed = previous.blocks.filter((block) => !after.has(CodeModeCatalog.key(block)))
-  // A gone namespace takes the blocks under it along. One whose line went but still has something under it, such as a
-  // nested namespace that lost its description, only loses its line.
-  const live = (name: string) =>
-    current.blocks.some(
-      (block) => block._tag !== "other" && block._tag !== "more" && block.path.join(".").startsWith(`${name}.`),
-    )
-  const dropped = removed.flatMap((block) => (block._tag === "namespace" ? [block.path.join(".")] : []))
-  const gone = dropped.filter((name) => !live(name))
+  // A namespace is gone, taking the blocks under it along, only when its top-level namespace is. A nested one whose line
+  // went under a listed top-level namespace may have been removed or may only have lost its description: the blocks
+  // can't tell, so the model is told to search instead of not to call.
+  const listedTop = new Set(
+    current.blocks.flatMap((block) => (block._tag === "namespace" && block.path.length === 1 ? block.path : [])),
+  )
+  const dropped = removed.flatMap((block) => (block._tag === "namespace" ? [block.path] : []))
+  const gone = dropped.filter((path) => !listedTop.has(path[0]!)).map((path) => path.join("."))
+  const unlistedEntries = dropped.filter((path) => listedTop.has(path[0]!)).map((path) => path.join("."))
   // Named once: a gone namespace's nested ones go with it.
   const outer = gone.filter((name) => !gone.some((parent) => name.startsWith(`${parent}.`)))
   const kept = removed.filter(
@@ -100,11 +101,8 @@ export function update(previous: CodeModeCatalog.Catalog, current: CodeModeCatal
       ".",
     ),
     ...section(
-      "Namespace entries removed (their tools are unchanged):",
-      dropped
-        .filter(live)
-        .map((name) => `\`${name}\``)
-        .join(", "),
+      "Namespace entries removed (search before calling):",
+      unlistedEntries.map((name) => `\`${name}\``).join(", "),
       " ",
       ".",
     ),

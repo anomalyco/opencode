@@ -288,7 +288,7 @@ describe("CodeModeInstructions.update", () => {
         : entry,
     )
     expect(update(world, withoutWorktree)).toBe(
-      "Code Mode catalog updated.\n\nNamespaces no longer available (do not call): `opencode.worktree`.",
+      "Code Mode catalog updated.\n\nNamespace entries removed (search before calling): `opencode.worktree`.",
     )
     const dashed = (pinnedTool: boolean) =>
       namespace("context-7", [
@@ -320,10 +320,23 @@ describe("CodeModeInstructions.update", () => {
       ),
     ]
     expect(update(session("Sessions."), session())).toBe(
-      "Code Mode catalog updated.\n\nNamespace entries removed (their tools are unchanged): `opencode.session`.",
+      "Code Mode catalog updated.\n\nNamespace entries removed (search before calling): `opencode.session`.",
     )
     expect(update(session(), session("Sessions."))).toBe(
       "Code Mode catalog updated.\n\nAdded or updated namespaces (replaces any earlier entry):\n- opencode.session // Sessions.",
+    )
+  })
+
+  test("tells the model to search, not to stop calling, when a nested namespace with only unlisted tools loses its line", () => {
+    const deep = (description?: string) => [
+      namespace("a", [namespace("b", [namespace("c", [tool("run", "Run.")], description)], "B tools.")], "A tools."),
+    ]
+    expect(update(deep("C tools."), deep())).toBe(
+      "Code Mode catalog updated.\n\nNamespace entries removed (search before calling): `a.b.c`.",
+    )
+    // With the top-level namespace gone, its nested ones go with it.
+    expect(update(deep("C tools."), [tool("other", "Other.")])).toContain(
+      "Namespaces no longer available (do not call): `a`.",
     )
   })
 
