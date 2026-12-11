@@ -678,6 +678,26 @@ describe("Transcription", () => {
     ),
   )
 
+  it.effect("keeps the AssemblyAI transcript ID when start returns an unknown status", () =>
+    Effect.gen(function* () {
+      const job = yield* Transcription.start({
+        model: assemblyai,
+        audio: Media.url("https://example.test/a.mp3", { mediaType: "audio/mpeg" }),
+      })
+      expect(job).toEqual({ id: "tr-1" })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(JSON.stringify({ id: "tr-1", status: "waiting" }), {
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
+
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)

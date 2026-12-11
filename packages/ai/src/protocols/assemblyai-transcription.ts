@@ -138,6 +138,8 @@ const decodeStart = Effect.fn("AssemblyAITranscription.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeTranscript(response)
+  if (!Object.hasOwn(STATUS, output.value.status))
+    return { token: output.value.id, status: { status: "running" as const } }
   return { token: output.value.id, status: yield* jobStatus(output) }
 })
 

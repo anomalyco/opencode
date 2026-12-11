@@ -146,9 +146,11 @@ const decodeStart = Effect.fn("OpenRouterVideo.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeStartResponse(response)
+  const raw = output.value.status ?? "pending"
+  if (!Object.hasOwn(STATUS, raw)) return { token: output.value.id, status: { status: "running" as const } }
   return {
     token: output.value.id,
-    status: yield* output.status(STATUS, output.value.status ?? "pending", () => failed(output, undefined)),
+    status: yield* output.status(STATUS, raw, () => failed(output, undefined)),
   }
 })
 
