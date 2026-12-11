@@ -63,8 +63,14 @@ pub trait Platform: Send + Sync + 'static {
         false
     }
 
-    /// Whether quitting with an update staged installs it on the way out (`platform.ts:30`:
-    /// `autoInstallOnAppQuit = process.platform === "darwin"` — macOS only).
+    /// Whether this platform install supports installing a staged update on quit (macOS, owned
+    /// Windows installs, and writable Linux AppImages). Reflects platform capability, independent
+    /// of whether the user opted in.
+    fn supports_install_on_quit(&self) -> bool {
+        false
+    }
+
+    /// Whether quitting with an update staged installs it on the way out (`opencode#66501`).
     fn installs_on_quit(&self) -> bool {
         false
     }
@@ -99,7 +105,8 @@ pub trait Platform: Send + Sync + 'static {
 }
 
 /// This build's updater, or `None` where none runs (a development build, a build without a
-/// release feed, a bare `cargo` binary on macOS). Linux only checks: it offers the download.
+/// release feed, a bare `cargo` binary on macOS). On Linux, writable AppImages update in-app;
+/// `.deb`, `.rpm`, and non-writable AppImages offer the direct download link.
 pub fn make(exe: &Path, version: &str, build_channel: &str, updates: PathBuf) -> Option<Arc<dyn Platform>> {
     #[cfg(target_os = "macos")]
     {

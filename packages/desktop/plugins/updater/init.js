@@ -195,13 +195,10 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     const isDesktop = App.Platform !== "web";
-    // Linux builds open external package download links via xdg-open and never stage in-app updates.
-    const supportsInstallOnQuit = App.Platform === "macos" || App.Platform === "windows";
+    const supportsInstallOnQuit = isDesktop;
     const settingsEntries = [{ id: "settings-release-notes", title: I18n.T("releaseNotes.title") }];
     if (isDesktop) {
         settingsEntries.push({ id: "settings-auto-check", title: I18n.T("autoCheck.title") });
-    }
-    if (supportsInstallOnQuit) {
         settingsEntries.push({ id: "settings-install-on-quit", title: I18n.T("installOnQuit.title") });
     }
     settingsEntries.push({ id: "settings-check-updates", title: I18n.T("check.title") });

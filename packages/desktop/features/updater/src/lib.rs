@@ -12,9 +12,12 @@
 //!   Authenticode), stages it beside the install folder, and swaps the folders once the app exits
 //!   (`apply.rs`, the app's own executable as the helper) on Restart to update, or without
 //!   relaunching on quit when the opt-in "Install updates on quit" setting is on (`opencode#66501`).
-//! - **Linux** (`linux.rs`): AppImage, `.deb` and `.rpm` builds check the release feed and open
-//!   the direct package download link via `xdg-open`, never staging or replacing packages in-app
-//!   or on quit. Snap, Flatpak, distro packages and bare binaries disable the updater.
+//! - **Linux** (`linux.rs`): writable AppImages download, verify (size, SHA-256, and
+//!   `--appimage-extract-and-run --version`), atomically replace the running AppImage in place,
+//!   and relaunch (or swap in place on quit when "Install updates on quit" is enabled), falling
+//!   back to the direct HTTPS download link on failure. `.deb`, `.rpm`, and non-writable
+//!   AppImages open the direct download link via `xdg-open`. Snap, Flatpak, distro packages,
+//!   and bare binaries disable the updater.
 //!
 //! Stable builds follow `stable.json`; other builds with the updater enabled follow `dev.json`.
 //! They check ten seconds after launch and every ten minutes, also while an update is staged so a
@@ -342,6 +345,14 @@ static HANDOFF_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// Whether this quit installs an update (its helper replaces the app once this process exits).
 pub fn installs_on_quit() -> bool {
     QUIT_INSTALL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Whether the active platform updater supports installing staged updates on quit (macOS, owned
+/// Windows installs, and writable Linux AppImages).
+pub fn supports_install_on_quit(s: &dyn UpdaterHost) -> bool {
+    s.updater()
+        .service_ref()
+        .is_some_and(|svc| svc.borrow().supports_install_on_quit())
 }
 
 /// Whether an updater handoff triggered this quit or relaunch.

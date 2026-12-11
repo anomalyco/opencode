@@ -305,6 +305,11 @@ impl UpdaterService {
         self.platform.get().is_some_and(|p| p.relaunches())
     }
 
+    /// Whether this build's platform supports installing staged updates on quit.
+    pub fn supports_install_on_quit(&self) -> bool {
+        self.platform.get().is_some_and(|p| p.supports_install_on_quit())
+    }
+
     /// Feeds the worker's results to the machine; true when the snapshot changed. At rest: one
     /// empty channel read and two atomic loads, no allocation.
     pub fn poll(&mut self) -> bool {
@@ -395,7 +400,7 @@ impl UpdaterService {
         match &event {
             Event::ApplyFailed(why) => self.apply_error = Some(why.clone()),
             Event::StageSucceeded(_) => self.stage_backoff.reset(),
-            Event::StageFailed(attempt, err) => {
+            Event::StageFailed(attempt, err) | Event::StageFallback(attempt, _, err) => {
                 if let Some(version) = self.staging_version(*attempt).map(str::to_owned) {
                     self.stage_backoff.record_failure(version, err.clone(), Instant::now());
                 }

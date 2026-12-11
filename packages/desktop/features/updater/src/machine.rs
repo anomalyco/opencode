@@ -482,7 +482,10 @@ fn refresh_settled(meta: &Meta, version: &str, refresh: &Refresh, state: &State,
         (Refresh::Checking { waiters, .. }, Event::CheckFailed(_, message) | Event::StageFailed(_, message)) => {
             with_checks(ready, waiters.clone(), vec![staged_refresh_failed(version, &message)])
         }
-        (Refresh::Staging { waiters, .. }, Event::CheckFailed(_, message) | Event::StageFailed(_, message)) => {
+        (
+            Refresh::Staging { waiters, .. },
+            Event::CheckFailed(_, message) | Event::StageFailed(_, message) | Event::StageFallback(_, _, message),
+        ) => {
             with_checks(ready, waiters.to_vec(), vec![staged_refresh_failed(version, &message)])
         }
         _ => (state.clone(), Vec::new()),
@@ -514,7 +517,7 @@ fn restart_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter],
         (Plan::Checking { waiters, .. }, Event::CheckFailed(_, message)) => {
             restart(state, version, waiters.clone(), vec![staged_refresh_failed(version, &message)])
         }
-        (Plan::Staging { waiters, .. }, Event::StageFailed(_, message)) => {
+        (Plan::Staging { waiters, .. }, Event::StageFailed(_, message) | Event::StageFallback(_, _, message)) => {
             restart(state, version, waiters.to_vec(), vec![staged_refresh_failed(version, &message)])
         }
         (Plan::Staging { next, waiters, .. }, Event::StageSucceeded(_)) => restart(state, next, waiters.to_vec(), vec![Effect::PersistSet(next.clone())]),

@@ -5,7 +5,7 @@ const ui = require("@opencode/ui");
 
 const view = {};
 
-// Preferences > Updates: Release notes, desktop automatic checks (opencode#68277), macOS/Windows
+// Preferences > Updates: Release notes, desktop automatic checks (opencode#68277), desktop
 // opt-in Install updates on quit (opencode#66501), and Check for updates.
 view.section = function (i18n, v, input) {
     const rows = [

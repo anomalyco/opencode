@@ -43,7 +43,7 @@ pub struct Found {
 
 impl Found {
     /// Whether `sha256` matches either the primary target or its fallback archive.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn matches_sha256(&self, sha256: &str) -> bool {
         self.target.sha256 == sha256 || self.fallback.as_ref().is_some_and(|fb| fb.sha256 == sha256)
     }
@@ -383,7 +383,7 @@ impl Engine {
 }
 
 /// Lowercase hex of `bytes`, one exact-size allocation instead of a `String` per byte.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -422,7 +422,7 @@ pub fn read_installed_sha(running_version: &str) -> Option<String> {
 }
 
 /// Probes whether `dir` accepts file creation and deletion by this process.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub fn probe_writable_dir(dir: &Path) -> std::io::Result<()> {
     let probe = dir.join(format!(".opencode-rune-update-probe-{}", std::process::id()));
     std::fs::OpenOptions::new()

@@ -237,6 +237,10 @@ impl Platform for Windows {
         self.hand_off(true)
     }
 
+    fn supports_install_on_quit(&self) -> bool {
+        self.owned
+    }
+
     /// Opt-in install-on-quit (`packages/gui-plugins/src/updater/platform.ts`, `opencode#66501`).
     fn installs_on_quit(&self) -> bool {
         self.owned && super::install_on_quit_enabled()
