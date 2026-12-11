@@ -90,6 +90,7 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(Options.fields), "contextManagement"],
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
   supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })

@@ -341,6 +341,7 @@ describe("protocol wrappers", () => {
     const wrapped = gatewayProtocol(AnthropicMessages.protocol, {
       id: "gateway-anthropic",
       prepare: (request) => Effect.succeed({ request, body: {} }),
+      nativeKeys: [],
     })
     expect(wrapped.toolUpdates).toBe(AnthropicMessages.protocol.toolUpdates)
 

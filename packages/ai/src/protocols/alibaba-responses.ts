@@ -39,6 +39,7 @@ const tools = {
 
 export const protocol = Protocol.make({
   id: adapter.id,
+  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(Options.fields)],
   body: {
     from: Effect.fn("AlibabaResponses.fromRequest")(function* (req) {
       const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})

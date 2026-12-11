@@ -42,6 +42,7 @@ const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (request: LL
 export const protocol = Protocol.make({
   id: "meta-messages",
   body: { from: fromRequest },
+  nativeKeys: AnthropicMessages.nativeKeys,
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,

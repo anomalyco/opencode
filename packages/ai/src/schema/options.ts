@@ -139,6 +139,7 @@ export interface TransportOptions {
 /** The fields every request shares, whatever its modality. */
 export interface BaseRequest<Model, Options = NativeOptions> {
   readonly model: Model
+  /** Provider options. Keys the model's API types map to its own fields; any other key is sent as written. */
   readonly native?: Options
   readonly http?: RequestHttpOptions
   /** This call's API key, sent the way the model's API sends one; it wins over the provider's credential. */
