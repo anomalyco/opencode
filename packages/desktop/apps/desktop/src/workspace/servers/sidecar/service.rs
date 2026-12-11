@@ -13,12 +13,22 @@ use std::time::Duration;
 
 use rune::time::Instant;
 
-pub(super) use super::probe::{Endpoint, Info, PtyMode, auth_header, normalize_origin, read_info};
+pub(super) use super::probe::{
+    ERR_INCOMPATIBLE_PROTOCOL, ERR_START_FAILED, Endpoint, Info, PtyMode, auth_header, normalize_origin, read_info,
+};
 use super::probe::{
     Decision, ProbeAgent, ProbeOutcome, ServiceState, decide, matches_version, probe_result, same_info,
     same_registration,
 };
 use super::{process, pty_handoff};
+
+/// Verified running service endpoint paired with its registered PID and `/api/info` version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Discovered {
+    pub(super) endpoint: Endpoint,
+    pub(super) pid: u32,
+    pub(super) version: Option<String>,
+}
 
 /// After SIGTERM, a service has this many milliseconds to tear down before it reports what is
 /// stuck and exits (`shutdownDeadline`, `packages/client/src/service.ts:37-38`).
@@ -71,13 +81,26 @@ pub(super) const QUIT_TIMING: EnsureTiming = EnsureTiming {
     ..DEFAULT_TIMING
 };
 
+/// User-facing retry notice emitted when `ensure` loops on a competing or restarting service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetryNotice {
+    Competing,
+    Startup { attempt: u32 },
+}
+
+pub(super) const ERR_TIMED_OUT: &str = "Timed out waiting for the background service to start";
+
+pub(super) fn is_timed_out_error(message: &str) -> bool {
+    message == ERR_TIMED_OUT || message == opencode_i18n::t!("rune.sidecar.startTimedOut")
+}
+
 pub(super) struct EnsureOptions<'a> {
     pub(super) file: &'a Path,
     pub(super) version: Option<&'a str>,
     pub(super) command: &'a [String],
     pub(super) env: &'a BTreeMap<String, String>,
     pub(super) timing: EnsureTiming,
-    pub(super) on_retry: &'a dyn Fn(String),
+    pub(super) on_retry: &'a dyn Fn(RetryNotice),
 }
 
 /// Resolves `<XDG_STATE_HOME || <home>/.local/state>` from `var`
@@ -101,7 +124,7 @@ const NON_OPENCODE_REJECT_ATTEMPTS: u32 = 3;
 const REJECTED_REPROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Service.discover() (packages/client/src/promise/service.ts:16-22).
-pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<Endpoint> {
+pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<Discovered> {
     let info = read_info(file)?;
     let mut agent = ProbeAgent::new(DEFAULT_TIMING.request_timeout);
     let ProbeOutcome::Service(found) = probe_result(&info, &mut agent) else {
@@ -113,7 +136,7 @@ pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<En
     if !matches_version(found.version.as_deref(), required_version) {
         return None;
     }
-    Some(found.endpoint)
+    Some(Discovered { endpoint: found.endpoint, pid: found.info.pid, version: found.version })
 }
 
 const STDERR_LIMIT: usize = 8 * 1024;
@@ -441,7 +464,7 @@ impl PollBackoff {
 }
 
 /// Service.ensure() (packages/client/src/promise/service.ts:24-95).
-pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<Endpoint, String> {
+pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<Discovered, String> {
     let deadline = Instant::now() + opts.timing.promise_timeout;
     let mut pool = ContenderPool::new(opts.timing);
     let mut agent = ProbeAgent::new(opts.timing.request_timeout);
@@ -568,7 +591,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 Decision::Fail(err) => return Err(err),
                 Decision::Reuse => {
                     pty_handoff::complete(opts.file, &svc.info);
-                    return Ok(svc.endpoint);
+                    return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version });
                 }
                 Decision::Replace { pty } => {
                     replaces = replaces.saturating_add(1);
@@ -578,7 +601,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     );
                     if replaces >= 2 && reported == RetryReport::Quiet {
                         reported = RetryReport::Reported;
-                        (opts.on_retry)(opencode_i18n::t!("rune.sidecar.competing").into());
+                        (opts.on_retry)(RetryNotice::Competing);
                     }
                     pool.evict(svc.info.pid);
                     let _ = stop(opts.file, pty, opts.timing);
@@ -594,7 +617,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     && decide(&svc, opts.version) == Decision::Reuse
                 {
                     pty_handoff::complete(opts.file, &svc.info);
-                    return Ok(svc.endpoint);
+                    return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version });
                 }
                 return Err(failed);
             }
@@ -611,7 +634,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     eprintln!("opencode-rune: retrying local OpenCode background service start (attempt #{spawns}, pid {})", contender.pid);
                     if reported == RetryReport::Quiet {
                         reported = RetryReport::Reported;
-                        (opts.on_retry)(opencode_i18n::t!("rune.sidecar.retrying", attempt = spawns));
+                        (opts.on_retry)(RetryNotice::Startup { attempt: spawns });
                     }
                 }
                 pool.add(contender);

@@ -61,7 +61,15 @@ fn sync_wake(s: &App, want_due: Option<f64>, tx: &mut Tx) {
 }
 
 enum Answer {
-    Probe { key: ServerKey, attempt: Attempt, result: ProbeResult, discovered: Option<opencode_kit::client::Server> },
+    Probe {
+        key: ServerKey,
+        attempt: Attempt,
+        result: ProbeResult,
+        pid: Option<u32>,
+        sidecar_gen: u64,
+        notice_gen: u64,
+        discovered: Option<opencode_kit::client::Server>,
+    },
     /// Its home folder, asked for once it answers (`sync.data.path.home`), after the probe's
     /// answer: a server that just started takes seconds over it.
     Home { key: ServerKey, home: String },
@@ -216,7 +224,7 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
     }
     let answers: Vec<Answer> = HEALTH.with_borrow(|h| h.answers.1.try_iter().collect());
     for a in answers {
-        let (key, attempt, result, discovered) = match a {
+        let (key, attempt, result, pid, sidecar_gen, notice_gen, discovered) = match a {
             Answer::Home { key, home } => {
                 if key.is_sidecar() && super::local_server_disabled() {
                     continue;
@@ -227,12 +235,39 @@ pub fn poll(s: &App, tx: &mut Tx) -> bool {
                 });
                 continue;
             }
-            Answer::Probe { key, attempt, result, discovered } => (key, attempt, result, discovered),
+            Answer::Probe { key, attempt, result, pid, sidecar_gen, notice_gen, discovered } => {
+                (key, attempt, result, pid, sidecar_gen, notice_gen, discovered)
+            }
         };
         if key.is_sidecar() && super::local_server_disabled() {
             continue;
         }
-        if let Some(actual) = discovered
+        let current_attempt = HEALTH.with_borrow(|h| {
+            matches!(
+                h.state.get(&key),
+                Some(health::Slot::Checking { attempt: current, .. } | health::Slot::Refreshing { attempt: current, .. })
+                    if *current == attempt
+            )
+        });
+        if !current_attempt {
+            continue;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let fresh_sidecar = !key.is_sidecar() || sidecar_gen == super::sidecar::published_version();
+        #[cfg(target_arch = "wasm32")]
+        let fresh_sidecar = {
+            let _ = (pid, sidecar_gen, notice_gen);
+            true
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if key.is_sidecar()
+            && fresh_sidecar
+            && let ProbeResult::Healthy { version: Some(version), .. } = &result
+        {
+            super::sidecar::observe_running_service(pid, version, notice_gen);
+        }
+        if fresh_sidecar
+            && let Some(actual) = discovered
             && crate::servers::runtime::own_server()
                 .as_ref()
                 .is_none_or(|o| o.base != actual.base || o.auth_header() != actual.auth_header())
@@ -348,9 +383,9 @@ fn shown(h: &Runtime) -> Shown {
 
 /// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s timeout, 2
 /// transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
-fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> ProbeResult {
+fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
-        return opencode_kit::servers::probe::probe(http);
+        return (opencode_kit::servers::probe::probe(http), None);
     }
     // Sidecar carries its resolved Basic auth header on `server`, so probe with the same
     // 2-retry / 100 ms linear backoff policy on transport errors as `checkServerHealth`.
@@ -359,28 +394,34 @@ fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> Probe
     loop {
         let remaining = deadline.saturating_duration_since(rune::time::Instant::now());
         if remaining.is_zero() {
-            return ProbeResult::Unreachable;
+            return (ProbeResult::Unreachable, None);
         }
         match server.get_within("/api/info", remaining) {
             Ok(v) => match opencode_kit::servers::probe::ServerInfo::from_json(&v) {
-                Some(info) => return ProbeResult::Healthy {
-                    version: Some(info.version),
-                    hostname: info.hostname.filter(|h| !h.is_empty()),
-                },
-                None => return ProbeResult::Unreachable,
+                Some(info) => {
+                    let pid = info.pid.and_then(|p| u32::try_from(p).ok());
+                    return (
+                        ProbeResult::Healthy {
+                            version: Some(info.version),
+                            hostname: info.hostname.filter(|h| !h.is_empty()),
+                        },
+                        pid,
+                    );
+                }
+                None => return (ProbeResult::Unreachable, None),
             },
-            Err(e) if e.status() == Some(401) => return ProbeResult::Unauthorized,
+            Err(e) if e.status() == Some(401) => return (ProbeResult::Unauthorized, None),
             Err(e) if count < opencode_kit::servers::probe::PROBE_RETRIES
                 && matches!(e.kind, opencode_kit::wire_error::WireKind::Unreachable(_) | opencode_kit::wire_error::WireKind::Dropped(_) | opencode_kit::wire_error::WireKind::Tls(_)) =>
             {
                 count += 1;
                 let wait = opencode_kit::servers::probe::PROBE_RETRY_DELAY * count;
                 if rune::time::Instant::now() + wait >= deadline {
-                    return ProbeResult::Unreachable;
+                    return (ProbeResult::Unreachable, None);
                 }
                 rune::task::sleep(wait);
             }
-            Err(_) => return ProbeResult::Unreachable,
+            Err(_) => return (ProbeResult::Unreachable, None),
         }
     }
 }
@@ -399,30 +440,46 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     let send = HEALTH.with_borrow(|h| h.answers.0.clone());
     let key = key.clone();
     crate::plugin_host::tasks::run(move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut sidecar_gen, mut notice_gen) =
+            if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
+        #[cfg(target_arch = "wasm32")]
+        let (sidecar_gen, notice_gen) = (0u64, 0u64);
         let current = if discover_sidecar {
             opencode_kit::local_service::discover_local_server(&server)
         } else {
             server.clone()
         };
-        let (server, result) = (current.clone(), probe_http(&current, &conn));
+        let (result, pid) = probe_http(&current, &conn);
+        let (server, result, pid) = (current, result, pid);
         #[cfg(not(target_arch = "wasm32"))]
-        let (server, result) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
+        let (server, result, pid) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
             && discover_sidecar
             && super::sidecar::managed()
         {
-            match super::sidecar::reconnect() {
-                Ok(restarted) => {
-                    let res = probe_http(&restarted, &conn);
-                    (restarted, res)
+            match super::sidecar::reconnect_with_tokens() {
+                Ok((restarted, tokens)) => {
+                    (sidecar_gen, notice_gen) = tokens;
+                    let (res, pid) = probe_http(&restarted, &conn);
+                    (restarted, res, pid)
                 }
-                Err(_) => (server, result),
+                Err(_) => (server, result, pid),
             }
         } else {
-            (server, result)
+            (server, result, pid)
         };
         let healthy = matches!(result, ProbeResult::Healthy { .. });
         let discovered = discover_sidecar.then(|| server.clone());
-        send.send(Answer::Probe { key: key.clone(), attempt, result, discovered }).ok();
+        send.send(Answer::Probe {
+            key: key.clone(),
+            attempt,
+            result,
+            pid,
+            sidecar_gen,
+            notice_gen,
+            discovered,
+        })
+        .ok();
         if let Some(w) = &wake {
             w();
         }

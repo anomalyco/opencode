@@ -19,6 +19,10 @@ use std::time::Duration;
 
 use opencode_servers::sidecar::ConnectMode;
 
+/// Canonical internal error returned when no OpenCode CLI executable can be resolved.
+pub(super) const ERR_CLI_NOT_FOUND: &str =
+    "OpenCode CLI executable not found. Install OpenCode or run opencode serve --service.";
+
 /// The first --version after an update can take several seconds while antivirus scans it
 /// (desktop-cli.ts:17).
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -204,8 +208,7 @@ pub(super) fn should_retry_ensure(version: Option<&str>, message: &str) -> bool 
     if version.is_some() {
         return false;
     }
-    message == "Background service failed to start"
-        || message == "Timed out waiting for the background service to start"
+    message == super::service::ERR_START_FAILED || super::service::is_timed_out_error(message)
 }
 
 /// stageName (packages/desktop/src/main/service/cli-version.ts:34-36).
@@ -297,7 +300,7 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
         return Ok(ResolvedCli { version: None, command, staged_binary: None, bundled: false });
     }
 
-    Err("OpenCode CLI executable not found. Install OpenCode or run opencode serve --service.".into())
+    Err(ERR_CLI_NOT_FOUND.into())
 }
 
 fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {

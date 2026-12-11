@@ -101,6 +101,10 @@ pub(super) fn matches_version(version: Option<&str>, required: Option<&str>) -> 
     version == Some(req)
 }
 
+pub(super) const ERR_INCOMPATIBLE_PROTOCOL: &str =
+    "Background service uses an incompatible health protocol. Update this client or explicitly restart the service.";
+pub(super) const ERR_START_FAILED: &str = "Background service failed to start";
+
 /// decide() (`packages/client/src/service-probe.ts:22-32`).
 pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> Decision {
     if !matches_version(service.version.as_deref(), required_version) {
@@ -108,14 +112,11 @@ pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> 
         return Decision::Replace { pty };
     }
     if !service.compatible {
-        return Decision::Fail(
-            "Background service uses an incompatible health protocol. Update this client or explicitly restart the service."
-                .into(),
-        );
+        return Decision::Fail(ERR_INCOMPATIBLE_PROTOCOL.into());
     }
     match service.state {
         ServiceState::Ready => Decision::Reuse,
-        ServiceState::Failed => Decision::Fail("Background service failed to start".into()),
+        ServiceState::Failed => Decision::Fail(ERR_START_FAILED.into()),
         ServiceState::Waiting => Decision::Wait,
     }
 }

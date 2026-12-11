@@ -593,13 +593,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if super::sidecar::managed() {
-        let pv = super::sidecar::published_version();
-        if pv != RUNTIME.with_borrow(|r| r.sidecar_published) {
-            RUNTIME.with_borrow_mut(|r| r.sidecar_published = pv);
-            if let Some(actual) = super::sidecar::current() { set_sidecar(&actual); }
+    {
+        if super::sidecar::managed() {
+            let pv = super::sidecar::published_version();
+            if pv != RUNTIME.with_borrow(|r| r.sidecar_published) {
+                RUNTIME.with_borrow_mut(|r| r.sidecar_published = pv);
+                if let Some(actual) = super::sidecar::current() { set_sidecar(&actual); }
+            }
         }
-        super::sidecar::poll_notice(s);
+        super::sidecar::poll_notice(s, tx);
     }
     sync(s);
     if s.checkout.state_untracked().synced != version() {

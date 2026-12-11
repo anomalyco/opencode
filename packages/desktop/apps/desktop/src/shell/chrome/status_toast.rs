@@ -59,6 +59,9 @@ pub enum DesktopToastAction {
     Native(NativeButton),
     /// A button of the toast a check for updates ends in (`crate::updater`).
     Updater(crate::updater::UpdateButton),
+    /// Stops an adopted mismatched local background service and starts the bundled CLI.
+    #[cfg(not(target_arch = "wasm32"))]
+    RestartLocalServer,
     /// Plugin toast button.
     Plugin(PluginButton),
 }
@@ -144,6 +147,12 @@ impl ToastHost for App {
             DesktopToastAction::Native(_) | DesktopToastAction::Plugin(_) | DesktopToastAction::Updater(_) => {
                 ActionMeta { key: "toast-action", label: String::new(), dedup: String::new() }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            DesktopToastAction::RestartLocalServer => ActionMeta {
+                key: "toast-restart-local-server",
+                label: opencode_i18n::t!("rune.sidecar.versionMismatch.restart").to_owned(),
+                dedup: "restart-local-server".to_owned(),
+            },
         }
     }
 
@@ -172,6 +181,8 @@ impl ToastHost for App {
                 NativeButton::ExportLogs => self.export_logs(),
             },
             DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
+            #[cfg(not(target_arch = "wasm32"))]
+            DesktopToastAction::RestartLocalServer => crate::servers::sidecar::restart_from_toast(self, tx),
             DesktopToastAction::Plugin(b) => {
                 dismiss_id(self, id);
                 if let Some(url) = &b.url {
@@ -206,6 +217,8 @@ impl ToastHost for App {
         crate::undo::toast_closed(self, id);
         crate::crash_notice::toast_closed(self, id);
         crate::updater::toast_closed(self, id);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::servers::sidecar::toast_closed(self, id);
     }
 
     fn reveal_path(&mut self, path: &Path) {
