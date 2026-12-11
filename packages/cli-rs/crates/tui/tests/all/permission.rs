@@ -347,6 +347,65 @@ fn turning_on_autoaccept_keeps_a_required_request_shown() {
     assert!(harness.sent.lock().unwrap().is_empty());
 }
 
+fn multi_file_edit() -> (Vec<String>, Value) {
+    let files = ["alpha", "beta", "gamma"].map(|name| {
+        json!({ "file": format!("/project/src/{name}.rs"), "patch": format!("@@ -1 +1 @@\n-old\n+{name}_changed\n") })
+    });
+    let diff: String = files.iter().map(|file| file["patch"].as_str().unwrap()).collect();
+    let resources = ["alpha", "beta", "gamma"].map(|name| format!("/project/src/{name}.rs")).to_vec();
+    (resources, json!({ "diff": diff, "files": files }))
+}
+
+#[test]
+fn multi_file_edit_titles_the_file_count() {
+    let (resources, metadata) = multi_file_edit();
+    let current =
+        presentation("edit", &resources, None, &Value::Null, &metadata, &|path| path.replace("/project/", ""));
+    assert_eq!(current.title, "Edit 3 files");
+    assert!(current.diff.as_deref().unwrap().contains("gamma_changed"));
+}
+
+#[test]
+fn multi_file_edit_lists_every_file_with_its_diff() {
+    let (resources, metadata) = multi_file_edit();
+    let current =
+        presentation("edit", &resources, None, &Value::Null, &metadata, &|path| path.replace("/project/", ""));
+    let files: Vec<_> = current.files.iter().map(|item| (item.file.as_str(), item.diff.as_str())).collect();
+    assert_eq!(
+        files,
+        [
+            ("src/alpha.rs", "@@ -1 +1 @@\n-old\n+alpha_changed\n"),
+            ("src/beta.rs", "@@ -1 +1 @@\n-old\n+beta_changed\n"),
+            ("src/gamma.rs", "@@ -1 +1 @@\n-old\n+gamma_changed\n"),
+        ]
+    );
+
+    let single = presentation(
+        "edit",
+        &["/project/a.rs".to_owned()],
+        None,
+        &Value::Null,
+        &json!({ "files": [{ "file": "/project/a.rs", "patch": "@@ -1 +1 @@\n-a\n+b\n" }] }),
+        &|path| path.replace("/project/", ""),
+    );
+    assert_eq!(single.title, "Edit a.rs");
+    assert!(single.files.is_empty());
+}
+
+#[test]
+fn multi_file_edit_prompt_shows_each_file() {
+    let (resources, metadata) = multi_file_edit();
+    let request = json!({
+        "id": "per_1", "sessionID": "ses_root", "action": "edit", "resources": resources, "save": [],
+        "metadata": metadata,
+    });
+    let harness = mount(Fixture { root: vec![request], ..Fixture::default() }, Permissions::Prompt);
+    let screen = harness.wait_for("Edit 3 files");
+    for want in ["src/alpha.rs", "alpha_changed", "src/beta.rs"] {
+        assert!(screen.contains(want), "{want}:\n{screen}");
+    }
+}
+
 #[test]
 fn presentation_matches_the_typescript_rules() {
     let path = |value: &str| value.replace("/project/", "");

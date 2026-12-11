@@ -13,6 +13,14 @@ pub struct Presentation {
     pub diff: Option<String>,
     pub patch: Option<String>,
     pub file: Option<String>,
+    /// Every file of a multi-file edit with its own diff; empty for a single file.
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangedFile {
+    pub file: String,
+    pub diff: String,
 }
 
 /// `permissionPresentation`: what the prompt shows for a request, from the request and its tool call.
@@ -42,8 +50,30 @@ pub fn presentation(
     match ToolKind::of(action) {
         ToolKind::Edit => {
             let file = or(path, &first);
-            let files = metadata.get("files").and_then(Value::as_array);
-            let changed = dict(files.and_then(|files| files.first()).unwrap_or(&Value::Null));
+            let changed: Vec<_> =
+                metadata.get("files").and_then(Value::as_array).into_iter().flatten().map(dict).collect();
+            let files: Vec<_> = changed
+                .iter()
+                .filter_map(|item| {
+                    let diff = or(&text(item, "patch"), &text(item, "diff"));
+                    (!diff.is_empty()).then(|| ChangedFile { file: format_path(&text(item, "file")), diff })
+                })
+                .collect();
+            if files.len() > 1 {
+                let diff = or(
+                    &text(&metadata, "diff"),
+                    &files.iter().map(|item| item.diff.as_str()).collect::<Vec<_>>().join("\n"),
+                );
+                return Presentation {
+                    icon: "→",
+                    title: format!("Edit {} files", files.len()),
+                    diff: Some(diff),
+                    file: Some(file),
+                    files,
+                    ..Presentation::default()
+                };
+            }
+            let changed = changed.first().cloned().unwrap_or_default();
             let diff = some(or(&or(&text(&changed, "patch"), &text(&changed, "diff")), &text(&metadata, "diff")));
             Presentation {
                 icon: "→",
