@@ -8,6 +8,7 @@ import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from 
 import { WebSocketPool } from "./transport/websocket-pool.js"
 import { applyCachePolicy } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
+import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
@@ -168,8 +169,9 @@ export const unsupportedCompaction = (model: LanguageModel, mechanism: string | 
 }
 
 const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
-  const messages = normalizeToolHistory(request.messages)
-  const normalized = messages === request.messages ? request : { ...request, messages }
+  const folded = applyAsyncTools(request)
+  const messages = normalizeToolHistory(folded.messages)
+  const normalized = messages === folded.messages ? folded : { ...folded, messages }
   const options = normalized.model.options
   const http = mergeTransport(options, normalized).http
   const capabilities = normalized.model.capabilities
