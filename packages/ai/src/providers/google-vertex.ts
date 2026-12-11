@@ -52,11 +52,11 @@ export interface Location {
   readonly project?: string
 }
 
-/** Chat, Responses, Anthropic Messages and Mistral take project credentials only. */
+/** Chat, Responses, Anthropic Messages and Mistral take project credentials only, or none with `apiKey: false`. */
 export type OAuthSettings<Options> = Provider.Settings<Options> &
   Location & {
     readonly accessToken?: ApiKeyInput
-    readonly apiKey?: never
+    readonly apiKey?: false
   }
 
 type VertexEmbeddingOptions = VertexOptionsInput & PredictOptionsInput
@@ -181,20 +181,21 @@ const mistral = {
  * `GCP_PROJECT`, `GCLOUD_PROJECT` and `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION`, `VERTEX_LOCATION`, then
  * `global`. Gemini, Interactions, images, speech, transcription and embeddings also take an Express Mode `apiKey`, or
  * `GOOGLE_VERTEX_API_KEY` when neither credentials nor a project or location are configured; every other API uses an
- * `accessToken` or Application Default Credentials. The project, location and Express Mode key's presence are read when a
- * model is made; credentials when a request is sent.
+ * `accessToken` or Application Default Credentials. `apiKey: false` sends neither, so the caller's own `authorization`
+ * header is the credential. The project, location and Express Mode key's presence are read when a model is made;
+ * credentials when a request is sent.
  */
 export const googleVertex = (
   input: Provider.Settings<GeminiNativeOptionsInput> &
     Location &
     // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
-    (| { readonly accessToken?: ApiKeyInput; readonly apiKey?: never }
+    (| { readonly accessToken?: ApiKeyInput; readonly apiKey?: false }
       | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput }
     ) = {},
 ) => {
   const { accessToken, apiKey, baseURL, location, project, ...settings } = input
   const invalid =
-    apiKey !== undefined && accessToken !== undefined
+    apiKey !== undefined && apiKey !== false && accessToken !== undefined
       ? "Google Vertex apiKey cannot be combined with accessToken or auth"
       : undefined
   const region: Lazy<string> =
@@ -207,7 +208,7 @@ export const googleVertex = (
   // Same precedence as Google's Gen AI SDK: an explicit project or location selects Google credentials, so an
   // ambient API key cannot replace them.
   const key: Lazy<string | undefined> =
-    accessToken !== undefined
+    accessToken !== undefined || apiKey === false
       ? undefined
       : apiKey !== undefined
         ? Secret.value(apiKey)
@@ -220,7 +221,7 @@ export const googleVertex = (
         value ? url(value, resolved) : fail("Google Vertex requires a project when baseURL is not configured"),
       ),
     )
-  const oauth = accessToken === undefined ? adc(scope) : Auth.bearer(accessToken)
+  const oauth = accessToken !== undefined ? Auth.bearer(accessToken) : apiKey === false ? Auth.none : adc(scope)
   const expressKey = Provider.apiKey([], { header: "x-goog-api-key" })
   const apiKeyAuth = (credential: Auth.Credential) => Auth.fromApiKey(expressKey, credential)
   const auth = Auth.withKey(
@@ -264,7 +265,7 @@ export const googleVertex = (
     })
   }
   const oauthOnly = (label: string, url: (project: string, location: string) => string): Lazy<string> => {
-    if (apiKey !== undefined) return fail(`Google Vertex ${label} does not support API keys`)
+    if (apiKey !== undefined && apiKey !== false) return fail(`Google Vertex ${label} does not support API keys`)
     return baseURL ?? at(url)
   }
   const interactions =
