@@ -825,6 +825,31 @@ describe("CodeMode public contract", () => {
     expect(second).toStrictEqual({ ok: true, value: 1, logs: ["hi"], toolCalls: [{ name: "host.echo" }] })
   })
 
+  test("many idempotent calls keep their budget and fire before once each", async () => {
+    const echo = Tool.make({
+      description: "echo",
+      input: Schema.Struct({}),
+      output: Schema.Number,
+      execute: Tool.idempotent(() => Effect.succeed(1)),
+    })
+    let before = 0
+    const result = await Effect.runPromise(
+      CodeMode.execute({
+        tools: { host: { echo } },
+        code: `let total = 0
+for (let i = 0; i < 3000; i++) total += await tools.host.echo({})
+try { await tools.host.echo({}) } catch (e) { return [total, e.message] }`,
+        limits: { maxToolCalls: 3000 },
+        hooks: { "tool.before": () => Effect.sync(() => void before++) },
+      }),
+    )
+    expect(result.ok ? result.value : result.error).toStrictEqual([
+      3000,
+      "Execution exceeded its tool-call limit of 3000.",
+    ])
+    expect(before).toBe(3000)
+  })
+
   test("describes the catalog and keeps the search built-in registered", async () => {
     const runtime = CodeMode.make({ tools })
     expect(runtime.catalog).toStrictEqual([

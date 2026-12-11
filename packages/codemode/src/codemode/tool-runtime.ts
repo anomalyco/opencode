@@ -634,6 +634,32 @@ const runOfKey = (key: string): string | undefined => {
   return index >= 0 ? key.slice(0, index) : undefined
 }
 
+/** In-memory lookups over a `State`, so each call checks its history in constant time. Never saved. */
+type Index = {
+  readonly calls: Set<string>
+  readonly before: Set<string>
+  readonly used: Map<string | undefined, number>
+}
+
+const indexes = new WeakMap<State, Index>()
+
+/** The lookups for `state`, built from its arrays the first time (as after a resume) and kept in step after. */
+const indexOf = (state: State): Index => {
+  const cached = indexes.get(state)
+  if (cached !== undefined) return cached
+  const index: Index = {
+    calls: new Set(state.calls.map((call) => call.key)),
+    before: new Set(state.before),
+    used: new Map(),
+  }
+  for (const call of state.calls) {
+    const owner = runOfKey(call.key)
+    index.used.set(owner, (index.used.get(owner) ?? 0) + 1)
+  }
+  indexes.set(state, index)
+  return index
+}
+
 /**
  * Fires a call's `before` once per logical call: skipped when the call's key already finished its `before` in this
  * run, as an idempotent call run again on resume has. The key is recorded only once `before` succeeds, so a `before`
@@ -648,12 +674,13 @@ export const beforeOnce = <Call, R>(
   return (call) =>
     Effect.suspend(() => {
       const state = run.metadata as unknown as State | null
-      if (state?.before?.includes(key)) return Effect.void
+      if (state !== null && indexOf(state).before.has(key)) return Effect.void
       return Effect.tap(before(call), () =>
         Effect.sync(() => {
           const saved = run.metadata as unknown as State | null
           if (saved === null) return
           ;(saved.before ??= []).push(key)
+          indexOf(saved).before.add(key)
         }),
       )
     })
@@ -679,6 +706,7 @@ export const takeToolCalls = (metadata: Json, runId: string): Array<ToolCall> =>
   }
   state.calls.length = 0
   state.calls.push(...kept)
+  indexes.delete(state)
   if (state.before !== undefined) {
     const remaining = state.before.filter((key) => runOfKey(key) !== runId)
     if (remaining.length === 0) delete state.before
@@ -697,6 +725,7 @@ export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): v
   })
   state.calls.length = 0
   state.calls.push(...kept)
+  indexes.delete(state)
   if (state.before !== undefined) {
     const remaining = state.before.filter((key) => {
       const owner = runOfKey(key)
@@ -727,12 +756,11 @@ export const globals = <R>(
 
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
-    if (idempotent && state.calls.some((call) => call.key === key)) return
+    const index = indexOf(state)
+    if (idempotent && index.calls.has(key)) return
     const owner = runOfKey(key) ?? runState.id
     if (state.maxToolCalls !== null) {
-      let used = 0
-      for (const call of state.calls) if (runOfKey(call.key) === owner) used++
-      if (used >= state.maxToolCalls) {
+      if ((index.used.get(owner) ?? 0) >= state.maxToolCalls) {
         throw toolRuntimeError(
           "ToolCallLimitExceeded",
           `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
@@ -740,6 +768,8 @@ export const globals = <R>(
       }
     }
     state.calls.push({ name, key })
+    index.calls.add(key)
+    index.used.set(runOfKey(key), (index.used.get(runOfKey(key)) ?? 0) + 1)
   }
 
   // A call's arguments as the tool's decoded input; throws the failure the call fails with.
@@ -807,7 +837,7 @@ export const globals = <R>(
       Effect.suspend(() => {
         const key = call.key
         // An idempotent call the run admitted before a suspend is the same call running again.
-        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
+        const again = idempotent && indexOf(state).calls.has(key)
         let input: unknown
         try {
           input = decode(name, tool, args)
