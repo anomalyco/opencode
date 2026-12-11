@@ -265,6 +265,7 @@ export const SettingsGeneral: Component = () => {
   const mobile = createMediaQuery("(max-width: 767px)")
   const desktop = createMemo(() => platform.platform === "desktop")
   const linux = createMemo(() => platform.platform === "desktop" && platform.os === "linux")
+  const windows = createMemo(() => platform.platform === "desktop" && platform.os === "windows")
 
   const pinchZoom = createOptimisticSetting({
     source: () => (desktop() && "getPinchZoomEnabled" in platform) || undefined,
@@ -365,6 +366,19 @@ export const SettingsGeneral: Component = () => {
               <Switch checked={keepServiceRunning.value()} onChange={keepServiceRunning.select} />
             </div>
           </SettingsRow>
+          <Show when={windows()}>
+            <SettingsRow
+              title={language.t("settings.general.row.taskbarProgress.title")}
+              description={language.t("settings.general.row.taskbarProgress.description")}
+            >
+              <div data-action="settings-taskbar-progress">
+                <Switch
+                  checked={settings.general.taskbarProgress()}
+                  onChange={(checked) => settings.general.setTaskbarProgress(checked)}
+                />
+              </div>
+            </SettingsRow>
+          </Show>
         </Show>
 
         <Show when={linux()}>
