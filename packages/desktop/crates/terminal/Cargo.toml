@@ -12,9 +12,8 @@ opencode-kit = { path = "../opencode-kit" }
 parking_lot = "0.12"
 rune-core.workspace = true
 serde_json.workspace = true
-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
-# wss:// natively; a browser build has no TLS of its own here.
+# wss:// natively; a browser build uses the page's WebSocket (`persistent_pty_web.rs`) with no tungstenite or TLS.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 net-trust = { path = "../net-trust" }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }

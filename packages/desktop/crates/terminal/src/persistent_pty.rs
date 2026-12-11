@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::ErrorKind;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::TcpStream;
@@ -27,6 +28,7 @@ use opencode_kit::persistent_pty::attachment_id;
 use rune_core::Waker;
 use rune_core::machine::Effects;
 use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
 use tungstenite::Message;
 #[cfg(not(target_arch = "wasm32"))]
 use tungstenite::WebSocket;
@@ -173,24 +175,70 @@ fn replays_all(snapshot: &PersistentPtySnapshot) -> bool {
     snapshot.info.head == 0
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type WsBytes = tungstenite::Bytes;
+#[cfg(target_arch = "wasm32")]
+type WsBytes = Vec<u8>;
+
+#[cfg(not(target_arch = "wasm32"))]
+type WsText = tungstenite::Utf8Bytes;
+#[cfg(target_arch = "wasm32")]
+type WsText = String;
+
+/// WebSocket frame delivered to [`Worker::step`].
+/// Native targets carry `tungstenite`'s zero-copy buffers; `wasm32` uses plain `Vec<u8>` /
+/// `String` so `tungstenite` stays out of the browser bundle.
+enum WsMsg {
+    Binary(WsBytes),
+    Text(WsText),
+    /// Peer close frame with its optional WebSocket status code (`4404` when the PTY exited).
+    Close(Option<u16>),
+    /// Control or raw frame ignored by the worker loop (`Ping`/`Pong`/`Frame` natively).
+    #[cfg(not(target_arch = "wasm32"))]
+    Ignored,
+}
+
+/// Non-blocking outcome of a [`Link`] operation.
+enum WsError {
+    WouldBlock,
+    #[cfg(not(target_arch = "wasm32"))]
+    Interrupted,
+    Closed,
+}
+
 /// The socket a worker reads and writes: tungstenite's natively, the page's in a browser
-/// (`persistent_pty_web.rs`). A read with nothing waiting is `WouldBlock`.
+/// (`persistent_pty_web.rs`). A read with nothing waiting returns `Err(WsError::WouldBlock)`.
 trait Link {
-    fn read(&mut self) -> tungstenite::Result<Message>;
-    fn send(&mut self, message: Message) -> tungstenite::Result<()>;
-    fn flush(&mut self) -> tungstenite::Result<()>;
+    fn read(&mut self) -> Result<WsMsg, WsError>;
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), WsError>;
+    fn flush(&mut self) -> Result<(), WsError>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn map_ws_err(err: tungstenite::Error) -> WsError {
+    match err {
+        tungstenite::Error::Io(e) if e.kind() == ErrorKind::WouldBlock => WsError::WouldBlock,
+        tungstenite::Error::Io(e) if e.kind() == ErrorKind::Interrupted => WsError::Interrupted,
+        _ => WsError::Closed,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Link for WatchedSocket<'_> {
-    fn read(&mut self) -> tungstenite::Result<Message> {
-        WatchedSocket::read(self)
+    fn read(&mut self) -> Result<WsMsg, WsError> {
+        match WatchedSocket::read(self) {
+            Ok(Message::Binary(bytes)) => Ok(WsMsg::Binary(bytes)),
+            Ok(Message::Text(text)) => Ok(WsMsg::Text(text)),
+            Ok(Message::Close(frame)) => Ok(WsMsg::Close(frame.map(|f| u16::from(f.code)))),
+            Ok(_) => Ok(WsMsg::Ignored),
+            Err(err) => Err(map_ws_err(err)),
+        }
     }
-    fn send(&mut self, message: Message) -> tungstenite::Result<()> {
-        WatchedSocket::send(self, message)
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), WsError> {
+        WatchedSocket::send(self, Message::Binary(bytes.into())).map_err(map_ws_err)
     }
-    fn flush(&mut self) -> tungstenite::Result<()> {
-        WatchedSocket::flush(self)
+    fn flush(&mut self) -> Result<(), WsError> {
+        WatchedSocket::flush(self).map_err(map_ws_err)
     }
 }
 
@@ -333,14 +381,15 @@ impl<'a> Worker<'a> {
                 break;
             }
             let event = match ws.read() {
-                Ok(Message::Binary(bytes)) if self.conn.accepts_output() => {
+                Ok(WsMsg::Binary(bytes)) if self.conn.accepts_output() => {
                     fed += bytes.len();
                     self.screen.feed(&bytes, self.shared, self.waker);
                     let _ = self.screen.core.take_pty_writes();
                     dirty.mark_output();
                     continue;
                 }
-                Ok(Message::Text(text)) => {
+                Ok(WsMsg::Binary(_)) => continue,
+                Ok(WsMsg::Text(text)) => {
                     let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                     if msg["type"].as_str() == Some("title_changed") {
                         let title = msg["title"].as_str().unwrap_or_default().to_owned();
@@ -360,14 +409,16 @@ impl<'a> Worker<'a> {
                     event
                 }
                 // The server closes with 4404 when the terminal is gone: it exited.
-                Ok(Message::Close(frame)) if frame.as_ref().is_some_and(|f| u16::from(f.code) == 4404) => Event::Exited { code: None },
-                Ok(Message::Close(_)) => Event::SocketClosed,
-                Ok(_) => continue,
-                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::Interrupted => continue,
+                Ok(WsMsg::Close(Some(4404))) => Event::Exited { code: None },
+                Ok(WsMsg::Close(_)) => Event::SocketClosed,
+                #[cfg(not(target_arch = "wasm32"))]
+                Ok(WsMsg::Ignored) => continue,
+                Err(WsError::WouldBlock) => break,
+                #[cfg(not(target_arch = "wasm32"))]
+                Err(WsError::Interrupted) => continue,
                 // A dropped connection (the server went away) is a close, as Chromium reports it:
                 // Desktop says "Terminal disconnected".
-                Err(_) => Event::SocketClosed,
+                Err(WsError::Closed) => Event::SocketClosed,
             };
             let ended = matches!(event, Event::Exited { .. } | Event::SocketClosed);
             let effects = self.conn.step(event);
@@ -385,7 +436,7 @@ impl<'a> Worker<'a> {
         if self.unflushed {
             self.unflushed = match ws.flush() {
                 Ok(()) => false,
-                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => true,
+                Err(WsError::WouldBlock) => true,
                 Err(_) => return Flow::End(Some(failed(Failure::Disconnected))),
             };
         }
@@ -427,10 +478,10 @@ impl<'a> Worker<'a> {
                     }
                     let _ = core.take_pty_writes();
                 }
-                Effect::Send { size, input } => match ws.send(Message::Binary(frame(size, input.as_deref()).into())) {
+                Effect::Send { size, input } => match ws.send_binary(frame(size, input.as_deref())) {
                     Ok(()) => {}
                     // Queued in the socket; it goes out once there's room.
-                    Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => self.unflushed = true,
+                    Err(WsError::WouldBlock) => self.unflushed = true,
                     Err(_) => {
                         self.screen.last(self.shared, self.waker);
                         return Some(Flow::End(Some(failed(Failure::Disconnected))));

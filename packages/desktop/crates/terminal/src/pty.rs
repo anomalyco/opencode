@@ -31,6 +31,15 @@ use crate::types::{KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot
 
 /// Matches official OpenCode's `persistedScrollbackRows` (`packages/gui-plugins/src/terminal/terminal.tsx`).
 pub const MAX_PERSIST_SCROLLBACK: usize = 2_000;
+/// Default scrollback lines retained per terminal (`TerminalConfig::scrollback_lines`).
+/// Desktop matches official OpenCode's `scrollback: 10_000`
+/// (`packages/gui-plugins/src/terminal/terminal.tsx`); `wasm32` caps at `2_000` lines because
+/// browser linear memory cannot reclaim idle scrollback pages (`compress.rs`), saving ~5–8 MiB
+/// per terminal tab on mobile/web.
+#[cfg(not(target_arch = "wasm32"))]
+pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
+#[cfg(target_arch = "wasm32")]
+pub const DEFAULT_SCROLLBACK_LINES: usize = 2_000;
 /// The most output fed before the worker looks at its commands again.
 pub(crate) const COALESCE_BUDGET: Duration = Duration::from_millis(2);
 pub(crate) const COALESCE_MAX_BYTES: usize = 256 * 1024;
@@ -57,8 +66,7 @@ impl Default for TerminalConfig {
             rows: 24,
             cell_w_px: 8,
             cell_h_px: 18,
-            // Matches official OpenCode's `scrollback: 10_000` (`packages/gui-plugins/src/terminal/terminal.tsx`).
-            scrollback_lines: 10_000,
+            scrollback_lines: DEFAULT_SCROLLBACK_LINES,
             theme: TerminalTheme::default(),
         }
     }

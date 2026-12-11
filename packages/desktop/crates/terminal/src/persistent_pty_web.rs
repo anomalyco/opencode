@@ -8,7 +8,6 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io::ErrorKind;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -16,13 +15,10 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::attachment_id;
 use rune_core::Waker;
-use tungstenite::Message;
-use tungstenite::protocol::CloseFrame;
-use tungstenite::protocol::frame::coding::CloseCode;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use super::{Failure, Flow, Link, Worker, failed, fetch, finish};
+use super::{Failure, Flow, Link, Worker, WsError, WsMsg, failed, fetch, finish};
 use crate::inbox::SocketWait;
 use crate::pty::{SessionStatus, SharedState, TerminalConfig, WorkerCmd};
 
@@ -124,10 +120,10 @@ impl PageWsPhase {
 #[derive(Default)]
 struct State {
     phase: PageWsPhase,
-    messages: VecDeque<Message>,
+    messages: VecDeque<WsMsg>,
 }
 
-/// The page's `WebSocket`, read as tungstenite's is: messages in arrival order, then the close.
+/// The page's `WebSocket`, read through [`Link`]: messages in arrival order, then the close.
 struct PageSocket {
     ws: web_sys::WebSocket,
     state: Rc<RefCell<State>>,
@@ -154,8 +150,8 @@ impl PageSocket {
                 let Some(m) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
                 let data = m.data();
                 let message = match data.as_string() {
-                    Some(text) => Message::text(text),
-                    None => Message::binary(js_sys::Uint8Array::new(&data).to_vec()),
+                    Some(text) => WsMsg::Text(text),
+                    None => WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec()),
                 };
                 s.messages.push_back(message);
             }),
@@ -165,8 +161,8 @@ impl PageSocket {
                 if !s.phase.step(PageWsEvent::Closed) {
                     return;
                 }
-                let frame = event.dyn_ref::<web_sys::CloseEvent>().map(|c| CloseFrame { code: CloseCode::from(c.code()), reason: c.reason().into() });
-                s.messages.push_back(Message::Close(frame));
+                let code = event.dyn_ref::<web_sys::CloseEvent>().map(|c| c.code());
+                s.messages.push_back(WsMsg::Close(code));
             }),
         ];
         ws.set_onopen(Some(listeners[0].as_ref().unchecked_ref()));
@@ -190,26 +186,21 @@ impl PageSocket {
 }
 
 impl Link for PageSocket {
-    fn read(&mut self) -> tungstenite::Result<Message> {
+    fn read(&mut self) -> Result<WsMsg, WsError> {
         let mut state = self.state.borrow_mut();
         match state.messages.pop_front() {
             Some(message) => Ok(message),
-            None if state.phase.is_closed() => Err(tungstenite::Error::AlreadyClosed),
-            None => Err(tungstenite::Error::Io(ErrorKind::WouldBlock.into())),
+            None if state.phase.is_closed() => Err(WsError::Closed),
+            None => Err(WsError::WouldBlock),
         }
     }
 
-    fn send(&mut self, message: Message) -> tungstenite::Result<()> {
-        let sent = match &message {
-            Message::Binary(bytes) => self.ws.send_with_u8_array(&bytes[..]),
-            Message::Text(text) => self.ws.send_with_str(text.as_str()),
-            _ => Ok(()),
-        };
-        sent.map_err(|_| tungstenite::Error::AlreadyClosed)
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), WsError> {
+        self.ws.send_with_u8_array(&bytes).map_err(|_| WsError::Closed)
     }
 
     /// The browser sends what it was given on its own.
-    fn flush(&mut self) -> tungstenite::Result<()> {
+    fn flush(&mut self) -> Result<(), WsError> {
         Ok(())
     }
 }

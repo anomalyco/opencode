@@ -7,7 +7,8 @@
 //!    links immediately with zero downloads and zero Zig invocations.
 //! 3. Cold miss under exclusive `<cache>/.build.lock`: resolves Zig `0.17.x` (`ZIG`, `PATH`, or
 //!    SHA256-verified official Zig `0.17.0` archive), fetches SHA256-verified Ghostty `v1.4.0`
-//!    source tarball (or `GHOSTTY_SOURCE_DIR`), builds static `ReleaseFast` archive, and publishes
+//!    source tarball (or `GHOSTTY_SOURCE_DIR`), builds static `ReleaseFast` archive (`ReleaseSmall`
+//!    on `wasm32`), and publishes
 //!    it atomically into the cache.
 
 #![forbid(unsafe_code)]
@@ -89,10 +90,11 @@ fn main() {
     }
 
     let zig_tgt = zig_target(&target).unwrap_or_else(|e| fail(&e));
+    let (_, opt_key) = zig_optimize(&target);
     let key = if zig_tgt.contains(".2.") {
-        format!("ghostty-{}-{zig_tgt}-releasefast", &GHOSTTY_COMMIT[..12])
+        format!("ghostty-{}-{zig_tgt}-{opt_key}", &GHOSTTY_COMMIT[..12])
     } else {
-        format!("ghostty-{}-{target}-releasefast", &GHOSTTY_COMMIT[..12])
+        format!("ghostty-{}-{target}-{opt_key}", &GHOSTTY_COMMIT[..12])
     };
     let cached_archive = cache_root.join(&key).join(archive_name);
 
@@ -225,10 +227,11 @@ fn build_from_source(
             prefetch_arocc(&zig, &global_cache);
         }
 
+        let (opt_mode, _) = zig_optimize(target);
         let mut cmd = Command::new(&zig);
         cmd.arg("build")
             .arg("-Demit-lib-vt=true")
-            .arg("-Doptimize=ReleaseFast")
+            .arg(format!("-Doptimize={opt_mode}"))
             // Its SIMD paths are C++ (highway), which a page's module has no runtime for.
             .arg(format!("-Dsimd={}", !target.starts_with("wasm32")))
             .arg(format!("-Dtarget={}", zig_target(target)?))
@@ -680,6 +683,16 @@ fn copy_source_tree(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Zig optimize mode (`-Doptimize=...`) and lowercase cache-key suffix for `target`.
+/// Browser builds optimize for code size (`ReleaseSmall`); native targets stay `ReleaseFast`.
+fn zig_optimize(target: &str) -> (&'static str, &'static str) {
+    if target.starts_with("wasm32") {
+        ("ReleaseSmall", "releasesmall")
+    } else {
+        ("ReleaseFast", "releasefast")
+    }
 }
 
 fn zig_target(target: &str) -> Result<&'static str, String> {
