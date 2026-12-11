@@ -317,7 +317,8 @@ export const savedRun = (runID: string) => runs.get(runID)?.status === "saved"
 // The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
 const detached = new WeakSet<RunData>()
 
-// Bump for incompatible changes to RunState, the registry's durable records (../tool.ts), or Code Mode run metadata.
+// Bump for incompatible changes to RunState, the registry's durable records (../tool.ts), or the State
+// saved in run.metadata by @opencode/codemode (tool-runtime.ts).
 const RUN_STATE_VERSION = 1
 const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
