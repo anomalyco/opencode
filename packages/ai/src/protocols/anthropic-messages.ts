@@ -164,13 +164,18 @@ type AnthropicToolResultBlock = {
   readonly type: "tool_result"
   readonly tool_use_id: string
   readonly content:
-    string | ReadonlyArray<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock>
+    | string
+    | ReadonlyArray<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock>
   readonly is_error?: boolean
   readonly cache_control?: AnthropicCacheControl
 }
 
 type AnthropicUserBlock =
-  AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock | AnthropicToolResultBlock
+  | AnthropicTextBlock
+  | AnthropicImageBlock
+  | AnthropicDocumentBlock
+  | AnthropicVideoBlock
+  | AnthropicToolResultBlock
 const AnthropicCompactionBlock = Schema.Struct({
   type: Schema.Literal("compaction"),
   content: Schema.NullOr(Schema.String),
@@ -1567,6 +1572,8 @@ function requiredBetaHeaders(
 const path = (input: EndpointInput<AnthropicMessagesBody>) =>
   input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
 
+const VERSION_HEADER = () => ({ "anthropic-version": "2023-06-01" })
+
 /** The Anthropic Messages API, which any host binds with its own base URL and auth. */
 export const api = Api.http({
   name: "messages",
@@ -1574,8 +1581,25 @@ export const api = Api.http({
   protocol,
   path,
   transport: transport<AnthropicMessagesBody>(),
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
+  headers: VERSION_HEADER,
   capabilities: { cache: { explicit: true } },
 })
+
+/** Anthropic Messages over plain HTTP+SSE (without Anthropic's beta-header transport), for compatible hosts. */
+export const compatibleApi = <Body = AnthropicMessagesBody, Event = AnthropicEvent, State = ParserState>(
+  options: {
+    readonly protocol?: Protocol<Body, string, Event, State>
+    readonly headers?: (() => Record<string, string>) | undefined
+  } = {},
+) =>
+  Api.http({
+    name: "messages",
+    kind: "language",
+    protocol: (options.protocol ?? protocol) as Protocol<Body, string, Event, State>,
+    path: PATH,
+    framing,
+    headers: "headers" in options ? options.headers : VERSION_HEADER,
+    capabilities: { cache: { explicit: true } },
+  })
 
 export * as AnthropicMessages from "./anthropic-messages.js"
