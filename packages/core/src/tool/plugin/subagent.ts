@@ -151,7 +151,14 @@ export const Plugin = {
                   })
                   .pipe(
                     Effect.mapError(
-                      (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
+                      (error) =>
+                        new ToolFailure({
+                          message:
+                            error._tag === "Session.FolderNotFoundError"
+                              ? error.message
+                              : `Parent session not found: ${context.sessionID}`,
+                          error,
+                        }),
                     ),
                   ))
 
