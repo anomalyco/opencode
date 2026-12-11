@@ -714,6 +714,8 @@ pub trait TimelineHost: Sized + 'static {
     fn secret_save(&mut self, _req: dock::secret::SaveRequest, _tx: &mut Tx) {}
     /// Dismisses/cancels a pending `env-secret` form.
     fn secret_dismiss(&mut self, _form_id: &str, _tx: &mut Tx) {}
+    /// Records one per-window timeline cache (`projection`, `stamp_cache`, `group_hash`) lookup.
+    fn record_cache_lookup(&self, _hit: bool) {}
 }
 
 /// Full timeline region: virtualized message stack, linear bottom fade, live overlay scroll bar,

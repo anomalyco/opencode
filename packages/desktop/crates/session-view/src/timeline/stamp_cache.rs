@@ -23,6 +23,9 @@ use crate::palette::Pal;
 use crate::turns::Step;
 
 /// Sessions kept hot in the settled-row stamp cache (matches `projection::KEPT`).
+#[cfg(not(target_arch = "wasm32"))]
+const KEPT: usize = 16;
+#[cfg(target_arch = "wasm32")]
 const KEPT: usize = 8;
 /// Maximum settled rows cached per session (covers viewport + generous overscan/scrollback).
 #[cfg(not(target_arch = "wasm32"))]
@@ -484,7 +487,7 @@ pub(super) fn lookup<S: TimelineHost>(
     let version = s.transcript_version(&t.session)?;
     let sig = spec_sig(s, t, r, proj, ctx)?;
     let lookup_key = (s.transcript_source_id(), t.session.as_str());
-    CACHE.with_borrow_mut(|cache| {
+    let hit = CACHE.with_borrow_mut(|cache| {
         let entry = cache.get_mut(&lookup_key as &dyn SessionKey)?;
         entry.sync(s, t, version, ctx.ctx_hash);
         let row = entry.rows.get_mut(r.key.as_str())?;
@@ -506,7 +509,9 @@ pub(super) fn lookup<S: TimelineHost>(
             hold_math: row.hold_math,
             collect_math: row.collect_math,
         })
-    })
+    });
+    s.record_cache_lookup(hit.is_some());
+    hit
 }
 
 /// Records a freshly computed settled row stamp for future streaming frames.

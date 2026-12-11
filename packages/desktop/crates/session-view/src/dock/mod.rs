@@ -21,6 +21,18 @@ pub use question::Dock;
 // `button.css:21` sets `font-variant-numeric: tabular-nums` on `button-v2` labels.
 pub(crate) const BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
 
+/// O(1) pending-queue fingerprint returned by [`DockHost::dock_pending_stamp`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DockPendingStamp {
+    /// Host does not maintain a versioned stamp; reconcile directly against [`DockHost::dock_pending`].
+    #[default]
+    Uncached,
+    /// Pending queue is guaranteed empty (`dock_pending` would return an empty vector).
+    Empty,
+    /// Pending queue may contain items, fingerprinted by `u64` (any `u64` value, `0` included, is valid).
+    NonEmpty(u64),
+}
+
 /// A host that shows the dock: its open requests and where their replies go.
 pub trait DockHost: ComposerHost {
     fn dock(&self) -> &Dock;
@@ -28,11 +40,12 @@ pub trait DockHost: ComposerHost {
     /// The open requests in session `id`'s family (a subagent's show on its root).
     fn dock_pending(&self, id: &str) -> Vec<Pending>;
     /// O(1) stamp covering pending requests for `id` and session lineage affecting them.
-    /// Returning `Some(stamp)` lets `permission::sync` skip `dock_pending(id)` on settled frames
-    /// when `(active_session, stamp, auto_accept)` is unchanged. Defaults to `None` so external
-    /// embedders without a versioned stamp always reconcile directly.
-    fn dock_pending_stamp(&self, _id: &str) -> Option<u64> {
-        None
+    /// Returning [`DockPendingStamp::Empty`] fast-paths empty frames before querying auto-accept or
+    /// `dock_pending(id)`, while [`DockPendingStamp::NonEmpty`] skips `dock_pending(id)` on settled
+    /// frames when `(active_session, stamp, auto_accept)` is unchanged. Defaults to
+    /// [`DockPendingStamp::Uncached`] so external embedders always reconcile directly.
+    fn dock_pending_stamp(&self, _id: &str) -> DockPendingStamp {
+        DockPendingStamp::Uncached
     }
     /// Session `id`'s parent, when it's a subagent.
     fn dock_parent(&self, id: &str) -> Option<String>;

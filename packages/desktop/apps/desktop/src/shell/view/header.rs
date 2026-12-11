@@ -21,10 +21,79 @@ const TITLE_GAP: f32 = 2.0;
 /// header's end, 10 down, 28 tall): `session-header-anchor`.
 pub(crate) const ANCHOR: &str = "session-header-anchor";
 
-thread_local! {
-    /// The routed header's fit at the last layout (`createSessionHeaderFit`).
-    static FIT: Cell<HeaderFit> = const { Cell::new(HeaderFit::Full) };
+#[cfg(not(target_arch = "wasm32"))]
+const FIT_KEPT: usize = 16;
+#[cfg(target_arch = "wasm32")]
+const FIT_KEPT: usize = 4;
+const UNSETTLED_HDR_W: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct FitEntry {
+    key: u64,
+    actions_ctx: u64,
+    crumb_sig: u64,
+    settled_hdr_half_pt: u32,
+    fit: HeaderFit,
 }
+
+impl FitEntry {
+    const EMPTY: Self = Self {
+        key: 0,
+        actions_ctx: 0,
+        crumb_sig: 0,
+        settled_hdr_half_pt: UNSETTLED_HDR_W,
+        fit: HeaderFit::Full,
+    };
+}
+
+/// Per-window bounded inline LRU of settled session header fits (`createSessionHeaderFit`).
+#[derive(Clone, Copy)]
+pub(crate) struct FitLru {
+    entries: [FitEntry; FIT_KEPT],
+    len: u8,
+}
+
+impl Default for FitLru {
+    fn default() -> Self { Self::new() }
+}
+
+impl FitLru {
+    const fn new() -> Self {
+        Self { entries: [FitEntry::EMPTY; FIT_KEPT], len: 0 }
+    }
+
+    fn key_of(server: &str, id: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (server, id).hash(&mut h);
+        h.finish().max(1)
+    }
+
+    fn find(&self, key: u64) -> Option<FitEntry> {
+        let slice = &self.entries[..usize::from(self.len)];
+        slice.iter().rev().find(|e| e.key == key).copied()
+    }
+
+    fn upsert(&mut self, entry: FitEntry) {
+        let len = usize::from(self.len);
+        if let Some(pos) = self.entries[..len].iter().position(|e| e.key == entry.key) {
+            self.entries[pos] = entry;
+            if pos + 1 < len {
+                self.entries[pos..len].rotate_left(1);
+            }
+            return;
+        }
+        if len < FIT_KEPT {
+            self.entries[len] = entry;
+            self.len += 1;
+        } else {
+            self.entries.copy_within(1.., 0);
+            self.entries[FIT_KEPT - 1] = entry;
+        }
+    }
+}
+
+pub(crate) static HEADER_FIT: opencode_kernel::Slot<Cell<FitLru>> = opencode_kernel::Slot::new();
 
 fn ancestors<'a>(s: &'a App, info: &'a SessionInfo) -> Vec<&'a SessionInfo> {
     let mut trail = Vec::new();
@@ -163,17 +232,21 @@ fn header_in_with_toggle(
     precomputed_ctx: Option<plugins::ContextSnapshot>,
 ) -> El {
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
+    let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
+    let status_el = crate::session_state::status(s, p);
+    let find_el = crate::find::bar(s, p);
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
     let proj = dir.map(|d| super::project_or_dir(project, d)).unwrap_or_default();
     let trail = info.map(|i| ancestors(s, i)).unwrap_or_default();
     let worktree = info.filter(|i| i.parent.is_none()).and(dir).and_then(|d| super::location::worktree_name(s, project, d));
     let joint = crumb(s);
-    let fit = fit(s, info, &proj, worktree.as_deref(), joint, scope);
+    let actions_ctx = header_actions_ctx(s, reserve_side, inset_end, status_el.is_some(), find_el.is_some());
+    let fit = fit(s, info, &proj, worktree.as_deref(), &trail, joint, actions_ctx, scope);
     let compact = fit.compact();
 
-    let mut location = row().key("header-location").gap(0.0).center_y();
-    let mut title_box = row().key("header-title").gap(TITLE_GAP).center_y().grow(1.0).min_w(0.0);
+    let mut location = row().key(session_scoped(scope, info, "header-location")).gap(0.0).center_y();
+    let mut title_box = row().key(session_scoped(scope, info, "header-title")).gap(TITLE_GAP).center_y().grow(1.0).min_w(0.0);
     if let Some(info) = info {
         let trigger = super::location::trigger(s, p, project, &proj, worktree.as_deref(), fit.collapse());
         // H5: the location in a whisper badge, 4 in and 8 out (4 all round when collapsed to its
@@ -238,12 +311,12 @@ fn header_in_with_toggle(
         None => Vec::new(),
     };
     let actions = row()
-        .key("header-actions")
+        .key(session_scoped(scope, info, "header-actions"))
         .ml(6.0)
         .gap(8.0)
         .center_y()
-        .children(crate::session_state::status(s, p))
-        .children(crate::find::bar(s, p).map(|bar| bar.shrink().min_w(0.0)))
+        .children(status_el)
+        .children(find_el.map(|bar| bar.shrink().min_w(0.0)))
         .children(slots)
         // Pulled back over its gap, so with the side region open it takes no room at all: the
         // actions end 12 from the header's end, as Desktop's do.
@@ -254,9 +327,6 @@ fn header_in_with_toggle(
                 .h(28.0)
                 .motion(crate::panels::view::SIDE_SPRING)
         }));
-    // Official `--session-header-inset-end`: `10px` when vertical tabs / Inbox, `12px` in Top tabs
-    // (`packages/app/src/shell/shell.tsx:217`, `session-identity-header.tsx:57`, `.css:97`).
-    let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
     let bar = row()
         .key(header_key(scope))
         .w_full()
@@ -327,60 +397,133 @@ fn keep_rect(key: &str) {
     let _ = rune::memo::layout_with(key, |_| ());
 }
 
+fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: bool, has_find: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let c = super::chrome::chrome();
+    let mut h = rustc_hash::FxHasher::default();
+    (
+        opencode_i18n::locale().id(),
+        session_view::scroller::device_scale().to_bits(),
+        c.sidebar_header(),
+        c.lights_end.to_bits(),
+        s.narrow(),
+        inset_end.to_bits(),
+        reserve_side,
+        has_status,
+        has_find,
+        plugins::version(s),
+        crate::plugin_host::header_surfaces_version(s),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+fn session_scoped(scope: &str, info: Option<&SessionInfo>, key: &str) -> String {
+    match (scope.is_empty(), info) {
+        (true, Some(i)) => format!("{key}-{}", i.id),
+        _ => scoped(scope, key),
+    }
+}
+
 /// The header's fit for the width its pieces had at the last layout (`fit.ts`): the routed
-/// header keeps its machine's state from one layout to the next; a copy on a stage starts full.
-fn fit(s: &App, info: Option<&SessionInfo>, proj: &str, worktree: Option<&str>, joint: Crumb, scope: &str) -> HeaderFit {
+/// header keeps its machine's state per window and session; a copy on a stage starts full.
+#[allow(clippy::too_many_arguments)]
+fn fit(
+    s: &App,
+    info: Option<&SessionInfo>,
+    proj: &str,
+    worktree: Option<&str>,
+    trail: &[&SessionInfo],
+    joint: Crumb,
+    actions_ctx: u64,
+    scope: &str,
+) -> HeaderFit {
+    use std::hash::{Hash, Hasher};
     let Some(info) = info else { return HeaderFit::Full };
-    let prev = if scope.is_empty() { FIT.get() } else { HeaderFit::Full };
+    let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+    let badge = joint == Crumb::Badge;
+    let gap = if badge { 6.0 } else { 8.0 };
+    let title_w = title_width(s, info, joint);
+    let project_w = text_w(proj, label) + gap + if badge && worktree.is_none() { 4.0 } else { 0.0 };
+    let worktree_w = worktree.map(|w| text_w(w, label) + gap);
+    let crumb_sig = {
+        let mut h = rustc_hash::FxHasher::default();
+        (actions_ctx, joint as u8, title_w.to_bits(), project_w.to_bits(), worktree_w.map(f32::to_bits), trail.len()).hash(&mut h);
+        for anc in trail {
+            (anc.id.as_str(), &*anc.title).hash(&mut h);
+        }
+        h.finish()
+    };
+    let hdr_key = header_key(scope);
+    let hdr_half_pt = rune::memo::layout_with(&hdr_key, |r| (r[2] * 2.0).round() as u32);
+    let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
+    let session_key = FitLru::key_of(crate::servers::runtime::active(s).as_str(), &info.id);
+    let prev = match slot.and_then(|cell| cell.get().find(session_key)) {
+        Some(e) if e.actions_ctx == actions_ctx => {
+            if e.crumb_sig == crumb_sig
+                && e.settled_hdr_half_pt != UNSETTLED_HDR_W
+                && hdr_half_pt == Some(e.settled_hdr_half_pt)
+                && !matches!(e.fit, HeaderFit::Compact { expanded: Some(_), .. })
+            {
+                return e.fit;
+            }
+            e.fit
+        }
+        _ => HeaderFit::Full,
+    };
+    let write_fit = |fit: HeaderFit, settled_hdr: u32| {
+        if let Some(cell) = slot {
+            let mut lru = cell.get();
+            lru.upsert(FitEntry { key: session_key, actions_ctx, crumb_sig, settled_hdr_half_pt: settled_hdr, fit });
+            cell.set(lru);
+        }
+    };
     let settling = matches!(prev, HeaderFit::Compact { expanded: Some(_), .. });
     let is_subagent = info.parent.is_some();
+    let actions_key = session_scoped(scope, Some(info), "header-actions");
+    let loc_key = session_scoped(scope, Some(info), "header-location");
+    let title_key = session_scoped(scope, Some(info), "header-title");
     let keep_actions = || {
         if !settling {
-            keep_rect("header-actions");
+            keep_rect(&actions_key);
         }
     };
     let keep_subagent = || {
         if is_subagent {
-            keep_rect(&scoped(scope, "header-location"));
-            keep_rect(&header_key(scope));
+            keep_rect(&loc_key);
         }
     };
-    let actions = if settling { rune::memo::layout_with("header-actions", |r| r[2]).unwrap_or(0.0) } else { 0.0 };
+    let actions = if settling { rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0) } else { 0.0 };
     let state = prev.settled(actions);
-    let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
-    let badge = joint == Crumb::Badge;
-    let gap = if badge { 6.0 } else { 8.0 };
     let base = Measured {
         location: 0.0,
         title_box: 0.0,
-        title: title_width(s, info, joint),
-        project: text_w(proj, label) + gap + if badge && worktree.is_none() { 4.0 } else { 0.0 },
-        worktree: worktree.map(|w| text_w(w, label) + gap),
+        title: title_w,
+        project: project_w,
+        worktree: worktree_w,
         limit: f32::INFINITY,
         actions,
     };
-    // For root sessions (`limit == INFINITY`), `location` cancels out of every `HeaderFit::measured`
-    // inequality; for subagents, `expanded.min(limit) <= expanded` guarantees `Full` whenever the
-    // unbounded check is `Full`, while keeping `header-location` and header width warm so tightening
-    // settles within `PASSES = 2`.
-    let title_key = scoped(scope, "header-title");
     let Some(mut next) = rune::memo::layout_with(&title_key, move |r| state.measured(Measured { title_box: r[2], ..base })) else {
         keep_actions();
         keep_subagent();
+        write_fit(HeaderFit::Full, UNSETTLED_HDR_W);
         return HeaderFit::Full;
     };
     if is_subagent {
         if next != HeaderFit::Full {
-            let loc = rune::memo::layout_with(&scoped(scope, "header-location"), |r| r[2]);
-            let hdr = rune::memo::layout_with(&header_key(scope), |r| r[2]);
+            let loc = rune::memo::layout_with(&loc_key, |r| r[2]);
+            let hdr = rune::memo::layout_with(&hdr_key, |r| r[2]);
             let (Some(location), Some(header_w)) = (loc, hdr) else {
                 keep_actions();
+                write_fit(HeaderFit::Full, UNSETTLED_HDR_W);
                 return HeaderFit::Full;
             };
             let limit = (header_w - 22.0) * 0.6;
             let bounded = Measured { location, limit, ..base };
             let Some(exact) = rune::memo::layout_with(&title_key, move |r| state.measured(Measured { title_box: r[2], ..bounded })) else {
                 keep_actions();
+                write_fit(HeaderFit::Full, UNSETTLED_HDR_W);
                 return HeaderFit::Full;
             };
             next = exact;
@@ -389,14 +532,17 @@ fn fit(s: &App, info: Option<&SessionInfo>, proj: &str, worktree: Option<&str>, 
         }
     }
     if !settling && matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
-        let expanded = rune::memo::layout_with("header-actions", |r| r[2]).unwrap_or(0.0);
+        let expanded = rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0);
         next = HeaderFit::Compact { expanded: Some(expanded), saved: 0.0 };
     } else {
         keep_actions();
     }
-    if scope.is_empty() {
-        FIT.set(next);
-    }
+    let settled_hdr = if matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
+        UNSETTLED_HDR_W
+    } else {
+        hdr_half_pt.unwrap_or(UNSETTLED_HDR_W)
+    };
+    write_fit(next, settled_hdr);
     next
 }
 

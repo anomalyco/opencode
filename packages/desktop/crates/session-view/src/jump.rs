@@ -452,6 +452,19 @@ pub fn face(p: &Pal, radius: f32) -> El {
     styles::face_today(p, radius)
 }
 
+const fn fixed_jump_width(style: styles::JumpStyle) -> Option<f32> {
+    match style {
+        styles::JumpStyle::Today
+        | styles::JumpStyle::OpaqueCircle
+        | styles::JumpStyle::FrostedCircle => Some(32.0),
+        styles::JumpStyle::SoftDome => Some(30.0),
+        styles::JumpStyle::SlimSquircle => Some(28.0),
+        styles::JumpStyle::WideCapsule => Some(44.0),
+        styles::JumpStyle::ComposerTab => Some(styles::TAB_W),
+        styles::JumpStyle::SubagentsPill | styles::JumpStyle::LatestPill => None,
+    }
+}
+
 /// Quantized (`4 pt`) widths `(lane_w, pills_w, btn_w)` for activity-pill collision checks.
 /// Must only be called when `has_pills` is true so sessions without activity pills register zero
 /// `rune::memo::layout_with` subscriptions on cold open or window resize.
@@ -466,8 +479,11 @@ fn measure_crowding<S: TimelineHost>(
     let lane_w = rune::memo::layout_with("activity-lane", quant4)
         .unwrap_or_else(|| s.content_width() + 2.0 * DOCK_SIDE);
     let pills_w = rune::memo::layout_with(pills_key, quant4).unwrap_or(pill_fallback_w);
-    let btn_w = rune::memo::layout_with("jump-latest", quant4)
-        .unwrap_or_else(|| style.approx_width(executing));
+    let btn_w = match fixed_jump_width(style) {
+        Some(w) => (w * 0.25).ceil() * 4.0,
+        None => rune::memo::layout_with("jump-latest", quant4)
+            .unwrap_or_else(|| style.approx_width(executing)),
+    };
     (lane_w, pills_w, btn_w)
 }
 
@@ -516,7 +532,7 @@ pub fn pills_lift<S: TimelineHost>(s: &S, id: &str, has_pills: bool) -> f32 {
 pub fn timeline_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, has_pills: bool) -> El {
     let edge = fade(s, lane(has_pills) + pills_lift(s, id, has_pills));
     col()
-        .key("timeline-fade")
+        .key(format!("timeline-fade-{id}"))
         .grow(1.0)
         .shrink()
         .w_full()
@@ -614,7 +630,8 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let (activity, overlay, pills_bottom, centre_dy) = match styles::placement(style) {
         styles::Placement::Floating { lift } => {
             let want_centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
-            let crowd = has_pills.then(|| {
+            let need_crowd = has_pills && !(want_centre && align == Align::Center);
+            let crowd = need_crowd.then(|| {
                 measure_crowding(s, &pills_key, pill_count as f32 * 148.0, style, executing)
             });
             let inline_fits = match (align, crowd) {
@@ -630,9 +647,10 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
             } else {
                 // Step above the activity capsule whenever horizontal ranges could collide (centred
                 // pills, or narrow widths where start/end pills reach the button's horizontal band).
-                let centre_crowded = crowd.is_some_and(|(lane_w, pills_w, btn_w)| {
-                    align == Align::Center || 2.0 * (pills_w + GAP) + btn_w > lane_w
-                });
+                let centre_crowded = (has_pills && align == Align::Center)
+                    || crowd.is_some_and(|(lane_w, pills_w, btn_w)| {
+                        2.0 * (pills_w + GAP) + btn_w > lane_w
+                    });
                 let effective_lift = if !want_centre || centre_crowded { lift.max(clear_lift) } else { lift };
                 let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                     .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);

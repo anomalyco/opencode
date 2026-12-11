@@ -7,6 +7,9 @@ use opencode_kit::model::ToolStatus;
 use crate::TimelineHost;
 use crate::tools::details::assistant_parts;
 
+#[cfg(not(target_arch = "wasm32"))]
+const VIEWABLE_KEPT: usize = 16;
+#[cfg(target_arch = "wasm32")]
 const VIEWABLE_KEPT: usize = 4;
 /// `(source, session)`, transcript version, and the viewable `execute` call ids: frozen
 /// `Box<str>` ids in an `FxHashSet` (call ids come from the app's own server).

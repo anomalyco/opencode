@@ -77,12 +77,21 @@ enum PanelMode {
     Seeded,
 }
 
-/// Explicit baseline tracker feeding plugin surface memo hit/miss deltas into app cache slot 0.
+/// Point-in-time cumulative counters for timeline TLS caches (slot 0) and plugin surfaces (slot 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AppCacheSample {
+    timeline_hits: u64,
+    timeline_misses: u64,
+    plugin_hits: u64,
+    plugin_misses: u64,
+}
+
+/// Explicit baseline tracker feeding timeline TLS and plugin surface hit/miss deltas into app cache slots.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum CacheBaseline {
     #[default]
     Unset,
-    Synced { hits: u64, renders: u64 },
+    Synced(AppCacheSample),
 }
 
 /// Deferred `tx.cancel_wake(PERF_WAKE_KEY)` for lifecycle hooks without `&mut Tx`.
@@ -202,6 +211,8 @@ pub struct WindowPerf {
     cached_residency: RefCell<residency::ResidencyCache>,
     /// Live per-window allocator stats cached per shared process-feed revision `(feed_rev, stats)`.
     cached_allocator: Cell<Option<(u64, Option<AllocatorStats>)>>,
+    timeline_hits: Cell<u64>,
+    timeline_misses: Cell<u64>,
     poll_clock: Cell<PerfPollClock>,
     budget_ms: f32,
 }
@@ -248,6 +259,8 @@ impl Default for WindowPerf {
             needs_root_rebuild: Cell::new(false),
             cached_residency: RefCell::new(residency::ResidencyCache::default()),
             cached_allocator: Cell::new(None),
+            timeline_hits: Cell::new(0),
+            timeline_misses: Cell::new(0),
             poll_clock: Cell::new(PerfPollClock::Unpolled),
             budget_ms,
         }
@@ -280,17 +293,27 @@ impl WindowPerf {
         }
     }
 
-    fn flush_cache_delta(&mut self, hits: u64, renders: u64) {
+    fn flush_cache_delta(&mut self, cur: AppCacheSample) {
         if self.state.is_frozen() {
             return;
         }
         match self.cache_baseline {
-            CacheBaseline::Unset => self.cache_baseline = CacheBaseline::Synced { hits, renders },
-            CacheBaseline::Synced { hits: prev_h, renders: prev_r } => {
-                let (dh, dr) = (hits.saturating_sub(prev_h), renders.saturating_sub(prev_r));
-                self.cache_baseline = CacheBaseline::Synced { hits, renders };
-                if dh > 0 || dr > 0 {
-                    self.state.record_cache(0, CacheCounts::new(dh, dr));
+            CacheBaseline::Unset => self.cache_baseline = CacheBaseline::Synced(cur),
+            CacheBaseline::Synced(prev) => {
+                let (th, tm) = (
+                    cur.timeline_hits.saturating_sub(prev.timeline_hits),
+                    cur.timeline_misses.saturating_sub(prev.timeline_misses),
+                );
+                let (ph, pm) = (
+                    cur.plugin_hits.saturating_sub(prev.plugin_hits),
+                    cur.plugin_misses.saturating_sub(prev.plugin_misses),
+                );
+                self.cache_baseline = CacheBaseline::Synced(cur);
+                if th > 0 || tm > 0 {
+                    self.state.record_cache(0, CacheCounts::new(th, tm));
+                }
+                if ph > 0 || pm > 0 {
+                    self.state.record_cache(1, CacheCounts::new(ph, pm));
                 }
             }
         }
@@ -366,13 +389,12 @@ impl WindowPerf {
         waker: Option<Waker>,
         now: Instant,
         clock: f64,
-        hits: u64,
-        renders: u64,
+        caches: AppCacheSample,
         tx: &mut Tx,
     ) -> bool {
         self.state.observer().set_waker(waker);
         self.state.set_export_recording(true);
-        self.cache_baseline = CacheBaseline::Synced { hits, renders };
+        self.cache_baseline = CacheBaseline::Synced(caches);
         self.reset_poll_clock(Some(tx));
         process::ingest_outside_lock();
         let outcome = process::with_feed(|shared| {
@@ -483,6 +505,22 @@ fn perf_slot(app: &App) -> Option<&WindowPerf> { app.kernel.slots.try_untracked(
 
 #[inline]
 fn plugin_cache_counts(app: &App) -> (u64, u64) { (app.plugins.hits.get(), app.plugins.renders.get()) }
+
+#[inline]
+pub(crate) fn record_timeline_cache(app: &App, hit: bool) {
+    if let Some(slot) = perf_slot(app) {
+        let cell = if hit { &slot.timeline_hits } else { &slot.timeline_misses };
+        cell.set(cell.get().wrapping_add(1));
+    }
+}
+
+#[inline]
+pub(super) fn sample_app_caches(app: &App) -> AppCacheSample {
+    let (timeline_hits, timeline_misses) = perf_slot(app)
+        .map_or((0, 0), |slot| (slot.timeline_hits.get(), slot.timeline_misses.get()));
+    let (plugin_hits, plugin_misses) = plugin_cache_counts(app);
+    AppCacheSample { timeline_hits, timeline_misses, plugin_hits, plugin_misses }
+}
 
 /// Returns a cloned [`HostSpanHandle`] strictly when this window's `FrameGate` is enabled.
 ///

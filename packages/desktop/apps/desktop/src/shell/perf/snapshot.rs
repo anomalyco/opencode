@@ -525,7 +525,9 @@ fn live_window_js(
 ) -> Val {
     let latency = latency_from_hist(live.latency(), minimum_samples, VerdictKind::from(live.verdict()));
     let cs = live.cache_summary();
-    let caches = CacheMetrics { memo: cs.memo, paint: cs.paint, app: live.app_cache(0) };
+    let app = (0..rune_perf_monitor::APP_CACHE_SLOTS)
+        .fold(CacheCounts::default(), |acc, slot| acc.saturating_add(live.app_cache(slot)));
+    let caches = CacheMetrics { memo: cs.memo, paint: cs.paint, app };
     let frame_vals: Vec<Val> = live.frames().map(|s| raw_frame_point_obj(ctx, s, origin)).collect();
     let breach_vals: Vec<Val> =
         live.recent_breaches().map(|s| raw_detail_obj(ctx, s, origin)).collect();

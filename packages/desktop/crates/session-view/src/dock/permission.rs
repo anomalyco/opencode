@@ -16,7 +16,7 @@ use opencode_kit::model::Pending;
 use rune::{El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{DockHost, Variant, button, face_transition, morph};
+use super::{DockHost, DockPendingStamp, Variant, button, face_transition, morph};
 use crate::palette::{Elevate as _, Pal};
 
 /// `permission-header-title`: 13 px Inter optical 530/440 on the base line height.
@@ -194,7 +194,10 @@ fn record_settled(
 }
 
 fn clear_settled(dock: &super::Dock) {
-    *dock.permission_sync.borrow_mut() = None;
+    let mut slot = dock.permission_sync.borrow_mut();
+    if slot.is_some() {
+        *slot = None;
+    }
 }
 
 /// Reconciles the pinned permission request with the active session's FIFO queue. Only writes to
@@ -208,17 +211,31 @@ pub fn sync<S: DockHost>(s: &mut S) -> bool {
         s.dock_mut().permission = QueueState::Empty;
         return true;
     };
-    let auto_accept = s.dock_auto_accept(session);
-    let stamp = s.dock_pending_stamp(session);
-    if let Some(stamp) = stamp
-        && is_settled(s.dock(), session, stamp, auto_accept)
-    {
-        return false;
+    let stamp = match s.dock_pending_stamp(session) {
+        DockPendingStamp::Empty => {
+            clear_settled(s.dock());
+            if matches!(s.dock().permission, QueueState::Empty) {
+                return false;
+            }
+            s.dock_mut().permission = QueueState::Empty;
+            return true;
+        }
+        DockPendingStamp::Uncached => None,
+        DockPendingStamp::NonEmpty(v) => Some(v),
+    };
+    let mut auto_accept = None;
+    if let Some(stamp) = stamp {
+        let aa = s.dock_auto_accept(session);
+        if is_settled(s.dock(), session, stamp, aa) {
+            return false;
+        }
+        auto_accept = Some(aa);
     }
     let pending = s.dock_pending(session);
     if pending.is_empty() {
         if let Some(stamp) = stamp {
-            record_settled(s.dock(), session, stamp, auto_accept, None);
+            let aa = auto_accept.unwrap_or_else(|| s.dock_auto_accept(session));
+            record_settled(s.dock(), session, stamp, aa, None);
         }
         if matches!(s.dock().permission, QueueState::Empty) {
             return false;
@@ -226,6 +243,7 @@ pub fn sync<S: DockHost>(s: &mut S) -> bool {
         s.dock_mut().permission = QueueState::Empty;
         return true;
     }
+    let auto_accept = auto_accept.unwrap_or_else(|| s.dock_auto_accept(session));
     let mut child = None;
     let pinned = match &s.dock().permission {
         QueueState::Showing { session: cur, request_id } if cur == session => Some(request_id.as_str()),

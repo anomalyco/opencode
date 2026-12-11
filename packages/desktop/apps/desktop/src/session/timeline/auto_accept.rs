@@ -3,10 +3,18 @@
 
 pub use opencode_feature_timeline_extras::auto_accept::*;
 
+use std::borrow::Cow;
+
 use opencode_kit::model::Pending;
 use rune::Tx;
 
 use crate::App;
+
+#[inline]
+fn active_scope_str(s: &App) -> &str {
+    let key = crate::servers::runtime::active(s);
+    if key.is_sidecar() { opencode_kit::servers::ServerScope::LOCAL } else { key.as_str() }
+}
 
 impl AutoAcceptHost for App {
     fn auto_accept_default(&self) -> bool {
@@ -27,15 +35,16 @@ impl AutoAcceptHost for App {
         self.change_settings(|s| s.set_project_auto_accept_for(&scope, &project, on));
     }
 
-    fn session_scope(&self, _session_id: &str) -> String {
+    fn session_scope(&self, _session_id: &str) -> Cow<'_, str> {
         // `self.pending`, `self.session()`, and `self.project_for_session()` all belong to the
         // window's active checked-out server, so scope must match `active(self)` (never the first
-        // tab sharing a bare session ID across servers). Also compiles on `wasm32`.
-        crate::servers::runtime::active(self).scope().to_string()
+        // tab sharing a bare session ID across servers). Borrowed slice avoids any `Arc`/`String`
+        // allocation on hot dock and status polls; also compiles on `wasm32`.
+        Cow::Borrowed(active_scope_str(self))
     }
 
-    fn active_scope(&self) -> String {
-        crate::servers::runtime::active(self).scope().to_string()
+    fn active_scope(&self) -> Cow<'_, str> {
+        Cow::Borrowed(active_scope_str(self))
     }
 
     fn project_id_for_session(&self, session_id: &str) -> Option<&str> {
