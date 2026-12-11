@@ -179,7 +179,8 @@ export const Info = Schema.Struct({
         description: "Show output tokens per second while the model streams",
       }),
       timestamps: Schema.optional(Schema.Boolean).annotate({
-        description: "Show when each message was sent and each response finished",
+        description:
+          "Show when each message was sent, each response finished, and each run of thoughts or tools started",
       }),
       markdown: Schema.optional(Schema.Literals(["source", "rendered"])).annotate({
         description: "Show Markdown syntax markers or conceal them in rendered transcript content",

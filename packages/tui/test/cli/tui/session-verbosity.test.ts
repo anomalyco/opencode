@@ -269,6 +269,7 @@ test("until something finishes, the label is the first running item's status", (
   expect(summarizeActivity(activity, () => open, [], false)).toEqual({
     label: "Running edit…",
     active: true,
+    startedAt: 1,
   })
 })
 
