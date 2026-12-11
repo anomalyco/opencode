@@ -101,6 +101,23 @@ describe("Embedding", () => {
       ),
   )
 
+  it.effect("fails with InvalidOutput when a base64 embedding byte length is not a multiple of 4", () =>
+    Effect.gen(function* () {
+      const error = yield* ai.embedding
+        .generate({
+          model: OpenAI.openai({ apiKey: "k" }).embedding("text-embedding-3-small", { api: "openai-embeddings" }),
+          values: ["hi"],
+          native: { encoding_format: "base64" },
+        })
+        .pipe(
+          Effect.provide(client((input) => Effect.succeed(json(input, { data: [{ index: 0, embedding: "AAAA" }] })))),
+          Effect.flip,
+        )
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.message).toContain("multiple of 4")
+    }),
+  )
+
   it.effect("rejects media values before sending them to OpenAI", () =>
     Effect.gen(function* () {
       const error = yield* ai.embedding
