@@ -1091,9 +1091,6 @@ const layer = Layer.effect(
     const watch = Effect.fnUntraced(function* (id: ID, expires: number | null) {
       // Expiry stops admission, but cannot cut a delivery between its inbox write and cursor commit.
       const delivery = yield* Semaphore.make(1)
-      const expire = Effect.gen(function* () {
-        yield* expireWatch(yield* find(id), yield* Clock.currentTimeMillis)
-      })
       const open = Effect.gen(function* () {
         const row = yield* find(id)
         const trigger = row.trigger
@@ -1154,6 +1151,17 @@ const layer = Layer.effect(
       }).pipe(Stream.unwrap, Stream.runDrain)
       const deadline = yield* SubscriptionRef.make(expires)
       deadlines.set(id, deadline)
+      // The deadline may be stale (another process changed the expiry), so the row decides; otherwise wait for its expiry.
+      const expire = Effect.gen(function* () {
+        const row = yield* find(id)
+        const now = yield* Clock.currentTimeMillis
+        if (row.expires_at !== null && now >= row.expires_at) {
+          yield* expireWatch(row, now)
+          return true
+        }
+        yield* SubscriptionRef.set(deadline, row.expires_at)
+        return false
+      })
       const run = Effect.raceFirst(
         open,
         SubscriptionRef.changes(deadline).pipe(
@@ -1164,8 +1172,9 @@ const layer = Layer.effect(
                   Clock.currentTimeMillis.pipe(Effect.flatMap((now) => Effect.sleep(Math.max(0, at - now)))),
                 ),
           ),
-          Stream.runHead,
-          Effect.andThen(delivery.withPermit(expire)),
+          Stream.mapEffect(() => delivery.withPermit(expire)),
+          Stream.takeUntil((expired) => expired),
+          Stream.runDrain,
         ),
       )
       yield* run.pipe(

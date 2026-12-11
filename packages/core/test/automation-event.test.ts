@@ -806,7 +806,15 @@ it.effect("moves an open watch's expiry when it is updated, without reopening it
     const a = yield* f.create({ expires: "in 10 seconds" })
     yield* f.start
     const first = yield* f.opened
-    // Without an expiry, the watch outlives the one it opened with.
+    // Another process removing the expiry keeps the watch open past the deadline it opened with.
+    const { db } = yield* Database.Service
+    yield* db.update(AutomationTable).set({ expires_at: null }).where(eq(AutomationTable.id, a.id)).run()
+    yield* TestClock.adjust("10 seconds")
+    yield* drain
+    expect(yield* f.automations.get(a.id)).toMatchObject({ status: "active", expires: undefined })
+
+    // So does removing an expiry this process set.
+    yield* f.automations.update({ id: a.id, expires: "in 10 seconds" }, invocation)
     yield* f.automations.update({ id: a.id, expires: false }, invocation)
     yield* TestClock.adjust("10 seconds")
     yield* drain
