@@ -471,12 +471,16 @@ const runPermissionCommand = (
 describe("ShellTool scanner permissions", () => {
   const test = isWindows || !Bun.which("sh") ? permissionIt.live.skip : permissionIt.live
 
-  test("declarations reuse approvals while substitutions retain reject/once/always behavior", () =>
+  test("declarations and substitutions retain reject/once/always behavior", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {
         const saved = yield* PermissionSaved.Service
         const location = yield* Location.Service
-        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["printf *"] })
+        yield* saved.add({
+          projectID: location.project.id,
+          action: "shell",
+          resources: ["export *", "unset *", "printf *"],
+        })
         const marker = path.join(fixture.active, "marker")
         const approved = yield* runPermissionCommand(
           registry,
@@ -490,7 +494,7 @@ describe("ShellTool scanner permissions", () => {
           value: { status: "completed", metadata: { exit: 0 } },
         })
         expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
-        expect((yield* saved.list()).map((item) => item.resource)).toEqual(["printf *"])
+        expect((yield* saved.list()).map((item) => item.resource)).toEqual(["export *", "unset *", "printf *"])
 
         yield* Effect.forEach(yield* saved.list(), (item) => saved.remove(item.id))
         const command = 'export SCAN_TEST=$(printf hello); printf %s "$SCAN_TEST" > marker'
@@ -521,11 +525,11 @@ describe("ShellTool scanner permissions", () => {
         for (const request of prompts) {
           expect(request).toMatchObject({
             action: "shell",
-            resources: ["printf hello", 'printf %s "$SCAN_TEST" > marker'],
-            save: ["printf *", "printf *"],
+            resources: ["export SCAN_TEST=$(printf hello)", "printf hello", 'printf %s "$SCAN_TEST" > marker'],
+            save: ["export *", "printf *", "printf *"],
           })
         }
-        expect((yield* saved.list()).map((item) => item.resource)).toEqual(["printf *"])
+        expect((yield* saved.list()).map((item) => item.resource)).toEqual(["export *", "printf *"])
 
         const agents = yield* Agent.Service
         yield* agents.transform((editor) =>
@@ -916,7 +920,7 @@ describe("ShellTool ordinary shell syntax", () => {
         name: "arithmetic statement",
         command: 'count=1; ((count += 1)); printf %s "$count"',
         output: "2",
-        saved: ["((count += 1)) *", "printf *"],
+        saved: ["count=*", "((count += 1)) *", "printf *"],
       },
     ]) {
       test(`${shell}: ${fixture.name} reuses existing approvals`, () =>
