@@ -108,9 +108,12 @@ stdenv.mkDerivation (finalAttrs: {
       "$OPENCODE_CLI_DIST/$cli_package/package.json"
 
     bun run build
+    # @electron/fuses re-signs the flipped app with codesign --deep, which sigtool's codesign
+    # rejects. autoSignDarwinBinariesHook ad hoc signs every Mach-O file after fixup instead.
     npx electron-builder --dir \
       --config electron-builder.config.ts \
       --config.mac.identity=null \
+      --config.electronFuses.resetAdHocDarwinSignature=false \
       --config.electronDist="$HOME/.electron-dist"
 
     runHook postBuild
