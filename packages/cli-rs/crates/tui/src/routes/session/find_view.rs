@@ -376,6 +376,10 @@ impl Drop for Find {
 }
 
 impl FindInner {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.get()
+    }
+
     pub(super) fn open(&self, tui: &Tui) {
         let Some(this) = self.this.upgrade() else { return };
         if self.bar.borrow().is_none() {

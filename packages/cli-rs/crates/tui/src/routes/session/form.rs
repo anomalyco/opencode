@@ -129,6 +129,11 @@ impl SessionForms {
         self.host.active()
     }
 
+    /// A form waits for what blocks it.
+    pub fn owed(&self) -> bool {
+        self.head.borrow().is_some() && !self.active()
+    }
+
     pub fn editor(&self) -> Option<Textarea> {
         self.host.editor()
     }

@@ -43,6 +43,16 @@ impl Footer {
         let muted = Style::new().fg(theme.text.muted);
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
+        if cx.groups.quiet() && !cx.groups.visit.all.get() {
+            // The reply's own footer stands for its messages': only an error, or an interruption the reply went on
+            // after, keeps its row.
+            let text = if interrupted { "Interrupted" } else { "" };
+            if self.rendered.replace(text.to_owned()) != text {
+                self.line.set_text(vec![Span::styled(text, muted)]);
+            }
+            self.line_box.margin_edge(Edge::Top, 0).visible(interrupted);
+            return;
+        }
         let index = cx.lookup.key(message.id.as_str()).and_then(|key| cx.lookup.position(key));
         let front = cx.state.transcript(cx.session).and_then(Transcript::front_start);
         let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy, front);

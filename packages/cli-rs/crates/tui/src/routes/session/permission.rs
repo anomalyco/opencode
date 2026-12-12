@@ -29,6 +29,8 @@ struct Inner {
     approved: RefCell<HashSet<PermissionID>>,
     /// Requests waiting in the subtree, the shown one included (`1 of N`).
     waiting: Cell<usize>,
+    /// A visit to the hidden work has the keys: a new request waits until it ends.
+    held: Cell<bool>,
     /// The region's width at the last layout, which decides whether the choices and hints share a row.
     width: Cell<u32>,
     resize: Cell<Option<HandlerId>>,
@@ -115,6 +117,7 @@ impl Permission {
             family: RefCell::default(),
             approved: RefCell::default(),
             waiting: Cell::new(0),
+            held: Cell::new(false),
             width: Cell::new(0),
             resize: Cell::new(None),
             settings: RefCell::default(),
@@ -156,6 +159,16 @@ impl Permission {
 
     pub fn active(&self) -> bool {
         self.0.shown()
+    }
+
+    /// Keeps new requests from taking the prompt's place and the keys, or lets the next sync show them.
+    pub fn hold(&self, held: bool) {
+        self.0.held.set(held);
+    }
+
+    /// A request waits for the hold to end.
+    pub fn owed(&self) -> bool {
+        self.0.held.get() && !self.0.shown() && self.0.waiting.get() > 0
     }
 
     pub fn sync(&self, tui: &Tui, changes: &Changes) {
@@ -202,6 +215,9 @@ impl Permission {
             .map(|index| requests.remove(index))
             .or_else(|| requests.into_iter().next());
         if head.as_ref().map(|request| &request.id) != current.as_ref() {
+            if inner.held.get() && current.is_none() {
+                return;
+            }
             inner.ask(tui, head);
             return;
         }
