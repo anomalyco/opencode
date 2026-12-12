@@ -21,7 +21,7 @@ use crate::tabs::actions::NavSurface;
 use crate::tabs::pins::{PINS, PinItem};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-const CACHE_CAP: usize = 4;
+const CACHE_CAP: usize = 16;
 
 /// Displayed relative-age bucket for `ts` relative to `now_min`, matching `inbox_model::age`,
 /// `recent_view::meta_label`, and `switcher::relative_time` thresholds (`< 60 s` -> "now"/"Just now",

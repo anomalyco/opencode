@@ -24,7 +24,12 @@ pub(super) use stamps::session_chrome_stamp;
 use stamps::{running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
 
 #[inline]
-fn stack_region_key<'a>(buf: &'a mut [u8; 160], overflow: &'a mut String, prefix: &str, id: &str) -> &'a str {
+pub(in crate::shell::view) fn stack_region_key<'a>(
+    buf: &'a mut [u8; 160],
+    overflow: &'a mut String,
+    prefix: &str,
+    id: &str,
+) -> &'a str {
     let len = prefix.len() + id.len();
     if let Some(dst) = buf.get_mut(..len) {
         dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
@@ -193,59 +198,71 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     if dormant_goal_wake {
         crate::plugin_host::dormant::want_now(s, "goal");
     }
-    let timeline_area_inputs = (
+    // Exclude `composer_surfaces_ver` and `pill_tip_ver` from `timeline_area_base`:
+    // `pills_region` evaluates them in its own isolated `session-pills-{id}` region so
+    // `plugin:goal` `changed.Fire()` route churn that leaves a session with zero pills never
+    // invalidates `session-content-{target}`.
+    let timeline_area_base = (
         (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose, shown_far),
         palette_key,
         locale_id,
         chrome_now,
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
         (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen, location_missing),
-        (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
+        (session_surfaces_ver, session_tip_ver),
         (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_chrome_id)));
-    let content_inputs = (timeline_area_inputs, header_page_inputs);
+    let content_inputs = (timeline_area_base, header_page_inputs);
     let page = rune::region_with(page_key, (header_target, content_inputs, composer_hash), || {
+    let (pill_count, pill_list, pills_rev, pill_lift_bits) = match displayed {
+        Some(shown) => {
+            let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
+            // Pills sit outside `"timeline-fade"` and inside their own `"session-pills-{id}"`
+            // region (excluding `shown_stamp` and `s.line_hold`) so job updates never dirty
+            // the timeline while `has_pills` stays constant (`ours.md` §3.2) and 1-line
+            // `line_reveal` ticks reuse `pills`, `session-header`, and `composer-dock` whole.
+            // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
+            let native_pills_inputs = (
+                (id, palette_key, locale_id, hover_none, settled_software, device_scale),
+                (s.narrow(), s.layout.narrow.sm()),
+                (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
+                id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),
+                (
+                    rune::Tracked::id(&s.transcripts),
+                    s.own_transcript_summary_version(id),
+                    rune::Tracked::id(&s.source),
+                    rune::Tracked::version(&s.source),
+                ),
+                (
+                    (rune::Tracked::id(&s.running), rune::Tracked::version(&s.running)),
+                    (rune::Tracked::id(&s.settings), rune::Tracked::version(&s.settings)),
+                    (rune::Tracked::id(&s.appearance_state.reduced_motion), rune::Tracked::version(&s.appearance_state.reduced_motion)),
+                    (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs)),
+                    (s.kernel.slots.cell_id(&crate::subagents::SHELLS), s.kernel.slots.version(&crate::subagents::SHELLS)),
+                    (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
+                ),
+            );
+            let pills_inputs = (native_pills_inputs, composer_surfaces_ver, pill_tip_ver);
+            let (pill_count, pill_list, pills_rev) = if child || location_missing {
+                (0, Vec::new(), 0)
+            } else {
+                pills_region(s, p, id, pills_inputs, native_pills_inputs, pill_tip_ver)
+            };
+            let pill_lift_bits = session_view::jump::pills_lift(s, shown, pill_count > 0).to_bits();
+            (pill_count, pill_list, pills_rev, pill_lift_bits)
+        }
+        None => (0, Vec::new(), 0, 0),
+    };
+    let has_pills = pill_count > 0;
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
     let (mut content_key_buf, mut content_key_owned) = ([0u8; 160], String::new());
     let content_key = stack_region_key(&mut content_key_buf, &mut content_key_owned, content_prefix, header_target);
+    let timeline_area_inputs = (timeline_area_base, pill_count, pill_lift_bits, pills_rev);
     let timeline = rune::region_with(content_key, timeline_area_inputs, || {
         let area = match displayed {
             Some(shown) => {
-                let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
-                // Pills sit outside `"timeline-fade"` and inside their own `"session-pills"`
-                // region (excluding `shown_stamp` and `s.line_hold`) so job updates never dirty
-                // the timeline while `has_pills` stays constant (`ours.md` §3.2) and 1-line
-                // `line_reveal` ticks reuse `pills`, `session-header`, and `composer-dock` whole.
-                // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
-                let pills_inputs = (
-                    (id, palette_key, locale_id, hover_none, settled_software, device_scale),
-                    (s.narrow(), s.layout.narrow.sm(), composer_surfaces_ver, pill_tip_ver),
-                    (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
-                    id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),
-                    (
-                        rune::Tracked::id(&s.transcripts),
-                        s.own_transcript_summary_version(id),
-                        rune::Tracked::id(&s.source),
-                        rune::Tracked::version(&s.source),
-                    ),
-                    (
-                        (rune::Tracked::id(&s.running), rune::Tracked::version(&s.running)),
-                        (rune::Tracked::id(&s.settings), rune::Tracked::version(&s.settings)),
-                        (rune::Tracked::id(&s.appearance_state.reduced_motion), rune::Tracked::version(&s.appearance_state.reduced_motion)),
-                        (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs)),
-                        (s.kernel.slots.cell_id(&crate::subagents::SHELLS), s.kernel.slots.version(&crate::subagents::SHELLS)),
-                        (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
-                    ),
-                );
-                let (pill_count, pill_list) = if child || location_missing {
-                    (0, Vec::new())
-                } else {
-                    pills_region(s, p, id, pills_inputs)
-                };
-                    let has_pills = pill_count > 0;
-                    let pill_lift_bits = session_view::jump::pills_lift(s, shown, has_pills).to_bits();
                     // A long transcript's projection fills in above its newest rows on the frame after its first.
                     let fade_inputs = (
                         palette_key,
@@ -436,18 +453,82 @@ fn narrow_find_bar(s: &App, p: &Pal, hairline: f32) -> Option<El> {
     )
 }
 
-/// Isolates [`pills`] in its own `"session-pills"` region keyed without `shown_stamp` or
-/// `s.line_hold` while LRU-caching exact pill count so empty frames skip mounting an empty pill
-/// group and multi-pill frames preserve exact `pill_count` for `over_scroll_counted`.
-fn pills_region(s: &App, p: &Pal, id: &str, pills_inputs: impl std::hash::Hash) -> (usize, Vec<El>) {
+/// Deterministic semantic fingerprint of visible plugin composer pills for `id` (label, title,
+/// icon, tone, rows, VM id, open menu state, and — only when a plugin pill is shown —
+/// `pill_tip_ver`), keeping `session-content-{target}` warm across unchanged `plugin:goal` churn.
+fn plugin_pills_semantic_hash(s: &App, id: &str, pill_tip_ver: u64) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let plugins = rune::Tracked::untracked(&s.plugins);
+    let mut h = DefaultHasher::new();
+    let mut any_shown = false;
+    for ((key, sid), entry) in plugins.pill_answers.borrow().iter() {
+        if sid != id {
+            continue;
+        }
+        let Some(view) = entry.value.as_ref() else {
+            continue;
+        };
+        any_shown = true;
+        (*key, entry.vm, view.label.as_str(), view.title.as_deref(), view.icon.as_deref(), view.tone.map(|t| t.as_str()))
+            .hash(&mut h);
+        if let Some(rows) = view.rows.as_ref() {
+            rows.len().hash(&mut h);
+            for row in rows {
+                (row.id.as_str(), row.label.as_str(), row.icon.as_deref(), row.tone.map(|t| t.as_str()), row.detail.as_deref())
+                    .hash(&mut h);
+            }
+        }
+    }
+    if !any_shown {
+        return 0;
+    }
+    let open_pill = match &plugins.overlay {
+        crate::plugin_host::Overlay::PillMenu { plugin, id: pill_id, anchor, .. } => {
+            Some((plugin.as_ref(), pill_id.as_str(), anchor.as_str()))
+        }
+        _ => None,
+    };
+    (open_pill, pill_tip_ver).hash(&mut h);
+    h.finish().max(1)
+}
+
+/// Isolates [`pills`] in its own `"session-pills-{id}"` region keyed without `shown_stamp` or
+/// `s.line_hold` while LRU-caching exact pill count and semantic revision so empty frames skip
+/// mounting an empty pill group and unchanged pill frames keep `session-content-{target}` warm.
+fn pills_region(
+    s: &App,
+    p: &Pal,
+    id: &str,
+    pills_inputs: impl std::hash::Hash,
+    native_pills_inputs: impl std::hash::Hash,
+    pill_tip_ver: u64,
+) -> (usize, Vec<El>, u64) {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
-    use std::hash::{DefaultHasher, Hasher};
-    const CAP: usize = 16;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    const CAP: usize = 32;
     thread_local! {
-        static PRESENT: RefCell<VecDeque<(u64, usize)>> = const { RefCell::new(VecDeque::new()) };
+        static PRESENT: RefCell<VecDeque<(u64, usize, u64)>> = const { RefCell::new(VecDeque::new()) };
     }
-    // Keep enclosing `timeline-area` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty
+    let store_present = |key: u64, n: usize, rev: u64| {
+        PRESENT.with_borrow_mut(|entries| {
+            if let Some(pos) = entries.iter().position(|(k, _, _)| *k == key) {
+                entries.remove(pos);
+            } else if entries.len() >= CAP {
+                entries.pop_front();
+            }
+            entries.push_back((key, n, rev));
+        });
+    };
+    let semantic_rev = |n: usize| -> u64 {
+        if n == 0 {
+            return 0;
+        }
+        let mut sh = DefaultHasher::new();
+        (n, &native_pills_inputs, plugin_pills_semantic_hash(s, id, pill_tip_ver)).hash(&mut sh);
+        sh.finish().max(1)
+    };
+    // Keep enclosing `page` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty
     // early returns so pill openings/toggles always invalidate.
     let _ = (
         s.kernel.slots.get(&crate::subagents::SHELLS),
@@ -457,13 +538,13 @@ fn pills_region(s: &App, p: &Pal, id: &str, pills_inputs: impl std::hash::Hash) 
     pills_inputs.hash(&mut h);
     let key = h.finish();
     let cached = PRESENT.with_borrow_mut(|entries| {
-        let pos = entries.iter().position(|(k, _)| *k == key)?;
+        let pos = entries.iter().position(|(k, _, _)| *k == key)?;
         let entry = entries.remove(pos)?;
         entries.push_back(entry);
-        Some(entry.1)
+        Some((entry.1, entry.2))
     });
-    if cached == Some(0) {
-        return (0, Vec::new());
+    if matches!(cached, Some((0, _))) {
+        return (0, Vec::new(), 0);
     }
     let built_count = Cell::new(None);
     let (mut pills_key_buf, mut pills_key_owned) = ([0u8; 160], String::new());
@@ -473,21 +554,23 @@ fn pills_region(s: &App, p: &Pal, id: &str, pills_inputs: impl std::hash::Hash) 
         built_count.set(Some(built.len()));
         row().key(pills_region_key).shrink().min_w(0.0).center_y().children(built)
     });
-    let count = match built_count.get() {
+    let (count, rev) = match built_count.get() {
         Some(n) => {
-            PRESENT.with_borrow_mut(|entries| {
-                if let Some(pos) = entries.iter().position(|(k, _)| *k == key) {
-                    entries.remove(pos);
-                } else if entries.len() >= CAP {
-                    entries.pop_front();
-                }
-                entries.push_back((key, n));
-            });
-            n
+            let rev = semantic_rev(n);
+            store_present(key, n, rev);
+            (n, rev)
         }
-        None => cached.unwrap_or_else(|| pills(s, p, id).len()),
+        None => match cached {
+            Some((n, rev)) => (n, rev),
+            None => {
+                let n = pills(s, p, id).len();
+                let rev = semantic_rev(n);
+                store_present(key, n, rev);
+                (n, rev)
+            }
+        },
     };
-    if count > 0 { (count, vec![region_el]) } else { (0, Vec::new()) }
+    if count > 0 { (count, vec![region_el], rev) } else { (0, Vec::new(), 0) }
 }
 
 /// The pills over the composer: the subagent capsule, then the todo pill beside it.

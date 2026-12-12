@@ -14,6 +14,28 @@ use crate::tabs::session_tab_pane;
 use crate::view::{SIDE_SPRING, pane_box};
 use crate::width::bottom_height;
 
+#[inline]
+fn stack_region_key<'a>(
+    buf: &'a mut [u8; 160],
+    overflow: &'a mut String,
+    prefix: &str,
+    id: &str,
+) -> &'a str {
+    let len = prefix.len() + id.len();
+    if let Some(dst) = buf.get_mut(..len) {
+        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        dst[prefix.len()..].copy_from_slice(id.as_bytes());
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    overflow.push_str(prefix);
+    overflow.push_str(id);
+    overflow.as_str()
+}
+
 /// Pinned tabs always live at the side (`resolve_side_region_now`). A bottom tab must
 /// therefore be stored in that pane, or be a New tab in it. Only ask providers then;
 /// an empty dock doesn't need the Review file count or a terminal's title.
@@ -59,10 +81,9 @@ fn bottom_pane_max<H: PanelsHost + 'static>(host: &H, cx: &Cx<H>) -> f32 {
 
 /// The bottom pane across the session screen, while any tab is in it.
 ///
-/// The inner body is wrapped in `rune::region_with("bottom-body", ...)` beneath a thin outer height
-/// wrapper so drags track at 1 px via Taffy while unrelated shell frames reuse the built subtree.
-/// Replays `resolve_side_region(host)` inside the region so every `Tracked` dependency of `reg`
-/// (including `launchers`, `tab.group`, `tab.fallback`, and `e.pane`) invalidates cleanly.
+/// The inner body is wrapped in `rune::region_with("bottom-body-{view_session}", ...)` beneath a
+/// thin outer height wrapper so drags track at 1 px via Taffy while inactive tabs park warm
+/// without subscribing the region to `&*self.route` or global `resolved_gen`.
 pub fn bottom_dock<H: PanelsHost + 'static>(
     host: &H,
     reg: Option<&ResolvedRegion>,
@@ -85,16 +106,53 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
     let max_h = bottom_pane_max(host, cx);
     let scale = cx.env().scale;
     let pane_w = side.laid_w.get() - host.sidebar_shown_w() - 16.0;
+    let compact = crate::width::active_compact_in_pane(host, SessionPane::Bottom);
+    let compact_key = compact.as_ref().filter(|(sid, _)| sid == &reg.session_id).map(|(_, k)| k.as_str());
+    let resizing_w = host.sidebar_resizing();
+    let resizing_h = side.bottom_resize.dragging();
+    let bucket_step = host.needs_drag_bucket_commits(SessionPane::Bottom);
+    let body_w = crate::width::quantize_drag_w(&side.bottom_drag_w, pane_w, resizing_w, compact.is_some(), bucket_step);
+    let body_h = crate::width::quantize_drag_w(&side.bottom_drag_h, h, resizing_h, compact.is_some(), bucket_step);
+    let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
+    let geom_known = open
+        && !resizing_w
+        && !resizing_h
+        && body_w.is_finite()
+        && body_w > 0.0
+        && body_h.is_finite()
+        && body_h > 0.0
+        && scale.is_finite()
+        && scale > 0.0;
+    let side_w = crate::width::side_width(host, side.laid_w.get());
+    let pose_target = crate::menus::designated_pose_pane(host, reg, side_w, body_w, geom_known);
+    let pose_owner = pose_target.and_then(|(p, t)| (t == crate::menus::PosePaneTarget::Launcher).then_some(p));
+    let bottom_corners = pose_target.and_then(|(p, t)| (p == SessionPane::Bottom).then_some(t.bottom_corners()));
+    let stored_state = side.sessions.get(&reg.session_id);
+    let pane_active = stored_state.and_then(|st| reg.pane_active(SessionPane::Bottom, &st.tab_state.tabs));
+    let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
+    let held = crate::keys::closing_side_entry(host, reg, SessionPane::Bottom);
+    let effective_active = held.map(|e| e.key.as_str()).or(pane_active.as_deref());
+    let shown_new = crate::state::shown_new_tab(host, &reg.session_id, SessionPane::Bottom, effective_active);
+    let live_new = crate::state::live_new_tabs(host, &reg.session_id, SessionPane::Bottom, effective_active);
+    let unlisted = crate::state::routed_unlisted(host);
     let mut eh = DefaultHasher::new();
-    (&reg.session_id, &reg.view_session, &reg.directory, side.resolved_gen.get(), entries.len()).hash(&mut eh);
-    let pane_active = side
-        .sessions
-        .get(&reg.session_id)
-        .and_then(|st| reg.pane_active(SessionPane::Bottom, &st.tab_state.tabs));
-    let held_active = crate::keys::closing_side_entry(host, reg, SessionPane::Bottom).map(|e| e.key.as_str());
-    let focused_key = held_active.or(pane_active.as_deref());
-    for e in &entries {
-        let active = focused_key == Some(e.key.as_str());
+    (
+        (&reg.session_id, &reg.view_session, &reg.directory, &reg.project_id, &reg.active, reg.active_pane as u8, reg.wide),
+        (entries.len(), effective_active, preview_key, shown_new.map(|n| n.id.as_str()), live_new.len(), unlisted),
+        (
+            side.focus.is_focused() && side.active_pane_focus == SessionPane::Bottom,
+            matches!(side.menu, crate::state::SideMenu::Add { pane: SessionPane::Bottom, .. }),
+            side.pane_drag.dragging(),
+            side.width_holds[SessionPane::Bottom as usize]
+                .active(&reg.session_id, body_w, entries.len() + usize::from(held.is_some()) + live_new.len())
+                .to_bits(),
+            pose_owner.map(|p| p as u8),
+            bottom_corners.map(|[br, bl]| [br.to_bits(), bl.to_bits()]),
+        ),
+    )
+        .hash(&mut eh);
+    for e in entries.iter().copied().chain(held) {
+        let active = shown_new.is_none() && effective_active == Some(e.key.as_str());
         (
             (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title, e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))), &e.tab.file),
             (&e.tab.badge, e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
@@ -103,46 +161,27 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         )
             .hash(&mut eh);
     }
-    let compact = crate::width::active_compact_in_pane(host, SessionPane::Bottom);
-    let resizing_w = host.sidebar_resizing();
-    let resizing_h = side.bottom_resize.dragging();
-    let bucket_step = host.needs_drag_bucket_commits(SessionPane::Bottom);
-    let body_w = crate::width::quantize_drag_w(&side.bottom_drag_w, pane_w, resizing_w, compact.is_some(), bucket_step);
-    let body_h = crate::width::quantize_drag_w(&side.bottom_drag_h, h, resizing_h, compact.is_some(), bucket_step);
-    let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
+    for nt in &live_new {
+        nt.id.hash(&mut eh);
+    }
+    for (plugin, d, _) in &reg.launchers {
+        (*plugin, d.id, d.order, d.opened, &d.title, &d.description).hash(&mut eh);
+    }
     let body_inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         (opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
         (open, resizing_w, resizing_h, body_w.to_bits(), body_h.to_bits(), scale.to_bits()),
-        compact,
+        compact_key,
         (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (host.composer_focused_untracked(), host.stage_active(), host.narrow(), opencode_ui::style::a11y_active()),
         eh.finish(),
     );
-    let body = rune::region_with("bottom-body", body_inputs, || {
-        // Replays cached `ResolvedRegion` tracked reads into this region (O(1) cache hit).
-        let Some(live_reg) = crate::state::resolve_side_region(host) else {
-            return col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
-        };
-        let geom_known = open
-            && !resizing_w
-            && !resizing_h
-            && body_w.is_finite()
-            && body_w > 0.0
-            && body_h.is_finite()
-            && body_h > 0.0
-            && scale.is_finite()
-            && scale > 0.0;
-        let side_w = crate::width::side_width(host, host.side().laid_w.get());
-        let pose_target =
-            crate::menus::designated_pose_pane(host, &live_reg, side_w, body_w, geom_known);
-        let pose_owner = pose_target
-            .and_then(|(p, t)| (t == crate::menus::PosePaneTarget::Launcher).then_some(p));
-        let bottom_corners = pose_target
-            .and_then(|(p, t)| (p == SessionPane::Bottom).then_some(t.bottom_corners()));
+    let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
+    let body_key = stack_region_key(&mut body_key_buf, &mut body_key_owned, "bottom-body-", &reg.view_session);
+    let body = rune::region_with(body_key, body_inputs, || {
         let mut frame = col()
             .key("bottom-body")
             .w_full()
@@ -153,20 +192,23 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
             None => frame.clip_rounded(10.0),
         };
         // The dock spans the window past the sidebar, 8 in from each side.
-        frame.child(
+        let inner = frame.child(
             pane_box(
                 host,
                 p,
-                &live_reg,
+                reg,
                 SessionPane::Bottom,
                 (body_w, body_h),
                 scale,
-                false,
                 pose_owner,
+                held,
+                compact_key,
+                (false, open, false, unlisted),
             )
             .grow(1.0)
             .min_h(0.0),
-        )
+        );
+        col().w_full().grow(1.0).min_h(0.0).child(inner)
     });
     let handle = rune::el()
         .key("bottom-resize")

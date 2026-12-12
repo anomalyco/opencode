@@ -211,7 +211,12 @@ pub(super) fn header_with_context(
             crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.header:"]),
         ),
     );
-    rune::region_with("session-header", inputs, || header_in_with_toggle(s, p, info, t, "", toggle_in_strip, ctx_snap))
+    let target = info.map_or("none", |i| i.id.as_str());
+    let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
+    let region_key = super::session::stack_region_key(&mut key_buf, &mut key_owned, "session-header-", target);
+    rune::region_with(region_key, inputs, || {
+        col().w_full().child(header_in_with_toggle(s, p, info, t, "", toggle_in_strip, ctx_snap))
+    })
 }
 
 /// The session header (`SessionIdentityHeader`, `SessionHeaderLayout`), keyed `{scope}-header`
@@ -497,9 +502,9 @@ pub(super) fn scoped(scope: &str, key: &str) -> String {
     if scope.is_empty() { key.to_owned() } else { format!("{scope}-{key}") }
 }
 
-/// The header root's key: `"session-header"` for the routed region (matching its `region_with`
-/// id so reuse verifies the subtree rather than failing on the root key), or `{scope}-header`
-/// for a copy on a stage.
+/// The header root's key: `"session-header"` for the routed header (kept intact inside its
+/// per-session `session-header-{target}` wrapper so layout measurements stay unchanged), or
+/// `{scope}-header` for a copy on a stage.
 fn header_key(scope: &str) -> String {
     if scope.is_empty() { "session-header".to_owned() } else { scoped(scope, "header") }
 }

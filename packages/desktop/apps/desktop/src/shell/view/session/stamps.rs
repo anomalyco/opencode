@@ -77,7 +77,7 @@ struct ChromeEntry {
 pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     use rune::Tracked;
     use std::hash::{Hash, Hasher};
-    const CAP: usize = 4;
+    const CAP: usize = 32;
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::VecDeque<ChromeEntry>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
@@ -149,7 +149,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
 pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64)) -> u64 {
     use std::hash::{Hash, Hasher};
     struct CacheEntry { lineage: (u64, u64), shown: String, indices: Vec<usize> }
-    const CAP: usize = 4;
+    const CAP: usize = 32;
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::VecDeque<CacheEntry>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
@@ -214,7 +214,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         t_cell_id: u64, shown: String, own_ver: u64, msg_len: usize, overflow: bool,
         ids: Vec<String>, tail_msg_id: String, tail_cursors: Vec<TailCursor>,
     }
-    const CAP: usize = 4;
+    const CAP: usize = 32;
     const MAX_IDS: usize = 64;
     // Covers `@session:ses_` (13 B) + max 32 B id body + preceding UTF-8 boundary char.
     const OVERLAP_BYTES: usize = 48;
@@ -603,7 +603,7 @@ fn session_inbox_stamp(s: &App, shown: &str) -> u64 {
     let inboxes = rune::Tracked::untracked(&s.inboxes);
     if inboxes.is_empty() { return 0; }
     let (cell_id, ver) = (rune::Tracked::id(&s.inboxes), rune::Tracked::version(&s.inboxes));
-    const CAP: usize = 4;
+    const CAP: usize = 32;
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::VecDeque<(u64, u64, String, u64)>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
@@ -663,7 +663,7 @@ fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry
 /// live parts without rescanning or decompressing settled history.
 fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEntry) -> R) -> R {
     use opencode_kit::model::{Message, Part, prompt_extras_generation, user_files};
-    const CAP: usize = 8;
+    const CAP: usize = 32;
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::VecDeque<SessionScanEntry>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };

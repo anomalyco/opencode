@@ -435,16 +435,22 @@ pub(in crate::shell::view) fn composer_dock_with(
     stamp: ComposerDockStamp,
 ) -> El {
     let ComposerDockStamp { dock_hash, is_child, missing, free_limited, body_hash } = stamp;
-    rune::region_with("composer-dock", (dock_hash, is_child, missing, free_limited, body_hash), || {
+    let target = match rune::Tracked::untracked(&s.route) {
+        Route::Session { id, .. } | Route::Draft(id) => id.as_str(),
+        _ => "none",
+    };
+    let (mut dock_buf, mut dock_owned) = ([0u8; 160], String::new());
+    let dock_key = super::super::session::stack_region_key(&mut dock_buf, &mut dock_owned, "composer-dock-", target);
+    rune::region_with(dock_key, (dock_hash, is_child, missing, free_limited, body_hash), || {
         // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
         // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
         // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).
-        if is_child
+        let inner = if is_child
             && let Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
         {
             let dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
             let status = crate::subagents::reply::status_line(s, p, id);
-            return col()
+            col()
                 .key("composer-dock")
                 .transition(Transition::none())
                 .w_full()
@@ -452,44 +458,51 @@ pub(in crate::shell::view) fn composer_dock_with(
                 .px(super::super::DOCK_SIDE)
                 .pb(super::super::DOCK_SIDE)
                 .children(dock)
-                .children(status);
-        }
-        // A session whose folder is gone shows its card in the composer's place, and nothing
-        // over it (`region.tsx`: `above` hides while `missing()`).
-        let (queue, go_tray) = match rune::Tracked::untracked(&s.route) {
-            Route::Session { id, .. } if !missing => (
-                Some(
-                    col()
-                        .key("queue-room")
-                        .transition(Transition::none())
-                        .w_full()
-                        .items_center()
-                        .child(crate::queue::panel(s, p, id, s.busy(id))),
-                ),
-                crate::go_limit::tray(s, p, id),
-            ),
-            _ => (None, None),
-        };
-        let body = if missing {
-            crate::location_missing::panel(s, p)
-        } else if free_limited {
-            crate::free_limit::panel(s, p)
+                .children(status)
         } else {
-            let body_ver = body_hash.unwrap_or(0);
-            rune::memo("composer-body", body_ver, || {
-                col().w_full().center().child(composer(s, p))
-            })
+            // A session whose folder is gone shows its card in the composer's place, and nothing
+            // over it (`region.tsx`: `above` hides while `missing()`).
+            let (queue, go_tray) = match rune::Tracked::untracked(&s.route) {
+                Route::Session { id, .. } if !missing => (
+                    Some(
+                        col()
+                            .key("queue-room")
+                            .transition(Transition::none())
+                            .w_full()
+                            .items_center()
+                            .child(crate::queue::panel(s, p, id, s.busy(id))),
+                    ),
+                    crate::go_limit::tray(s, p, id),
+                ),
+                _ => (None, None),
+            };
+            let body = if missing {
+                crate::location_missing::panel(s, p)
+            } else if free_limited {
+                crate::free_limit::panel(s, p)
+            } else {
+                let body_ver = body_hash.unwrap_or(0);
+                let (mut body_buf, mut body_owned) = ([0u8; 160], String::new());
+                let body_key =
+                    super::super::session::stack_region_key(&mut body_buf, &mut body_owned, "composer-body-", target);
+                rune::memo(body_key, body_ver, || {
+                    col()
+                        .w_full()
+                        .child(col().key("composer-body").w_full().center().child(composer(s, p)))
+                })
+            };
+            col()
+                .key("composer-dock")
+                .transition(Transition::none())
+                .w_full()
+                .center()
+                .px(super::super::DOCK_SIDE)
+                .pb(super::super::DOCK_SIDE)
+                .children(queue)
+                .children(go_tray)
+                .child(body)
         };
-        col()
-            .key("composer-dock")
-            .transition(Transition::none())
-            .w_full()
-            .center()
-            .px(super::super::DOCK_SIDE)
-            .pb(super::super::DOCK_SIDE)
-            .children(queue)
-            .children(go_tray)
-            .child(body)
+        col().transition(Transition::none()).w_full().child(inner)
     })
 }
 

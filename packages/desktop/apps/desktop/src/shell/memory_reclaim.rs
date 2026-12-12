@@ -27,8 +27,8 @@ use self::maintenance::{
     trim_media_after_tab_close,
 };
 use self::sweep::{
-    InputActivity, InputEvent, MemorySweep, NavColdTrim, NavColdTrimEvent, SweepEffect, SweepEvent,
-    apply_nav_cold_trim, step_input_activity, step_sweep,
+    InputActivity, InputEvent, MemorySweep, SweepEffect, SweepEvent, step_input_activity,
+    step_sweep,
 };
 use crate::{App, Route, files, windows};
 
@@ -56,7 +56,8 @@ pub(crate) struct SweepSlot {
     maintenance: MaintenanceState,
     closed_review: std::cell::Cell<trim::ClosedReviewState>,
     last_input: std::cell::Cell<InputActivity>,
-    nav_cold_trim: std::cell::Cell<NavColdTrim>,
+    #[cfg(target_os = "windows")]
+    win_compact: std::cell::Cell<win_compact::WindowPace>,
     /// Bit 0: Files visible; Bit 1: Review visible; Bit 2: suppress same-event vis trim; Bit 3: initialized.
     heavy_surfaces: std::cell::Cell<u8>,
 }
@@ -113,15 +114,51 @@ pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
 /// handles passive hidden/headless fallback (zero extra wake timers on desktop and `wasm32`),
 /// 5-minute maintenance checks, Linux's 5 s sharp live-heap drop release, and Windows all-window
 /// idle tracking.
+#[cfg(target_os = "windows")]
+fn win_compact_event(s: &mut App, clock: f64, rest: bool) -> bool {
+    if s.kernel.slots.try_untracked(&SWEEP).is_none() {
+        let _ = s.kernel.slots.get_or_default(&SWEEP);
+    }
+    let Some(sl) = s.kernel.slots.try_untracked(&SWEEP) else {
+        return false;
+    };
+    win_compact::on_event(&sl.win_compact, &Tracked::untracked(&s.window).id, clock, rest)
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
-    #[cfg(target_os = "windows")]
-    let _ = win_compact::on_event(&Tracked::untracked(&s.window).id, false);
     let now = *s.clock;
-    if s.kernel.slots.try_untracked(&SWEEP).is_some_and(|sl| !sl.nav_cold_trim.get().is_idle()) {
-        apply_nav_cold_trim(s, NavColdTrimEvent::Poll { now }, tx);
+    #[cfg(target_os = "windows")]
+    let _ = win_compact_event(s, now, false);
+    let input_waiting = tx.input_waiting();
+    // O(1) steady-state short-circuit when nothing changed, no input is waiting, and the active
+    // sweep deadline has not arrived. Linux still observes sharp live-heap drops first.
+    let quiet_scheduled = (!changed && !input_waiting)
+        .then(|| {
+            s.kernel.slots.try_untracked(&SWEEP).and_then(|sl| {
+                (sl.last_input.get() == InputActivity::Quiet)
+                    .then(|| sl.phase.next_due().filter(|&due| now + 1e-6 < due).map(|_| sl.phase))
+                    .flatten()
+            })
+        })
+        .flatten();
+    if let Some(prev) = quiet_scheduled {
+        #[cfg(target_os = "windows")]
+        maintenance::poll_windows_post_boot(s, now, false);
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
+        if linux_purge::observe_live_heap()
+            && matches!(prev, MemorySweep::Scheduled { due } if now + linux_purge::FAST_DROP_DELAY_SECS + 1e-6 < due)
+            && let Some(epoch) = linux_purge::try_arm_fast_sweep()
+        {
+            let mut next = prev;
+            let effect = step_sweep(&mut next, SweepEvent::SharpDrop { now, epoch });
+            if next != prev { commit_phase(s, prev, next, now); }
+            if let SweepEffect::Schedule(fast_due) = effect { tx.wake_at(fast_due); }
+        }
+        #[cfg(any(target_arch = "wasm32", target_os = "windows", target_os = "macos"))]
+        let _ = prev;
+        return;
     }
     let active = changed || !s.running.is_empty();
-    let input_waiting = tx.input_waiting();
     #[cfg(target_os = "windows")]
     if input_waiting {
         maintenance::note_windows_input_activity();
@@ -186,7 +223,6 @@ fn is_window_hidden(s: &App) -> bool {
 /// visible foreground idle rest keeps `WARM_BACKGROUND_TABS = 1` and warm thumbnails untouched.
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let _ = record_input_activity(s, InputEvent::Rested);
-    apply_nav_cold_trim(s, NavColdTrimEvent::Rested, tx);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]
     let mode = if is_window_hidden(s) {
@@ -207,7 +243,7 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
         linux_purge::note_full_rest();
     }
     #[cfg(target_os = "windows")]
-    if win_compact::on_event(&Tracked::untracked(&s.window).id, true)
+    if win_compact_event(s, tx.clock(), true)
         && maintenance::can_windows_rest_compact()
         && crate::purge_free_pages()
     {
@@ -237,19 +273,13 @@ pub(crate) fn resume_visible(s: &mut App, tx: &mut rune::Tx) {
     }
 }
 
-/// Event-driven, cooldown-coalesced `Tx::request_cold_trim()` for explicit navigation transitions
-/// (tab switch, draft-tab close, Home return, and project toggle/switch).
-pub(crate) fn on_navigation_cold_trim(s: &mut App, tx: &mut rune::Tx) {
-    apply_nav_cold_trim(s, NavColdTrimEvent::Navigate { now: tx.clock() }, tx);
-}
-
 /// Immediate cleanup when switching to another tab: closes any open lightbox, drains parked peer
-/// pixels, dehydrates departing-tab pixels while pinning the incoming tab's warm images, trims
-/// tool inline diff TLS caches, and queues a coalesced cold trim of stale UI buffers.
-pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>, tx: &mut rune::Tx) {
+/// pixels, dehydrates departing-tab pixels while pinning the incoming tab's warm images, and trims
+/// tool inline diff TLS caches (`OPEN_DIFFS`, `CHAINED_DIFFS`, `DIFF_PREP_CACHE`). Warm UI
+/// memos and parked tab subtrees stay intact for instant tab switching.
+pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
     maintenance::on_tab_switched(s, incoming_session);
     session_view::trim_diff_caches();
-    on_navigation_cold_trim(s, tx);
 }
 
 pub(crate) fn drop_transcripts_off_ui(transcripts: Vec<opencode_kit::model::Transcript>) {
@@ -319,7 +349,6 @@ fn reclaim_heap_on_close() {
 
 fn reclaim_after_view_close(s: &mut App, tx: &mut rune::Tx, files_vis: bool, review_vis: bool) {
     tx.request_cold_trim();
-    apply_nav_cold_trim(s, NavColdTrimEvent::ImmediateTrim { now: tx.clock() }, tx);
     sweep_code_view_after_close(s, files_vis, review_vis);
     reclaim_heap_on_close();
 }
@@ -514,12 +543,7 @@ pub(crate) fn on_tab_closed(
             let _ = step_user_retain(&mut s.kernel.slots.get_or_default(&SWEEP).user_retain, UserRetainEvent::ExternalRetained { dropped });
         }
     }
-    if was_shown || !dropped_ids.is_empty() {
-        tx.request_cold_trim();
-        apply_nav_cold_trim(s, NavColdTrimEvent::ImmediateTrim { now: tx.clock() }, tx);
-    } else {
-        on_navigation_cold_trim(s, tx);
-    }
+    tx.request_cold_trim();
     if !dropped_ids.is_empty() {
         let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
         sweep_code_view_after_close(s, files_vis, review_vis);
