@@ -7,10 +7,10 @@ use rune::{El, Tx, row, spacer, text};
 use rune_psychoscript::LogLevel;
 
 use super::boot::save_record;
-use super::lifecycle::drive;
+use super::lifecycle::{drive, sync};
 use crate::App;
 use crate::palette::Pal;
-use crate::plugin_host::{Life, LifeEvent, Trust, TrustEffect, TrustEvent, console};
+use crate::plugin_host::{Life, LifeEvent, Origin, Trust, TrustEffect, TrustEvent, console};
 use crate::view::UI;
 use opencode_ui::widgets::{self, DialogKind, DialogSize, Fit, button};
 use rune_kit::ButtonVariant;
@@ -62,12 +62,31 @@ fn answer(app: &mut App, id: &str, event: TrustEvent, tx: &mut Tx) {
     }
 }
 
-/// Steps plugin `i`'s trust with `event` and carries out what the step asks for.
+/// Steps plugin `i`'s trust with `event` and carries out what the step asks for, broadcasting
+/// trust acceptance or deferral to sibling live windows.
 pub(super) fn step_trust(app: &mut App, i: usize, event: TrustEvent) {
+    step_trust_inner(app, i, event, true);
+}
+
+/// Steps plugin `i`'s trust locally without broadcasting back to sibling windows (used when
+/// applying a cross-window sync event or when the caller broadcasts a combined transition).
+pub(super) fn step_trust_local(app: &mut App, i: usize, event: TrustEvent) {
+    step_trust_inner(app, i, event, false);
+}
+
+fn step_trust_inner(app: &mut App, i: usize, event: TrustEvent, broadcast: bool) {
+    let was_unknown = matches!(app.plugins.list[i].trust, Trust::Unknown { .. });
     let trust = std::mem::replace(&mut app.plugins.list[i].trust, Trust::NotNeeded);
     let (trust, effects) = trust.step(event);
+    let deferred_hash = match &trust {
+        Trust::Deferred { hash } if was_unknown => Some(hash.clone()),
+        _ => None,
+    };
     app.plugins.list[i].trust = trust;
     let id = app.plugins.list[i].manifest.id.clone();
+    if broadcast && deferred_hash.is_some() {
+        sync::broadcast_trust_deferred(app, &id, deferred_hash);
+    }
     for effect in effects {
         match effect {
             TrustEffect::Save(hash) => {
@@ -89,7 +108,30 @@ pub(super) fn step_trust(app: &mut App, i: usize, event: TrustEvent) {
             TrustEffect::Forget => {
                 app.plugins.trusted.remove(&id);
             }
-            TrustEffect::Load => drive(app, i, LifeEvent::Load),
+            TrustEffect::Load => {
+                let start_now = if broadcast {
+                    let files = match &app.plugins.list[i].origin {
+                        Origin::Dir { files, .. } => Some(files.clone()),
+                        Origin::Embedded { .. } => None,
+                    };
+                    match &app.plugins.list[i].trust {
+                        Trust::Granted { hash } => {
+                            let hash = hash.clone();
+                            sync::broadcast_trust_granted(app, &id, hash, true, files)
+                        }
+                        Trust::GrantedThisRun { hash } => {
+                            let hash = hash.clone();
+                            sync::broadcast_trust_granted(app, &id, hash, false, files)
+                        }
+                        _ => true,
+                    }
+                } else {
+                    true
+                };
+                if start_now {
+                    drive(app, i, LifeEvent::Load);
+                }
+            }
             TrustEffect::Report(e) => console::push(&id, LogLevel::Error, &e),
         }
     }

@@ -40,7 +40,13 @@ pub mod registry {
         ])
     }
 
-    pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>, done: Completer) {
+    pub fn open(
+        kind: Kind,
+        bytes: Vec<u8>,
+        size: usize,
+        waker: Option<rune::Waker>,
+        done: Completer,
+    ) -> Option<u64> {
         opencode_feature_office::registry::open(kind, bytes, size, waker, move |ans| {
             done.complete(map([
                 ("size", Data::Integer(ans.size as i64)),
@@ -48,7 +54,7 @@ pub mod registry {
                 ("document", ans.document.map_or(Data::Nil, doc_data)),
                 ("error", ans.error.map_or(Data::Nil, Data::String)),
             ]));
-        });
+        })
     }
 }
 

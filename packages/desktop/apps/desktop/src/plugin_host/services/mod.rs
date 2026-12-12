@@ -18,7 +18,7 @@ pub mod images;
 mod net;
 pub mod notifications;
 #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
-mod office;
+pub(crate) mod office;
 mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod power;
@@ -80,6 +80,8 @@ struct ServiceCache(FxHashMap<String, JsObj>);
 pub fn reap(half: &Half, keep_vm: Option<u64>) {
     #[cfg(not(target_arch = "wasm32"))]
     process::reap(half, keep_vm);
+    #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
+    office::reap(half, keep_vm);
     websocket::reap(half, keep_vm);
     workspace::reap(half, keep_vm);
     app_meta::reap_plugin_badge(Rc::as_ptr(&half.token) as usize, keep_vm);

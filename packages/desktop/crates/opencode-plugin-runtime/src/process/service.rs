@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,10 @@ use opencode_plugin_spec as spec;
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsFn, JsResult, JsVal};
 
-use super::{Control, Encoding, End, Event, Spec, launch};
+use super::{
+    Control, Encoding, End, Event, MAX_EXIT_ERROR_BYTES, MAX_OUTPUT_BYTES, Spec, launch,
+    push_bounded, truncate_bounded,
+};
 use crate::bindings::{
     HostHandle, TypedCompleter, records::process_handle as handle_keys, services::process as binding,
 };
@@ -23,8 +26,24 @@ use crate::js::{arg_opt_bool, arg_str, async_method, call_fn_val, map, method};
 /// avoids `Instant` addition overflow or leaking near-immortal timeout threads).
 const MAX_TIMEOUT_S: f64 = 2_147_483.0;
 
+/// Queued process output/exit events with tracked buffered UTF-8 byte budget and the set of
+/// live process ids permitted to enqueue new events.
+#[derive(Default)]
+pub struct InboxQueue {
+    events: Vec<(u64, Event)>,
+    bytes: usize,
+    accepted: HashSet<u64>,
+}
+
+fn event_bytes(event: &Event) -> usize {
+    match event {
+        Event::Output { text, .. } => text.len(),
+        Event::Exit { error, .. } => error.len(),
+    }
+}
+
 /// Output and exits waiting for the next poll, by process id.
-pub type Inbox = Arc<Mutex<Vec<(u64, Event)>>>;
+pub type Inbox = Arc<Mutex<InboxQueue>>;
 
 /// One running process: its control, the VM that started it, its signals and its waiters.
 pub struct Proc {
@@ -77,39 +96,46 @@ impl Procs {
             let Ok(mut q) = self.inbox.lock() else {
                 return (Vec::new(), false);
             };
-            if q.is_empty() {
+            if q.events.is_empty() {
+                q.bytes = 0;
                 self.has_pending.store(false, Ordering::Release);
                 return (Vec::new(), false);
             }
             match limit {
                 None => {
-                    let all = std::mem::take(&mut *q);
+                    let all = std::mem::take(&mut q.events);
+                    q.bytes = 0;
                     self.has_pending.store(false, Ordering::Release);
                     (all, false, Vec::new(), Vec::new())
                 }
                 Some(cap) => {
                     let procs = self.procs.borrow();
-                    let mut popped = Vec::with_capacity(cap.min(q.len()));
+                    let mut popped = Vec::with_capacity(cap.min(q.events.len()));
                     let mut kept = Vec::new();
+                    let mut kept_bytes = 0usize;
                     let mut discarded = Vec::new();
                     let mut remaining_for_vm = false;
-                    let mut old = std::mem::take(&mut *q);
+                    let mut old = std::mem::take(&mut q.events);
                     for (id, event) in old.drain(..) {
                         let Some(p) = procs.get(&id) else {
+                            q.accepted.remove(&id);
                             discarded.push((id, event));
                             continue;
                         };
                         if p.vm != vm {
+                            kept_bytes = kept_bytes.saturating_add(event_bytes(&event));
                             kept.push((id, event));
                         } else if popped.len() < cap {
                             popped.push((id, event));
                         } else {
                             remaining_for_vm = true;
+                            kept_bytes = kept_bytes.saturating_add(event_bytes(&event));
                             kept.push((id, event));
                         }
                     }
-                    *q = kept;
-                    self.has_pending.store(!q.is_empty(), Ordering::Release);
+                    q.events = kept;
+                    q.bytes = kept_bytes;
+                    self.has_pending.store(!q.events.is_empty(), Ordering::Release);
                     (popped, remaining_for_vm, old, discarded)
                 }
             }
@@ -156,16 +182,43 @@ impl Procs {
         (out, has_more)
     }
 
-    /// Kills every non-detached process of this half whose VM is not `keep_vm` (`RunAsync`'s too).
+    /// Kills every non-detached process of this half whose VM is not `keep_vm` (`RunAsync`'s too),
+    /// and prunes any undrained inbox events belonging to reaped processes so disabled or asleep
+    /// plugins never retain stdout/stderr buffers.
     /// Detached processes (`ProcessSpec.detached = true`) are dropped from tracking without killing.
     pub fn reap(&self, keep_vm: Option<u64>) {
-        self.procs.borrow_mut().retain(|_, p| {
+        let mut procs = self.procs.borrow_mut();
+        procs.retain(|_, p| {
             let keep = Some(p.vm) == keep_vm;
             if !keep && !p.detached {
                 p.control.kill();
             }
             keep
         });
+        let dropped = if let Ok(mut q) = self.inbox.lock() {
+            // Retire reaped process ids atomically with pruning `q.events` so late worker
+            // callbacks for reaped processes are dropped immediately and never refill the inbox.
+            q.accepted.retain(|id| procs.contains_key(id));
+            let mut kept = Vec::new();
+            let mut kept_bytes = 0usize;
+            let mut dropped = Vec::new();
+            for (id, event) in q.events.drain(..) {
+                if procs.contains_key(&id) {
+                    kept_bytes = kept_bytes.saturating_add(event_bytes(&event));
+                    kept.push((id, event));
+                } else {
+                    dropped.push((id, event));
+                }
+            }
+            q.events = kept;
+            q.bytes = kept_bytes;
+            self.has_pending.store(!q.events.is_empty(), Ordering::Release);
+            dropped
+        } else {
+            Vec::new()
+        };
+        drop(procs);
+        drop(dropped);
         self.runs.borrow_mut().retain(|(vm, detached, control)| {
             let keep = Some(*vm) == keep_vm && control.running();
             if !keep && !*detached {
@@ -268,22 +321,6 @@ fn spawn(
 ) -> JsResult<Val> {
     let spec = spec_from_contract(raw_spec, false);
     let detached = spec.detached;
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let inbox = procs.inbox.clone();
-    let has_pending = procs.has_pending.clone();
-    let waker = get_waker();
-    let control = launch(spec, move |event| {
-        {
-            let lock = inbox.lock();
-            if let Ok(mut q) = lock {
-                q.push((id, event));
-                has_pending.store(true, Ordering::Release);
-            }
-        }
-        if let Some(w) = &waker {
-            w();
-        }
-    });
     let sig_fn = script_signal.val(ctx);
     let output_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
     let exited_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
@@ -291,6 +328,59 @@ fn spawn(
         .ok_or_else(|| JsError::runtime("Process.Spawn: failed to pin Output signal"))?;
     let exited = JsVal::pin(ctx, exited_val)
         .ok_or_else(|| JsError::runtime("Process.Spawn: failed to pin Exited signal"))?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut q) = procs.inbox.lock() {
+        q.accepted.insert(id);
+    }
+    let inbox = procs.inbox.clone();
+    let has_pending = procs.has_pending.clone();
+    let waker = get_waker();
+    let control = launch(spec, move |event| {
+        let mut wake = false;
+        let dropped_event = {
+            let lock = inbox.lock();
+            if let Ok(mut q) = lock {
+                if !q.accepted.contains(&id) {
+                    Some(event)
+                } else {
+                    match event {
+                        Event::Output { stream, mut text } => {
+                            let avail = MAX_OUTPUT_BYTES.saturating_sub(q.bytes);
+                            if avail == 0 {
+                                Some(Event::Output { stream, text })
+                            } else {
+                                truncate_bounded(&mut text, avail);
+                                if !text.is_empty() {
+                                    q.bytes = q.bytes.saturating_add(text.len());
+                                    q.events.push((id, Event::Output { stream, text }));
+                                    has_pending.store(true, Ordering::Release);
+                                    wake = true;
+                                    None
+                                } else {
+                                    Some(Event::Output { stream, text })
+                                }
+                            }
+                        }
+                        Event::Exit { code, mut error } => {
+                            q.accepted.remove(&id);
+                            truncate_bounded(&mut error, MAX_EXIT_ERROR_BYTES);
+                            q.bytes = q.bytes.saturating_add(error.len());
+                            q.events.push((id, Event::Exit { code, error }));
+                            has_pending.store(true, Ordering::Release);
+                            wake = true;
+                            None
+                        }
+                    }
+                }
+            } else {
+                Some(event)
+            }
+        };
+        drop(dropped_event);
+        if wake && let Some(w) = &waker {
+            w();
+        }
+    });
     procs.procs.borrow_mut().insert(
         id,
         Proc {
@@ -350,7 +440,8 @@ fn run(
             {
                 let lock = out.lock();
                 if let Ok(mut o) = lock {
-                    o.1.push_str(&text);
+                    let limit = MAX_OUTPUT_BYTES.saturating_sub(o.0.len());
+                    push_bounded(&mut o.1, &text, limit);
                 }
             }
             drop(text);
@@ -359,12 +450,14 @@ fn run(
             {
                 let lock = out.lock();
                 if let Ok(mut o) = lock {
-                    o.0.push_str(&text);
+                    let limit = MAX_OUTPUT_BYTES.saturating_sub(o.1.len());
+                    push_bounded(&mut o.0, &text, limit);
                 }
             }
             drop(text);
         }
-        Event::Exit { code, error } => {
+        Event::Exit { code, mut error } => {
+            truncate_bounded(&mut error, MAX_EXIT_ERROR_BYTES);
             let (stdout, stderr, done) = {
                 let Ok(mut o) = out.lock() else { return };
                 (std::mem::take(&mut o.0), std::mem::take(&mut o.1), o.2.take())

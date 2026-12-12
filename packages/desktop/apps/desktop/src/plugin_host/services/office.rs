@@ -2,17 +2,21 @@
 //! each on a thread of its own, for the Microsoft Office plugin's viewers to draw with
 //! `ui.officePages` and `ui.officeSheet`.
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_plugin_runtime::bindings::{
     TypedCompleter, records::office_document as doc_keys, services::office as binding,
 };
 use opencode_plugin_spec as spec;
+use rustc_hash::FxHashMap;
 
 use super::{HostCtx, JsError, JsResult, Val, arg_i64, arg_val, method, spec_half};
 use crate::App;
 use crate::office::registry;
 use crate::plugin_host::cx::{self, Dep};
+use crate::plugin_host::plugin::Half;
 use crate::plugin_host::vm::Vmx;
 
 /// Every Office Open XML file is a zip archive.
@@ -26,7 +30,64 @@ const MAX_READ_BYTES: u64 = crate::office::MAX_BYTES as u64;
 #[cfg(target_arch = "wasm32")]
 const MAX_READ_BYTES: u64 = 64 << 20;
 
-struct OfficeHost;
+static NEXT_OPEN_REQ: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Open Office document ids owned by each plugin half VM: `doc_id -> (half_token, vm_id)`.
+    static OWNED_DOCS: RefCell<FxHashMap<u64, (usize, u64)>> = RefCell::default();
+    /// In-flight async `Office.OpenAsync` reads kept on the UI thread so background jobs only
+    /// carry `Send` request ids while completions verify the original `Weak<Half>` and `adopted_vm`.
+    static PENDING_OPENS: RefCell<FxHashMap<u64, (usize, u64, Weak<Half>)>> = RefCell::default();
+}
+
+fn track_doc(token: usize, vm: u64, doc_id: u64) {
+    OWNED_DOCS.with_borrow_mut(|docs| {
+        docs.insert(doc_id, (token, vm));
+    });
+}
+
+fn untrack_doc(doc_id: u64) {
+    OWNED_DOCS.with_borrow_mut(|docs| {
+        docs.remove(&doc_id);
+    });
+}
+
+/// Closes every Office document opened by `half` from VMs other than `keep_vm` and cancels any
+/// in-flight `Office.OpenAsync` reads from those VMs so late arrivals never leak into `REGISTRY`.
+pub(crate) fn reap(half: &Half, keep_vm: Option<u64>) {
+    let token = Rc::as_ptr(&half.token) as usize;
+    PENDING_OPENS.with_borrow_mut(|pending| {
+        pending.retain(|_, (owner_tok, owner_vm, weak)| {
+            weak.strong_count() > 0 && (*owner_tok != token || Some(*owner_vm) == keep_vm)
+        });
+    });
+    let to_close: Vec<u64> = OWNED_DOCS.with_borrow_mut(|docs| {
+        let mut gone = Vec::new();
+        docs.retain(|&doc_id, &mut (owner_tok, owner_vm)| {
+            let remove = owner_tok == token && Some(owner_vm) != keep_vm;
+            if remove {
+                gone.push(doc_id);
+            }
+            !remove
+        });
+        gone
+    });
+    for doc_id in to_close {
+        registry::close(doc_id);
+    }
+}
+
+/// Returns `half`'s ownership token if `half` is still alive and `vm` is its current VM.
+fn owner_token(half: &Weak<Half>, vm: u64, allow_setup: bool) -> Option<usize> {
+    let half = half.upgrade()?;
+    let live = half.adopted_vm.get() == Some(vm)
+        || (allow_setup && half.made.borrow().as_ref().is_some_and(|(mvm, _)| *mvm == vm));
+    live.then(|| Rc::as_ptr(&half.token) as usize)
+}
+
+struct OfficeHost {
+    vmx: Rc<Vmx>,
+}
 
 impl binding::Service for OfficeHost {
     fn open_async(
@@ -37,12 +98,15 @@ impl binding::Service for OfficeHost {
         kind: spec::OfficeKind,
         done: TypedCompleter<spec::OfficeFile>,
     ) -> JsResult<()> {
-        open(path, directory, kind, done)
+        let half = Rc::downgrade(&self.vmx.half);
+        let half_token = Rc::as_ptr(&self.vmx.half.token) as usize;
+        let vm = self.vmx.vm.get();
+        open(half, half_token, vm, path, directory, kind, done)
     }
 }
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(OfficeHost))?;
+    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(OfficeHost { vmx: vmx.clone() }))?;
     // Handwritten opt-outs (`rust: false`): read only `document.id` via static `KEY_ID` to avoid
     // allocating `sheets: Vec<String>` via `Data::from_val` on render frames and preserve the
     // `"not an OfficeDocument"` error.
@@ -66,6 +130,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     });
     method(ctx, obj, binding::KEY_CLOSE.as_str(), |ctx, args| {
         let id = document_id(ctx, arg_val(args, 0))?;
+        untrack_doc(id);
         registry::close(id);
         Ok(Val::UNDEFINED)
     });
@@ -83,9 +148,47 @@ pub fn document_id(ctx: &HostCtx<'_>, doc: Val) -> JsResult<u64> {
         .ok_or_else(|| JsError::runtime("not an OfficeDocument"))
 }
 
+fn finish_open(
+    half: &Weak<Half>,
+    vm: u64,
+    allow_setup: bool,
+    kind: crate::office::Kind,
+    waker: Option<rune::Waker>,
+    done: TypedCompleter<spec::OfficeFile>,
+    bytes: Result<Vec<u8>, (u64, String)>,
+) {
+    // Drop bytes and completion immediately if the requesting half/VM stopped, reloaded,
+    // or went dormant while the file read was in flight so nothing leaks into `REGISTRY`.
+    let Some(token) = owner_token(half, vm, allow_setup) else {
+        return;
+    };
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err((size, e)) => {
+            return done.resolve(answer(size, spec::OfficeSignature::Unreadable, Some(e)));
+        }
+    };
+    let size = bytes.len();
+    if bytes.starts_with(ZIP) {
+        if let Some(id) = registry::open(kind, bytes, size, waker, done.into_raw()) {
+            track_doc(token, vm, id);
+        }
+    } else {
+        let sig = if bytes.starts_with(COMPOUND) {
+            spec::OfficeSignature::Compound
+        } else {
+            spec::OfficeSignature::Other
+        };
+        done.resolve(answer(size as u64, sig, None));
+    }
+}
+
 /// `Office.OpenAsync(path, directory, kind)`: reads the file through the window's server (from
 /// disk for a window without one), then opens it when it is a zip archive.
 fn open(
+    half: Weak<Half>,
+    half_token: usize,
+    vm: u64,
     path: String,
     directory: String,
     kind: spec::OfficeKind,
@@ -98,25 +201,6 @@ fn open(
     };
     cx::with_app(|app| {
         let waker = (*app.waker).clone();
-        let opened = move |bytes: Result<Vec<u8>, (u64, String)>| {
-            let bytes = match bytes {
-                Ok(bytes) => bytes,
-                Err((size, e)) => {
-                    return done.resolve(answer(size, spec::OfficeSignature::Unreadable, Some(e)));
-                }
-            };
-            let size = bytes.len();
-            if bytes.starts_with(ZIP) {
-                registry::open(kind, bytes, size, waker, done.into_raw());
-            } else {
-                let sig = if bytes.starts_with(COMPOUND) {
-                    spec::OfficeSignature::Compound
-                } else {
-                    spec::OfficeSignature::Other
-                };
-                done.resolve(answer(size as u64, sig, None));
-            }
-        };
         if !app.live() {
             #[cfg(not(target_arch = "wasm32"))]
             let bytes = match super::workspace::resolve_local_workspace_root() {
@@ -133,7 +217,7 @@ fn open(
             #[cfg(target_arch = "wasm32")]
             let bytes: Result<Vec<u8>, (u64, String)> =
                 Err((0, "Office.OpenAsync requires a live server on wasm32".into()));
-            opened(bytes);
+            finish_open(&half, vm, true, kind, waker, done, bytes);
             return;
         }
         let url = if opencode_kit::machine_path::is_machine_path(&path) {
@@ -146,6 +230,10 @@ fn open(
                 crate::switcher::encode(&loc)
             )
         };
+        let req_id = NEXT_OPEN_REQ.fetch_add(1, Ordering::Relaxed);
+        PENDING_OPENS.with_borrow_mut(|pending| {
+            pending.insert(req_id, (half_token, vm, half));
+        });
         app.job(move |srv| {
             let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
                 let size = match e.kind {
@@ -154,7 +242,12 @@ fn open(
                 };
                 (size, e.to_string())
             });
-            Box::new(move |_: &mut App, _: &mut rune::Tx| opened(bytes)) as crate::jobs::Apply
+            Box::new(move |_: &mut App, _: &mut rune::Tx| {
+                let Some((_, _, half)) = PENDING_OPENS.with_borrow_mut(|pending| pending.remove(&req_id)) else {
+                    return;
+                };
+                finish_open(&half, vm, false, kind, waker, done, bytes);
+            }) as crate::jobs::Apply
         });
     })
     .ok_or_else(|| JsError::runtime("Office.OpenAsync needs a window"))?;

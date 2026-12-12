@@ -24,6 +24,50 @@ use std::process::{Child, ChildStdin};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+/// Maximum buffered stdout/stderr output retained per `RunAsync`, `StderrFile`, or `Procs` inbox
+/// (`16 MiB`, matching `websocket/native.rs`) so runaway child output cannot OOM the host.
+pub const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum UTF-8 bytes retained for a process exit error string (preserving exit delivery while
+/// preventing unbounded heap growth).
+pub(super) const MAX_EXIT_ERROR_BYTES: usize = 64 * 1024;
+
+/// Largest valid UTF-8 char boundary in `s` at or before `index`.
+pub(super) fn floor_char_boundary(s: &str, mut index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    while index > 0 && !s.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// Truncates `text` in place to at most `max_bytes` UTF-8 bytes on a valid char boundary and
+/// shrinks excess heap capacity when a much larger buffer was truncated.
+pub(super) fn truncate_bounded(text: &mut String, max_bytes: usize) {
+    if text.len() > max_bytes {
+        let cut = floor_char_boundary(text, max_bytes);
+        text.truncate(cut);
+        text.shrink_to_fit();
+    }
+}
+
+/// Appends as much of `chunk` into `dst` as fits within `max_bytes` total UTF-8 bytes on a valid
+/// char boundary, dropping excess bytes once the budget is full.
+pub(super) fn push_bounded(dst: &mut String, chunk: &str, max_bytes: usize) {
+    let avail = max_bytes.saturating_sub(dst.len());
+    if avail == 0 {
+        return;
+    }
+    if chunk.len() <= avail {
+        dst.push_str(chunk);
+        return;
+    }
+    let cut = floor_char_boundary(chunk, avail);
+    dst.push_str(&chunk[..cut]);
+}
+
 /// What a plugin asked to start.
 pub struct Spec {
     pub program: String,
@@ -102,6 +146,10 @@ impl Life {
         !matches!(self, Life::Exited(_) | Life::Cancelled(_))
     }
 
+    fn active(&self) -> bool {
+        matches!(self, Life::Queued | Life::Running(_))
+    }
+
     fn end(&self) -> Option<End> {
         match self {
             Life::Cancelled(end) | Life::Stopping(end) | Life::Exited(Some(end)) => Some(*end),
@@ -113,12 +161,13 @@ impl Life {
 /// What the supervisor's threads and the app's thread share about one process.
 struct Ctl {
     life: Mutex<Life>,
+    done: Condvar,
     stdin: Mutex<Option<ChildStdin>>,
 }
 
 impl Default for Ctl {
     fn default() -> Ctl {
-        Ctl { life: Mutex::new(Life::Queued), stdin: Mutex::new(None) }
+        Ctl { life: Mutex::new(Life::Queued), done: Condvar::new(), stdin: Mutex::new(None) }
     }
 }
 
@@ -298,13 +347,59 @@ pub fn warm() {
 }
 
 impl Ctl {
-    /// Steps the process's life, and kills it under the lock when the step asks.
+    /// Steps the process's life, kills it under the lock when the step asks, and notifies any
+    /// waiting timeout thread immediately when the process stops or exits.
     fn step(&self, event: LifeEvent) {
+        let notify = {
+            let Ok(mut life) = self.life.lock() else { return };
+            let (next, effect) = std::mem::replace(&mut *life, Life::Queued).step(event);
+            let finished = !next.active();
+            *life = next;
+            if let Some(LifeEffect::Terminate(k)) = effect {
+                k.kill();
+            }
+            finished
+        };
+        if notify {
+            self.done.notify_all();
+        }
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.life.lock().is_ok_and(|l| l.active())
+    }
+
+    /// Waits up to `after` until the process exits or is stopped; if it is still active when the
+    /// deadline expires, stops it with [`End::TimedOut`]. Wakes immediately on `LifeEvent::Exited`
+    /// or `LifeEvent::Stop` so timeout threads exit without sleeping out the full timeout.
+    pub(super) fn wait_timeout(&self, after: Duration) {
+        let deadline = rune::time::Instant::now() + after;
         let Ok(mut life) = self.life.lock() else { return };
-        let (next, effect) = std::mem::replace(&mut *life, Life::Queued).step(event);
-        *life = next;
-        if let Some(LifeEffect::Terminate(k)) = effect {
-            k.kill();
+        while life.active() {
+            let now = rune::time::Instant::now();
+            let rem = deadline.saturating_duration_since(now);
+            if rem.is_zero() {
+                break;
+            }
+            let Ok((guard, wait_res)) =
+                self.done.wait_timeout_while(life, rem, |l| l.active())
+            else {
+                return;
+            };
+            life = guard;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+        if life.active() {
+            let (next, effect) =
+                std::mem::replace(&mut *life, Life::Queued).step(LifeEvent::Stop(End::TimedOut));
+            *life = next;
+            if let Some(LifeEffect::Terminate(k)) = effect {
+                k.kill();
+            }
+            drop(life);
+            self.done.notify_all();
         }
     }
 

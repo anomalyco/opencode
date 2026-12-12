@@ -3,7 +3,7 @@
 //! and sheet bitmaps, and the effect-slot marks the compositor uploads them by.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use office_protocol::{Kind, PageInfo, Request, SheetLayout};
 use rustc_hash::FxHashMap;
@@ -66,7 +66,9 @@ impl Registry {
     }
 }
 
-static WAKERS: std::sync::Mutex<Vec<rune::Waker>> = std::sync::Mutex::new(Vec::new());
+type WeakWaker = Weak<dyn Fn() + Send + Sync>;
+
+static WAKERS: std::sync::Mutex<Vec<WeakWaker>> = std::sync::Mutex::new(Vec::new());
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Target {
@@ -229,23 +231,26 @@ pub fn now_serial() -> Option<f64> {
 }
 
 /// Starts opening bytes (size bytes long) and invokes done once opened (or immediately with a
-/// placeholder document if the office engine must download first).
-pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>, done: impl FnOnce(OpenAnswer) + 'static) {
+/// placeholder document if the office engine must download first). Returns the allocated document
+/// id when inserted into the registry, or `None` if rejected up front.
+pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>, done: impl FnOnce(OpenAnswer) + 'static) -> Option<u64> {
     if bytes.len() > office_protocol::MAX_BIN_BYTES {
         done(OpenAnswer { size, document: None, error: Some("This Office file is too large to preview.".to_owned()) });
-        return;
+        return None;
     }
     if let Some(w) = waker {
-        let guard = WAKERS.lock();
-        if let Ok(mut all) = guard {
-            all.push(w);
+        let weak = Arc::downgrade(&w);
+        let mut all = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.retain(|existing| existing.strong_count() > 0);
+        if !all.iter().any(|existing| existing.ptr_eq(&weak)) {
+            all.push(weak);
         }
     }
     engine::ensure_started();
     let current_status = engine::status();
     let bytes: Arc<[u8]> = Arc::from(bytes);
 
-    REGISTRY.with_borrow_mut(|r| {
+    let id = REGISTRY.with_borrow_mut(|r| {
         r.next_doc += 1;
         let id = r.next_doc;
         match current_status {
@@ -261,7 +266,9 @@ pub fn open(kind: Kind, bytes: Vec<u8>, size: usize, waker: Option<rune::Waker>,
                 done(OpenAnswer::placeholder(id, kind, size));
             }
         }
+        id
     });
+    Some(id)
 }
 
 fn send_open(id: u64, kind: Kind, bytes: &Arc<[u8]>) -> bool {
@@ -455,9 +462,20 @@ pub fn zoom(id: u64, f: impl FnOnce(f32) -> f32) -> bool {
 }
 
 pub fn redraw() {
-    let guard = WAKERS.lock();
-    if let Ok(all) = guard {
-        all.iter().for_each(|w| w());
+    let live: Vec<rune::Waker> = {
+        let mut all = WAKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut live = Vec::with_capacity(all.len());
+        all.retain(|weak| match weak.upgrade() {
+            Some(w) => {
+                live.push(w);
+                true
+            }
+            None => false,
+        });
+        live
+    };
+    for w in live {
+        w();
     }
 }
 
