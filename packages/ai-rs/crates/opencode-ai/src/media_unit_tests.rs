@@ -619,6 +619,266 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
     assert_eq!(events[2], json!("done"));
 }
 
+#[tokio::test]
+async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
+    use tokio::sync::Notify;
+
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let polled = Arc::new(Notify::new());
+    let cancel_called = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+
+    let polled_s = polled.clone();
+    let cancel_called_c = cancel_called.clone();
+    let cancels_c = cancels.clone();
+    let route = GenerationRoute::new(
+        move || {
+            polled_s.notify_one();
+            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            cancels_c.fetch_add(1, Ordering::SeqCst);
+            cancel_called_c.notify_one();
+            Box::pin(async { Ok(()) })
+        })),
+    );
+
+    let mut poll_fut = Box::pin(wait(
+        StartedGeneration {
+            id: "gen_drop".into(),
+            status: GenerationStatus::Running { progress: None },
+            route,
+        },
+        PollConfig::new().interval(Duration::from_secs(10)),
+        &clock_arc,
+    ));
+    // Poll until status has been checked and the wait is sleeping for the next poll.
+    let polled_notified = polled.notified();
+    tokio::pin!(polled_notified);
+    tokio::select! {
+        _ = &mut poll_fut => panic!("running poll should not finish"),
+        _ = &mut polled_notified => {}
+    };
+    // Dropping the future mid-poll triggers best-effort upstream cancel.
+    drop(poll_fut);
+    tokio::time::timeout(Duration::from_secs(1), cancel_called.notified())
+        .await
+        .expect("dropping wait should trigger upstream cancel");
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+    // A hung cancel is dropped once the 5s cancel timeout elapses on the injected Clock.
+    let clock_hang = ManualClock::new();
+    let clock_hang_arc: Arc<dyn Clock> = Arc::new(clock_hang.clone());
+    let polled_h = Arc::new(Notify::new());
+    let cancel_started = Arc::new(Notify::new());
+    let cancel_dropped = Arc::new(Notify::new());
+
+    struct DropSignal(Arc<Notify>);
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
+    let polled_hs = polled_h.clone();
+    let cancel_started_c = cancel_started.clone();
+    let cancel_dropped_c = cancel_dropped.clone();
+    let hang_route = GenerationRoute::new(
+        move || {
+            polled_hs.notify_one();
+            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            let started = cancel_started_c.clone();
+            let dropped = cancel_dropped_c.clone();
+            Box::pin(async move {
+                let _guard = DropSignal(dropped);
+                started.notify_one();
+                futures_util::future::pending::<crate::error::Result<()>>().await
+            })
+        })),
+    );
+
+    let mut hang_fut = Box::pin(wait(
+        StartedGeneration {
+            id: "gen_hang".into(),
+            status: GenerationStatus::Running { progress: None },
+            route: hang_route,
+        },
+        PollConfig::new().interval(Duration::from_secs(10)),
+        &clock_hang_arc,
+    ));
+    let h_notified = polled_h.notified();
+    tokio::pin!(h_notified);
+    tokio::select! {
+        _ = &mut hang_fut => panic!("running poll should not finish"),
+        _ = &mut h_notified => {}
+    };
+    drop(hang_fut);
+    tokio::time::timeout(Duration::from_secs(1), cancel_started.notified())
+        .await
+        .expect("hung cancel should start after drop");
+    // Advance ManualClock by 5s so the cancel deadline fires with zero real time.
+    clock_hang.wait_until_sleeping().await;
+    clock_hang.advance(Duration::from_secs(5)).await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_dropped.notified())
+        .await
+        .expect("hung cancel should be dropped at 5s deadline");
+}
+
+#[tokio::test]
+async fn generation_stream_drop_and_terminal_cancel_rules() {
+    use tokio::sync::Notify;
+
+    // Dropping result_events early while running cancels upstream.
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let cancel_called = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let cancel_called_c = cancel_called.clone();
+    let cancels_c = cancels.clone();
+    let route = GenerationRoute::new(
+        || {
+            Box::pin(async {
+                Ok(GenerationStatus::Running {
+                    progress: Some(0.25),
+                })
+            })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            cancels_c.fetch_add(1, Ordering::SeqCst);
+            cancel_called_c.notify_one();
+            Box::pin(async { Err(AiError::invalid_output("test", "cancel failed", None)) })
+        })),
+    );
+    let mut stream = result_events(
+        StartedGeneration {
+            id: "gen_stream_drop".into(),
+            status: GenerationStatus::Running { progress: None },
+            route,
+        },
+        |p: ProgressEvent| p.id,
+        |r| vec![r],
+        PollConfig::new().interval(Duration::from_secs(10)),
+        clock_arc,
+    );
+    assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(1), cancel_called.notified())
+        .await
+        .expect("dropping stream early should trigger upstream cancel");
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+    // Dropping wait during result fetch (after terminal status) does NOT cancel.
+    let clock_done = ManualClock::new();
+    let clock_done_arc: Arc<dyn Clock> = Arc::new(clock_done.clone());
+    let result_started = Arc::new(Notify::new());
+    let result_started_r = result_started.clone();
+    let done_cancels = Arc::new(AtomicUsize::new(0));
+    let done_cancels_c = done_cancels.clone();
+    let done_route = GenerationRoute::new(
+        || Box::pin(async { Ok(GenerationStatus::Completed) }),
+        move || {
+            let started = result_started_r.clone();
+            Box::pin(async move {
+                started.notify_one();
+                futures_util::future::pending::<crate::error::Result<String>>().await
+            })
+        },
+        Some(Arc::new(move || {
+            done_cancels_c.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })),
+    );
+    let mut done_fut = Box::pin(wait(
+        StartedGeneration {
+            id: "gen_done".into(),
+            status: GenerationStatus::Running { progress: None },
+            route: done_route,
+        },
+        PollConfig::new().interval(Duration::from_secs(1)),
+        &clock_done_arc,
+    ));
+    let r_notified = result_started.notified();
+    tokio::pin!(r_notified);
+    tokio::select! {
+        _ = &mut done_fut => panic!("pending result should not finish"),
+        _ = &mut r_notified => {}
+    };
+    drop(done_fut);
+    tokio::task::yield_now().await;
+    assert_eq!(done_cancels.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn image_generate_drop_cancels_upstream_interactions_job() {
+    use tokio::sync::Notify;
+
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let polled = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let polled_h = polled.clone();
+    let cancelled_h = cancelled.clone();
+
+    let transport = ScriptedTransport::new(move |req, _nth| {
+        if req.method == "POST" && req.url.ends_with("/interactions") {
+            return json_resp(200, json!({ "id": "int_drop_1", "status": "in_progress" }));
+        }
+        if req.method == "POST" && req.url.ends_with("/interactions/int_drop_1/cancel") {
+            cancelled_h.notify_one();
+            return json_resp(200, json!({ "id": "int_drop_1", "status": "cancelled" }));
+        }
+        polled_h.notify_one();
+        json_resp(200, json!({ "id": "int_drop_1", "status": "in_progress" }))
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .clock(clock_arc)
+        .build()
+        .unwrap();
+    let model = crate::providers::Google::from_env()
+        .api_key("test")
+        .base_url("https://google.test/v1beta")
+        .interactions_image("gemini-nano-banana-3");
+
+    let mut fut = client
+        .image()
+        .generate(ImageRequest::new(model, "A lighthouse"))
+        .poll(PollConfig::new().interval(Duration::from_secs(10)))
+        .into_future();
+    let polled_notified = polled.notified();
+    tokio::pin!(polled_notified);
+    tokio::select! {
+        _ = &mut fut => panic!("running image generate should not finish"),
+        _ = &mut polled_notified => {}
+    };
+    drop(fut);
+
+    tokio::time::timeout(Duration::from_secs(1), cancelled.notified())
+        .await
+        .expect("dropping image().generate() mid-poll should cancel upstream interaction");
+
+    let routes: Vec<String> = transport
+        .calls()
+        .into_iter()
+        .map(|call| format!("{} {}", call.method, call.url))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            "POST https://google.test/v1beta/interactions",
+            "GET https://google.test/v1beta/interactions/int_drop_1",
+            "POST https://google.test/v1beta/interactions/int_drop_1/cancel",
+        ]
+    );
+}
+
 // ===========================================================================
 // 2. image-sizing.test.ts (all cases)
 // ===========================================================================

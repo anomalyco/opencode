@@ -12,7 +12,7 @@ use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, Result};
 use crate::media::job::{
-    AwaitOptions, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
+    AwaitOptions, BoxCancelFn, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
     poll_stream_with_clock, poll_wait_with_clock, retry_read,
 };
 use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
@@ -618,6 +618,33 @@ impl<'a> TranscriptionClient<'a> {
                 let r_status = run.clone();
                 let id_status = id.clone();
 
+                let cancel: Option<BoxCancelFn> =
+                    protocol.cancel_endpoint(&id).map(|(method, path)| {
+                        let exec_cancel = exec.clone();
+                        let p_cancel = protocol.clone();
+                        let m_cancel = model.clone();
+                        let h_cancel = http.clone();
+                        let k_cancel = api_key.clone();
+                        let r_cancel = run.clone();
+                        Box::new(move || {
+                            Box::pin(async move {
+                                let _ = execute_media_http(
+                                    &exec_cancel,
+                                    &m_cancel,
+                                    method,
+                                    &path,
+                                    None,
+                                    p_cancel.fixed_headers(),
+                                    &h_cancel,
+                                    k_cancel.as_ref(),
+                                    &r_cancel,
+                                )
+                                .await?;
+                                Ok(())
+                            }) as BoxFuture<'static, Result<()>>
+                        }) as BoxCancelFn
+                    });
+
                 let p_result = protocol;
                 let m_result = model;
                 let h_result = http;
@@ -669,6 +696,7 @@ impl<'a> TranscriptionClient<'a> {
                         )
                         .await
                     },
+                    cancel,
                 )
                 .await
             }
@@ -729,6 +757,33 @@ impl<'a> TranscriptionClient<'a> {
                 let r_status = run.clone();
                 let id_status = id.clone();
 
+                let cancel: Option<BoxCancelFn> =
+                    protocol.cancel_endpoint(&id).map(|(method, path)| {
+                        let exec_cancel = exec.clone();
+                        let p_cancel = protocol.clone();
+                        let m_cancel = model.clone();
+                        let h_cancel = http.clone();
+                        let k_cancel = api_key.clone();
+                        let r_cancel = run.clone();
+                        Box::new(move || {
+                            Box::pin(async move {
+                                let _ = execute_media_http(
+                                    &exec_cancel,
+                                    &m_cancel,
+                                    method,
+                                    &path,
+                                    None,
+                                    p_cancel.fixed_headers(),
+                                    &h_cancel,
+                                    k_cancel.as_ref(),
+                                    &r_cancel,
+                                )
+                                .await?;
+                                Ok(())
+                            }) as BoxFuture<'static, Result<()>>
+                        }) as BoxCancelFn
+                    });
+
                 let p_result = protocol;
                 let m_result = model;
                 let h_result = http;
@@ -784,6 +839,7 @@ impl<'a> TranscriptionClient<'a> {
                             .await
                         })
                     },
+                    cancel,
                 );
                 Ok(TranscriptionEventStream::new(stream))
             }
