@@ -1,18 +1,13 @@
 // #region hero
-import { exec } from "node:child_process"
-import { promisify } from "node:util"
-import { Schema } from "effect"
-import { ai, tool } from "@opencode/ai"
+import { execSync } from "node:child_process"
+import { z } from "zod"
+import { ai, Message, tool } from "@opencode/ai"
 import { anthropic } from "@opencode/ai/providers"
 // #endregion hero
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
-import { AI, Message } from "@opencode/ai"
-
-// #region hero
-const run = promisify(exec)
-// #endregion hero
+import { AI } from "@opencode/ai"
 
 const FIXTURE_FILES = [
   "index.ts",
@@ -68,10 +63,9 @@ function normalizeOutput(raw: string, cwd: string) {
   return [...head, ...files].join("\n")
 }
 
-async function runInFixture(command: string, cwd: string) {
+function runInFixture(command: string, cwd: string) {
   assertSafeCommand(command)
-  const { stdout } = await run(command, { cwd, encoding: "utf8" })
-  return normalizeOutput(stdout, cwd)
+  return normalizeOutput(execSync(command, { cwd, encoding: "utf8" }), cwd)
 }
 
 export async function main(fetch?: typeof globalThis.fetch) {
@@ -84,22 +78,22 @@ export async function main(fetch?: typeof globalThis.fetch) {
   try {
     const ai = client
     // #region bash-agent
+    const model = anthropic().model("claude-sonnet-5")
+
     const bash = tool({
       name: "bash",
       description: "Run a shell command",
-      input: Schema.Struct({ command: Schema.String }),
-      execute: ({ command }) => runInFixture(command, dir),
+      input: z.strictObject({ command: z.string() }),
+      execute: async ({ command }) => runInFixture(command, dir),
     })
 
-    const result = await ai.collect(
-      ai.loop({
-        model: anthropic().model("claude-sonnet-5"),
-        prompt: "How many TypeScript files are in this repo?",
-        tools: [bash],
-      }),
-    )
+    let answer = ""
+    const prompt = "How many TypeScript files are in this repo?"
+    for await (const e of ai.loop({ model, prompt, tools: [bash] })) {
+      if (e.type === "finish" && e.message) answer = Message.text(e.message)
+    }
     // #endregion bash-agent
-    return Message.text(result.message)
+    return answer
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -107,22 +101,24 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
 export async function heroExample() {
   // #region hero
+  const model = anthropic().model("claude-sonnet-5")
+
   const bash = tool({
     name: "bash",
     description: "Run a shell command",
-    input: Schema.Struct({ command: Schema.String }),
-    execute: async ({ command }) => (await run(command)).stdout,
+    input: z.object({ command: z.string() }),
+    execute: async ({ command }) =>
+      execSync(command, { encoding: "utf8" }),
   })
 
-  const result = await ai.collect(
-    ai.loop({
-      model: anthropic().model("claude-sonnet-5"),
-      prompt: "How many TypeScript files are in this repo?",
-      tools: [bash],
-    }),
-  )
+  const prompt = "How many TypeScript files are in this repo?"
+  for await (const e of ai.loop({ model, prompt, tools: [bash] })) {
+    if (e.type === "tool-call") console.log(e.name, e.input)
+    if (e.type === "finish" && e.message) {
+      console.log(Message.text(e.message))
+    }
+  }
   // #endregion hero
-  return result
 }
 
 if (import.meta.main) console.log(await main())
