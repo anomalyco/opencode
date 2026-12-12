@@ -13,6 +13,7 @@ import { createEffect, createMemo, createSignal, on, untrack, type Component, Fo
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
+import { useServerFlag } from "@/runtime/server/flag"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
@@ -59,6 +60,7 @@ export const SettingsProviders: Component<{
   const integrations = useIntegrations(() => props.directory)
   const providerConnect = useProviderConnectController()
   const accountActions = useProviderAccountActions(() => props.directory)
+  const goOnboarding = useServerFlag("go_onboarding", () => props.directory)
 
   const [pageState, setPageState] = createSignal(createSettingsProvidersState<ProviderItem>())
   const accountView = createMemo(() => providerAccountView(pageState()))
@@ -180,6 +182,17 @@ export const SettingsProviders: Component<{
   // Console workspace providers from the catalog can't flash rows behind the dialog.
   const connect = (provider?: string) => dispatch({ type: "dialog.opened", provider, catalog: untrack(available) })
 
+  const goConnected = () =>
+    integrations
+      .list()
+      .some((entry) => entry.id === "opencode-go" && entry.connections.some((item) => item.type === "credential"))
+
+  // With Go onboarding, Go's row opens the Go dialog until Go is connected.
+  const connectPopular = (provider: string) => {
+    if (provider !== "opencode-go" || !goOnboarding() || goConnected()) return connect(provider)
+    void import("@/onboarding/go-dialog").then((x) => x.openGoOnboarding(dialog, { directory: props.directory }))
+  }
+
   const liveAvailable = createMemo(() => {
     const connected = providers.connected()
 
@@ -222,13 +235,13 @@ export const SettingsProviders: Component<{
     // key, including one imported from a v1 auth.json, makes Zen "connected" without any account, so
     // the Popular list keeps the sign-in row until the active credential is an OAuth grant. Until the
     // integration list arrives the row is still the models.dev Zen provider, so dedupe it as before.
-    // OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
+    // OpenCode Go connects through OpenCode, so without Go onboarding it's only listed for people who already saved
+    // a Go key.
     const account = integrations.list().find((entry) => entry.id === CONSOLE_INTEGRATION)
-    const go = integrations.list().find((entry) => entry.id === "opencode-go")
 
     const items = providers
       .popular()
-      .filter((p) => p.id !== "opencode-go" || !!go?.connections.some((connection) => connection.type === "credential"))
+      .filter((p) => p.id !== "opencode-go" || goOnboarding() || goConnected())
       .filter((p) => {
         if (p.id !== CONSOLE_INTEGRATION || !account) return !connectedIDs.has(p.id)
 
@@ -291,7 +304,10 @@ export const SettingsProviders: Component<{
 
   const canManageAccounts = (item: ProviderItem) => providerAccounts(integration(item)).length > 0
 
-  const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
+  const note = (id: string) =>
+    id === "opencode-go" && goOnboarding()
+      ? "dialog.provider.opencodeGo.taglinePrice"
+      : PROVIDER_NOTES.find((item) => item.match(id))?.key
 
   const disconnect = (item: ProviderItem, name: string) => {
     // Signing out of the Console removes every provider its sign-in brought.
@@ -598,7 +614,7 @@ export const SettingsProviders: Component<{
                       </Show>
                     </div>
                   </div>
-                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item.id)}>
+                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connectPopular(item.id)}>
                     {language.t("common.connect")}
                   </Button>
                 </div>

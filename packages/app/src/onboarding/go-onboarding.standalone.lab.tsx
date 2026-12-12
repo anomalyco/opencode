@@ -109,7 +109,7 @@ function DrivenLab(props: { scenario: Driven }) {
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch([], limits())(input, init), {
+    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch({ usageLimits: limits() })(input, init), {
       preconnect: globalThis.fetch.preconnect,
     }),
   }

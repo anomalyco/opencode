@@ -513,6 +513,10 @@ type DialogLabRuntimeOptions = {
   integrations?: IntegrationInfo[]
   /** The Console usage limits the location reports; signed out (`null`) by default. */
   usageLimits?: UsageLimitsInfo | null
+  /** Flags the location reports as on; every flag is off by default. */
+  flags?: string[]
+  /** Nothing connected yet, so only the keyless OpenCode provider and its models are listed. */
+  firstRun?: boolean
 }
 
 const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex", "google-ai-plan"]
@@ -551,13 +555,22 @@ const labPlugins: PluginInfo[] = [
 ]
 
 export function createLabFetch(
-  overrides: IntegrationInfo[] = [],
-  usageLimits: UsageLimitsInfo | null = null,
+  options: Pick<DialogLabRuntimeOptions, "integrations" | "usageLimits" | "flags" | "firstRun"> = {},
 ): typeof fetch {
-  const integrations = [
+  const overrides = options.integrations ?? []
+
+  const fixtures = [
     ...overrides,
     ...fixtureIntegrations.filter((item) => !overrides.some((override) => override.id === item.id)),
   ]
+
+  const integrations = options.firstRun ? fixtures.map((item) => ({ ...item, connections: [] })) : fixtures
+
+  const providers = options.firstRun ? defaultProviders.filter((item) => item.id === "opencode") : defaultProviders
+
+  const models = options.firstRun ? defaultModels.filter((item) => item.providerID === "opencode") : defaultModels
+
+  const flags = Object.fromEntries((options.flags ?? []).map((key) => [key, true]))
 
   const encoder = new TextEncoder()
 
@@ -643,12 +656,12 @@ export function createLabFetch(
       return jsonResponse({ location, data: findMatchingPaths(directory, query, type) })
     }
 
-    if (pathname === "/api/provider") return jsonResponse({ location, data: defaultProviders })
+    if (pathname === "/api/provider") return jsonResponse({ location, data: providers })
 
-    if (pathname === "/api/model") return jsonResponse({ location, data: defaultModels })
+    if (pathname === "/api/model") return jsonResponse({ location, data: models })
 
     if (pathname === "/api/model/default") {
-      return jsonResponse({ location, data: defaultModels.find((item) => item.id === "claude-opus-5-5") ?? null })
+      return jsonResponse({ location, data: models.find((item) => item.id === "claude-opus-5-5") ?? null })
     }
 
     if (pathname === "/api/integration") return jsonResponse({ location, data: integrations })
@@ -735,7 +748,7 @@ export function createLabFetch(
     if (pathname.startsWith("/api/credential/")) return noContentResponse()
 
     if (pathname === "/api/experimental/usage/limits") {
-      return jsonResponse({ location, data: usageLimits })
+      return jsonResponse({ location, data: options.usageLimits ?? null })
     }
 
     if (pathname === "/api/agent") {
@@ -780,7 +793,7 @@ export function createLabFetch(
 
     if (pathname.startsWith("/api/experimental/media/")) return new Response(null, { status: 404 })
 
-    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: {} })
+    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: flags })
 
     return jsonResponse({ location, data: [] })
   }
@@ -827,7 +840,7 @@ export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: createLabFetch(props.integrations, props.usageLimits),
+    fetch: createLabFetch(props),
   }
 
   const client = new QueryClient({
