@@ -16,7 +16,7 @@ import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
-import { Effect, Exit, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
@@ -826,6 +826,18 @@ describe("image and decision generation", () => {
   )
 })
 
+const driveClock = <A, E>(fiber: Fiber.Fiber<A, E>, firstRequest: Deferred.Deferred<void>, steps = 60) =>
+  Effect.gen(function* () {
+    // Wait until dynamic provider/protocol imports settle and the first HTTP request has actually started.
+    yield* Deferred.await(firstRequest)
+    for (let step = 0; step < steps; step++) {
+      yield* Effect.yieldNow
+      if (fiber.pollUnsafe() !== undefined) break
+      yield* TestClock.adjust("40 seconds")
+    }
+    return yield* Fiber.join(fiber)
+  })
+
 describe("queued image retry safety", () => {
   const catalog = [
     Info.make({
@@ -853,10 +865,17 @@ describe("queued image retry safety", () => {
     get: () => Effect.undefined,
     available: (types) => Effect.succeed(catalog.filter((model) => (types ?? ["chat"]).includes(model.type ?? "chat"))),
   })
-  const makeLayer = (handler: (request: { readonly method: string; readonly url: string }) => Response) => {
+  const makeLayer = (
+    firstRequest: Deferred.Deferred<void>,
+    handler: (request: { readonly method: string; readonly url: string }) => Response,
+  ) => {
     const http = Layer.succeed(
       HttpClient.HttpClient,
-      HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, handler(request)))),
+      HttpClient.make((request) =>
+        Deferred.succeed(firstRequest, undefined).pipe(
+          Effect.andThen(Effect.sync(() => HttpClientResponse.fromWeb(request, handler(request)))),
+        ),
+      ),
     )
     const resolver = ModelResolver.layer.pipe(
       Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
@@ -870,7 +889,8 @@ describe("queued image retry safety", () => {
     Effect.gen(function* () {
       let submits = 0
       let polls = 0
-      const layer = makeLayer((request) => {
+      const firstRequest = yield* Deferred.make<void>()
+      const layer = makeLayer(firstRequest, (request) => {
         if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
           submits++
           return Response.json({ id: `int_${submits}`, status: "in_progress" })
@@ -886,12 +906,7 @@ describe("queued image retry safety", () => {
         })
       }).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
 
-      // Advance past internal GET read retries (and any outer retries if the bug is present).
-      for (let step = 0; step < 60; step++) {
-        if (fiber.pollUnsafe() !== undefined) break
-        yield* TestClock.adjust("30 seconds")
-      }
-      const error = yield* Fiber.join(fiber)
+      const error = yield* driveClock(fiber, firstRequest)
       expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "overloaded", status: 503 })
       expect(submits).toBe(1)
       expect(polls).toBeGreaterThanOrEqual(1)
@@ -901,7 +916,8 @@ describe("queued image retry safety", () => {
   testEffect(Layer.empty).effect("retries a queued image initial submit that failed with 503 before being accepted", () =>
     Effect.gen(function* () {
       let submits = 0
-      const layer = makeLayer((request) => {
+      const firstRequest = yield* Deferred.make<void>()
+      const layer = makeLayer(firstRequest, (request) => {
         if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
           submits++
           if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
@@ -926,11 +942,7 @@ describe("queued image retry safety", () => {
         })
       }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
 
-      for (let step = 0; step < 5; step++) {
-        if (fiber.pollUnsafe() !== undefined) break
-        yield* TestClock.adjust("10 seconds")
-      }
-      const result = yield* Fiber.join(fiber)
+      const result = yield* driveClock(fiber, firstRequest, 10)
       expect(submits).toBe(2)
       expect(result.images).toHaveLength(1)
     }),
@@ -939,7 +951,8 @@ describe("queued image retry safety", () => {
   testEffect(Layer.empty).effect("continues retrying transient 503 failures on inline image routes", () =>
     Effect.gen(function* () {
       let submits = 0
-      const layer = makeLayer(() => {
+      const firstRequest = yield* Deferred.make<void>()
+      const layer = makeLayer(firstRequest, () => {
         submits++
         if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
         return Response.json({ data: [{ b64_json: Buffer.from(PNG).toString("base64") }], output_format: "png" })
@@ -952,11 +965,7 @@ describe("queued image retry safety", () => {
         })
       }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
 
-      for (let step = 0; step < 5; step++) {
-        if (fiber.pollUnsafe() !== undefined) break
-        yield* TestClock.adjust("10 seconds")
-      }
-      const result = yield* Fiber.join(fiber)
+      const result = yield* driveClock(fiber, firstRequest, 10)
       expect(submits).toBe(2)
       expect(result.images).toHaveLength(1)
     }),
