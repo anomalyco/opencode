@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { cp, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Brand, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Schema, Scope, Stream } from "effect"
@@ -13,17 +13,36 @@ import { Rpc } from "@opencode/core/rpc"
 import { Tool } from "@opencode/core/tool"
 import { execute } from "@opencode/core/tool/runtime"
 import { Global } from "@opencode/util/global"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Npm } from "@opencode/util/npm"
 import { createForeignPackageFilter, ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { createLoader, discoverPluginRuntimeSpecifiers, pluginRuntimeLoaderCode } from "@opencode/plugin/runtime-modules"
 import { tempGlobalLayer } from "../fixture/global"
 import { setOrganizationPolicy } from "../fixture/policy"
-import { tmpdirScoped } from "../fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { noToolCalls } from "../lib/tool"
 import { PluginTestLayer } from "./fixture"
 
 ensurePluginRuntime()
+
+test("does not recursively watch a home-like boundary for a missing plugin import", async () => {
+  await using directory = await tmpdir()
+  expect(await PluginModule.watchTarget(path.join(directory.path, "missing/nested/helper.ts"), directory.path)).toEqual({
+    path: directory.path,
+    type: "entries",
+    names: ["missing"],
+  })
+})
+
+test("adds standard ignore globs to recursive plugin directory watches", async () => {
+  await using directory = await tmpdir()
+  expect(await PluginModule.watchTarget(directory.path)).toEqual({
+    path: directory.path,
+    type: "directory",
+    ignore: FSUtil.ignoreGlobs,
+  })
+})
 
 const it = testEffect(
   Layer.mergeAll(
