@@ -152,6 +152,8 @@ export interface Options {
   // AGENTS.md instructions — that is session-time context, not boot-time
   // population.
   readonly discovery?: boolean
+  // Stateless generation reads the same model configuration without starting configured MCP servers.
+  readonly mcp?: boolean
   // Child replacements for this instance (or all replacements when `host` is omitted). With `host`, global
   // replacements are rejected because the host already built them into `host.context`.
   readonly replacements?: LayerNode.Replacements
@@ -186,6 +188,7 @@ export function layer(ref: Location.Ref, options: Options = {}): Layer.Layer<Ser
   // defaults), then instance bindings (which win over everything).
   const replacements: LayerNode.Replacements = [
     ...(options.discovery === false ? vanillaReplacements : []),
+    ...(options.mcp === false ? [Mcp.node.replace(Mcp.configured({ enabled: false }))] : []),
     ...(options.replacements ?? []),
     Location.node.replace(Location.boundNode(ref)),
     InstancePlugins.node.replace(InstancePlugins.bound(options.plugins ?? [])),

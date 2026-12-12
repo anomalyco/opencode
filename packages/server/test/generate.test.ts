@@ -2,11 +2,19 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { Config } from "@opencode/core/config"
+import { Environment } from "@opencode/core/environment/index"
 import { Generate } from "@opencode/core/generate"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Mcp } from "@opencode/core/mcp/index"
+import { Plugin } from "@opencode/core/plugin"
+import { AbsolutePath } from "@opencode/core/schema"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Effect, Layer, Predicate, Stream } from "effect"
-import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { Context, Effect, Layer, Option, Predicate, Stream } from "effect"
+import { tmpdir, tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { eventually } from "../../core/test/lib/eventually"
+import { fakeStdio } from "../../core/test/mcp/fixture/fake-stdio"
 import { ServerFetch } from "../src/fetch"
 
 const generate = makeLocationNode({
@@ -40,6 +48,62 @@ const generate = makeLocationNode({
   ),
   deps: [Config.node],
 })
+
+it.live("does not start another MCP server for stateless decisions", () =>
+  Effect.gen(function* () {
+    const base = yield* tmpdirScoped("opencode-generate-base-")
+    const project = yield* tmpdirScoped("opencode-generate-project-")
+    const fake = fakeStdio()
+    const fixture = { type: "local", command: ["fake-mcp"], protocol: "legacy" }
+    const { handler, context } = yield* ServerFetch.makeWithContext(
+      {
+        database: { path: ":memory:" },
+        config: { directory: base.path, content: JSON.stringify({ mcp: { servers: { fixture } } }) },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      { overrides: [Environment.node.replace(fake.environment)] },
+    )
+    const locations = Context.get(context, LocationServiceMap.Service)
+    const models = Effect.fnUntraced(function* (directory: string, count: number) {
+      const url = new URL("http://opencode.local/api/model")
+      url.searchParams.set("location[directory]", directory)
+      expect((yield* Effect.promise(() => handler(new Request(url)))).status).toBe(200)
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+      const cached = Option.getOrThrow(yield* locations.contextEffectOption(ref))
+      yield* Context.get(cached, Plugin.Service).awaitActivation
+      const mcp = Context.get(cached, Mcp.Service)
+      yield* eventually(mcp.servers(), (servers) => servers[0]?.status.status === "connected")
+      expect(fake.state.spawns).toBe(count)
+    })
+
+    yield* models(project.path, 1)
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/generate/decisions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: { providerID: "nowhere", id: "nothing" },
+            input: [{ type: "text", text: "I was charged twice." }],
+            questions: [{ type: "predicate", name: "refund", instructions: "Is this a refund request?" }],
+          }),
+        }),
+      ),
+    )
+    expect(response.status).toBe(404)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "ModelNotFoundError" })
+    const ref = Location.Ref.make({ directory: AbsolutePath.make(base.path) })
+    for (const cached of yield* locations.cachedContexts(ref)) {
+      yield* Context.get(cached, Plugin.Service).awaitActivation
+      expect(yield* Context.get(cached, Mcp.Service).servers()).toHaveLength(0)
+    }
+    expect(fake.state.spawns).toBe(1)
+
+    // Opening the base directory as a regular location must still start its server.
+    yield* models(base.path, 2)
+  }),
+)
 
 it.live("uses base configuration without depending on process.cwd()", () =>
   Effect.gen(function* () {
