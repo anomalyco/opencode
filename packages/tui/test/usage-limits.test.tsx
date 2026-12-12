@@ -307,3 +307,86 @@ test("/usage lists the Go allowance above the Console limits once the workspace 
   expect(off).not.toContain("5-hour")
   expect(off).toContain("No limits apply to your models")
 })
+
+test("/usage shows the Google AI Ultra monthly allowance, plain model breakdown, zero-usage omission and unavailable fallback", async () => {
+  const session = {
+    id: "ses_google_usage",
+    projectID: "proj_test",
+    location: { directory },
+    title: "Google usage",
+    agent: "build",
+    model: { providerID: "google-ai-plan", id: "gemini-4-hydrogen" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+  }
+  const resetsAt = Date.parse("2027-01-01T08:00:00Z")
+  const open = async (google: unknown, ready: (frame: string) => boolean) => {
+    await using state = await tmpdir()
+    await using setup = await createAppFixture({
+      width: 100,
+      height: 28,
+      state: state.path,
+      args: { sessionID: session.id },
+      config: { animations: false, tabs: { mode: "off" }, experimental: { "new-designs": true } },
+      fetch: (url) => {
+        if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+        if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+        if (url.pathname === `/api/session/${session.id}/message`)
+          return json({
+            data: [{ id: "msg_user", type: "user", text: "Check usage", time: { created: 1 } }],
+            cursor: {},
+          })
+        if ([`/api/session/${session.id}/inbox`, `/api/session/${session.id}/permission`].includes(url.pathname))
+          return json({ data: [] })
+        if (url.pathname === "/api/agent")
+          return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+        if (url.pathname === "/api/provider")
+          return json({ location, data: [{ id: "google-ai-plan", integrationID: "google-ai-plan", name: "Google AI Ultra plan" }] })
+        if (url.pathname === "/api/model")
+          return json({ location, data: [{ ...model("gemini-4-hydrogen", "Gemini 4 Hydrogen", 0), providerID: "google-ai-plan" }] })
+        if (url.pathname === "/api/experimental/usage/limits")
+          return json({ location, data: { budgets: [], google } })
+        return undefined
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => frame.includes("Check usage"))
+    await setup.mockInput.typeText("/usage")
+    setup.mockInput.pressEnter()
+    await setup.waitForFrame(ready)
+    return setup.captureCharFrame()
+  }
+
+  const active = await open(
+    {
+      status: "available",
+      usedPercent: 80,
+      remainingPercent: 20,
+      resetsAt,
+      models: [
+        { modelID: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", percent: 50 },
+        { modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 50 },
+      ],
+    },
+    (frame) => frame.includes("Gemini 4 Hydrogen: 50%"),
+  )
+  expect(active).toContain("Google AI Ultra")
+  expect(active).toContain("Monthly allowance: 80% used (20% remaining)")
+  expect(active).toContain("[################----] 80% used")
+  expect(active).toContain("Usage by model (share of total usage):")
+  expect(active).toContain("Gemini 4 Hydrogen: 50%")
+  expect(active).toContain("Gemini 4 Neon: 50%")
+
+  const zero = await open(
+    { status: "available", usedPercent: 0, remainingPercent: 100, resetsAt, models: [] },
+    (frame) => frame.includes("Monthly allowance: 0% used (100% remaining)"),
+  )
+  expect(zero).toContain("[--------------------] 0% used")
+  expect(zero).not.toContain("Usage by model")
+
+  const unavailable = await open({ status: "unavailable" }, (frame) => frame.includes("Usage temporarily unavailable"))
+  expect(unavailable).toContain("Usage temporarily unavailable")
+  expect(unavailable).not.toContain("0% used")
+  expect(unavailable).not.toContain("100% used")
+})

@@ -19,7 +19,7 @@ import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
 import { activeProviderAccount, identityAccount, providerAccounts, type ProviderAccount } from "./accounts"
 import { AccountNameInput } from "./account-name"
-import { SettingsGoUsage } from "./go-usage"
+import { SettingsGoUsage, SettingsGoogleUsage } from "./go-usage"
 import { useProviderAccountActions } from "./account-actions"
 import {
   availableProviders,
@@ -522,6 +522,9 @@ export const SettingsProviders: Component<{
                     </div>
                     <Show when={item.id === "opencode-go"}>
                       <SettingsGoUsage directory={props.directory} />
+                    </Show>
+                    <Show when={item.id === "google-ai-plan"}>
+                      <SettingsGoogleUsage directory={props.directory} />
                     </Show>
                     <Show
                       when={!workspaceOwned(item)}

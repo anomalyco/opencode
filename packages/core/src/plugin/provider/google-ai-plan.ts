@@ -15,7 +15,8 @@ import { ProviderRefresh } from "./refresh.js"
 // Google AI plan sign-in ("Connect with Gemini" to Google; never shown to users). The IDs are plan-neutral so a new
 // eligible plan only changes the display strings below.
 const providerID = Provider.ID.make("google-ai-plan")
-const integrationID = Integration.ID.make("google-ai-plan")
+export const googleAIPlanIntegrationID = Integration.ID.make("google-ai-plan")
+const integrationID = googleAIPlanIntegrationID
 const methodID = Integration.MethodID.make("google")
 const plan = "Google AI Ultra"
 const name = `${plan} plan`
@@ -35,12 +36,18 @@ const modelPackage = "@opencode/ai/providers/google/interactions"
 const reconsentKey = "google-ai-plan-reconsent"
 // The release models with Google's official names, Google's default first. Other IDs fail on the per-user quota
 // endpoint.
-const models: Record<string, string> = {
+export const googleAIPlanModels: Record<string, string> = {
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
   "gemini-4-neon": "Gemini 4 Neon",
   "gemini-4-carbon": "Gemini 4 Carbon",
   "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
   "gemini-flash-lite-latest": "Gemini Flash-Lite Latest",
+}
+const models = googleAIPlanModels
+
+// Google attributes traffic by a plain <harness>/<semver> User-Agent, not App.useragent's longer form.
+export function googleAIPlanUserAgent(version: string) {
+  return `opencode/${/^\d+\.\d+\.\d+/.test(version) ? version : "0.0.0"}`
 }
 
 const Tokens = Schema.Struct({
@@ -181,11 +188,7 @@ export const GoogleAIPlanPlugin = define({
           const request = new Request(url.toString(), event.request)
           request.headers.delete("x-goog-api-key")
           if (token) request.headers.set("authorization", `Bearer ${token}`)
-          // Google attributes traffic by a plain <harness>/<semver> User-Agent, not App.useragent's longer form.
-          request.headers.set(
-            "user-agent",
-            `opencode/${/^\d+\.\d+\.\d+/.test(ctx.app.version) ? ctx.app.version : "0.0.0"}`,
-          )
+          request.headers.set("user-agent", googleAIPlanUserAgent(ctx.app.version))
           event.request = request
         }),
       { providerID },

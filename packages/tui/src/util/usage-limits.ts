@@ -92,6 +92,25 @@ export function formatReset(at: number) {
   return date.getHours() === 0 && date.getMinutes() === 0 ? day : `${day}, ${time}`
 }
 
+/** Formats a percentage quantized to 0.1 points, dropping a trailing `.0`. */
+export function formatPercent(value: number) {
+  const rounded = Math.min(100, Math.max(0, Math.round(value * 10) / 10))
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
+/** Single ASCII progress bar for a pooled percentage allowance, e.g. `[################----]`. */
+export function googleUsageBar(usedPercent: number, width = 20) {
+  const filled = usedPercent <= 0 ? 0 : Math.min(width, Math.max(1, Math.round((Math.min(100, usedPercent) / 100) * width)))
+  return `[${"#".repeat(filled)}${"-".repeat(width - filled)}]`
+}
+
+/** Threshold styling for the Google AI Ultra monthly allowance: neutral 0-79%, warning 80-94%, danger 95-100%. */
+export function googleTone(usedPercent: number): "neutral" | "warning" | "danger" {
+  if (usedPercent >= 95) return "danger"
+  if (usedPercent >= 80) return "warning"
+  return "neutral"
+}
+
 /** A day as limits read it, such as "Dec 20". */
 export function formatDay(at: number) {
   return new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" })

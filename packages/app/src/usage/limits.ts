@@ -1,4 +1,4 @@
-import type { UsageLimitsBudget, UsageLimitsGo, UsageLimitsInfo } from "@opencode/client/promise"
+import type { UsageLimitsBudget, UsageLimitsGo, UsageLimitsGoogle, UsageLimitsInfo } from "@opencode/client/promise"
 
 /** The model the member is using, so a per-model budget shows this model's own counter. */
 export type CurrentModel = { readonly providerID: string; readonly modelID: string; readonly name: string }
@@ -50,6 +50,7 @@ export type LimitAction =
 export type Footer =
   | { readonly kind: "resets" | "budgets-reset"; readonly resetsAt: number }
   | { readonly kind: "credits-only" }
+  | { readonly kind: "google"; readonly resetsAt?: number }
 
 export type GoRow = {
   readonly window: "rolling" | "weekly" | "monthly"
@@ -58,10 +59,34 @@ export type GoRow = {
   readonly resetsAt: number
 }
 
+/** Threshold tone for percentage allowances: neutral 0-79%, warning (amber) 80-94%, danger (red) 95-100%. */
+export type UsageTone = "neutral" | "warning" | "danger"
+
+export type GoogleModelShare = {
+  readonly modelID: string
+  readonly name: string
+  readonly percent: number
+  /** Width of this segment in the stacked proportion bar, 0-100. */
+  readonly share: number
+}
+
+export type GoogleView =
+  | { readonly status: "unavailable" }
+  | {
+      readonly status: "available"
+      readonly usedPercent: number
+      readonly remainingPercent: number
+      readonly tone: UsageTone
+      readonly resetsAt?: number
+      readonly models: readonly GoogleModelShare[]
+    }
+
 export type UsageView = {
+  readonly console: boolean
   readonly workspace: string | undefined
   readonly callout?: Callout
   readonly go?: readonly GoRow[]
+  readonly google?: GoogleView
   readonly budgets: readonly BudgetRow[]
   /** A callout explains why paid models are paused, so the budgets are shown as context. */
   readonly dimmed: boolean
@@ -69,38 +94,93 @@ export type UsageView = {
   readonly footer: Footer
 }
 
+/** Formats a percentage quantized to 0.1 points, dropping a trailing `.0`. */
+export function formatPercent(value: number) {
+  const rounded = Math.min(100, Math.max(0, Math.round(value * 10) / 10))
+
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
+}
+
+/** Threshold styling for the Google AI Ultra monthly allowance: neutral 0-79%, amber 80-94%, red 95-100%. */
+export function googleTone(usedPercent: number): UsageTone {
+  if (usedPercent >= 95) return "danger"
+
+  if (usedPercent >= 80) return "warning"
+
+  return "neutral"
+}
+
+/** Turns the API's Google AI Ultra usage into display rows with normalized stacked-bar segment widths. */
+export function googleView(google: UsageLimitsGoogle): GoogleView {
+  if (google.status !== "available") return { status: "unavailable" }
+  const total = google.models.reduce((sum, item) => sum + item.percent, 0)
+
+  const models =
+    google.usedPercent > 0 && total > 0
+      ? google.models.map((item) => ({
+          modelID: item.modelID,
+          name: item.name,
+          percent: item.percent,
+          share: (item.percent / total) * 100,
+        }))
+      : []
+
+  return {
+    status: "available",
+    usedPercent: google.usedPercent,
+    remainingPercent: google.remainingPercent,
+    tone: googleTone(google.usedPercent),
+    resetsAt: google.resetsAt,
+    models,
+  }
+}
+
 /**
- * What the Usage dialog shows for a workspace's usage limits. Budgets are ordered by what stops the member first, the
- * least left. `credits` marks a workspace whose credits ran out.
+ * What the Usage dialog shows for a location's connected plans and workspace limits. Budgets are ordered by what stops
+ * the member first, the least left. `credits` marks a workspace whose credits ran out.
  */
 export function usageView(
   info: UsageLimitsInfo,
   context: { readonly model?: CurrentModel; readonly credits?: boolean } = {},
 ): UsageView {
+  const hasConsole = info.workspace !== undefined
+
   const budgets = info.budgets
     .map((budget) => ({ budget, ...spend(budget, context.model) }))
     .toSorted((a, b) => a.left - b.left)
 
   const blocking = budgets.find((entry) => entry.reached && entry.budget.coverage === "all")
 
-  const callout: Callout | undefined = context.credits
-    ? { kind: "credits" }
-    : blocking && { kind: blocking.budget.shared ? "workspace" : "personal", resetsAt: blocking.budget.resetsAt }
+  const callout: Callout | undefined =
+    hasConsole && context.credits
+      ? { kind: "credits" }
+      : blocking && { kind: blocking.budget.shared ? "workspace" : "personal", resetsAt: blocking.budget.resetsAt }
 
   const anyReached = budgets.some((entry) => entry.reached)
   const reachedModels = budgets.find((entry) => entry.reached && entry.budget.coverage === "models")
   const resetsAt = Math.min(...info.budgets.map((budget) => budget.resetsAt))
+  const google = info.google && googleView(info.google)
+
+  const footer = usageFooter({
+    hasConsole,
+    hasBudgets: info.budgets.length > 0,
+    credits: context.credits,
+    resetsAt,
+    googleResetsAt: google?.status === "available" ? google.resetsAt : undefined,
+  })
 
   return {
-    workspace: info.workspace.name,
+    console: hasConsole,
+    workspace: info.workspace?.name,
     callout,
     go: info.go && goRows(info.go),
+    google,
     budgets: budgets.map((entry, index) => ({
       id: entry.budget.id,
       label: label(entry.budget),
       limit: entry.budget.limit,
       perModel: entry.budget.per === "model",
-      sharing: entry.budget.scope === "each" ? "you" : entry.budget.shared ? "everyone" : "group",
+      sharing: budgetSharing(entry.budget),
       notes: [
         ...(index === 0 && !callout && !anyReached && budgets.length > 1 ? [{ kind: "runs-out-first" as const }] : []),
         ...(entry.reached && entry.budget.coverage === "all" ? [{ kind: "includes-web-search" as const }] : []),
@@ -118,10 +198,7 @@ export function usageView(
     })),
     dimmed: callout !== undefined,
     action: callout || !reachedModels ? undefined : action(reachedModels.budget),
-    footer:
-      info.budgets.length === 0
-        ? { kind: "credits-only" }
-        : { kind: context.credits ? "budgets-reset" : "resets", resetsAt },
+    footer,
   }
 }
 
@@ -231,6 +308,28 @@ export function modelBadge(
 }
 
 /** The spend a budget's cap compares against: a per-model budget's counter for the current model, when it covers it. */
+function usageFooter(input: {
+  readonly hasConsole: boolean
+  readonly hasBudgets: boolean
+  readonly credits?: boolean
+  readonly resetsAt: number
+  readonly googleResetsAt?: number
+}): Footer {
+  if (!input.hasConsole) return { kind: "google", resetsAt: input.googleResetsAt }
+
+  if (!input.hasBudgets) return { kind: "credits-only" }
+
+  return { kind: input.credits ? "budgets-reset" : "resets", resetsAt: input.resetsAt }
+}
+
+function budgetSharing(budget: UsageLimitsBudget): "you" | "everyone" | "group" {
+  if (budget.scope === "each") return "you"
+
+  if (budget.shared) return "everyone"
+
+  return "group"
+}
+
 function spend(budget: UsageLimitsBudget, model: CurrentModel | undefined) {
   const current =
     budget.per === "model" && model

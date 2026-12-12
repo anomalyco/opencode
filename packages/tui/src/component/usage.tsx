@@ -15,9 +15,12 @@ import { useToast } from "../ui/toast"
 import {
   formatDollars,
   formatDay,
+  formatPercent,
   formatReset,
   goActionLabel,
   goWindowName,
+  googleTone,
+  googleUsageBar,
   limitScope,
   modelUsage,
   goLimitLink,
@@ -54,6 +57,8 @@ export function useUsageLimits() {
     usage,
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
+    /** The connected Google AI Ultra plan's monthly allowance, if signed in. */
+    google: () => info()?.google,
     served: (providerID: string) => servedByConsole(providers().get(providerID)),
     /** Whether OpenCode Console serves the provider, Go included. */
     fromConsole: (providerID: string) => providers().get(providerID)?.integrationID === "opencode",
@@ -97,27 +102,77 @@ export function DialogUsage() {
     if (!value) return []
     return GO_WINDOWS.map(([window, title]) => ({ title, value: `go:${window}`, meter: value[window] }))
   })
+  const google = () => limits.google()
+  const toneColor = (usedPercent: number) => {
+    const tone = googleTone(usedPercent)
+    if (tone === "danger") return theme.text.feedback.error.base
+    if (tone === "warning") return theme.text.feedback.warning.base
+    return undefined
+  }
+  const googleOptions = createMemo(() => {
+    const value = google()
+    if (!value) return []
+    if (value.status !== "available")
+      return [
+        {
+          title: "Monthly allowance",
+          value: "google:allowance",
+          category: "Google AI Ultra",
+          description: "Usage temporarily unavailable",
+        },
+      ]
+    const bar = googleUsageBar(value.usedPercent)
+    const remaining = `${formatPercent(value.remainingPercent)}% remaining`
+    const reset = value.resetsAt === undefined ? "" : ` · resets ${formatReset(value.resetsAt)}`
+    const open = () => dialog.replace(() => <DialogUsageGoogle />)
+    return [
+      {
+        title: "Monthly allowance",
+        value: "google:allowance",
+        category: "Google AI Ultra",
+        description: `${bar} ${remaining}${reset}`,
+        footer: `${formatPercent(value.usedPercent)}% used`,
+        footerColor: toneColor(value.usedPercent),
+        onSelect: open,
+      },
+      ...(value.usedPercent > 0
+        ? value.models.map((item) => ({
+            title: `  ${item.name}`,
+            value: `google:model:${item.modelID}`,
+            category: "Google AI Ultra",
+            description: "share of total usage",
+            footer: `${formatPercent(item.percent)}%`,
+            onSelect: open,
+          }))
+        : []),
+    ]
+  })
   // Spend shared between models would look counted twice on every row, so only the selected one shows it.
   const [active, setActive] = createSignal<string>()
-  const selected = () => active() ?? go()[0]?.value ?? (rows()[0] ? key(rows()[0].model) : undefined)
+  const selected = () =>
+    active() ?? googleOptions()[0]?.value ?? go()[0]?.value ?? (rows()[0] ? key(rows()[0].model) : undefined)
   const resets = () => Math.min(...rows().map((row) => row.usage.resetsAt))
 
   return (
     <Switch>
+      <Match when={limits.info() && !limits.info()?.workspace && limits.info()?.google ? limits.info() : undefined}>
+        <DialogUsageGoogle standalone />
+      </Match>
       <Match when={limits.info()}>
         {(info) => (
           <DialogSelect
             title="Usage"
             description={[
-              info().workspace.name ? `Workspace: ${info().workspace.name}` : undefined,
+              info().workspace?.name ? `Workspace: ${info().workspace?.name}` : undefined,
               rows().length > 0
-                ? `${go().length > 0 ? "Console limits reset" : "Resets"} ${formatReset(resets())}`
+                ? `${go().length > 0 || google() ? "Console limits reset" : "Resets"} ${formatReset(resets())}`
                 : undefined,
             ]
               .filter(Boolean)
               .join(" · ")}
             placeholder="Search models"
             options={[
+              ...googleOptions(),
               ...go().map((row) => ({
                 title: row.title,
                 value: row.value,
@@ -129,7 +184,7 @@ export function DialogUsage() {
               ...rows().map((row) => ({
                 title: row.model.name,
                 value: key(row.model),
-                category: go().length > 0 ? "Console limits" : undefined,
+                category: go().length > 0 || google() ? "Console limits" : undefined,
                 footer: selected() === key(row.model) ? `${formatDollars(row.usage.left)} left` : undefined,
                 footerColor:
                   row.level === "out" || row.level === "reached" ? theme.text.feedback.error.base : undefined,
@@ -174,7 +229,7 @@ export function DialogUsageModel(props: { model: ModelInfo }) {
     const level = usageLevel(value, props.model)
     return level === "out" || level === "reached"
   }
-  const workspace = () => limits.info()?.workspace.name
+  const workspace = () => limits.info()?.workspace?.name
 
   return (
     <DialogLayout
@@ -227,6 +282,92 @@ export function DialogUsageModel(props: { model: ModelInfo }) {
                 )}
               </For>
             </box>
+          </box>
+        )}
+      </Show>
+    </DialogLayout>
+  )
+}
+
+/** Google AI Ultra pooled monthly allowance: one ASCII bar and plain labeled per-model shares. */
+export function DialogUsageGoogle(props: { standalone?: boolean } = {}) {
+  const limits = useUsageLimits()
+  const theme = useTheme().surface("dialog")
+  const google = () => limits.google()
+  const toneColor = (usedPercent: number) => {
+    const tone = googleTone(usedPercent)
+    if (tone === "danger") return theme.text.feedback.error.base
+    if (tone === "warning") return theme.text.feedback.warning.base
+    return theme.text.base
+  }
+
+  return (
+    <DialogLayout
+      header={
+        props.standalone ? (
+          <DialogHeader title="Usage" />
+        ) : (
+          <DialogHeader
+            titleView={
+              <text fg={theme.text.base}>
+                <span style={{ fg: theme.text.muted }}>Usage › </span>
+                Google AI Ultra
+              </text>
+            }
+          />
+        )
+      }
+    >
+      <Show
+        when={(() => {
+          const value = google()
+          return value?.status === "available" ? value : undefined
+        })()}
+        fallback={
+          <box>
+            <Show when={props.standalone}>
+              <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+                Google AI Ultra
+              </text>
+            </Show>
+            <text fg={theme.text.muted} wrapMode="word">
+              Usage temporarily unavailable
+            </text>
+          </box>
+        }
+      >
+        {(value) => (
+          <box gap={1}>
+            <box>
+              <Show when={props.standalone}>
+                <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+                  Google AI Ultra
+                </text>
+              </Show>
+              <text fg={toneColor(value().usedPercent)}>
+                Monthly allowance: {formatPercent(value().usedPercent)}% used ({formatPercent(value().remainingPercent)}
+                % remaining)
+              </text>
+              <text fg={toneColor(value().usedPercent)}>
+                {googleUsageBar(value().usedPercent)} {formatPercent(value().usedPercent)}% used
+              </text>
+              <Show when={value().resetsAt !== undefined}>
+                <text fg={theme.text.muted}>Resets {formatReset(value().resetsAt!)}</text>
+              </Show>
+            </box>
+            <Show when={value().usedPercent > 0 && value().models.length > 0}>
+              <box>
+                <text fg={theme.text.muted}>Usage by model (share of total usage):</text>
+                <For each={value().models}>
+                  {(item) => (
+                    <text fg={theme.text.base}>
+                      {"  "}
+                      {item.name}: {formatPercent(item.percent)}%
+                    </text>
+                  )}
+                </For>
+              </box>
+            </Show>
           </box>
         )}
       </Show>
@@ -317,7 +458,7 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
       }
     if (error.status === 402 && limits.served(value.model.providerID))
       return {
-        title: `${limits.info()?.workspace.name ?? "Your workspace"} is out of credits`,
+        title: `${limits.info()?.workspace?.name ?? "Your workspace"} is out of credits`,
         body: "Paid models are paused until an admin adds credits in OpenCode Console.",
       }
     return undefined
