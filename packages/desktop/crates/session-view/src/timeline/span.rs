@@ -700,10 +700,10 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 streaming: false,
             });
             if let Some(RowSpec { content: RowContent::TurnDiff { detail, .. }, .. }) = out.pending.get_mut(at + 1) {
-                let text = open.reply.and_then(|i| super::parts::last_reply_text(&t.messages[i.get()]));
                 let interrupted = !tail_busy && (inp.stopped() || crate::run_state::aborted(&t.messages[last]));
                 let sources = !tail_busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i.get()).is_some());
-                let footer = super::tail::lane_footer(text, open.reply.is_some(), interrupted, sources);
+                let copy_y = super::parts::footer_top(t, open.reply.map(MsgIx::get), sources && !interrupted);
+                let footer = super::tail::lane_footer(copy_y, open.reply.is_some(), interrupted);
                 let lane_h = (tail + crate::working::LANE).max(footer);
                 detail.pt = (detail.pt - (lane_h - footer).max(0.0)).max(0.0);
             }

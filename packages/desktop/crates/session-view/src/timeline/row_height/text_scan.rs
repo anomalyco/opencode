@@ -16,6 +16,9 @@
 //!   advance without thrashing `LIVE_SCAN`.
 
 mod live;
+mod reply;
+use reply::Reply;
+pub(in crate::timeline) use reply::reply_facts;
 
 use std::cell::RefCell;
 use std::hash::DefaultHasher;
@@ -68,9 +71,10 @@ impl TextScan {
     }
 }
 
-/// Incremental scan cursor covering bytes `0..scanned_len` of one `Part::Text` (`0 B` heap).
+/// Incremental scan cursor covering bytes `0..scanned_len` of one `Part::Text` (reply metadata is lazy).
 struct IncrementalCursor {
     scanned_len: usize,
+    reply: Option<Box<Reply>>,
     hasher: DefaultHasher,
     mono_flags: u16,
     settled_mermaid: bool,
@@ -79,10 +83,15 @@ struct IncrementalCursor {
 }
 
 impl IncrementalCursor {
+    fn reply_bytes(&self) -> usize {
+        self.reply.as_ref().map_or(0, |r| size_of::<Reply>() + r.split.heap_bytes())
+    }
+
     fn from_full(body: &str) -> Self {
         let (scan, hasher, mono_flags, settled_mermaid, last_nl) = compute_full_parts(body);
         Self {
             scanned_len: body.len(),
+            reply: None,
             hasher,
             mono_flags,
             settled_mermaid,
@@ -244,6 +253,36 @@ pub(in crate::timeline) fn text_scan_prefix(
     scan
 }
 
+/// Only borrow a checkpoint from the exact verified slice that owns it. A
+/// shorter reveal, a dropped proof or a rewritten Markdown body starts cold.
+pub(in crate::timeline) fn with_reply<T>(
+    epoch: Option<u64>,
+    len: usize,
+    read: impl Fn(&mut Reply) -> T,
+) -> T {
+    if let Some(epoch) = epoch {
+        let live = LIVE_SCAN.with_borrow_mut(|state| {
+            let cursor = state.verified_slice(epoch, len)?;
+            Some(read(cursor.reply.get_or_insert_default()))
+        });
+        if let Some(value) = live {
+            return value;
+        }
+        let paced = PACED_SCAN.with_borrow_mut(|state| {
+            if let PacedState::Verified { epoch: id, cursor } = state
+                && id.get() == epoch && cursor.scanned_len == len
+            {
+                return Some(read(cursor.reply.get_or_insert_default()));
+            }
+            None
+        });
+        if let Some(value) = paced {
+            return value;
+        }
+    }
+    read(&mut Reply::default())
+}
+
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
     TEXT_SCANS.with(|c| {
         if let Ok(mut m) = c.try_borrow_mut() {
@@ -272,5 +311,9 @@ pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
 pub(super) fn cache_bytes() -> usize {
     TEXT_SCANS
         .with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+        .saturating_add(PACED_SCAN.with(|c| c.try_borrow().map_or(0, |s| match &*s {
+            PacedState::Verified { cursor, .. } => cursor.reply_bytes(),
+            PacedState::Empty => 0,
+        })))
         .saturating_add(LIVE_SCAN.with(|c| c.try_borrow().map_or(0, |s| s.heap_bytes())))
 }

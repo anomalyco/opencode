@@ -25,10 +25,12 @@ use crate::style::{CodeWrap, MarkdownHints};
 const MIN_PREFIX_BYTES: usize = 64;
 
 /// Explicit CommonMark / GFM line-scanner state machine.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ScanState {
+    #[default]
     Normal,
-    InFence { ch: u8, len: usize },
+    Unsupported,
+    InFence { ch: u8, len: usize, lang: Option<(usize, usize)> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +48,8 @@ enum BlockKind {
 struct SplitCandidate {
     split: usize,
     prev_block: BlockKind,
-    seam_mt: f32,
+    next_block: BlockKind,
+    settled_hints: MarkdownHints,
     settled_fences: usize,
     settled_langs_len: usize,
     tail_dir: Option<rune::Direction>,
@@ -58,10 +61,7 @@ pub(super) struct StreamSplit<'a> {
     pub(super) seam_mt: f32,
     pub(super) settled_fences: usize,
     pub(super) settled_fence_langs: Vec<Option<&'a str>>,
-    pub(super) settled_has_img: bool,
-    pub(super) settled_has_link: bool,
-    pub(super) tail_has_fence: bool,
-    pub(super) tail_has_img: bool,
+    pub(super) settled_hints: MarkdownHints,
     pub(super) tail_hints: MarkdownHints,
     pub(super) tail_dir: Option<rune::Direction>,
 }
@@ -285,59 +285,135 @@ fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
     (first, has_rtl)
 }
 
-/// Scans `src` in one linear pass and returns the last safe top-level split boundary before the
-/// trailing block, or `None` when single-pass rendering should be used.
-pub(super) fn find_stream_split(src: &str, scan_missing: bool) -> Option<StreamSplit<'_>> {
-    if src.len() < MIN_PREFIX_BYTES + 2 {
-        return None;
-    }
-    let tbl = table_margin();
-    let mut lines: Vec<(usize, &str)> = Vec::new();
-    let mut pos = 0usize;
-    for raw in src.split_inclusive('\n') {
-        let stripped = raw.strip_suffix('\n').unwrap_or(raw);
-        let clean = stripped.strip_suffix('\r').unwrap_or(stripped);
-        lines.push((pos, clean));
-        pos += raw.len();
-    }
-    if lines.len() < 3 {
-        return None;
+fn merge(all: &mut MarkdownHints, add: MarkdownHints) {
+    all.has_pipe |= add.has_pipe;
+    all.has_img |= add.has_img;
+    all.has_link |= add.has_link;
+    all.has_ses_raw |= add.has_ses_raw;
+    all.has_fence |= add.has_fence;
+}
+
+/// Byte offsets only: the transcript's String can move on every append. Never save
+/// decisions that read an unfinished line, including a table/setext lookahead.
+#[derive(Clone, Default)]
+pub(in crate::timeline) struct Cursor {
+    pos: usize,
+    state: ScanState,
+    saw_blank: bool,
+    prev_block: Option<BlockKind>,
+    block_start: usize,
+    fences_closed: usize,
+    langs: Vec<Option<(usize, usize)>>,
+    last_prose_dir: Option<rune::Direction>,
+    seen_rtl: bool,
+    candidate: Option<SplitCandidate>,
+    all: MarkdownHints,
+    tail: MarkdownHints,
+    last_ink: usize,
+}
+
+fn clean(raw: &str) -> &str {
+    let line = raw.strip_suffix('\n').unwrap_or(raw);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+impl Cursor {
+    pub(in crate::timeline) fn heap_bytes(&self) -> usize {
+        self.langs.capacity() * size_of::<Option<(usize, usize)>>()
     }
 
-    let mut state = ScanState::Normal;
-    let mut saw_blank = false;
-    let mut prev_block: Option<BlockKind> = None;
-    let mut block_start = 0usize;
-    let mut fences_closed = 0usize;
-    let mut open_fence_lang: Option<&str> = None;
-    let mut closed_fence_langs: Vec<Option<&str>> = Vec::new();
-    let mut last_prose_dir: Option<rune::Direction> = None;
-    let mut seen_rtl = false;
-    let mut candidate: Option<SplitCandidate> = None;
+    pub(super) fn find<'a>(&mut self, src: &'a str, scan_missing: bool) -> Option<StreamSplit<'a>> {
+        if src.len() < MIN_PREFIX_BYTES + 2 || self.state == ScanState::Unsupported {
+            return None;
+        }
+        super::record_reply_scan(self.pos, src.len());
+        let mut lines = src[self.pos..].split_inclusive('\n').peekable();
+        let mut scratch = None;
+        while let Some(raw) = lines.next() {
+            let next = lines.peek().copied();
+            // More than eight distinct code languages? Finish this frame normally,
+            // but stop growing the retained checkpoint.
+            if scratch.is_none() && (self.langs.len() >= 8
+                || !raw.ends_with('\n')
+                || (self.saw_blank && next.is_none_or(|s| !s.ends_with('\n'))))
+            {
+                scratch = Some(self.clone());
+            }
+            let scan = scratch.as_mut().unwrap_or(self);
+            let line = clean(raw);
+            let start = scan.pos;
+            if scan.step(src, line, next.map(clean), scan_missing).is_none() {
+                scan.state = ScanState::Unsupported;
+                return None;
+            }
+            if scan.candidate.is_some_and(|c| c.split == start) {
+                scan.tail = MarkdownHints::default();
+            }
+            let hints = scan_hints(line);
+            merge(&mut scan.all, hints);
+            merge(&mut scan.tail, hints);
+            scan.pos += raw.len();
+            if !line.trim().is_empty() {
+                scan.last_ink = scan.pos;
+            }
+        }
+        let scan = scratch.as_ref().unwrap_or(self);
+        let cand = scan.candidate?;
+        if scan.last_ink <= cand.split || (cand.settled_has_rtl && cand.settled_fences > 0) {
+            return None;
+        }
+        Some(StreamSplit {
+            split: cand.split,
+            seam_mt: seam_margin(cand.prev_block, cand.next_block, table_margin()),
+            settled_fences: cand.settled_fences,
+            settled_fence_langs: scan.langs[..cand.settled_langs_len].iter()
+                .map(|lang| lang.map(|(a, b)| &src[a..b])).collect(),
+            settled_hints: cand.settled_hints,
+            tail_hints: scan.tail,
+            tail_dir: cand.tail_dir,
+        })
+    }
 
-    for (idx, &(line_start, line)) in lines.iter().enumerate() {
+    fn seam(&mut self, next_block: BlockKind) {
+        if self.pos >= MIN_PREFIX_BYTES && let Some(prev_block) = self.prev_block {
+            self.candidate = Some(SplitCandidate {
+                split: self.pos,
+                prev_block,
+                next_block,
+                settled_fences: self.fences_closed,
+                settled_langs_len: self.langs.len(),
+                settled_hints: self.all,
+                tail_dir: self.last_prose_dir,
+                settled_has_rtl: self.seen_rtl,
+            });
+        }
+    }
+
+    fn step(&mut self, src: &str, line: &str, next: Option<&str>, scan_missing: bool) -> Option<()> {
+        let line_start = self.pos;
         let (indent, rest) = leading_indent(line);
         let is_blank = rest.is_empty();
 
-        match state {
-            ScanState::InFence { ch, len } => {
+        match self.state {
+            ScanState::InFence { ch, len, lang } => {
                 if indent <= 3 && fence_close(rest, ch, len) {
-                    state = ScanState::Normal;
-                    fences_closed += 1;
-                    let lang = open_fence_lang.take();
-                    if !closed_fence_langs.contains(&lang) {
-                        closed_fence_langs.push(lang);
+                    self.state = ScanState::Normal;
+                    self.fences_closed += 1;
+                    let name = |range: Option<(usize, usize)>| range.map(|(a, b)| &src[a..b]);
+                    if !self.langs.iter().any(|&saved| name(saved) == name(lang)) {
+                        self.langs.push(lang);
                     }
-                    prev_block = Some(BlockKind::Code);
+                    self.prev_block = Some(BlockKind::Code);
                 }
-                continue;
+                return Some(());
             }
+            ScanState::Unsupported => return None,
             ScanState::Normal => {}
         }
 
         if is_blank {
-            saw_blank = true;
-            continue;
+            self.saw_blank = true;
+            return Some(());
         }
 
         // CommonMark §4.7 link reference definitions anywhere outside fences (top-level, multi-line,
@@ -358,13 +434,13 @@ pub(super) fn find_stream_split(src: &str, scan_missing: bool) -> Option<StreamS
         // Indented code blocks (4+ columns outside nested list items) and indented fences fall back
         // to single-pass so code-block indices and list/code bottom margins stay exact.
         if indent >= 4 {
-            if prev_block == Some(BlockKind::List) && let Some(after_marker) = list_marker_rest(rest) {
+            if self.prev_block == Some(BlockKind::List) && let Some(after_marker) = list_marker_rest(rest) {
                 // Nested list item inside a list: bail if it embeds a fence directly.
                 if fence_open(after_marker).is_some() {
                     return None;
                 }
-                saw_blank = false;
-                continue;
+                self.saw_blank = false;
+                return Some(());
             }
             return None;
         }
@@ -372,26 +448,19 @@ pub(super) fn find_stream_split(src: &str, scan_missing: bool) -> Option<StreamS
         if let Some((ch, len, lang)) = fence_open(rest) {
             // Nested fences inside lists/quotes or indented fences propagate 24 pt code margins
             // and complicate block indices: fall back to single-pass.
-            if indent > 0 || (!saw_blank && prev_block.is_some_and(|k| matches!(k, BlockKind::List | BlockKind::Quote))) {
+            if indent > 0 || (!self.saw_blank && self.prev_block.is_some_and(|k| matches!(k, BlockKind::List | BlockKind::Quote))) {
                 return None;
             }
-            if saw_blank && line_start >= MIN_PREFIX_BYTES && let Some(prev) = prev_block {
-                candidate = Some(SplitCandidate {
-                    split: line_start,
-                    prev_block: prev,
-                    seam_mt: seam_margin(prev, BlockKind::Code, tbl),
-                    settled_fences: fences_closed,
-                    settled_langs_len: closed_fence_langs.len(),
-                    tail_dir: last_prose_dir,
-                    settled_has_rtl: seen_rtl,
-                });
-            }
-            state = ScanState::InFence { ch, len };
-            open_fence_lang = lang;
-            saw_blank = false;
-            prev_block = Some(BlockKind::Code);
-            block_start = line_start;
-            continue;
+            if self.saw_blank { self.seam(BlockKind::Code); }
+            let lang = lang.map(|s| {
+                let start = line_start + len + (rest[len..].len() - rest[len..].trim_start_matches([' ', '\t']).len());
+                (start, start + s.len())
+            });
+            self.state = ScanState::InFence { ch, len, lang };
+            self.saw_blank = false;
+            self.prev_block = Some(BlockKind::Code);
+            self.block_start = line_start;
+            return Some(());
         }
 
         let is_rule = is_thematic_break(rest);
@@ -415,9 +484,9 @@ pub(super) fn find_stream_split(src: &str, scan_missing: bool) -> Option<StreamS
             return None;
         }
 
-        let next_rest = lines.get(idx + 1).map(|(_, l)| leading_indent(l).1);
+        let next_rest = next.map(|l| leading_indent(l).1);
 
-        if saw_blank {
+        if self.saw_blank {
             let cur_kind = if let Some(lvl) = atx {
                 BlockKind::Heading(lvl)
             } else if is_rule {
@@ -438,59 +507,49 @@ pub(super) fn find_stream_split(src: &str, scan_missing: bool) -> Option<StreamS
                 && !is_quote
                 && !rest.starts_with("![")
                 && line_start >= MIN_PREFIX_BYTES;
-            if safe_start && let Some(prev) = prev_block {
-                candidate = Some(SplitCandidate {
-                    split: line_start,
-                    prev_block: prev,
-                    seam_mt: seam_margin(prev, cur_kind, tbl),
-                    settled_fences: fences_closed,
-                    settled_langs_len: closed_fence_langs.len(),
-                    tail_dir: last_prose_dir,
-                    settled_has_rtl: seen_rtl,
-                });
-            }
-            saw_blank = false;
-            if !(indent > 0 && prev_block == Some(BlockKind::List)) {
-                prev_block = Some(cur_kind);
-                block_start = line_start;
+            if safe_start { self.seam(cur_kind); }
+            self.saw_blank = false;
+            if !(indent > 0 && self.prev_block == Some(BlockKind::List)) {
+                self.prev_block = Some(cur_kind);
+                self.block_start = line_start;
             }
         } else if let Some(lvl) = atx {
-            prev_block = Some(BlockKind::Heading(lvl));
-            block_start = line_start;
-        } else if prev_block == Some(BlockKind::Para) && let Some(lvl) = setext_level(rest) {
-            prev_block = Some(BlockKind::Heading(lvl));
-            if let Some(cand) = candidate.as_mut()
-                && cand.split == block_start
+            self.prev_block = Some(BlockKind::Heading(lvl));
+            self.block_start = line_start;
+        } else if self.prev_block == Some(BlockKind::Para) && let Some(lvl) = setext_level(rest) {
+            self.prev_block = Some(BlockKind::Heading(lvl));
+            if let Some(cand) = self.candidate.as_mut()
+                && cand.split == self.block_start
             {
-                cand.seam_mt = seam_margin(cand.prev_block, BlockKind::Heading(lvl), tbl);
+                cand.next_block = BlockKind::Heading(lvl);
             }
-        } else if prev_block == Some(BlockKind::Para) && is_table_delimiter(rest) {
-            prev_block = Some(BlockKind::Table);
-            if let Some(cand) = candidate.as_mut()
-                && cand.split == block_start
+        } else if self.prev_block == Some(BlockKind::Para) && is_table_delimiter(rest) {
+            self.prev_block = Some(BlockKind::Table);
+            if let Some(cand) = self.candidate.as_mut()
+                && cand.split == self.block_start
             {
-                cand.seam_mt = seam_margin(cand.prev_block, BlockKind::Table, tbl);
+                cand.next_block = BlockKind::Table;
             }
         } else if is_rule {
-            prev_block = Some(BlockKind::Rule);
-            block_start = line_start;
+            self.prev_block = Some(BlockKind::Rule);
+            self.block_start = line_start;
         } else if is_quote {
-            if prev_block != Some(BlockKind::Quote) {
-                block_start = line_start;
+            if self.prev_block != Some(BlockKind::Quote) {
+                self.block_start = line_start;
             }
-            prev_block = Some(BlockKind::Quote);
+            self.prev_block = Some(BlockKind::Quote);
         } else if is_list {
-            if prev_block != Some(BlockKind::List) {
-                block_start = line_start;
+            if self.prev_block != Some(BlockKind::List) {
+                self.block_start = line_start;
             }
-            prev_block = Some(BlockKind::List);
+            self.prev_block = Some(BlockKind::List);
         } else {
-            match prev_block {
+            match self.prev_block {
                 Some(BlockKind::Table) if rest.contains('|') => {}
                 Some(BlockKind::Para | BlockKind::List | BlockKind::Quote) => {}
                 _ => {
-                    prev_block = Some(BlockKind::Para);
-                    block_start = line_start;
+                    self.prev_block = Some(BlockKind::Para);
+                    self.block_start = line_start;
                 }
             }
         }
@@ -498,39 +557,12 @@ pub(super) fn find_stream_split(src: &str, scan_missing: bool) -> Option<StreamS
         if !is_rule {
             let (dir, rtl) = line_dir_and_rtl(rest);
             if dir.is_some() {
-                last_prose_dir = dir;
+                self.last_prose_dir = dir;
             }
-            seen_rtl |= rtl;
+            self.seen_rtl |= rtl;
         }
+        Some(())
     }
-
-    let cand = candidate?;
-    if cand.split == 0 || cand.split >= src.len() {
-        return None;
-    }
-    if cand.settled_has_rtl && cand.settled_fences > 0 {
-        return None;
-    }
-    let settled = &src[..cand.split];
-    let tail = &src[cand.split..];
-    if tail.trim().is_empty() {
-        return None;
-    }
-    let settled_hints = scan_hints(settled);
-    let tail_hints = scan_hints(tail);
-    closed_fence_langs.truncate(cand.settled_langs_len);
-    Some(StreamSplit {
-        split: cand.split,
-        seam_mt: cand.seam_mt,
-        settled_fences: cand.settled_fences,
-        settled_fence_langs: closed_fence_langs,
-        settled_has_img: settled_hints.has_img,
-        settled_has_link: settled_hints.has_link,
-        tail_has_fence: tail_hints.has_fence,
-        tail_has_img: tail_hints.has_img,
-        tail_hints,
-        tail_dir: cand.tail_dir,
-    })
 }
 
 /// Attempts to render a streaming Markdown reply as a memoized settled prefix plus an active
@@ -558,8 +590,12 @@ pub(super) fn try_render_split<S: TimelineHost>(
     if scan.is_some_and(|sc| sc.has(FLAG_MATH)) || S::rewrite_markdown(src).is_some() {
         return None;
     }
-    let info = find_stream_split(src, scan.is_none())?;
-    if (info.settled_has_img && info.tail_has_img) || (info.settled_fences > 0 && info.tail_has_fence) {
+    let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
+    let info = super::row_height::with_reply(epoch, src.len(), |reply| {
+        if reply.single_line(src.len()) { return None; }
+        reply.split.find(src, scan.is_none())
+    })?;
+    if (info.settled_hints.has_img && info.tail_hints.has_img) || (info.settled_fences > 0 && info.tail_hints.has_fence) {
         return None;
     }
     if info.settled_fences > 0
@@ -608,7 +644,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
             )
                 .hash(&mut h);
         }
-        if info.settled_has_img || info.settled_has_link {
+        if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();
             (
                 m.markdown.version(),
@@ -622,7 +658,6 @@ pub(super) fn try_render_split<S: TimelineHost>(
 
     let prefix_el = rune::memo(prefix_key.as_str(), prefix_ver, || {
         let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
-        let settled_hints = scan_hints(settled);
         crate::style::markdown_styled_wrap_scanned::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
             p,
             settled,
@@ -637,7 +672,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
             prompt,
             None,
             wrap,
-            Some(settled_hints),
+            Some(info.settled_hints),
             None,
         )
         .key(prefix_key.clone())

@@ -544,61 +544,30 @@ pub(crate) fn sources_of<S: TimelineHost>(s: &S, t: &Transcript, index: usize) -
     (s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5).then(|| crate::sources_chip::of(t, index)).flatten()
 }
 
-/// A reply's last words, which its footer sits under.
-pub(crate) fn last_reply_text(message: &Message) -> Option<&model::ProseText> {
+fn last_reply_part(message: &Message) -> Option<(usize, &model::ProseText)> {
     let Message::Assistant(a) = message else { return None };
-    a.parts.iter().rev().find_map(|part| match part {
-        Part::Text { text } if !text.is_blank() => Some(text),
+    a.parts.iter().enumerate().rev().find_map(|(i, part)| match part {
+        Part::Text { text } if !text.is_blank() => Some((i, text)),
         _ => None,
     })
 }
 
-/// How far under a reply's `last_text` its footer row sits, Copy's or the Sources chip's
-/// leading it (`sources`, 16 under): as much lower as the prose trimmed its bottom half-leading
-/// (`RowSpec::text_row`), and past a closing code block's 24, which the gap collapses into.
-pub(crate) fn footer_top(last_text: Option<&model::ProseText>, sources: bool) -> f32 {
-    use crate::working::COPY_AT;
-    let gap = if sources { 16.0 } else { COPY_AT.1 };
-    let Some(t) = last_text else { return gap };
-    t.with_str(|s| {
-        let code = t.may_have_fence() && ends_with_code(s);
-        let trim = if code { 0.0 } else { super::rhythm::prose_bottom_trim(s).round() };
-        gap.max(if code { COPY_AT.1 + 16.0 } else { 0.0 }) + trim
-    })
+pub(crate) fn last_reply_text(message: &Message) -> Option<&model::ProseText> {
+    last_reply_part(message).map(|(_, text)| text)
 }
 
-/// Whether a Markdown reply ends with a fenced code block (`pre` inside `[data-component="markdown-code"]`
-/// keeps its `margin-bottom: 24px`, collapsing with `[data-slot="text-part-copy-wrapper"]`'s `margin-top: 8px`
-/// to `24px`, i.e. 16 pt below `COPY_AT.1`, `markdown.css:486-488`).
-pub(super) fn ends_with_code(src: &str) -> bool {
-    if !src.contains("```") && !src.contains("~~~") {
-        return false;
-    }
-    let mut fence: Option<(u8, usize)> = None;
-    let mut last_code = false;
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let bytes = trimmed.as_bytes();
-        let mark = bytes[0];
-        let run = bytes.iter().take_while(|&&b| b == mark).count();
-        if let Some((open, len)) = fence {
-            if mark == open && run >= len && bytes[run..].iter().all(|b| b.is_ascii_whitespace()) {
-                fence = None;
-                last_code = true;
-            }
-            continue;
-        }
-        if (mark == b'`' || mark == b'~') && run >= 3 && (mark == b'~' || !bytes[run..].contains(&b'`')) {
-            fence = Some((mark, run));
-            last_code = true;
-        } else {
-            last_code = false;
-        }
-    }
-    last_code && fence.is_none()
+/// The footer follows the received reply, even while Drip shows a shorter prefix.
+/// A closed code block's 24 px margin collapses with Copy's 8 (markdown.css:486-488).
+pub(super) fn footer_top(t: &Transcript, reply: Option<usize>, sources: bool) -> f32 {
+    use crate::working::COPY_AT;
+    let gap = if sources { 16.0 } else { COPY_AT.1 };
+    let Some(mi) = reply else { return gap };
+    let Some((pi, text)) = last_reply_part(&t.messages[mi]) else { return gap };
+    let epoch = t.text_append_proof(mi, pi).map(|p| p.epoch.get());
+    text.with_str(|body| {
+        let facts = super::row_height::reply_facts(body, epoch);
+        if facts.code { gap.max(COPY_AT.1 + 16.0) } else { gap + facts.trim.round() }
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

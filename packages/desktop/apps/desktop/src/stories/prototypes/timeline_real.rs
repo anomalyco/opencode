@@ -28,6 +28,9 @@ pub const SIM_TOK_S: Knob = Knob::new("Model tok/s", 10.0, 240.0, 65.0)
 
 const KEYS: &[Trigger] = &[
     replay(|s, tx| open(s, tx, true)),
+    Trigger::key('i', "Print reply scan totals", |_, _| {
+        eprintln!("Reply discovery: {:?}", session_view::timeline::take_reply_scans());
+    }),
     Trigger::key('g', "Replay keeping current knobs", |s, tx| open(s, tx, false)),
     Trigger::key('p', "Toggle Drip / Off pacer", cycle_pacer),
     Trigger::key('b', "Toggle 100ms / 32ms batch", toggle_batch),
@@ -40,6 +43,8 @@ const KEYS: &[Trigger] = &[
 pub const VARIANTS: &[(&str, usize)] = &[
     ("Smooth 65 tok/s (100ms batch)", 0), ("Fast 180 tok/s (32ms batch)", 1), ("Slow 18 tok/s (100ms batch)", 2), ("Bursty + stalls (100ms batch)", 3),
     ("Table column resize (live)", 4), ("All transitions (end-to-end)", 5), ("Ultra-fast 5s multi-tool (220 tok/s)", 6),
+    ("Reply only", 7), ("Reply in one delta", 8), ("Transitions without toggles", 9),
+    ("Transitions with disclosure", 10), ("Transitions with shell", 11), ("Reply corrected at end", 12),
 ];
 
 const PROSE_TURN_1: &str = concat!(
@@ -217,6 +222,36 @@ fn table_resize_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     v
 }
 
+enum Delivery { Stream, Single, Correction }
+
+/// Same reply and final footer, either paced or delivered in one event. Replay with
+/// --prefer reduce-motion to isolate the cost of the transitions.
+fn reply_script(tok: f64, batch: f64, delivery: Delivery) -> Vec<Ev> {
+    let mut v = Vec::new();
+    let msg = "msg_zzzzsim_reply";
+    push_turn_start(&mut v, "msg_zzzzsim_prompt", "Show the streaming example", msg, (0.05, 0.07, 0.10));
+    let body = format!("{PROSE_TURN_1}\n\n{CODE_ENDING_PROSE}").replace('\n', "\r\n");
+    let draft = match delivery {
+        // Same byte count, but an earlier URL changes and the nested fence never closes.
+        Delivery::Correction => body.replace("example.com", "example.org").replace("```rust", "> ```rs").replace("\r\n```", "\r\n~~~"),
+        _ => body.clone(),
+    };
+    let end = stream_batched(&mut v, msg, &draft, 0.22, tok, batch, false);
+    match delivery {
+        Delivery::Stream => {}
+        Delivery::Single => {
+            v.retain(|(_, name, _)| *name != "session.text.delta");
+            v.insert(v.len() - 1, (end - 0.02, "session.text.delta", on(msg, json!({ "ordinal": 0, "delta": body }))));
+        }
+        Delivery::Correction => {
+            v.pop();
+            v.push((end, "session.text.ended", on(msg, json!({ "ordinal": 0, "text": body }))));
+        }
+    }
+    push_turn_done(&mut v, msg, end + 0.08);
+    v
+}
+
 /// Variant 5: complete end-to-end showcase of every timeline transition in one choreographed run.
 fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
@@ -295,14 +330,18 @@ fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
     if s.fixture_run.fixture["stream"]["played"] != true {
         s.finish_stream();
     }
+    session_view::timeline::take_reply_scans();
     let v = *s.fixture_run.variant;
     let (def_tok, def_batch, build): (f64, f64, fn(f64, f64) -> Vec<Ev>) = match v {
         1 => (180.0, 32.0, |tok, batch| script(tok, batch, false, true)),
         2 => (18.0, 100.0, |tok, batch| script(tok, batch, false, false)),
         3 => (65.0, 100.0, |tok, batch| script(tok, batch, true, false)),
         4 => (65.0, 32.0, table_resize_script),
-        5 => (95.0, 32.0, all_transitions_script),
+        5 | 9..=11 => (95.0, 32.0, all_transitions_script),
+        7 => (95.0, 32.0, |tok, batch| reply_script(tok, batch, Delivery::Stream)),
+        8 => (95.0, 32.0, |tok, batch| reply_script(tok, batch, Delivery::Single)),
         6 => (220.0, 24.0, flash_multi_tool_script),
+        12 => (95.0, 32.0, |tok, batch| reply_script(tok, batch, Delivery::Correction)),
         _ => (65.0, 100.0, |tok, batch| script(tok, batch, false, true)),
     };
     if apply_variant_defaults {
@@ -316,12 +355,16 @@ fn open(s: &mut App, tx: &mut Play<App>, apply_variant_defaults: bool) {
     let id = sid(s);
     let at = *s.clock + 0.15;
     play(s, &id, at, build(tok_s, batch_ms));
-    // Variant 5 also exercises the 0.20 s disclosure & shell springs after the timeline turns finish.
-    if v == 5 {
+    // Same stream and clock for each combination of disclosure and shell changes.
+    if matches!(v, 5 | 9..=11) {
         s.settings.tab_layout = crate::settings::TabLayout::Vertical;
         *s.sidebar_open = true;
+    }
+    if matches!(v, 5 | 10) {
         tx.after(7.8, toggle_last_tool_group);
         tx.after(8.5, toggle_last_tool_group);
+    }
+    if matches!(v, 5 | 11) {
         tx.after(9.2, |s, tx| { s.toggle_sidebar(tx); });
         tx.after(9.9, |s, tx| { s.toggle_sidebar(tx); });
         tx.after(10.6, |s, tx| { s.toggle_side_region(tx); });

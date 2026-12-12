@@ -408,7 +408,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         if !k.spans.is_empty() {
             let mut user_shells = super::UserShells::new(messages);
             for sp in &mut k.spans {
-                if let Some(stamp) = span_stamp(messages, inp, &sp.range, from, &mut user_shells)
+                if let Some(stamp) = span_stamp(t, inp, &sp.range, from, &mut user_shells)
                     && sp.stamp != stamp
                 {
                     k.heights_generation = next_heights_generation();
@@ -529,7 +529,7 @@ fn stamp_all(t: &Transcript, inp: &Inputs, spans: &mut [Kept]) {
     let messages = &t.messages[..inp.shown];
     let mut user_shells = super::UserShells::new(messages);
     for sp in spans {
-        if let Some(stamp) = span_stamp(messages, inp, &sp.range, 0, &mut user_shells) { sp.stamp = stamp; }
+        if let Some(stamp) = span_stamp(t, inp, &sp.range, 0, &mut user_shells) { sp.stamp = stamp; }
     }
 }
 
@@ -537,13 +537,14 @@ fn hasher() -> impl Hasher { std::hash::BuildHasherDefault::<rustc_hash::FxHashe
 
 /// One span's stamp: everything about its messages its rows show, the prompts that start the
 /// next span, and the run under way where it starts. Returns `None` when `end <= from`.
-fn span_stamp(messages: &[Message], inp: &Inputs, r: &Range<usize>, from: usize, user_shells: &mut super::UserShells<'_>) -> Option<u64> {
+fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize, user_shells: &mut super::UserShells<'_>) -> Option<u64> {
+    let messages = &t.messages[..inp.shown];
     let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
     if end <= from { return None; }
     let mut h = hasher();
     (span::run_at(messages, r.start), (r.start == 0).then_some(inp.older())).hash(&mut h);
-    for m in &messages[r.start..end.min(messages.len())] {
-        shape(m, &inp.detail, inp.full_codemode(), inp.flatten_code_mode(), user_shells).hash(&mut h);
+    for i in r.start..end.min(messages.len()) {
+        shape(t, i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode(), user_shells).hash(&mut h);
     }
     Some(h.finish())
 }
@@ -555,7 +556,7 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
     let from = from.max(range.start).min(range.start + old_len).min(range.end);
     let mut user_shells = super::UserShells::new(&t.messages[..inp.shown]);
     for i in from..range.end {
-        let value = shape(&t.messages[i], &inp.detail, inp.full_codemode(), inp.flatten_code_mode(), &mut user_shells);
+        let value = shape(t, i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode(), &mut user_shells);
         let slot = &mut kept[i - range.start];
         changed |= *slot != value;
         *slot = value;
@@ -565,31 +566,31 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
 
 /// What a row shows of message `m`, hashed: its kind and id, what makes its parts show or not
 /// and how they fold, and nothing of what the row draws from it as it builds.
-fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool, user_shells: &mut super::UserShells<'_>) -> u64 {
+fn shape(t: &Transcript, mi: usize, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool, user_shells: &mut super::UserShells<'_>) -> u64 {
+    let m = &t.messages[mi];
     let execute_block = script_diffs && !flatten_cm;
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
         (&a.id, a.completed.is_some(), a.has_error(), a.retry().is_some(), a.failure().map(|f| super::interrupted(&f.kind)), a.changed(), a.parts.len()).hash(h);
         a.text_phases().hash(h);
         crate::sources_chip::hash_assistant_sources(a, h);
-        for p in &a.parts {
+        for (pi, p) in a.parts.iter().enumerate() {
             match p {
                 Part::Text { text } => {
                     if let Some(live) = text.as_live_str() {
-                        // `footer_top(Some(text), sources)` depends only on `ends_with_code` and
-                        // `prose_bottom_trim`, so hashing each once replaces five line scans with one.
+                        let proof = t.text_append_proof(mi, pi);
+                        if proof.is_some() && a.completed.is_none() {
+                            super::row_height::text_scan(a.part_gen(pi), proof, live, true);
+                        }
+                        let facts = super::row_height::reply_facts(live, proof.map(|p| p.epoch.get()));
                         (
                             0u8,
                             live.trim().is_empty(),
                             rhythm::prose_top_inset(live).to_bits(),
-                            rhythm::prose_bottom_trim(live).to_bits(),
-                            super::parts::ends_with_code(live),
+                            facts.trim.to_bits(),
+                            facts.code,
+                            facts.urls,
                         ).hash(h);
-                        if live.contains("://") {
-                            for tok in live.split_whitespace().filter(|w| w.contains("://")) {
-                                tok.hash(h);
-                            }
-                        }
                     } else {
                         // Compressed settled prose is immutable; hash cached `(len, content_hash)` in O(1).
                         (0u8, 1u8, text.is_blank(), text.len(), text.content_hash()).hash(h);

@@ -26,7 +26,7 @@ use super::row_height::{
 };
 use super::{
     EAGER_ROWS, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
-    entries_in, footer_text, parts, prompt_dir, reply_hover, rhythm, settled_tail, turn_tail,
+    entries_in, footer_text, parts, prompt_dir, reply_hover, settled_tail, turn_tail,
 };
 use crate::TimelineHost;
 use crate::detail::Category;
@@ -158,7 +158,7 @@ impl RowSpec {
     fn text_row_shown<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, shown_body: &str, full_len: usize, reveal: f32, live: bool, streaming: bool, pt: f32, footer: bool, body_scan: Option<TextScan>, proof: Option<model::TextAppendProof>) -> El {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
-        let trim_bottom = rhythm::prose_bottom_trim(shown_body);
+        let trim_bottom = super::row_height::reply_facts(shown_body, stream_key.map(|k| k.epoch)).trim;
         let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())

@@ -517,7 +517,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
 
 /// Pre-scanned content hints from `timeline::row_height::TextScan` used to skip redundant
 /// table, session-link, image, and favicon wiring on replies without those constructs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct MarkdownHints {
     pub(crate) has_pipe: bool,
     pub(crate) has_img: bool,

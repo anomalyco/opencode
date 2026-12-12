@@ -207,16 +207,20 @@ fn atx_heading(line: &str) -> Option<rune::TextStyle> {
 /// Top half-leading of `body`'s first line in points when it starts with text (rather than a
 /// fenced block), matching `text-box: trim-both text` (`timeline-next.css:425-428`).
 pub(crate) fn prose_top_inset(body: &str) -> f32 {
-    let first = body.trim().lines().next().unwrap_or("");
+    // Only a fence or up to six heading markers and their delimiter matter.
+    let text = body.trim();
+    let first = text[..text.ceil_char_boundary(8)].lines().next().unwrap_or("");
     if first.starts_with("```") || first.starts_with("~~~") { 0.0 } else { line_insets(atx_heading(first).unwrap_or_else(|| crate::style::md_font(true))).0 }
 }
 
-/// Bottom half-leading of `body`'s last line in points when it ends in text (rather than a
-/// fenced block, table, rule, or image), matching `text-box: trim-both text` (`timeline-next.css:425-428`).
 pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
-    let trimmed = body.trim();
-    let last = trimmed.lines().next_back().unwrap_or("").trim();
-    if last.is_empty()
+    super::row_height::reply_facts(body, None).trim
+}
+
+/// Bottom half-leading for the last nonblank line (timeline-next.css:425-428).
+pub(super) fn bottom_trim(last: &str, open_fence: bool) -> f32 {
+    if open_fence
+        || last.is_empty()
         || last.ends_with("```")
         || last.ends_with("~~~")
         || last.starts_with('|')
@@ -224,25 +228,6 @@ pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
         || (last.starts_with("![") && last.ends_with(')'))
     {
         return 0.0;
-    }
-    // Streaming inside an unclosed fenced block: the final rendered block is a code card, not prose.
-    if trimmed.contains("```") || trimmed.contains("~~~") {
-        let mut open_fence: Option<u8> = None;
-        for line in trimmed.lines() {
-            let l = line.trim_start();
-            if let Some(mark) = open_fence {
-                if (mark == b'`' && l.starts_with("```")) || (mark == b'~' && l.starts_with("~~~")) {
-                    open_fence = None;
-                }
-            } else if l.starts_with("```") {
-                open_fence = Some(b'`');
-            } else if l.starts_with("~~~") {
-                open_fence = Some(b'~');
-            }
-        }
-        if open_fence.is_some() {
-            return 0.0;
-        }
     }
     line_insets(atx_heading(last).unwrap_or_else(|| crate::style::md_font(true))).1
 }

@@ -51,6 +51,35 @@ thread_local! {
     pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Logical input ranges visited by reply discovery, not Markdown parser bytes.
+/// `full` is the work of visiting every eligible source from byte zero.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReplyScans {
+    pub full: u64,
+    pub visited: u64,
+    pub resumed: u64,
+    pub cold: u64,
+}
+
+thread_local! {
+    static REPLY_SCANS: std::cell::Cell<ReplyScans> = const {
+        std::cell::Cell::new(ReplyScans { full: 0, visited: 0, resumed: 0, cold: 0 })
+    };
+}
+
+pub fn take_reply_scans() -> ReplyScans {
+    REPLY_SCANS.take()
+}
+
+fn record_reply_scan(start: usize, len: usize) {
+    let mut scans = REPLY_SCANS.get();
+    scans.full += len as u64;
+    scans.visited += (len - start) as u64;
+    scans.resumed += u64::from(start != 0);
+    scans.cold += u64::from(start == 0);
+    REPLY_SCANS.set(scans);
+}
+
 pub fn timeline_reset_row_builds() {
     ROW_BUILDS.set(0);
 }

@@ -755,9 +755,8 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
         .flatten();
     let sources = (ctx.sources_enabled && !interrupted).then(|| reply.and_then(|i| super::parts::sources_of(s, t, i))).flatten();
     let favicons = (sources.is_some() && ctx.sources_icons).then(|| s.media_store().markdown.version());
-    let last_text = reply.and_then(|i| super::parts::last_reply_text(&t.messages[i]));
-    let copy_y = super::parts::footer_top(last_text, sources.is_some());
-    let footer = super::tail::lane_footer(last_text, has_text, interrupted, sources.is_some());
+    let copy_y = super::parts::footer_top(t, reply, sources.is_some());
+    let footer = super::tail::lane_footer(copy_y, has_text, interrupted);
     let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| super::parts::reply_meta_stamp(s, t, i));
     let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
     let footer_ver = s.message_footer_version();

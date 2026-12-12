@@ -312,7 +312,6 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let turn_running = busy;
     // Copy and Working share a footprint: Copy waits for Working to fade out, since a crossfade
     // would lay the copy icon's outline over the W in Working.
-    let last_text = reply.and_then(|i| last_reply_text(&t.messages[i]));
     let has_text = reply.is_some();
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     // The active session's lane fades Working, Interrupted and Copy on their own tracks
@@ -351,10 +350,10 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         .filter(|_| shown || interrupted || footer_vis)
         .map_or_else(Vec::new, |i| reply_meta(s, t, i));
     let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
-    let copy_y = footer_top(last_text, sources.is_some());
-    // `ends_with_code` only fires on CLOSED trailing fences, so closed-code (44 pt) and Sources
+    let copy_y = footer_top(t, reply, sources.is_some());
+    // The extra margin only applies on CLOSED trailing fences, so closed-code (44 pt) and Sources
     // (39.4 pt) lane heights settle while the reply is still climbing -> 0.0 pt shift at turn end!
-    let footer = lane_footer(last_text, has_text, interrupted, sources.is_some());
+    let footer = lane_footer(copy_y, has_text, interrupted);
     let delay_working_in = fades.is_some_and(|f| f.footer.is_visible_for(&tk) || f.interrupted.is_visible_for(&tk));
     let grouped_thinking = is_thinking && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Grouped;
     let live_thought = grouped_live_thoughts_indexed(s, t, turn_running, is_thinking, &detail);
@@ -508,8 +507,8 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
 /// How tall the footer a run's lane holds stands: none with no reply or interruption, else Copy
 /// under the reply's last words, or the Sources chip's row (`sources`). Changed files under the
 /// lane (`span`) read the same.
-pub(super) fn lane_footer(last_text: Option<&opencode_kit::model::ProseText>, has_text: bool, interrupted: bool, sources: bool) -> f32 {
-    if !(has_text || interrupted) { 0.0 } else { footer_top(last_text, sources && !interrupted) + COPY }
+pub(super) fn lane_footer(copy_y: f32, has_text: bool, interrupted: bool) -> f32 {
+    if !(has_text || interrupted) { 0.0 } else { copy_y + COPY }
 }
 
 /// A finished turn's tail under its reply's words (`text-part-copy-wrapper`): 8 under them
@@ -521,7 +520,6 @@ pub(super) fn lane_footer(last_text: Option<&opencode_kit::model::ProseText>, ha
 /// its row was spaced (`RowContent::TurnFooter`).
 #[allow(clippy::too_many_arguments)]
 pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Option<usize>, anchor: usize, interrupted: bool, sources: bool, keep_copy: bool) -> El {
-    let last_text = reply.and_then(|i| last_reply_text(&t.messages[i]));
     let sources = reply.filter(|_| sources && !interrupted).and_then(|i| sources_of(s, t, i));
     let items = reply.map_or_else(Vec::new, |i| reply_meta(s, t, i));
     let hover_id = t.messages[reply.unwrap_or(anchor)].id();
@@ -529,7 +527,7 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
     let wrapper = row()
         .key("reply-footer")
         .h(COPY)
-        .mt(footer_top(last_text, sources.is_some()))
+        .mt(footer_top(t, reply, sources.is_some()))
         .gap(4.0)
         .center_y()
         .frame_motion(INSTANT);

@@ -66,9 +66,17 @@ pub(super) enum LiveEffect {
 }
 
 impl LiveState {
+    pub(super) fn verified_slice(&mut self, epoch: u64, len: usize) -> Option<&mut IncrementalCursor> {
+        let Self::Verified(live) = self else { return None };
+        let slot = live.slots.iter_mut().flatten()
+            .find(|s| s.epoch.get() == epoch && s.cursor.scanned_len == len)?;
+        Some(&mut slot.cursor)
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         match self {
-            Self::Verified(_) => size_of::<VerifiedLive>(),
+            Self::Verified(live) => size_of::<VerifiedLive>()
+                + live.slots.iter().flatten().map(|s| s.cursor.reply_bytes()).sum::<usize>(),
             Self::Unverified { prefix, .. } => prefix.capacity(),
             Self::Empty | Self::Oversized { .. } => 0,
         }
