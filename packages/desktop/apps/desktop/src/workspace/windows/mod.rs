@@ -22,6 +22,7 @@ pub mod close;
 mod life;
 mod open;
 pub mod peer;
+pub(crate) mod persist_poll;
 mod persistence;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod placement;

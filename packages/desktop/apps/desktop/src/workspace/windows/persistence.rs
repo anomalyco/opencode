@@ -25,18 +25,26 @@ impl crate::App {
     }
 
     #[inline]
-    pub(crate) fn flush_pending_placement(&self, _tx: &mut rune::Tx) {}
+    pub(crate) fn flush_pending_placement(&self, tx: &mut rune::Tx) {
+        super::persist_poll::flush_deferred(self, Some(tx));
+    }
 
     #[inline]
-    pub(crate) fn poll_window(&mut self, _now: f64, _tx: &mut rune::Tx) {}
+    pub(crate) fn poll_window_sync(&mut self) {}
+
+    #[inline]
+    pub(crate) fn poll_placement_save(&self, _now: f64, _tx: &mut rune::Tx) {}
 
     #[inline]
     pub(crate) fn window_closed(&mut self) {
         self.window.focused = false;
+        super::persist_poll::flush_deferred(self, None);
     }
 
     #[inline]
-    pub(crate) fn window_quitting(&mut self) {}
+    pub(crate) fn window_quitting(&mut self) {
+        super::persist_poll::flush_deferred(self, None);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -160,23 +168,31 @@ mod native {
             false
         }
 
-        /// Flushes any debounced placement frame on hide/occlusion or rest and cancels its wake.
+        /// Flushes any debounced placement frame and deferred window persistence on hide/occlusion
+        /// or rest and cancels their wakes.
         pub(crate) fn flush_pending_placement(&self, tx: &mut rune::Tx) {
+            super::super::persist_poll::flush_deferred(self, Some(tx));
             if self.persists_window() {
                 self.run_placement_save(PlacementSaveEvent::Flush, Some(tx));
             }
         }
 
-        /// `poll`: reconciles active tab tear-out, clears the drop-target strip in Inbox layout, and
-        /// flushes a debounced frame once settled. Performs zero periodic OS `placement()` queries.
-        pub(crate) fn poll_window(&mut self, now: f64, tx: &mut rune::Tx) {
-            self.poll_tear();
+        /// Synchronous per-frame reconciliation: cancels orphaned tab tear-out drags when active
+        /// and clears the drop-target strip in Inbox layout (zero storage or OS placement work).
+        pub(crate) fn poll_window_sync(&mut self) {
+            if !matches!(rune::Tracked::untracked(&self.window).tear, super::super::tear::Tear::Idle) {
+                self.poll_tear();
+            }
             if rune::Tracked::untracked(&self.window).strip.is_some()
                 && self.tab_layout() == crate::layout_state::TabLayout::Inbox
             {
                 // The inbox has no strip to drop a tab on.
                 self.set_window_strip(None);
             }
+        }
+
+        /// Flushes a debounced placement frame once settled. Performs zero periodic OS `placement()` queries.
+        pub(crate) fn poll_placement_save(&self, now: f64, tx: &mut rune::Tx) {
             if self.persists_window() {
                 self.run_placement_save(PlacementSaveEvent::Poll { now }, Some(tx));
             }
@@ -211,6 +227,7 @@ mod native {
         /// (`rune::quitting`: macOS Quit, the end of a Windows session), it's forgotten, files and
         /// all (Desktop's `registry.closed`); otherwise it opens again next launch where it was.
         pub(crate) fn window_closed(&mut self) {
+            super::super::persist_poll::flush_deferred(self, None);
             let id = rune::Tracked::untracked(&self.window).id.clone();
             if id.is_empty() {
                 self.run_placement_save(PlacementSaveEvent::Close, None);
@@ -261,12 +278,15 @@ mod native {
         /// this window's frame and everything it keeps go out now, so a quit, an update's restart or
         /// a Windows logoff opens every window again where it was.
         pub(crate) fn window_quitting(&mut self) {
+            super::super::persist_poll::flush_deferred(self, None);
             if !self.persists_window() {
                 return;
             }
             let id = rune::Tracked::untracked(&self.window).id.clone();
             if !rune::Tracked::untracked(&self.window).is_settings() {
-                store::save_ids(&saved_ids());
+                let mut ids = saved_ids();
+                super::super::reopen::include_pending_for_quit(&mut ids);
+                store::save_ids(&ids);
             }
             let pending = rune::Tracked::untracked(&self.window).placement_save.get().pending();
             if let Some(frame) = self.window_frame().or(pending) {

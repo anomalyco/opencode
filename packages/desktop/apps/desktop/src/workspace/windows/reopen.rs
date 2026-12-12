@@ -24,6 +24,7 @@ pub fn expire(_now_ms: i64) {}
 mod native {
     use std::collections::VecDeque;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use serde_json::{Map, Value, json};
 
@@ -40,6 +41,8 @@ mod native {
     /// Windows whose rows came back on the storage thread, with where they were, for the window
     /// that asked to open them.
     static BACK: Mutex<Vec<(String, Option<Frame>)>> = Mutex::new(Vec::new());
+    /// Fast-path flag guarding [`BACK`] so steady frames never lock the mutex.
+    static HAS_BACK: AtomicBool = AtomicBool::new(false);
 
     /// The document a kept window's draft for tab `key` waits in.
     fn kept_draft(id: &str, key: &str) -> String {
@@ -247,7 +250,11 @@ mod native {
                     store.state().set_json(NAMESPACE, "index", &index);
                     store.commit_soon();
                     let frame = Frame::from_json(&snapshot["frame"]);
-                    BACK.lock().unwrap_or_else(|e| e.into_inner()).push((id, frame));
+                    {
+                        let mut back = BACK.lock().unwrap_or_else(|e| e.into_inner());
+                        back.push((id, frame));
+                        HAS_BACK.store(true, Ordering::Release);
+                    }
                     if let Some(w) = wake {
                         w();
                     }
@@ -259,7 +266,14 @@ mod native {
     /// Every poll: windows whose rows came back open, each where it was when it closed (or where
     /// the system puts a new window, for one kept without a frame).
     pub fn poll(s: &App) {
-        let back = std::mem::take(&mut *BACK.lock().unwrap_or_else(|e| e.into_inner()));
+        if !HAS_BACK.load(Ordering::Acquire) {
+            return;
+        }
+        let back = {
+            let mut guard = BACK.lock().unwrap_or_else(|e| e.into_inner());
+            HAS_BACK.store(false, Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
         for (id, frame) in back {
             if OPEN.with(|o| o.borrow().iter().any(|w| w.id == id)) {
                 continue;
@@ -276,7 +290,11 @@ mod native {
             st.state().load(&[NAMESPACE], Some(Box::new(move || {
                 let index: Vec<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
                 if let Some(id) = index.first() {
-                    BACK_ASK.lock().unwrap_or_else(|e| e.into_inner()).push(id.clone());
+                    {
+                        let mut asked = BACK_ASK.lock().unwrap_or_else(|e| e.into_inner());
+                        asked.push(id.clone());
+                        HAS_BACK_ASK.store(true, Ordering::Release);
+                    }
                     if let Some(w) = wake {
                         w();
                     }
@@ -287,15 +305,44 @@ mod native {
 
     /// Ids [`reopen_newest`] found, to reopen on the next poll.
     static BACK_ASK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Fast-path flag guarding [`BACK_ASK`] so steady frames never lock the mutex.
+    static HAS_BACK_ASK: AtomicBool = AtomicBool::new(false);
 
     /// Every poll: asks for the newest kept window's rows when Reopen closed window found one.
     pub fn poll_asked(s: &App) {
-        let asked = std::mem::take(&mut *BACK_ASK.lock().unwrap_or_else(|e| e.into_inner()));
+        if !HAS_BACK_ASK.load(Ordering::Acquire) {
+            return;
+        }
+        let asked = {
+            let mut guard = BACK_ASK.lock().unwrap_or_else(|e| e.into_inner());
+            HAS_BACK_ASK.store(false, Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
         for id in asked {
             reopen(s, &id);
         }
     }
+
+    /// Persists frames and appends any completed reopen ids still queued in [`BACK`] during quit so
+    /// multi-window `on_quit` passes never overwrite `saved_ids` without a window whose
+    /// `rune.closedWindows` snapshot was already removed.
+    pub(crate) fn include_pending_for_quit(ids: &mut Vec<String>) {
+        if !HAS_BACK.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = BACK.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, frame) in guard.iter_mut() {
+            if let Some(frame) = frame.take() {
+                super::super::store::save_frame(id, frame);
+            }
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+    }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::include_pending_for_quit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{expire, keep_orphans, poll, poll_asked, reopen, reopen_newest, sweep_lost};

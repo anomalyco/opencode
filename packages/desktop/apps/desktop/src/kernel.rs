@@ -615,31 +615,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // ── Phase 4: Persist ─────────────────────────────────────────────────────────────────────────
     // Known: `restore.persist` runs `hydrate_restore` mutating `tabs`/`route`/`window` before
     // window, taskbar, and jump-list persistence.
-    b.schedule(stage::PERSIST_FLUSH, "windows.persist", |s, now, tx| {
-        if !s.persists() {
-            return false;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            crate::windows::reopen::poll(s);
-            crate::windows::reopen::poll_asked(s);
-        }
-        if s.kernel.slots.untracked(&crate::prompt_history::PROMPTS).needs_hydrate() {
-            s.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).hydrate((*s.waker).clone());
-        }
-        crate::knobs::persist(s);
-        s.poll_window(now, tx);
-        s.poll_taskbar();
-        crate::jump_list::poll(s);
-        // A window with its own id saves its frame itself (`windows`), as AppKit's one autosave
-        // name can't tell windows apart.
-        #[cfg(not(target_arch = "wasm32"))]
-        if !*s.kernel.slots.untracked(&crate::app::FRAMED) && s.window.id.is_empty() {
-            *s.kernel.slots.get_mut(&crate::app::FRAMED) = rune_mac::remember_frame("OpenCodeRuneMain");
-        }
-        false
-    })
-    .after("restore.persist");
+    b.schedule(stage::PERSIST_FLUSH, "windows.persist", crate::windows::persist_poll::poll)
+        .after("restore.persist");
     b.schedule(stage::PERSIST_FLUSH, "tab_hibernate.poll", crate::shell::tab_hibernate::poll)
         .after("windows.persist");
     b.schedule(stage::PERSIST_FLUSH, "keep_awake.poll", |s, _, _| crate::keep_awake::poll(s))
