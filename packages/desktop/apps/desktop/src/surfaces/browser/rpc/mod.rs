@@ -5,6 +5,7 @@
 //! keeps every session's tab namespace (`tab_<uuid>`) isolated by construction.
 
 mod comes_back;
+mod effects;
 mod exec;
 pub mod express;
 mod frames;
@@ -36,6 +37,18 @@ use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
 pub use self::comes_back::{on_location_shutdown, person_came};
+use self::effects::apply_batch_effects;
+/// True when `browser.poll` ingested CDP events, dropped events, or advanced the renderer epoch
+/// earlier in this same tick (even if `browser.poll` returned `changed == false`), preventing
+/// `SKIP_BROWSER_RPC_QUIET` from deferring same-tick CDP delivery.
+#[inline]
+pub(crate) fn has_same_tick_browser_events(app: &App) -> bool {
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    host.has_cdp_events()
+        || host.cdp_events_dropped() > st.router.last_logged_cdp_drops
+        || host.renderer_epoch() != st.last_renderer_epoch
+}
 pub use self::exec::wake::{is_tab_or_session_busy, on_tab_closed, on_tab_hibernated};
 use self::reconcile::{reconcile_sessions, resolve_server, same_handle, session_running_on};
 pub(crate) use self::reconcile::has_active_rpc_work;
@@ -138,6 +151,8 @@ pub struct BrowserRpcState {
     pub(super) worker_rx: Receiver<WorkerMsg>,
     /// Single buffered worker completion peeked when a bounded poll slice hits its budget.
     pub(super) held_worker_msg: Option<WorkerMsg>,
+    /// Reusable reconcile scratch maps avoiding per-reconcile `BTreeMap`/`String` churn.
+    pub(super) reconcile_scratch: std::cell::RefCell<reconcile::ReconcileScratch>,
     waker: Option<Waker>,
     next_diag_scope: u64,
     ref_counter: u64,
@@ -169,7 +184,8 @@ impl Default for BrowserRpcState {
             routed_sessions: BTreeSet::new(), on_screen: None,
             created_starts: BTreeSet::new(), start_waiters: Vec::new(), sse_connected: BTreeMap::new(),
             server_verdicts: BTreeMap::new(), probe_gen: 0, mcp_suppressed: BTreeMap::new(),
-            tunnels: Default::default(), worker_tx, worker_rx, held_worker_msg: None, waker: None,
+            tunnels: Default::default(), worker_tx, worker_rx, held_worker_msg: None,
+            reconcile_scratch: Default::default(), waker: None,
             next_diag_scope: 1, ref_counter: 0, last_renderer_epoch: 0, active_trace_host: None,
             router: Default::default(), holds: Default::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
@@ -420,7 +436,20 @@ fn finish_poll_wake(app: &App, st: &BrowserRpcState, now: Instant, earliest: Opt
 /// Returns `true` strictly when UI-visible RPC ownership/suppression (`ui_digest`), side-panel
 /// tabs (`pending_close_tabs` / previews / tab commands), or browser dialog state actually
 /// changed, preventing internal RPC heartbeats/attaches/prunes from forcing `CommitWhy::POLL`.
+/// Releases `ReconcileScratch` buffers on active/maintenance/rest memory sweeps.
+pub(crate) fn trim_reconcile_scratch(app: &App) {
+    if let Some(st) = app.kernel.slots.try_untracked(&BROWSER_RPC) {
+        st.reconcile_scratch.borrow_mut().trim_to_rest();
+    }
+}
+
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    {
+        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        if st.reconcile_scratch.borrow().has_pending_idle_trim() {
+            st.reconcile_scratch.borrow_mut().maybe_trim_idle(Instant::now());
+        }
+    }
     if stamp::is_dormant_poll(app) {
         return false;
     }
@@ -633,76 +662,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     ui_dirty
 }
 
-fn apply_batch_effects(
-    app: &mut App,
-    batch: Vec<((ServerKey, String), Vec<AttachEffect>)>,
-    mut tx_opt: Option<&mut Tx>,
-) {
-    if batch.is_empty() {
-        return;
-    }
-    let (worker_tx, waker) = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        (st.worker_tx.clone(), app.workspace_panes.browser.host.message_waker().or_else(|| st.waker.clone()))
-    };
-    let mut sessions = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).sessions);
-    let mut synced_conns: Vec<(router::SessionKey, u64, Option<String>)> = Vec::with_capacity(batch.len());
-    for (key, effects) in batch {
-        let Some(att) = sessions.get_mut(&key) else { continue };
-        for effect in effects {
-            match effect {
-                AttachEffect::StartAttach { attempt, connection_id } => {
-                    workers::attach(att, attempt, connection_id, worker_tx.clone(), waker.clone());
-                }
-                // A Location the server has only just started lists no plugin until its plugins
-                // have loaded (`pane.ts` `loaded`, opencode#65720).
-                AttachEffect::ListPlugins { attempt } => workers::list_plugins(att, attempt, worker_tx.clone(), waker.clone()),
-                AttachEffect::AbortAttach { attempt } => {
-                    if att.attach_abort.as_ref().is_some_and(|(a, _)| *a == attempt)
-                        && let Some((_, abort)) = att.attach_abort.take()
-                    {
-                        abort.abort();
-                    }
-                    att.stop_outbound();
-                }
-                AttachEffect::SendState { connection_id } => {
-                    let (inv, hash) = att.sync_tabs(app);
-                    att.enqueue_state(&connection_id, inv, hash);
-                }
-                AttachEffect::FetchCommand { connection_id, request_id } => {
-                    workers::fetch_command(att, connection_id, request_id, worker_tx.clone(), waker.clone());
-                }
-                AttachEffect::CancelCommands { request_ids } => {
-                    for id in &request_ids {
-                        att.mark_cancelled(id);
-                    }
-                    let (cancelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut att.active_commands)
-                        .into_iter()
-                        .partition(|cmd| request_ids.iter().any(|id| id == &cmd.request_id));
-                    att.active_commands = kept;
-                    for mut cmd in cancelled {
-                        cmd.cancel_cleanup(att, app, tx_opt.as_deref_mut());
-                    }
-                }
-                AttachEffect::ActivateTunnel { .. }
-                | AttachEffect::ScheduleTimer { .. }
-                | AttachEffect::SettlePromptGates
-                | AttachEffect::SetMcpSuppressed { .. } => {}
-            }
-        }
-        synced_conns.push((key, att.generation, att.attach.connection_id().map(str::to_owned)));
-    }
-    {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        for (key, generation, conn) in synced_conns {
-            st.router.sync_connection(&key, generation, conn.as_deref());
-        }
-        st.sessions = sessions;
-    }
-    sync_mcp_suppression(app);
-    tunnel::sync_remote_tunnels(app);
-    drain_start_waiters(app);
-}
 
 pub(super) fn live_server_clone(app: &App) -> Option<Server> {
     match &*app.source {
@@ -747,6 +706,11 @@ impl BrowserRpcState {
             captures = captures.saturating_add(session::captures_estimated_bytes(&preserved.captures));
         }
         (captures, diagnostics)
+    }
+
+    /// Approximate heap bytes retained by reusable reconcile scratch buffers.
+    pub(crate) fn reconcile_scratch_bytes(&self) -> usize {
+        self.reconcile_scratch.borrow().retained_bytes()
     }
 
     /// Whether any attached session matching `sid` currently holds a wire tab matching `pred`.

@@ -109,7 +109,6 @@ pub(crate) fn is_persist_frame_busy() -> bool {
 
 /// True during `PollMode::{Quiet, Drag, SameFrame}` or scroll-inertia runs crossing an `80 ms`
 /// `Full` flush (excludes `TimelineQuiet`'s unbounded running/pending/request/lightbox flags).
-#[cfg(target_arch = "wasm32")]
 #[inline]
 pub(crate) fn is_scroll_or_drag_active() -> bool {
     CURRENT_SCROLL_OR_DRAG.get()
@@ -141,7 +140,7 @@ impl Drop for PollModeGuard {
 /// Precomputed per-system deferral bitmasks (`4 B` per system) keyed by resolved `schedule_id`.
 struct SkipPlan {
     schedule_id: u64,
-    flags: Box<[u32]>,
+    flags: Box<[u64]>,
 }
 
 /// Precomputed per-system host-span classification, allocated only while the perf monitor is open
@@ -308,7 +307,7 @@ pub(crate) fn record_line_reveal_poll_stamp(s: &mut App, tx: &Tx) {
 }
 
 fn finish_poll_cadence(
-    s: &mut App, now: f64, mode: PollMode, skipped_mask: u32,
+    s: &mut App, now: f64, mode: PollMode, skipped_mask: u64,
     pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
 ) {
     let throttle = can_throttle(s);
@@ -347,7 +346,7 @@ fn take_span_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SpanPlan 
     for phase in Phase::ALL {
         for (stage, name) in scheduler.resolved_systems(phase) {
             let span_id = crate::shell::perf::spans::span_for_system(stage, name);
-            let entry = if matches!(name, "plugin_host.poll" | "servers.runtime" | "servers.background") {
+            let entry = if matches!(name, "plugin_host.poll" | "servers.background") {
                 SystemSpanPlan::Umbrella { span_id, stage, name }
             } else {
                 SystemSpanPlan::Regular { span_id, name }
@@ -577,9 +576,11 @@ pub(crate) fn poll_stream(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             tf.asked_dock_face.borrow_mut().capture(current);
         }
     }
-    if let Some(sid) = s.active_session_id().map(str::to_owned)
-        && Tracked::untracked(&s.timeline_fx.expanded).tail_settle_due_for(&sid, now)
-    {
+    let due_sid = s
+        .active_session_id()
+        .filter(|sid| Tracked::untracked(&s.timeline_fx.expanded).tail_settle_due_for(sid, now))
+        .map(str::to_owned);
+    if let Some(sid) = due_sid {
         s.tail_page(&sid);
     }
     let mut changed = incoming::poll(s, tx);
@@ -654,8 +655,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let skip_mask = decision.skip_mask;
     let mut active_skip_mask = skip_mask;
     let scheduler = s.kernel.scheduler.clone();
-    fn is_skipped(plan: Option<&SkipPlan>, idx: usize, mask: u32) -> bool {
-        plan.and_then(|sp| sp.flags.get(idx)).is_some_and(|&f| (f & mask) != 0)
+    #[inline]
+    fn is_skipped(s: &App, plan: Option<&SkipPlan>, idx: usize, mask: u64) -> bool {
+        plan.and_then(|sp| sp.flags.get(idx))
+            .is_some_and(|&f| crate::shell::tick_cadence::should_skip_system(s, f, mask))
     }
     incoming::begin_frame_slice(s, now);
     let skip_plan = (skip_mask != 0).then(|| take_skip_plan(s, &scheduler));
@@ -663,7 +666,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let span_plan = take_span_plan(s, &scheduler);
         b.finish_section("poll.cadence");
         let app_changed = scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
-            if is_skipped(skip_plan.as_ref(), idx, active_skip_mask) {
+            if is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) {
                 b.note_skipped();
                 return false;
             }
@@ -686,7 +689,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         drop(ensure_tick_frame(s).span_plan.take());
         let app_changed = if skip_plan.is_some() {
             scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
-                if is_skipped(skip_plan.as_ref(), idx, active_skip_mask) { return false; }
+                if is_skipped(s, skip_plan.as_ref(), idx, active_skip_mask) { return false; }
                 let changed = run(s, now, tx);
                 if changed {
                     active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK;

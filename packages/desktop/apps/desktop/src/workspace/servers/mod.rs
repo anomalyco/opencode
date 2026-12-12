@@ -27,19 +27,22 @@ use crate::App;
 
 /// Whether launch targeted an explicit server (`--server` or `OPENCODE_SERVER_URL`).
 pub fn has_explicit_server() -> bool {
-    if crate::arg("--server").is_some() {
-        return true;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::env::var_os("OPENCODE_SERVER_URL")
-            .and_then(|v| v.into_string().ok())
-            .is_some_and(|v| !v.trim().is_empty())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
+    static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EXPLICIT.get_or_init(|| {
+        if crate::arg("--server").is_some() {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::env::var_os("OPENCODE_SERVER_URL")
+                .and_then(|v| v.into_string().ok())
+                .is_some_and(|v| !v.trim().is_empty())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,7 +84,10 @@ pub fn has_local_server_slot() -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        !(has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested())
+        static HAS_SLOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAS_SLOT.get_or_init(|| {
+            !(has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested())
+        })
     }
 }
 
@@ -94,10 +100,13 @@ pub fn no_local_server_override() -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::flag("--no-local-server")
-            || std::env::var_os("OPENCODE_NO_LOCAL_SERVER")
-                .and_then(|v| v.into_string().ok())
-                .is_some_and(|v| is_truthy_env(&v))
+        static NO_LOCAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *NO_LOCAL.get_or_init(|| {
+            crate::flag("--no-local-server")
+                || std::env::var_os("OPENCODE_NO_LOCAL_SERVER")
+                    .and_then(|v| v.into_string().ok())
+                    .is_some_and(|v| is_truthy_env(&v))
+        })
     }
 }
 

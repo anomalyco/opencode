@@ -63,8 +63,21 @@ impl ProjectsHost for App {
     }
 
     fn current_tab(&self) -> Option<TabSummary> {
-        let uid = App::current_tab(self)?;
-        self.tab(&uid).map(crate::tabs::Tab::summary)
+        let tab = match &*self.route {
+            Route::Draft(id) => self.tabs.iter().find(|t| t.id == *id),
+            Route::Session { id, server } => {
+                let root = if *server == *crate::servers::runtime::active(self) {
+                    self.panel_root(id)
+                } else {
+                    self.root_of(id)
+                };
+                self.tabs
+                    .iter()
+                    .find(|t| t.id == root && !t.is_draft() && t.server == *server)
+            }
+            Route::Home | Route::Automations => None,
+        };
+        tab.map(crate::tabs::Tab::summary)
     }
 
     fn restore_project_tab_uid(&self) -> Option<String> {

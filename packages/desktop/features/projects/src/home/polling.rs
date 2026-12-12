@@ -127,18 +127,38 @@ fn landing_step(state: &mut Landing, event: Visit) -> Option<String> {
 
 fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let project_nav = host.project_navigation();
-    if project_nav
-        && !host.settings_open()
-        && let Some(tab) = host.current_tab()
-    {
-        let h: &dyn ProjectsHost = host;
-        let directory = h
-            .session(&tab.id)
-            .and_then(|ses| project_for_session(h, ses))
-            .map_or_else(|| tab.directory.clone(), |p| p.directory.clone());
-        let next = (tab.server, directory);
-        if host.home_state().last_project.as_ref() != Some(&next) {
-            host.home_state_mut().last_project = Some(next);
+    if project_nav && !host.settings_open() && !host.is_home_route() {
+        let already_synced = {
+            let h: &dyn ProjectsHost = host;
+            h.active_session_id().is_some_and(|sid| {
+                let Some((last_srv, last_dir)) = h.home_state().last_project.as_ref() else {
+                    return false;
+                };
+                let root = h.panel_root(sid);
+                h.session(root)
+                    .and_then(|ses| project_for_session(h, ses))
+                    .is_some_and(|p| p.directory == *last_dir && *last_srv == h.active_server())
+            })
+        };
+        if !already_synced
+            && let Some(tab) = host.current_tab()
+        {
+            let next_opt = {
+                let h: &dyn ProjectsHost = host;
+                let directory = h
+                    .session(&tab.id)
+                    .and_then(|ses| project_for_session(h, ses))
+                    .map_or(tab.directory.as_str(), |p| p.directory.as_str());
+                let unchanged = h
+                    .home_state()
+                    .last_project
+                    .as_ref()
+                    .is_some_and(|(s, d)| *s == tab.server && d == directory);
+                (!unchanged).then(|| (tab.server, directory.to_owned()))
+            };
+            if let Some(next) = next_opt {
+                host.home_state_mut().last_project = Some(next);
+            }
         }
     }
     let visit = if project_nav && host.is_home_route() && !host.settings_open() {

@@ -405,9 +405,8 @@ fn active_pins(s: &App) -> Option<&Tracked<crate::tabs::pins::PinsState>> {
     }
 }
 
-/// Per-window hibernation state stored in [`HIBERNATE`].
 #[derive(Default)]
-pub(crate) struct TabHibernate {
+struct TabHibernateInner {
     phase: SweepPhase,
     observed: Option<Fingerprint>,
     navigation: Option<(u64, u64)>,
@@ -422,6 +421,11 @@ pub(crate) struct TabHibernate {
     warmth: FxHashMap<SessionKey, TabWarmth>,
 }
 
+/// Per-window untracked hibernation state stored in [`HIBERNATE`] (interior-mutable so sweeps
+/// never bump `Tracked` mutation epochs).
+#[derive(Default)]
+pub(crate) struct TabHibernate(std::cell::RefCell<TabHibernateInner>);
+
 pub(crate) static HIBERNATE: opencode_kernel::Slot<TabHibernate> = opencode_kernel::Slot::new();
 
 /// Scheduled hook (`stage::PERSIST_FLUSH`): zero allocations, zero `DerefMut` bumps, and zero
@@ -431,9 +435,13 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let nav = (Tracked::version(&s.route), Tracked::version(&s.tabs));
-    let previous = s.kernel.slots.try_untracked(&HIBERNATE);
-    let navigated = previous.and_then(|h| h.navigation) != Some(nav);
-    let phase = previous.map_or(SweepPhase::Idle, |h| h.phase);
+    let (navigated, phase, prev_fp) = match s.kernel.slots.try_untracked(&HIBERNATE) {
+        Some(slot) => {
+            let h = slot.0.borrow();
+            (h.navigation != Some(nav), h.phase, h.observed)
+        }
+        None => (true, SweepPhase::Idle, None),
+    };
     let mut next_phase = phase;
     let effect = if navigated {
         step_phase(&mut next_phase, PhaseEvent::Navigated { now })
@@ -442,7 +450,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
     };
 
     if navigated || matches!(effect, PhaseEffect::WakeAt(_)) {
-        let state = s.kernel.slots.get_or_default(&HIBERNATE);
+        let mut state = s.kernel.slots.get_or_default_untracked(&HIBERNATE).0.borrow_mut();
         state.phase = next_phase;
         if navigated {
             state.navigation = Some(nav);
@@ -460,18 +468,19 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         PhaseEffect::None | PhaseEffect::RunSweep => {}
     }
 
+    let due = matches!(effect, PhaseEffect::RunSweep);
+    // Defer steady non-due maintenance observations off active scroll/animation frames on native
+    // desktop so parked-server and peer-window probes never run mid-scroll.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !due && prev_fp.is_some() && crate::tick::is_scroll_or_anim_active() {
+        return false;
+    }
     // Only maintenance reads parked server and peer state. A click just records its route.
     let fp = Fingerprint::capture(s);
-    let prev_fp = s
-        .kernel
-        .slots
-        .try_untracked(&HIBERNATE)
-        .and_then(|h| h.observed);
-    let due = matches!(effect, PhaseEffect::RunSweep);
     if !due && prev_fp == Some(fp) {
         return false;
     }
-    let mut state = std::mem::take(s.kernel.slots.get_or_default(&HIBERNATE));
+    let mut state = std::mem::take(&mut *s.kernel.slots.get_or_default_untracked(&HIBERNATE).0.borrow_mut());
     if !state.visits.is_empty()
         || prev_fp.is_none_or(|p| {
             p.tabs_ver != fp.tabs_ver
@@ -509,7 +518,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut rune::Tx) -> bool {
         step_phase(&mut state.phase, PhaseEvent::Observed { now, next_due })
     };
     state.observed = Some(Fingerprint::capture(s));
-    *s.kernel.slots.get_or_default(&HIBERNATE) = state;
+    *s.kernel.slots.get_or_default_untracked(&HIBERNATE).0.borrow_mut() = state;
     if let PhaseEffect::WakeAt(due) = final_effect {
         tx.wake_at(due);
     }
@@ -528,7 +537,7 @@ pub fn hibernate_hidden(s: &mut App) {
     if !now.is_finite() || Tracked::untracked(&s.fixture_run.stage).is_some() {
         return;
     }
-    let mut state = std::mem::take(s.kernel.slots.get_or_default(&HIBERNATE));
+    let mut state = std::mem::take(&mut *s.kernel.slots.get_or_default_untracked(&HIBERNATE).0.borrow_mut());
     state.record_visit(Tracked::untracked(&s.route));
     state.resolve_visits(s);
     let active_tab = state.active_tab.as_ref();
@@ -546,10 +555,10 @@ pub fn hibernate_hidden(s: &mut App) {
     state.phase = SweepPhase::Idle;
     state.observed = next_due.is_none().then(|| Fingerprint::capture(s));
     state.navigation = Some((Tracked::version(&s.route), Tracked::version(&s.tabs)));
-    *s.kernel.slots.get_or_default(&HIBERNATE) = state;
+    *s.kernel.slots.get_or_default_untracked(&HIBERNATE).0.borrow_mut() = state;
 }
 
-impl TabHibernate {
+impl TabHibernateInner {
     fn record_visit(&mut self, route: &Route) {
         if let Route::Session { server, id } = route {
             self.sequence += 1;
@@ -639,7 +648,8 @@ pub(crate) fn ordered_tabs(s: &App, server: &ServerKey) -> Vec<String> {
     for id in windows::other_windows_shown(&Tracked::untracked(&s.window).id, server) {
         push(&id);
     }
-    if let Some(h) = s.kernel.slots.try_untracked(&HIBERNATE) {
+    if let Some(slot) = s.kernel.slots.try_untracked(&HIBERNATE) {
+        let h = slot.0.borrow();
         for (srv, id) in h.newest_visits().into_iter().chain(&h.recent_tabs) {
             if srv == server {
                 push(id);

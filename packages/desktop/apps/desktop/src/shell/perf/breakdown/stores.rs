@@ -1,7 +1,8 @@
 //! Export-time heap byte attribution for desktop stores, HTTP/TLS pools, and rewind recording
 //! (`app.diag.rewind`, `app.restore`, `app.catalog`, `app.switcher`, `app.mentions`,
 //! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.panels.side`,
-//! `app.net_trust.pools`, `app.servers.http_agents`, `app.timeline.fx`, and
+//! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.net_trust.pools`,
+//! `app.servers.http_agents`, `app.timeline.fx`, and
 //! `app.composer.attachments`).
 //!
 //! - Runs strictly on demand inside [`super::collect`] without touching `Tracked` cells.
@@ -54,6 +55,13 @@ pub(super) fn collect(
     }
     if let Some(side) = app.kernel.slots.try_untracked(&crate::panels::SIDE) {
         push("app.panels.side", side_panel_bytes(side));
+    }
+    if let Some(root_cache) = app.kernel.slots.try_untracked(&crate::panels::PANEL_ROOT_CACHE) {
+        push("app.panels.root_cache", root_cache.retained_bytes());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(rpc) = app.kernel.slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
+        push("app.browser.rpc_reconcile_scratch", rpc.reconcile_scratch_bytes());
     }
     push("app.net_trust.pools", net_trust::estimated_pool_bytes());
     push("app.servers.http_agents", server_http_agents_bytes(app, seen_bytes));

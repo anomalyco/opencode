@@ -316,8 +316,23 @@ impl App {
 
     /// Each poll: the open session's timeline coming near its top reads Desktop's next page.
     pub(crate) fn poll_context_window(&mut self) -> bool {
-        let (reader, approached) = self.context_windows.reader.step(&self.pages.near_top(), Instant::now());
-        if reader == self.context_windows.reader {
+        let unchanged = {
+            let reader = &rune::Tracked::untracked(&self.context_windows).reader;
+            let near = rune::Tracked::untracked(&self.pages).near_top();
+            match reader {
+                Reader::Away => near.is_empty(),
+                Reader::Near(id) => id.as_str() == &*near,
+                Reader::Landed { at, .. } => near.is_empty() && Instant::now().duration_since(*at) < SETTLE,
+            }
+        };
+        if unchanged {
+            return false;
+        }
+        let near = String::from(&*rune::Tracked::untracked(&self.pages).near_top());
+        let (reader, approached) = rune::Tracked::untracked(&self.context_windows)
+            .reader
+            .step(&near, Instant::now());
+        if reader == rune::Tracked::untracked(&self.context_windows).reader {
             return false;
         }
         self.context_windows.reader = reader;

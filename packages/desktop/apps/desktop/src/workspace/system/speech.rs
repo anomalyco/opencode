@@ -11,7 +11,9 @@
 //!
 //! None of it runs while no assistive technology reads the window (`Tx::assistive_technology`).
 
-use rune::{LiveRegion, Tx};
+use std::cell::Cell;
+
+use rune::{LiveRegion, Tracked, Tx};
 use serde_json::Value;
 
 use crate::App;
@@ -100,6 +102,35 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DockStamp {
+    route: (u64, u64),
+    pending: (u64, u64),
+    sessions_lineage: (u64, u64),
+    checkout: (u64, u64),
+    settings: (u64, u64),
+    question: (u64, u64),
+    language: (u64, u64),
+}
+
+#[inline]
+fn cell_tv<T>(t: &Tracked<T>) -> (u64, u64) {
+    (Tracked::id(t), Tracked::version(t))
+}
+
+fn current_dock_stamp(app: &App) -> DockStamp {
+    let slots = &app.kernel.slots;
+    DockStamp {
+        route: cell_tv(&app.route),
+        pending: cell_tv(&app.pending),
+        sessions_lineage: crate::session_cost::sessions_lineage_version(app),
+        checkout: cell_tv(app.checkout.tracked()),
+        settings: cell_tv(&app.settings),
+        question: slots.try_tracked(&crate::question::QUESTION).map_or((0, 0), cell_tv),
+        language: cell_tv(&app.appearance_state.language),
+    }
+}
+
 #[derive(Debug, Default)]
 struct Listening {
     turn: Turn,
@@ -109,8 +140,12 @@ struct Listening {
     in_prompt: bool,
     /// The request the open page's dock showed at the last poll.
     dock: Option<String>,
+    /// Last untracked stamp for which `dock_request` was evaluated.
+    dock_stamp: Cell<Option<DockStamp>>,
     /// The focused terminal's output, as speech follows it.
     terminal: Output,
+    /// Last `TerminalSession::generation()` observed for the focused terminal.
+    terminal_gen: Cell<Option<u64>>,
 }
 
 /// A focused terminal's new output: detached while unfocused; attached once focused (output before
@@ -341,7 +376,7 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
             app.kernel.slots.get_mut(&SPEECH).focus_dock = Some(key);
         }
     }
-    if !listening(app) {
+    if !listening_untracked(app) {
         return;
     }
     if crate::flag("--log-speech") && (ty.starts_with("session.") || ty.ends_with(".asked") || ty.starts_with("form.")) {
@@ -359,14 +394,19 @@ pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
 /// (from `poll`). A poll in one frame says everything queued in it as one announcement, so a
 /// reader hears it all rather than only the last.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let was = listening(app);
+    let was = listening_untracked(app);
     poll_inner(app, tx);
-    listening(app) != was
+    listening_untracked(app) != was
 }
 
-/// Whether an assistive client read the window at the last poll.
+/// Whether an assistive client read the window at the last poll (tracked for UI regions).
 pub fn listening(app: &App) -> bool {
     matches!(app.kernel.slots.get(&SPEECH).mode, Mode::Listening(_))
+}
+
+#[inline]
+fn listening_untracked(app: &App) -> bool {
+    matches!(app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(_))
 }
 
 fn poll_inner(app: &mut App, tx: &mut Tx) {
@@ -381,30 +421,40 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
     }
     let is_listening = tx.assistive_technology();
     if !is_listening {
-        if listening(app) {
+        if listening_untracked(app) {
             app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(false));
         }
         return;
     }
-    if !matches!(app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(_)) {
+    if !listening_untracked(app) {
         app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(true));
     }
-    let shown = dock_request(app);
-    let dock_changed = matches!(
+    let dock_stamp = current_dock_stamp(app);
+    let check_dock = matches!(
         &app.kernel.slots.untracked(&SPEECH).mode,
-        Mode::Listening(l) if shown.as_ref().map(|(id, _, _)| id) != l.dock.as_ref()
+        Mode::Listening(l) if l.dock_stamp.get() != Some(dock_stamp)
     );
-    if dock_changed
-        && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
-    {
-        if let Some((id, words, focus)) = shown {
-            l.queued.push(Say { words, how: LiveRegion::Assertive });
-            if l.in_prompt {
-                tx.focus(focus, tx.focus_visible());
+    if check_dock {
+        let shown = dock_request(app);
+        let dock_changed = match &app.kernel.slots.untracked(&SPEECH).mode {
+            Mode::Listening(l) => {
+                l.dock_stamp.set(Some(dock_stamp));
+                shown.as_ref().map(|(id, _, _)| id) != l.dock.as_ref()
             }
-            l.dock = Some(id);
-        } else {
-            l.dock = None;
+            Mode::Silent => false,
+        };
+        if dock_changed
+            && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
+        {
+            if let Some((id, words, focus)) = shown {
+                l.queued.push(Say { words, how: LiveRegion::Assertive });
+                if l.in_prompt {
+                    tx.focus(focus, tx.focus_visible());
+                }
+                l.dock = Some(id);
+            } else {
+                l.dock = None;
+            }
         }
     }
     terminal_output(app, tx);
@@ -443,17 +493,46 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
 /// (the alternate screen), or while the user reads back up the scrollback.
 fn terminal_output(app: &mut App, tx: &mut Tx) {
     let focused = tx.focused() == Some(crate::terminal::grid::SCREEN_KEY);
-    let Some((wk, id)) = app.terminal_focus().filter(|_| focused) else {
+    let target = if focused { app.terminal_focus() } else { None };
+    let Some((wk, id)) = target else {
         if matches!(&app.kernel.slots.untracked(&SPEECH).mode, Mode::Listening(l) if !matches!(l.terminal, Output::Detached))
             && let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode
         {
             l.terminal.step(OutputEvent::Blurred);
+            l.terminal_gen.set(None);
         }
         return;
     };
-    let Some(snap) = app.kernel.slots.get(&crate::terminal::TERMINAL).workspaces.get(&wk).and_then(|ws| ws.tabs.iter().find(|t| t.id == id)).map(|t| t.session.snapshot()) else { return };
     let now = *app.clock;
+    let (term_gen, snap) = {
+        let term = app.kernel.slots.untracked(&crate::terminal::TERMINAL);
+        let Some(tab) = term
+            .workspaces
+            .get(&wk)
+            .and_then(|ws| ws.tabs.iter().find(|t| t.id == id))
+        else {
+            return;
+        };
+        let term_gen = tab.session.generation();
+        if let Mode::Listening(l) = &app.kernel.slots.untracked(&SPEECH).mode {
+            let same_term = match &l.terminal {
+                Output::Attached { terminal, .. }
+                | Output::Watching { terminal, .. }
+                | Output::Pending { terminal, .. } => terminal.0 == wk && terminal.1 == id,
+                Output::Detached => false,
+            };
+            let quiet_pending = match &l.terminal {
+                Output::Pending { at, .. } => now - *at < OUTPUT_QUIET,
+                _ => true,
+            };
+            if same_term && quiet_pending && l.terminal_gen.get() == Some(term_gen) {
+                return;
+            }
+        }
+        (term_gen, tab.session.snapshot())
+    };
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
+        l.terminal_gen.set(Some(term_gen));
         match l.terminal.step(OutputEvent::Poll { terminal: (wk, id), snap: &snap, now }) {
             Some(OutputEffect::WakeAt(at)) => tx.wake_at(at),
             Some(OutputEffect::Say(words)) => l.queued.push(Say { words, how: LiveRegion::Polite }),
@@ -465,12 +544,23 @@ fn terminal_output(app: &mut App, tx: &mut Tx) {
 /// A key went to the focused terminal (from `terminal::key_terminal`): the row the cursor is on
 /// is the user's command, and output from here on is said.
 pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
-    if !listening(app) {
+    if !listening_untracked(app) {
         return;
     }
-    let Some(snap) = app.kernel.slots.get(&crate::terminal::TERMINAL).workspaces.get(wk).and_then(|ws| ws.tabs.iter().find(|t| t.id == id)).map(|t| t.session.snapshot()) else { return };
+    let Some(snap) = app
+        .kernel
+        .slots
+        .untracked(&crate::terminal::TERMINAL)
+        .workspaces
+        .get(wk)
+        .and_then(|ws| ws.tabs.iter().find(|t| t.id == id))
+        .map(|t| t.session.snapshot())
+    else {
+        return;
+    };
     let cursor_row = snap.screen_rows.get(usize::from(snap.cursor.row)).map(|r| r.id);
     if let Mode::Listening(l) = &mut app.kernel.slots.get_mut(&SPEECH).mode {
+        l.terminal_gen.set(None);
         l.terminal.step(OutputEvent::Key { wk, id, cursor_row });
     }
 }

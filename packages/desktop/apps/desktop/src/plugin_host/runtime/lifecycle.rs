@@ -1,9 +1,13 @@
 //! Plugin runtime lifecycle: stepping `Life`, `Trust`, and `Hot`, starting/stopping/reloading
 //! PsychoScript VMs, delivering host signals, and the per-frame `poll` loop.
 
+mod signals;
+
+pub use self::signals::fire_named;
+use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing};
+
 use rune::Tx;
-use rune_psychoscript::bridge::{HostCtx, Val};
-use rune_psychoscript::{Data, ErrorKind, JsVal, LogLevel, Script};
+use rune_psychoscript::{ErrorKind, LogLevel, Script};
 
 use std::sync::atomic::Ordering;
 
@@ -208,13 +212,6 @@ pub enum WindowDisposePhase { #[default] Running, Disposed }
 /// Registered in `PluginHostFeature::register`.
 #[cfg(not(target_arch = "wasm32"))]
 pub static WINDOW_DISPOSE: opencode_kernel::Slot<WindowDisposePhase> = opencode_kernel::Slot::new();
-
-fn fire_disposing(app: &App, half: &plugin::Half, script: &Script, reason: opencode_plugin_spec::DisposeReason) {
-    let Some(vm) = script.vm_id() else { return };
-    let Some(signal) = half.signals.borrow().get(&(vm, "ctx.Disposing".to_owned())).cloned() else { return };
-    let reason_str = reason.as_str();
-    fire_signal_on(app, half, script, signal, |ctx, vals| vals.push(ctx.new_str(reason_str)));
-}
 
 /// Fires `ctx.Disposing(reason)` on every running window-half plugin as the host window closes or
 /// the application quits, then reaps non-detached resources and flushes detached child spawns.
@@ -604,62 +601,18 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
             (vm, half.epoch.get(), label, broadcast_pending, run_watches, has_catch_up, has_work)
         };
         let mut ran = if has_work {
-            let half = app.plugins.list[i].half.clone();
-            spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_EVENTS, label, || {
-                let mut ran = false;
+            let dctx = VmDispatchCtx {
+                perf_spans: perf_spans.as_ref(),
+                label,
                 #[cfg(not(target_arch = "wasm32"))]
-                let proc_more = {
-                    let (proc_events, proc_more) = services::process::drain_bounded(&half, vm, proc_limit);
-                    for (signal, args) in proc_events { ran |= fire_value(app, i, signal, args); }
-                    proc_more
-                };
-                let (watch_events, watch_more) = services::workspace::drain(&half, vm);
-                for (signal, args) in watch_events { ran |= fire_value(app, i, signal, args); }
-                let (ws_events, ws_more) = services::websocket::drain(&half, vm);
-                for (signal, payload) in ws_events {
-                    ran |= fire_with_args(app, i, signal, |ctx, vals| vals.extend(payload.into_js_args(ctx)));
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if proc_more { tx.wake_after(std::time::Duration::ZERO); }
-                if (watch_more || ws_more) && let Some(w) = &app.plugins.waker { w(); }
-                // Taken only when there is some: a write to the host rebuilds every region showing it.
-                let caught = if has_catch_up { app.plugins.dormant.catch_up.remove(&*half.id).unwrap_or_default() } else { Vec::new() };
-                if !half.events.borrow().is_empty() && (!caught.is_empty() || !events.is_empty()) {
-                    for (srv, ty, data) in caught.iter().chain(&events) {
-                        let listeners: Vec<JsVal> = half.events.borrow().iter().filter(|(v, prefix, server, _)| {
-                            *v == vm && ty.starts_with(prefix.as_str()) && match server.as_deref() {
-                                Some("*") => true,
-                                Some(f) => f == srv,
-                                None => active_srv.as_deref() == Some(srv.as_str()),
-                            }
-                        }).map(|(_, _, _, s)| s.clone()).collect();
-                        for signal in listeners {
-                            let event = services::map([("type", Data::String(ty.clone())), ("data", services::json_to_data(data)), ("serverId", Data::String(srv.clone()))]);
-                            ran |= fire_value(app, i, signal, Data::List(vec![event]));
-                        }
-                    }
-                }
-                for (_, _, data) in caught {
-                    crate::plugin_host::drop_arc_value_off_ui(data);
-                }
-                for (plugin_id, handle_id) in &video_changes {
-                    if *plugin_id == *half.id { ran |= fire_named(app, i, "Video.Changed", Data::Integer(i64::from(*handle_id))); }
-                }
-                for lv in &audio_levels {
-                    if lv.plugin == *half.id && lv.vm == Some(vm) {
-                        ran |= fire_named(app, i, &format!("Audio.Capture.{}.Level", lv.capture_id), Data::Number(lv.level));
-                    }
-                }
-                for (plugin_id, msg_vm, embed_id, payload) in &embed_messages {
-                    if *plugin_id == half.id && *msg_vm == Some(vm) {
-                        ran |= fire_named(app, i, "Embeds.Message", Data::List(vec![Data::String(embed_id.clone()), payload.clone()]));
-                    }
-                }
-                if run_watches || (ran && !half.signals.borrow().is_empty()) {
-                    ran |= services::fire_watched(app, i, vm);
-                }
-                ran
-            })
+                proc_limit,
+                active_srv: active_srv.as_deref(),
+                events: &events,
+                video_changes: &video_changes,
+                audio_levels: &audio_levels,
+                embed_messages: &embed_messages,
+            };
+            dispatch_vm_work(app, i, vm, run_watches, has_catch_up, &dctx, tx)
         } else {
             false
         };
@@ -671,8 +624,37 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
         }
         let p = &app.plugins.list[i];
         let Some(script) = p.script() else { continue };
-        ran |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, label, || cx::enter(app, || script.poll(now, tx)));
+        let poll_slot = app.kernel.slots.try_untracked(&poll_state::PLUGIN_POLL_STATE);
+        let cur_ver = script.version();
+        let last_ver = poll_slot.and_then(|sl| sl.last_vm_version(vm));
+        let wake_bumped = poll_slot.is_none_or(|sl| {
+            sl.last_polled_wake_seq.get() != entry_wake_seq
+                || app.plugins.wake_seq.load(Ordering::Acquire) != entry_wake_seq
+        });
+        let deadline_due = script.next_deadline().is_some_and(|due| now + 1e-6 >= due);
+        if has_work
+            || wake_bumped
+            || app.plugins.waker.is_none()
+            || last_ver != Some(cur_ver)
+            || deadline_due
+        {
+            ran |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, label, || {
+                cx::enter(app, || script.poll(now, tx))
+            });
+            if let Some(sl) = poll_slot {
+                sl.set_vm_version(vm, script.version());
+            }
+        }
         changed |= p.half.epoch.get() != before || (!p.half.owns_redraw && ran);
+    }
+    if let Some(sl) = app.kernel.slots.try_untracked(&poll_state::PLUGIN_POLL_STATE) {
+        sl.last_polled_wake_seq.set(entry_wake_seq);
+        sl.retain_vms(|vm_id| {
+            app.plugins
+                .list
+                .iter()
+                .any(|p| p.script().and_then(Script::vm_id) == Some(vm_id))
+        });
     }
     for (_, _, data) in events {
         crate::plugin_host::drop_arc_value_off_ui(data);
@@ -700,38 +682,6 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
     }
     poll_state::settle(app, poll_snap, changed, asked, dormant_serviced, tx);
     changed || asked
-}
-
-fn fire_signal_on(app: &App, half: &plugin::Half, script: &Script, signal: JsVal, push: impl FnOnce(&mut HostCtx<'_>, &mut Vec<Val>)) -> bool {
-    let Some(vm) = script.vm_id() else { return false };
-    let Some(fire) = half.fire.borrow().get(&vm).cloned() else { return false };
-    poll_state::mark_dirty(app);
-    cx::enter(app, || {
-        script.spawn_fn_with(&fire, move |ctx| { let mut vals = vec![signal.val(ctx)]; push(ctx, &mut vals); vals }, None).is_ok()
-    })
-}
-
-/// Fires `signal` on plugin `i`'s running VM, letting `push` append JS arguments after `signal`.
-fn fire_with_args(app: &App, i: usize, signal: JsVal, push: impl FnOnce(&mut HostCtx<'_>, &mut Vec<Val>)) -> bool {
-    let p = &app.plugins.list[i];
-    p.script().is_some_and(|script| fire_signal_on(app, &p.half, script, signal, push))
-}
-
-/// Fires `signal` of plugin `i`'s running VM with `args` (a list is spread).
-fn fire_value(app: &App, i: usize, signal: JsVal, args: Data) -> bool {
-    let items = match args { Data::List(items) => items, other => vec![other] };
-    fire_with_args(app, i, signal, |ctx, vals| {
-        vals.reserve(items.len());
-        vals.extend(items.iter().map(|item| item.to_val(ctx)));
-    })
-}
-
-/// Fires plugin `i`'s host signal `name` with `payload`, if its running VM made it.
-pub fn fire_named(app: &App, i: usize, name: &str, payload: Data) -> bool {
-    let p = &app.plugins.list[i];
-    let Some(vm) = p.script().and_then(Script::vm_id) else { return false };
-    let Some(signal) = p.half.signals.borrow().get(&(vm, name.to_owned())).cloned() else { return false };
-    fire_value(app, i, signal, payload)
 }
 
 /// Settings › Plugins' switch: turns plugin `id` off, or on (asking for trust first when its

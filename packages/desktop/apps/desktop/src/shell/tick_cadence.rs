@@ -9,7 +9,11 @@ mod inputs;
 mod perf;
 mod rpc;
 mod second_clock;
+mod skip_flags;
 mod timeline;
+
+pub(crate) use skip_flags::{QUIET_DYNAMIC_CLEAR_MASK, SKIP_SLASH_IDLE, should_skip_system, system_skip_flags};
+use skip_flags::*;
 
 pub(crate) use background::*;
 use timeline::{TimelineQuiet, capture_timeline_quiet_input, step_timeline_quiet};
@@ -92,7 +96,7 @@ pub(crate) struct IdleActivity {
 impl IdleActivity {
     /// Bitmask of gated systems currently active (matching `SKIP_*_IDLE` / `SKIP_SETTINGS_CLOSED`).
     #[inline]
-    pub(crate) const fn active_gate_mask(self) -> u32 {
+    pub(crate) const fn active_gate_mask(self) -> u64 {
         (if self.settings { SKIP_SETTINGS_CLOSED } else { 0 })
             | (if self.switcher { SKIP_SWITCHER_IDLE } else { 0 })
             | (if self.home { SKIP_HOME_IDLE } else { 0 })
@@ -108,14 +112,14 @@ impl IdleActivity {
 }
 
 #[inline]
-fn advance_gate(gate: &mut Gate, active: bool, hold_close: bool, bit: u32, apply: bool, mask: &mut u32) {
+fn advance_gate(gate: &mut Gate, active: bool, hold_close: bool, bit: u64, apply: bool, mask: &mut u64) {
     let (next, skip) = step_gate(*gate, active, hold_close);
     *gate = next;
     if apply && skip { *mask |= bit; }
 }
 
 impl IdleGates {
-    fn step(&mut self, a: IdleActivity, browser_active: bool, throttle: bool, is_drag: bool) -> u32 {
+    fn step(&mut self, a: IdleActivity, browser_active: bool, throttle: bool, is_drag: bool) -> u64 {
         let mut mask = 0;
         advance_gate(&mut self.settings, a.settings, false, SKIP_SETTINGS_CLOSED, true, &mut mask);
         advance_gate(&mut self.switcher, a.switcher, is_drag, SKIP_SWITCHER_IDLE, throttle, &mut mask);
@@ -182,10 +186,10 @@ pub(crate) enum PollCadenceEvent {
     Finished {
         now: f64,
         mode: PollMode,
-        skipped_mask: u32,
+        skipped_mask: u64,
         pre_stamp: QuietStamp,
         post_stamp: QuietStamp,
-        post_active_mask: u32,
+        post_active_mask: u64,
         recheck_now: bool,
     },
 }
@@ -193,7 +197,7 @@ pub(crate) enum PollCadenceEvent {
 #[derive(Clone, Copy)]
 pub(crate) struct PollCadenceDecision {
     pub(crate) mode: PollMode,
-    pub(crate) skip_mask: u32,
+    pub(crate) skip_mask: u64,
     pub(crate) wake: WakeEffect,
     /// True on `Quiet` / `Drag` / `SameFrame` ticks, periodic `80 ms` `Full` flushes mid-scroll-inertia,
     /// or active timeline animations so `jobs.poll` holds its tight interactive slice budget.
@@ -270,6 +274,12 @@ impl CadenceCells {
         if decision.mode == PollMode::Quiet {
             decision.skip_mask |= quiet_extra_skip_mask(s, now, timeline_quiet, tx);
         }
+        if matches!(decision.mode, PollMode::SameFrame | PollMode::Quiet | PollMode::Drag)
+            && !rune::Tracked::untracked(&s.launch).has_waiting()
+            && !crate::servers::runtime::has_unconsumed_sidecar_publication()
+        {
+            decision.skip_mask |= SKIP_SERVERS_RUNTIME_QUIET;
+        }
         if throttle {
             if !slash_pending && self.slash_stamp.get() == Some(slash) {
                 decision.skip_mask |= SKIP_SLASH_IDLE;
@@ -307,7 +317,7 @@ impl CadenceCells {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish(
         &self, s: &crate::App, now: f64, throttle: bool, mode: PollMode,
-        skipped_mask: u32, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
+        skipped_mask: u64, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
     ) {
         let mutated = app_changed
             || rune::tracked::current_mutation_epoch() != pre.tracked_epoch
@@ -517,56 +527,15 @@ pub(crate) fn apply_wake(tx: &mut Tx, key: WakeKey, wake: WakeEffect) {
     }
 }
 
-const SKIP_SAME_FRAME: u32 = 1 << 0;
-const SKIP_SETTINGS_CLOSED: u32 = 1 << 1;
-const SKIP_QUIET: u32 = 1 << 2;
-const SKIP_DRAG: u32 = 1 << 3;
-const SKIP_SWITCHER_IDLE: u32 = 1 << 4;
-const SKIP_HOME_IDLE: u32 = 1 << 5;
-const SKIP_PROJECT_SWITCHER_IDLE: u32 = 1 << 6;
-const SKIP_BRANCH_PICKER_IDLE: u32 = 1 << 7;
-const SKIP_MENTIONS_IDLE: u32 = 1 << 8;
-const SKIP_FIND_IDLE: u32 = 1 << 9;
-const SKIP_MODEL_PICKER_IDLE: u32 = 1 << 10;
-const SKIP_DICTATION_IDLE: u32 = 1 << 11;
-const SKIP_EGG_IDLE: u32 = 1 << 12;
-const SKIP_HOVER_PREFETCH_IDLE: u32 = 1 << 13;
-const SKIP_FILES_QUIET: u32 = 1 << 14;
-pub(crate) const SKIP_SLASH_IDLE: u32 = 1 << 15;
-const SKIP_TIMELINE_QUIET: u32 = 1 << 16;
-const SKIP_PANELS_QUIET: u32 = 1 << 17;
-const SKIP_TERMINAL_QUIET: u32 = 1 << 18;
-const SKIP_DROPZONE_QUIET: u32 = 1 << 19;
-const SKIP_HISTORY_QUIET: u32 = 1 << 20;
-const SKIP_LAUNCH_QUIET: u32 = 1 << 21;
-const SKIP_LAYOUT_QUIET: u32 = 1 << 22;
-const SKIP_DIAG_VIEWER_QUIET: u32 = 1 << 23;
-const SKIP_POPUP_QUIET: u32 = 1 << 24;
-const SKIP_PLUGINS_QUIET: u32 = 1 << 25;
-const SKIP_BROWSER_IDLE: u32 = 1 << 26;
-const SKIP_BROWSER_RPC_QUIET: u32 = 1 << 27;
-const SKIP_RUNE_MCP_QUIET: u32 = 1 << 28;
-const SKIP_LINE_REVEAL_QUIET: u32 = 1 << 29;
-const SKIP_NAV_IDLE: u32 = 1 << 30;
-
-/// Quiet-only skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive` system reports
-/// `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll), ensuring
-/// downstream `Derive` / `React` systems (`timeline.dock_morph`, `working.sync`, `panels.poll`,
-/// `restore.show_draft`) react in the exact same tick (`0 ms`).
-pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u32 = SKIP_QUIET
-    | SKIP_FILES_QUIET | SKIP_TIMELINE_QUIET | SKIP_PANELS_QUIET | SKIP_TERMINAL_QUIET
-    | SKIP_DROPZONE_QUIET | SKIP_HISTORY_QUIET | SKIP_LAUNCH_QUIET | SKIP_LAYOUT_QUIET
-    | SKIP_DIAG_VIEWER_QUIET | SKIP_POPUP_QUIET | SKIP_PLUGINS_QUIET
-    | SKIP_BROWSER_RPC_QUIET | SKIP_RUNE_MCP_QUIET | SKIP_LINE_REVEAL_QUIET | SKIP_NAV_IDLE;
 
 /// Evaluates narrow untracked quiet-mode predicates (called strictly on `PollMode::Quiet` ticks,
 /// never on `Full` ticks) so idle background subsystems step down to `12.5 Hz` during pure
 /// scrolling while any active animation, turn, lightbox, popup, terminal output, or overlay runs
 /// at full frame rate.
-pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bool, tx: &Tx) -> u32 {
+pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bool, tx: &Tx) -> u64 {
     use rune::Tracked;
     let sl = &s.kernel.slots;
-    let mut mask = 0u32;
+    let mut mask = 0u64;
     if !files_has_pending_work(s) { mask |= SKIP_FILES_QUIET; }
     if timeline_quiet { mask |= SKIP_TIMELINE_QUIET; }
     let side_quiet = sl.try_untracked(&crate::panels::SIDE).is_none_or(|side| {
@@ -610,81 +579,7 @@ pub(crate) fn quiet_extra_skip_mask(s: &crate::App, now: f64, timeline_quiet: bo
     if layout_quiet { mask |= SKIP_LAYOUT_QUIET; }
     if !s.kernel.overlays.contains(crate::diag_viewer::OVERLAY_ID) { mask |= SKIP_DIAG_VIEWER_QUIET; }
     if !Tracked::untracked(&s.popup).is_open() { mask |= SKIP_POPUP_QUIET; }
-    if crate::plugin_host::runtime::poll_state::is_zero_vm_quiescent(s, now, tx) { mask |= SKIP_PLUGINS_QUIET; }
+    if crate::plugin_host::runtime::poll_state::is_plugins_quiescent(s, now, tx) { mask |= SKIP_PLUGINS_QUIET; }
     mask
 }
 
-#[inline]
-const fn skip_mask_for(mode: PollMode, idle_mask: u32) -> u32 {
-    match mode {
-        PollMode::Full => idle_mask,
-        PollMode::SameFrame => SKIP_SAME_FRAME | idle_mask,
-        PollMode::Quiet => SKIP_SAME_FRAME | SKIP_QUIET | idle_mask,
-        PollMode::Drag => SKIP_SAME_FRAME | SKIP_QUIET | SKIP_DRAG | idle_mask,
-    }
-}
-
-/// Per-system deferral bitmasks evaluated once per resolved schedule into `SkipPlan`.
-/// Interactive pickers, overlays, active timeline/panel animations, and agent RPC/MCP executors
-/// stay live (`0 ms`) whenever active or armed, while quiescent systems step down to `12.5 Hz`
-/// (`80 ms`) on `PollMode::Quiet` scroll/inertia frames.
-pub(crate) fn system_skip_flags(name: &'static str) -> u32 {
-    match name {
-        "windows.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
-        | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
-        | "free_limit.poll" | "servers.health" | "projects.home" | "launch.trace"
-        | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
-        | "export_logs.poll" | "install_cli.poll"
-        | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
-        | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll" => SKIP_SAME_FRAME,
-        "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
-        | "settings.project" | "settings.about" | "settings.theme_picker"
-        | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
-        "restore.persist" | "session_menu.unread" | "session_menu.preferences"
-        | "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
-        | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
-        | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"
-        | "diagram.poll" | "background.poll" | "location_missing.poll"
-        | "session_menu.poll_rename" | "session_menu.poll_delete" | "turn_diffs.poll"
-        | "review.poll" | "plugin_host.inspector.poll" | "tab_hints.poll" | "tab_preview.poll"
-        | "sidebar-sections.poll" | "new_navigation.poll" | "inbox_model.poll"
-        | "session_status.poll" | "tab-groups.poll" | "sidebar-selection.poll"
-        | "knobs.sync" | "panels.sync_composer" | "app.output_errors" | "inbox.outbox"
-        | "session_viewed.poll" | "history.rewind" | "timeline.math"
-        | "composer_input.suggestions" | "composer_input.uploads" | "composer_input.attach"
-        | "reconnect.poll" | "session_state.poll" | "status_toast.poll"
-        | "plugin_host.pill_attention" | "narrow.poll" | "strip-motion.poll"
-        | "restore.show_draft" | "settings.themes_catalog" => SKIP_QUIET,
-        "working.sync" | "timeline.dock_morph" | "disclosure.poll" | "timeline.projection"
-        | "timeline.images" | "subagents.shells"
-        | "timeline_extras.todos" | "timeline_extras.agent_rows" | "splash.poll" => SKIP_TIMELINE_QUIET,
-        "line_reveal.poll" => SKIP_LINE_REVEAL_QUIET,
-        "panels.poll" => SKIP_PANELS_QUIET,
-        "terminal.poll" => SKIP_TERMINAL_QUIET,
-        "composer_input.dropzone" => SKIP_DROPZONE_QUIET,
-        "history.message_nav" => SKIP_HISTORY_QUIET | SKIP_DRAG,
-        "history.jump" | "history.fork" => SKIP_HISTORY_QUIET,
-        "launch.poll" => SKIP_LAUNCH_QUIET,
-        "layout_state.poll" => SKIP_LAYOUT_QUIET,
-        "diag_viewer.poll" => SKIP_DIAG_VIEWER_QUIET,
-        "popup.poll" => SKIP_POPUP_QUIET,
-        "plugin_host.poll" => SKIP_PLUGINS_QUIET,
-        "switcher.poll" => SKIP_SWITCHER_IDLE | SKIP_DRAG,
-        "workspace_tools.home_search" | "home_hover.poll" => SKIP_HOME_IDLE | SKIP_DRAG,
-        "project_switcher.poll" => SKIP_PROJECT_SWITCHER_IDLE | SKIP_DRAG,
-        "workspace_tools.branch_picker" => SKIP_BRANCH_PICKER_IDLE | SKIP_DRAG,
-        "mentions.poll" => SKIP_MENTIONS_IDLE | SKIP_DRAG,
-        "find.poll" => SKIP_FIND_IDLE | SKIP_DRAG,
-        "model_picker.hover" => SKIP_MODEL_PICKER_IDLE | SKIP_DRAG,
-        "dictation.poll" => SKIP_DICTATION_IDLE | SKIP_DRAG,
-        "egg.poll" => SKIP_EGG_IDLE | SKIP_DRAG,
-        "hover_prefetch.poll" => SKIP_HOVER_PREFETCH_IDLE,
-        "files.poll" => SKIP_FILES_QUIET | SKIP_DRAG,
-        "composer_input.commands" => SKIP_SLASH_IDLE,
-        "browser.poll" => SKIP_BROWSER_IDLE,
-        "browser_rpc.poll" => SKIP_BROWSER_RPC_QUIET | SKIP_DRAG,
-        "workspace_tools.rune_mcp" => SKIP_RUNE_MCP_QUIET,
-        "tabs.navigation" => SKIP_NAV_IDLE,
-        _ => 0,
-    }
-}

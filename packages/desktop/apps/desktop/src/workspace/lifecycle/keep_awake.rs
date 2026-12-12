@@ -23,7 +23,7 @@ pub static KEEP_AWAKE: Slot<ActivityKeepAwake> = Slot::new();
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use rune::{KeepAwakeError, KeepAwakeGuard, Tracked};
 
@@ -81,9 +81,26 @@ mod imp {
         (Tracked::id(t), Tracked::version(t))
     }
 
-    fn current_stamp(s: &App) -> KeepAwakeStamp {
+    #[inline]
+    fn is_live_untracked(s: &App) -> bool {
+        matches!(*Tracked::untracked(&s.source), crate::Source::Live { .. })
+    }
+
+    fn current_stamp(s: &App, live: bool) -> KeepAwakeStamp {
+        if !live {
+            return KeepAwakeStamp {
+                live: false,
+                running: (0, 0),
+                starts: (0, 0),
+                inboxes: (0, 0),
+                requests: (0, 0),
+                checkout: (0, 0),
+                parked_rpc: 0,
+                browser_rpc_ver: 0,
+            };
+        }
         KeepAwakeStamp {
-            live: s.live(),
+            live: true,
             running: cell(&s.running),
             starts: cell(&s.queue.starts),
             inboxes: cell(&s.inboxes),
@@ -94,8 +111,8 @@ mod imp {
         }
     }
 
-    fn has_active_work(s: &App) -> bool {
-        if !s.live() {
+    fn has_active_work(s: &App, live: bool) -> bool {
+        if !live {
             return false;
         }
         if !Tracked::untracked(&s.running).is_empty()
@@ -115,27 +132,32 @@ mod imp {
 
     #[derive(Default)]
     pub struct ActivityKeepAwake {
-        state: HoldState,
+        state: RefCell<HoldState>,
         stamp: Cell<Option<KeepAwakeStamp>>,
     }
 
     /// Synchronizes this window's system-only keep-awake / App Nap assertion against active
     /// sessions (active and parked servers) and active browser RPC work. O(1) stamp-gated on quiet
-    /// frames; never triggers a UI redraw.
+    /// frames; never triggers a UI redraw or bumps `Tracked` mutation epochs.
     pub fn poll(s: &mut App) -> bool {
-        let cur = current_stamp(s);
+        let slot = s.kernel.slots.untracked(&KEEP_AWAKE);
+        let live = is_live_untracked(s);
         {
-            let slot = s.kernel.slots.untracked(&KEEP_AWAKE);
-            if matches!(slot.state, HoldState::Unsupported) || slot.stamp.get() == Some(cur) {
+            let state = slot.state.borrow();
+            if matches!(*state, HoldState::Unsupported) {
+                return false;
+            }
+            if live && matches!(*state, HoldState::Held(_)) && !Tracked::untracked(&s.running).is_empty() {
                 return false;
             }
         }
-        let active = has_active_work(s);
-        let effect = {
-            let slot = s.kernel.slots.untracked(&KEEP_AWAKE);
-            slot.stamp.set(Some(cur));
-            step_hold(&slot.state, HoldEvent::Sync { active })
-        };
+        let cur = current_stamp(s, live);
+        if slot.stamp.get() == Some(cur) {
+            return false;
+        }
+        let active = has_active_work(s, live);
+        slot.stamp.set(Some(cur));
+        let effect = step_hold(&slot.state.borrow(), HoldEvent::Sync { active });
         match effect {
             HoldEffect::None => {}
             HoldEffect::Acquire => {
@@ -144,10 +166,10 @@ mod imp {
                     Err(KeepAwakeError::Unsupported(_)) => HoldState::Unsupported,
                     Err(_) => HoldState::Idle,
                 };
-                s.kernel.slots.get_mut(&KEEP_AWAKE).state = next;
+                *slot.state.borrow_mut() = next;
             }
             HoldEffect::Release => {
-                s.kernel.slots.get_mut(&KEEP_AWAKE).state = HoldState::Idle;
+                *slot.state.borrow_mut() = HoldState::Idle;
             }
         }
         false
@@ -155,13 +177,11 @@ mod imp {
 
     /// Immediately releases any held keep-awake assertion when the window closes.
     pub fn on_close(s: &mut App) {
-        let effect = {
-            let slot = s.kernel.slots.untracked(&KEEP_AWAKE);
-            slot.stamp.set(None);
-            step_hold(&slot.state, HoldEvent::Close)
-        };
+        let slot = s.kernel.slots.untracked(&KEEP_AWAKE);
+        slot.stamp.set(None);
+        let effect = step_hold(&slot.state.borrow(), HoldEvent::Close);
         if effect == HoldEffect::Release {
-            s.kernel.slots.get_mut(&KEEP_AWAKE).state = HoldState::Idle;
+            *slot.state.borrow_mut() = HoldState::Idle;
         }
     }
 }

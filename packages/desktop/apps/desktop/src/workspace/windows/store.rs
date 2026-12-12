@@ -296,14 +296,26 @@ fn namespace(w: &Window) -> String {
     opencode_storage::window_namespace(&w.id)
 }
 
-/// Sets `key` of window `w`'s namespace (`Null` removes it). An unchanged value writes nothing.
+/// Sets `key` of window `w`'s namespace (`Null` removes it), serializing JSON off the UI thread.
+/// An unchanged value writes nothing.
 pub fn save(w: &Window, key: &str, value: &Value) {
     if w.id.is_empty() {
         return;
     }
     match value {
         Value::Null => crate::storage::delete(&namespace(w), key),
-        v => crate::storage::set_json(&namespace(w), key, v),
+        v => crate::storage::set_json_owned(&namespace(w), key, v.clone()),
+    }
+}
+
+/// Owned variant of [`save`] avoiding a `Value` clone when the caller already built `value`.
+pub fn save_owned(w: &Window, key: &str, value: Value) {
+    if w.id.is_empty() {
+        return;
+    }
+    match value {
+        Value::Null => crate::storage::delete(&namespace(w), key),
+        v => crate::storage::set_json_owned(&namespace(w), key, v),
     }
 }
 
@@ -408,5 +420,5 @@ pub fn load_appearance() -> Option<rune::Appearance> {
 /// Rune hands over each answer of the portal's that isn't what it last had, on its own thread.
 #[cfg(target_os = "linux")]
 pub fn save_appearance(seen: rune::Appearance) {
-    crate::storage::set_json("opencode.global.dat", APPEARANCE, &serde_json::json!({ "dark": seen.dark, "reducedMotion": seen.reduced_motion }));
+    crate::storage::set_json_owned("opencode.global.dat", APPEARANCE, serde_json::json!({ "dark": seen.dark, "reducedMotion": seen.reduced_motion }));
 }

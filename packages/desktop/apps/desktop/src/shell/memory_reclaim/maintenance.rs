@@ -313,6 +313,9 @@ pub(super) fn run_tail_hooks(
     input_waiting: bool,
 ) {
     super::trim::trim_caches_post_sweep(s, mode);
+    crate::panels::trim_panel_root_cache(s, !matches!(mode, SweepMode::Active));
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     match mode {
         SweepMode::FullRest => {
             storage_cold_trim::mark_trimmed();

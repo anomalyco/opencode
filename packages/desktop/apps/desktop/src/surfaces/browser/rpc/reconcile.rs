@@ -16,7 +16,7 @@ use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::time::Instant;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::session::SessionAttachment;
 use super::start_gate::{drain_start_waiters, release_start_waiters};
@@ -26,6 +26,115 @@ use super::{BROWSER_RPC, apply_batch_effects, comes_back, stamp, tunnel};
 use crate::{App, Route};
 
 pub(super) type Key = (ServerKey, String);
+
+const SCRATCH_IDLE_TRIM_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Reusable scratch buffers kept inside `BrowserRpcState` so steady multi-tab reconciles avoid
+/// allocating fresh 40-entry `BTreeMap`s and cloning hundreds of `String`s per reconcile.
+#[derive(Default)]
+pub(super) struct ReconcileScratch {
+    open_dirs: BTreeMap<Key, String>,
+    resolved_servers: FxHashMap<ServerKey, Option<Server>>,
+    wanted: FxHashMap<Key, (String, Server)>,
+    existing_keys: Vec<Key>,
+    probe_key: Option<Key>,
+    last_used: Option<Instant>,
+}
+
+impl ReconcileScratch {
+    pub(super) fn trim_to_rest(&mut self) {
+        self.open_dirs.clear();
+        self.resolved_servers.clear(); self.resolved_servers.shrink_to(4);
+        self.wanted.clear(); self.wanted.shrink_to(8);
+        self.existing_keys.clear(); self.existing_keys.shrink_to(8);
+        self.probe_key = None;
+        self.last_used = None;
+    }
+
+    #[inline]
+    pub(super) fn has_pending_idle_trim(&self) -> bool { self.last_used.is_some() }
+
+    pub(super) fn maybe_trim_idle(&mut self, now: Instant) {
+        if let Some(at) = self.last_used && now.saturating_duration_since(at) >= SCRATCH_IDLE_TRIM_AFTER {
+            self.trim_to_rest();
+        }
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let mut total = self.open_dirs.len().saturating_mul(size_of::<(Key, String)>() + 16)
+            .saturating_add(self.resolved_servers.capacity().saturating_mul(size_of::<(ServerKey, Option<Server>)>() + 1))
+            .saturating_add(self.wanted.capacity().saturating_mul(size_of::<(Key, (String, Server))>() + 1))
+            .saturating_add(self.existing_keys.capacity().saturating_mul(size_of::<Key>()));
+        for ((_, sid), dir) in &self.open_dirs {
+            total = total.saturating_add(sid.capacity()).saturating_add(dir.capacity());
+        }
+        total.saturating_add(self.probe_key.as_ref().map_or(0, |(_, sid)| sid.capacity()))
+    }
+
+    fn finish_reconcile(&mut self, now: Instant) {
+        self.last_used = Some(now);
+        self.resolved_servers.clear();
+        if self.resolved_servers.capacity() > 16 { self.resolved_servers.shrink_to(8); }
+        let target = self.open_dirs.len().max(16);
+        let cap_limit = target.saturating_mul(2);
+        self.wanted.clear();
+        if self.wanted.capacity() > cap_limit { self.wanted.shrink_to(target); }
+        self.existing_keys.clear();
+        if self.existing_keys.capacity() > cap_limit { self.existing_keys.shrink_to(target); }
+        if let Some((_, sid)) = &mut self.probe_key && sid.capacity() > 128 { *sid = String::new(); }
+    }
+}
+
+#[inline]
+fn set_str_in_place(dst: &mut String, src: &str) {
+    if dst.as_str() != src {
+        dst.clear();
+        dst.push_str(src);
+    }
+}
+
+fn update_tab_dir(
+    app: &App,
+    active_srv: &ServerKey,
+    parked_unchanged: bool,
+    key: &Key,
+    t: &crate::tabs::Tab,
+    out: &mut String,
+) -> bool {
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let prev = st.sessions.get(key).map_or("", |att| att.location.directory.as_str());
+    let fallback = if !t.directory.is_empty() { t.directory.as_str() } else { prev };
+    if t.server == *active_srv {
+        let dir = app
+            .session_untracked(&t.id)
+            .map(|info| info.directory.as_str())
+            .filter(|d| !d.is_empty())
+            .unwrap_or(fallback);
+        if dir.is_empty() {
+            return false;
+        }
+        set_str_in_place(out, dir);
+        return true;
+    }
+    if !fallback.is_empty()
+        && ((parked_unchanged && !prev.is_empty())
+            || (!st.routed_sessions.contains(key) && !session_running_on(app, &t.server, &t.id)))
+    {
+        let chosen = if !prev.is_empty() { prev } else { fallback };
+        if chosen.is_empty() {
+            return false;
+        }
+        set_str_in_place(out, chosen);
+        return true;
+    }
+    let dir = session_directory_for(app, &t.server, &t.id, fallback);
+    if dir.is_empty() {
+        return false;
+    }
+    set_str_in_place(out, &dir);
+    true
+}
 
 /// True when two [`Server`] handles share the same base URL, auth header, and locality flag.
 #[inline]
@@ -274,24 +383,42 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     };
     let active_srv = crate::servers::runtime::active(app);
     let parked_unchanged = prev_stamp.is_some_and(|p| p.parked_unchanged(&cur_stamp));
-    let mut open_dirs: BTreeMap<Key, String> = BTreeMap::new();
-    for t in &app.tabs {
-        if !t.is_draft() && !pending_create(&t.server, &t.id) {
-            let key = (t.server.clone(), t.id.clone());
-            let prev = prev_dir(&key);
-            let fallback = if !t.directory.is_empty() { t.directory.as_str() } else { prev };
-            let dir = if t.server != *active_srv
-                && !fallback.is_empty()
-                && ((parked_unchanged && !prev.is_empty())
-                    || (!app.kernel.slots.untracked(&BROWSER_RPC).routed_sessions.contains(&key)
-                        && !session_running_on(app, &t.server, &t.id)))
-            {
-                if !prev.is_empty() { prev.to_owned() } else { fallback.to_owned() }
-            } else {
-                session_directory_for(app, &t.server, &t.id, fallback)
+    let mut scratch = std::mem::take(
+        &mut *app.kernel.slots.untracked(&BROWSER_RPC).reconcile_scratch.borrow_mut(),
+    );
+    {
+        let tabs = Tracked::untracked(&app.tabs);
+        let mut tab_idx_by_key: FxHashMap<(&ServerKey, &str), usize> =
+            FxHashMap::with_capacity_and_hasher(tabs.len(), Default::default());
+        for (i, t) in tabs.iter().enumerate() {
+            if !t.is_draft() && !pending_create(&t.server, &t.id) {
+                tab_idx_by_key.insert((&t.server, t.id.as_str()), i);
+            }
+        }
+        scratch.open_dirs.retain(|key, dir| {
+            let Some(&idx) = tab_idx_by_key.get(&(&key.0, key.1.as_str())) else {
+                return false;
             };
-            if !dir.is_empty() {
-                open_dirs.insert(key, dir);
+            update_tab_dir(app, active_srv, parked_unchanged, key, &tabs[idx], dir)
+        });
+        let probe = scratch
+            .probe_key
+            .get_or_insert_with(|| (active_srv.clone(), String::new()));
+        for t in tabs.iter() {
+            if t.is_draft() || pending_create(&t.server, &t.id) {
+                continue;
+            }
+            if probe.0 != t.server {
+                probe.0.clone_from(&t.server);
+            }
+            probe.1.clear();
+            probe.1.push_str(&t.id);
+            if scratch.open_dirs.contains_key(probe) {
+                continue;
+            }
+            let mut dir = String::new();
+            if update_tab_dir(app, active_srv, parked_unchanged, probe, t, &mut dir) {
+                scratch.open_dirs.insert((t.server.clone(), t.id.clone()), dir);
             }
         }
     }
@@ -316,39 +443,45 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         if !defer_routed {
             let dir = session_directory_for(app, rk, id, prev_dir(&key));
             if !dir.is_empty() {
-                open_dirs.insert(key.clone(), dir);
+                if let Some(existing) = scratch.open_dirs.get_mut(&key) {
+                    set_str_in_place(existing, &dir);
+                } else {
+                    scratch.open_dirs.insert(key.clone(), dir);
+                }
                 routed_now = Some(key);
-            } else if open_dirs.contains_key(&key) {
+            } else if scratch.open_dirs.contains_key(&key) {
                 routed_now = Some(key);
             }
         }
     }
 
-    comes_back::keep_subagents(app, &mut open_dirs);
-    preserve_live_sessions(app, active_srv, &mut open_dirs);
+    comes_back::keep_subagents(app, &mut scratch.open_dirs);
+    preserve_live_sessions(app, active_srv, &mut scratch.open_dirs);
     if routed_now.is_none()
         && !defer_routed
         && let Route::Session { server: rk, id } = &*app.route
         && !pending_create(rk, id)
     {
         let key = (rk.clone(), id.clone());
-        if open_dirs.contains_key(&key) {
+        if scratch.open_dirs.contains_key(&key) {
             routed_now = Some(key);
         }
     }
-    let (unopened, released) = (comes_back::unopened(app, &open_dirs), comes_back::released(app));
-    let mut resolved_servers: BTreeMap<ServerKey, Option<Server>> = BTreeMap::new();
-    for (srv_key, _) in open_dirs.keys() {
-        resolved_servers
-            .entry(srv_key.clone())
-            .or_insert_with(|| resolve_server(app, srv_key));
+    let (unopened, released) = (comes_back::unopened(app, &scratch.open_dirs), comes_back::released(app));
+    scratch.resolved_servers.clear();
+    for (srv_key, _) in scratch.open_dirs.keys() {
+        if !scratch.resolved_servers.contains_key(srv_key) {
+            scratch
+                .resolved_servers
+                .insert(srv_key.clone(), resolve_server(app, srv_key));
+        }
     }
-    let open_tab_keys: BTreeMap<Key, ()> = app
-        .tabs
-        .iter()
-        .filter(|t| !t.is_draft())
-        .map(|t| ((t.server.clone(), t.id.clone()), ()))
-        .collect();
+    let tabs_untracked = Tracked::untracked(&app.tabs);
+    let has_open_tab = |k: &Key| {
+        tabs_untracked
+            .iter()
+            .any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1)
+    };
     let browser = Tracked::untracked(&app.workspace_panes.browser);
     let host = &browser.host;
     let engine_known = host.engine_caps_known();
@@ -361,7 +494,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             || st
                 .routed_sessions
                 .iter()
-                .any(|k| !open_dirs.contains_key(k) && !open_tab_keys.contains_key(k));
+                .any(|k| !scratch.open_dirs.contains_key(k) && !has_open_tab(k));
         let stale_preserved = (!st.preserved_wire_tabs.is_empty()
             && comes_back::has_stale_preserved_wire_tabs(st, browser))
             || (!st.preserved_captures.is_empty()
@@ -369,11 +502,11 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         let mut sessions_changed = false;
         if !screen_changed && !routed_changed && !stale_preserved {
             let mut wanted_count = 0usize;
-            for (k, dir) in &open_dirs {
+            for (k, dir) in &scratch.open_dirs {
                 if !st.routed_sessions.contains(k) {
                     continue;
                 }
-                let Some(Some(srv)) = resolved_servers.get(&k.0) else {
+                let Some(Some(srv)) = scratch.resolved_servers.get(&k.0) else {
                     continue;
                 };
                 wanted_count += 1;
@@ -413,31 +546,39 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
     let mut disposed = Vec::new();
     if needs_mut {
         let browser = Tracked::untracked(&app.workspace_panes.browser);
+        let tabs_ref = Tracked::untracked(&app.tabs);
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         let came = comes_back::came_on_screen(st, routed_now.as_ref());
         st.routed_sessions.extend(routed_now.into_iter().chain(unopened));
-        st.routed_sessions
-            .retain(|k| open_dirs.contains_key(k) || open_tab_keys.contains_key(k));
+        st.routed_sessions.retain(|k| {
+            scratch.open_dirs.contains_key(k)
+                || tabs_ref
+                    .iter()
+                    .any(|t| !t.is_draft() && t.server == k.0 && t.id == k.1)
+        });
         comes_back::prune_preserved_wire_tabs(st, browser);
         super::session::prune_preserved(&mut st.preserved_captures, browser);
-        let wanted: BTreeMap<Key, (String, Server)> = open_dirs
-            .into_iter()
-            .filter(|(k, _)| st.routed_sessions.contains(k))
-            .filter_map(|(k, dir)| {
-                let srv = resolved_servers.get(&k.0)?.clone()?;
-                Some((k, (dir, srv)))
-            })
-            .collect();
-        let existing_keys: Vec<Key> = st.sessions.keys().cloned().collect();
-        for key in existing_keys {
-            let keep = wanted
+        scratch.wanted.clear();
+        for (k, dir) in &scratch.open_dirs {
+            if st.routed_sessions.contains(k)
+                && let Some(Some(srv)) = scratch.resolved_servers.get(&k.0)
+            {
+                scratch.wanted.insert(k.clone(), (dir.clone(), srv.clone()));
+            }
+        }
+        scratch.existing_keys.clear();
+        scratch.existing_keys.extend(st.sessions.keys().cloned());
+        for key in scratch.existing_keys.drain(..) {
+            let keep = scratch
+                .wanted
                 .get(&key)
                 .is_some_and(|(_, srv)| st.sessions.get(&key).is_some_and(|att| same_handle(&att.server, srv)));
             if !keep
                 && let Some(mut old) = st.remove_session(&key)
             {
                 comes_back::stash_preserved_wire_tabs(st, browser, key.clone(), &old);
-                let handle_replaced = wanted
+                let handle_replaced = scratch
+                    .wanted
                     .get(&key)
                     .is_some_and(|(_, next_srv)| !same_handle(&old.server, next_srv));
                 if handle_replaced {
@@ -454,7 +595,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 changed = true;
             }
         }
-        for (key, (dir, srv)) in wanted {
+        for (key, (dir, srv)) in scratch.wanted.drain() {
             let same_machine = key.0.is_sidecar() && srv.is_local();
             let sse_ready = st.sse_connected.get(&key.0).copied().unwrap_or(false)
                 || is_base_connected(&srv.base);
@@ -512,6 +653,8 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
             }
         }
     }
+    scratch.finish_reconcile(now);
+    *app.kernel.slots.untracked(&BROWSER_RPC).reconcile_scratch.borrow_mut() = scratch;
     for mut old in disposed {
         old.dispose_cleanup(app);
     }
@@ -582,6 +725,9 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
             }
         }
         st.reconcile_stamp.set(None);
+        if st.sessions.is_empty() {
+            st.reconcile_scratch.borrow_mut().trim_to_rest();
+        }
     }
     for mut old in disposed {
         old.dispose_cleanup(app);
@@ -612,6 +758,7 @@ pub fn dispose_all(app: &mut App) {
         }
         st.reconcile_stamp.set(None);
         st.tabs_sync_stamp.set(None);
+        st.reconcile_scratch.borrow_mut().trim_to_rest();
         super::idle_prune::reset(st);
     }
     for mut old in disposed {

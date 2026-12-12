@@ -115,9 +115,7 @@ fn arm_zero_vm_quiescent(app: &App, now: f64, tx: &Tx, next_dormant_at: Option<f
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) else {
         return;
     };
-    let can_arm = allow_quiesce()
-        && !lifecycle::metrics_flag_enabled()
-        && crate::plugin_host::server_sources::version() == 0;
+    let can_arm = allow_quiesce() && !lifecycle::metrics_flag_enabled();
     let stamp = capture_zero_vm_stamp(app, tx, next_dormant_at.is_some());
     let mut state = slot.state.get();
     let _ = step(&mut state, PollEvent::SettledZeroVm { now, next_dormant_at, stamp, can_arm });
@@ -149,20 +147,116 @@ pub(crate) fn check_zero_vm_quiescent(app: &App, now: f64, tx: &Tx) -> bool {
     effect == PollEffect::SkipQuiescent
 }
 
-/// Read-only probe sharing the exact [`ZeroVmStamp`] + queue + wake/store generation predicate
-/// with [`check_zero_vm_quiescent`] for `tick_cadence::quiet_extra_skip_mask`.
-pub(crate) fn is_zero_vm_quiescent(app: &App, now: f64, tx: &Tx) -> bool {
+/// Read-only probe for `tick_cadence::quiet_extra_skip_mask` (`SKIP_PLUGINS_QUIET`): returns
+/// `true` when either [`PluginPollState::ZeroVmQuiescent`] or [`PluginPollState::Quiescent`]
+/// remains clean (no due timers/sleep checks, unchanged watermarks, clean host/VM/app-half queues).
+pub(crate) fn is_plugins_quiescent(app: &App, now: f64, tx: &Tx) -> bool {
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) else {
         return false;
     };
-    let PluginPollState::ZeroVmQuiescent { armed_at, due, stamp } = slot.state.get() else {
+    if !allow_quiesce() || !now.is_finite() {
         return false;
-    };
-    now.is_finite()
-        && now >= armed_at
-        && now + 1e-6 < due
-        && zero_vm_queues_clean(app, tx)
-        && capture_zero_vm_stamp(app, tx, due.is_finite()) == stamp
+    }
+    match slot.state.get() {
+        PluginPollState::Dirty => false,
+        PluginPollState::ZeroVmQuiescent { armed_at, due, stamp } => {
+            now >= armed_at
+                && now + 1e-6 < due
+                && zero_vm_queues_clean(app, tx)
+                && capture_zero_vm_stamp(app, tx, due.is_finite()) == stamp
+        }
+        PluginPollState::Quiescent {
+            armed_at,
+            next_vm_timer_at,
+            next_dormant_at,
+            next_sleep_check_at,
+            watched_stamp,
+            transcript_stamp,
+            session_signal_seq,
+            active_render_anchor,
+            epoch: cached_epoch,
+            store_gen,
+            wake_seq,
+            vm_fingerprint,
+        } => {
+            if now < armed_at
+                || now + 1e-6 >= next_sleep_check_at
+                || next_vm_timer_at.is_some_and(|t| now + 1e-6 >= t)
+                || next_dormant_at.is_some_and(|t| now + 1e-6 >= t)
+                || epoch() != cached_epoch
+                || services::store::generation() != store_gen
+                || !crate::panels::plugin_watched_stamp_matches(app, watched_stamp)
+            {
+                return false;
+            }
+            let plugins = Tracked::untracked(&app.plugins);
+            let focused_pill = tx.focused().and_then(|k| k.strip_prefix("plugin-titlebar-"));
+            if plugins.wake_seq.load(Ordering::Acquire) != wake_seq
+                || plugins.asked.get()
+                || plugins.titlebar_focus.as_deref() != focused_pill
+            {
+                return false;
+            }
+            let running_vms = lifecycle::running_vm_count(app);
+            let scan = if running_vms == 0 {
+                VmScan {
+                    has_running_vm: false,
+                    any_watches_raw_transcript: false,
+                    any_watches_session_transcript: false,
+                    queues_clean: true,
+                    earliest_deadline: None,
+                    fingerprint: 0,
+                }
+            } else {
+                let cur_closed_seq = services::app_meta::host_window_closed_seq();
+                let cur_removed_seq = services::app_meta::workspace_removed_seq();
+                scan_vms(plugins, cur_closed_seq, cur_removed_seq)
+            };
+            if !scan.queues_clean || scan.fingerprint != vm_fingerprint {
+                return false;
+            }
+            let cur_transcript = (Tracked::id(&app.transcripts), Tracked::version(&app.transcripts));
+            if scan.any_watches_raw_transcript && cur_transcript != transcript_stamp {
+                return false;
+            }
+            if scan.any_watches_session_transcript
+                && app.transcript_edits.session_signal_version(cur_transcript.0, cur_transcript.1)
+                    != session_signal_seq
+            {
+                return false;
+            }
+            let (cur_anchor, anchor_synced) = services::timeline::render_anchor_state(app);
+            if cur_anchor != active_render_anchor || !anchor_synced {
+                return false;
+            }
+            let dormant_state = dormant::readiness(app, tx.input_waiting());
+            if matches!(dormant_state, DormantReadiness::ReadyNow) {
+                return false;
+            }
+            if let DormantReadiness::DueAfter(rem) = dormant_state {
+                let due = now + rem.max(0.0);
+                if next_dormant_at.is_none_or(|c| due + 1e-2 < c) || now + 1e-6 >= due {
+                    return false;
+                }
+            }
+            if !host_queues_clean(app, plugins, cached_epoch, store_gen, false, anchor_synced) {
+                return false;
+            }
+            let app_now = app_half::clock_now(now);
+            let (app_clean, app_next) = app_half::probe_idle(app, app_now, cached_epoch, store_gen);
+            if !app_clean {
+                return false;
+            }
+            let translated_app = app_next.map(|due| translate_app_deadline(slot, now, app_now, due));
+            let live_next_timer_at = merge_deadline(scan.earliest_deadline, translated_app);
+            let timer_armed_earlier = match (next_vm_timer_at, live_next_timer_at) {
+                (None, Some(_)) => true,
+                (Some(c), Some(l)) => l < c,
+                _ => false,
+            };
+            !timer_armed_earlier && live_next_timer_at.is_none_or(|t| now + 1e-6 < t)
+        }
+    }
 }
 
 /// Maximum tolerated per-frame sample jitter (seconds) before re-anchoring a window's cached

@@ -108,6 +108,38 @@ const ACTIVE_VEC_CUSHION: usize = 8;
 const UNPACK_GRACE: Duration = Duration::from_secs(30);
 /// Pacing between consecutive 1-chunk pack ticks when more chunks remain eligible.
 const CHUNK_PACE: Duration = Duration::from_millis(250);
+/// Quiet input window after user scroll/click/key before native desktop scans 40 tabs for cold packing.
+#[cfg(not(target_arch = "wasm32"))]
+const NATIVE_PACK_INPUT_IDLE: Duration = Duration::from_millis(750);
+/// Hard cap on consecutive scroll/input deferrals on native desktop so cold packing never starves.
+#[cfg(not(target_arch = "wasm32"))]
+const NATIVE_PACK_MAX_DEFER: Duration = Duration::from_secs(2);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum NativePackGate { #[default] Ready, Deferred { since: Instant } }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativePackGateEffect { Allow, Defer { until: Instant } }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_native_pack_gate(state: &mut NativePackGate, now: Instant, interactive: bool) -> NativePackGateEffect {
+    if !interactive { *state = NativePackGate::Ready; return NativePackGateEffect::Allow; }
+    let since = match *state { NativePackGate::Ready => now, NativePackGate::Deferred { since } => since };
+    let hard_cap = since + NATIVE_PACK_MAX_DEFER;
+    if now >= hard_cap { *state = NativePackGate::Ready; return NativePackGateEffect::Allow; }
+    *state = NativePackGate::Deferred { since };
+    NativePackGateEffect::Defer { until: (now + CHUNK_PACE).min(hard_cap) }
+}
+
+/// Per-window untracked bounded deferral gate for native desktop cold-pack candidate scans.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct NativePackGateSlot(std::cell::Cell<NativePackGate>);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) static NATIVE_PACK_GATE: opencode_kernel::Slot<NativePackGateSlot> = opencode_kernel::Slot::new();
 
 /// Domain-separation salt mixed with `ServerKey` so active and parked servers keep independent
 /// cold-pack wake timers (one server entering `Settled` / `Rest` never cancels another's cooldown).
@@ -239,15 +271,9 @@ impl App {
     /// thread via [`PackJobState`]; never touches `&mut self.pages` on no-op ticks and never arms
     /// perpetual idle wakes.
     pub(super) fn poll_cold_pack(&mut self, tx: &mut rune::Tx) -> bool {
-        if tx.input_waiting()
-            || Tracked::untracked(&self.opening).is_some()
-            || crate::launch::trace::held().is_some()
-        {
-            // Never strand a finished compression job or pending wake cancel when the worker's
-            // wakeup lands on an input/opening frame: schedule a calm retry via `cold_pack_wake_key`.
+        if Tracked::untracked(&self.opening).is_some() || crate::launch::trace::held().is_some() {
             if Tracked::untracked(&self.pages).cold_pack.borrow().needs_deferred_retry() {
-                let wake_key = cold_pack_wake_key(crate::servers::runtime::active(self));
-                tx.wake_after_key(wake_key, CHUNK_PACE);
+                tx.wake_after_key(cold_pack_wake_key(crate::servers::runtime::active(self)), CHUNK_PACE);
             }
             return false;
         }
@@ -259,6 +285,7 @@ impl App {
         };
         let active_server = crate::servers::runtime::active(self).clone();
         let wake_key = cold_pack_wake_key(&active_server);
+        // Always drain already-completed off-UI pack jobs first so continuous input never strands them.
         let completed_job = {
             let mut driver = Tracked::untracked(&self.pages).cold_pack.borrow_mut();
             if matches!(step_driver(&mut driver.state, DriverEvent::ClearCancel, now), DriverEffect::CancelWake) {
@@ -271,6 +298,27 @@ impl App {
         };
         if let Some(job) = completed_job {
             return self.finish_cold_pack_job(job, &active_server, wake_key, now, tx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if tx.input_waiting() {
+            return self.finish_cold_pack_phase(wake_key, Some(now + CHUNK_PACE), fp, now, false, tx);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let interactive = tx.input_waiting()
+                || tx.pressing()
+                || tx.is_app_dragging()
+                || crate::tick::is_resize_dragging(self)
+                || crate::tick::is_scroll_or_drag_active()
+                || rune::last_input()
+                    .is_some_and(|at| now.saturating_duration_since(at) < NATIVE_PACK_INPUT_IDLE);
+            let slot = self.kernel.slots.untracked(&NATIVE_PACK_GATE);
+            let mut gate = slot.0.get();
+            let effect = step_native_pack_gate(&mut gate, now, interactive);
+            slot.0.set(gate);
+            if let NativePackGateEffect::Defer { until } = effect {
+                return self.finish_cold_pack_phase(wake_key, Some(until), fp, now, false, tx);
+            }
         }
 
         let pfp = fp.parked();

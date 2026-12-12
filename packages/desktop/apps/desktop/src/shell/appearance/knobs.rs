@@ -580,7 +580,7 @@ pub fn persist(s: &App) {
     if out.is_empty() {
         crate::storage::delete(crate::storage::DEV, STORAGE_KEY);
     } else {
-        crate::storage::set_json(crate::storage::DEV, STORAGE_KEY, &serde_json::Value::Object(out));
+        crate::storage::set_json_owned(crate::storage::DEV, STORAGE_KEY, serde_json::Value::Object(out));
     }
 }
 

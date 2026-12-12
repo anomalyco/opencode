@@ -3,6 +3,8 @@ use std::cell::RefCell;
 use rune::Tracked;
 use rune::time::Instant;
 
+use opencode_kit::browser_rpc::AttachState;
+
 use super::super::hold::RpcWake;
 use super::super::idle_prune::IdleSweepState;
 use super::super::reconcile::session_running_on;
@@ -394,6 +396,16 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
             wake_at
         }
     };
+    for att in st.sessions.values() {
+        if matches!(
+            att.attach.state,
+            AttachState::Connecting { .. } | AttachState::Loading { .. }
+        ) || !att.fetch_aborts.is_empty()
+            || att.has_pending_outbound()
+        {
+            return false;
+        }
+    }
     let tabs_stamp = tabs_sync_stamp(app, cur_rec.rpc_ver);
     let Some(earliest_wake) = step4_quiet(app, st, now, cur_rec.rpc_ver, tabs_stamp) else {
         return false;
