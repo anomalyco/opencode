@@ -1,4 +1,5 @@
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
+import { Hash } from "@opencode/util/hash"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
@@ -402,10 +403,23 @@ export const stringify = (value: unknown) => {
 
 export const normalizedName = (tool: Pick<Tool.Info, "name">) => tool.name.replace(/[^a-zA-Z0-9_-]/g, "_")
 
-export const effectiveName = (tool: Pick<Tool.Info, "name" | "options">) =>
-  tool.options?.namespace === undefined
-    ? normalizedName(tool)
-    : `${tool.options.namespace.replaceAll(".", "_")}_${normalizedName(tool)}`
+// Amazon Bedrock Converse and OpenAI cap tool names at 64 characters, and one name over it fails the whole request.
+const MAX_NAME_LENGTH = 64
+const HASH_LENGTH = 8
+
+/**
+ * The name a tool is registered, offered to the model and permission-checked under. A name over 64 characters keeps
+ * its first 55 and gains a hash of the whole name, so it stays stable across restarts and distinct from its neighbours;
+ * the tool itself still runs under its own name.
+ */
+export const effectiveName = (tool: Pick<Tool.Info, "name" | "options">) => {
+  const full =
+    tool.options?.namespace === undefined
+      ? normalizedName(tool)
+      : `${tool.options.namespace.replaceAll(".", "_")}_${normalizedName(tool)}`
+  if (full.length <= MAX_NAME_LENGTH) return full
+  return `${full.slice(0, MAX_NAME_LENGTH - HASH_LENGTH - 1)}_${Hash.fast(full).slice(0, HASH_LENGTH)}`
+}
 
 export const defaultCodeMode = (tool: Pick<Tool.Info, "options">) => tool.options?.codemode !== false
 
