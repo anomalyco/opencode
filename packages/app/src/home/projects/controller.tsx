@@ -59,6 +59,9 @@ export function createHomeProjectsController(home: HomeController, options?: { a
   if (options?.automations) utility.automations = options.automations
 
   return {
+    width: home.projectsWidth,
+    resize: home.resizeProjects,
+    resetWidth: home.resetProjectsWidth,
     copy: {
       language,
     },
