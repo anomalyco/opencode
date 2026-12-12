@@ -10,7 +10,7 @@ https://github.com/ryanoasis/nerd-fonts/blob/b894ea7803af6aade63d60a4381e006098e
 
 There are various sources used under various licenses:
 
-* Nerd Fonts source fonts, patched fonts, and folders with explict OFL SIL files are licensed under SIL OPEN FONT LICENSE Version 1.1 (see below).
+* Nerd Fonts source fonts, patched fonts, and folders with explicit OFL SIL files are licensed under SIL OPEN FONT LICENSE Version 1.1 (see below).
 * Nerd Fonts original source code files (such as `.sh`, `.py`, `font-patcher` and others) are licensed under the MIT License (MIT) (see below).
 * Many other licenses are present in this project for even more detailed breakdown see: [License Audit](https://github.com/ryanoasis/nerd-fonts/blob/-/license-audit.md).
 

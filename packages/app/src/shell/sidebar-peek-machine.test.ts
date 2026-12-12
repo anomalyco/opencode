@@ -183,9 +183,9 @@ describe("sidebar peek", () => {
     expect(held.state).toEqual({ status: "grace", attempt: 3 })
 
     // A slide out turned around at the edge, then closed again by Escape.
-    const releave = replay([PEEK_ESCAPE_EVENT, edge, PEEK_ESCAPE_EVENT], peeking()).state
-    expect(releave).toEqual({ status: "leaving", attempt: 4, restoreFocus: true })
-    expect(transitionSidebarPeek(releave, { type: "leave.settled", attempt: 2 })).toBe(releave)
+    const relieve = replay([PEEK_ESCAPE_EVENT, edge, PEEK_ESCAPE_EVENT], peeking()).state
+    expect(relieve).toEqual({ status: "leaving", attempt: 4, restoreFocus: true })
+    expect(transitionSidebarPeek(relieve, { type: "leave.settled", attempt: 2 })).toBe(relieve)
 
     // A dock reversed, peeked again, and docked again.
     const redock = replay(
