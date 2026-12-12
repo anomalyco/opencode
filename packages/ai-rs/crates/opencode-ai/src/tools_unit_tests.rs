@@ -619,6 +619,23 @@ fn pending_calls_and_next_request_and_add_usage() {
 // =============================================================================
 
 #[test]
+fn strips_nuls_from_replayed_tool_text_and_request_keys() {
+    let request = Request::messages(
+        model_with_updates(None),
+        [
+            Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                call_part("c1", "shell"),
+            )])),
+            result_msg("c1", "shell", ToolResultValue::text("HEAD\0multi_ack\0\n")),
+        ],
+    )
+    .http(crate::HttpOptions::default().body(json!({"meta": {"k\0ey": "\\u0000"}})));
+    let compiled = crate::client::compile_request_standalone(&request).unwrap();
+    assert_eq!(compiled.body["messages"][1]["content"], "HEADmulti_ack\n");
+    assert_eq!(compiled.body["meta"]["key"], "\\u0000");
+}
+
+#[test]
 fn tool_history_fills_missing_results_and_fixes_names() {
     let normalized = normalize_tool_history(vec![
         Message::assistant(AssistantMessage::new(vec![

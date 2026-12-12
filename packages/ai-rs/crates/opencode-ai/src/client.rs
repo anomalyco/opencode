@@ -20,7 +20,7 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
     tools_update,
 };
-use crate::protocols::shared::{join_url, project_tool_schemas};
+use crate::protocols::shared::{encode_language_body, join_url, project_tool_schemas};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     TextResponse,
@@ -1361,7 +1361,7 @@ fn compile_language_request(
         .unwrap_or_else(|| protocol.request_path(&resolved, &body));
     let url = join_url(base_url, &path, &query)?;
 
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
+    let bytes = encode_language_body(&mut body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
 
