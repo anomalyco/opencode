@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for C.3: `activityCalendar` and the `stats` command's `renderStats` over fixed inputs. Writes
 // parity/fixtures/C.3/stats.json; the tests in crates/cli/src/commands/stats.rs evaluate the Rust ports
 // on the same inputs and compare.
@@ -37,7 +38,7 @@ const render = renders.map((item, index) => ({
   cases: item.cases.filter((entry: { options: { color: boolean } }) => index === 0 || entry.options.color),
 }))
 
-const file = new URL("../fixtures/C.3/stats.json", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../fixtures/C.3/stats.json")
 // One case per line: the calendars and the colored renders are too long to indent.
 const lines = (items: unknown[]) => `[\n${items.map((item) => JSON.stringify(item)).join(",\n")}\n]`
 await Bun.write(

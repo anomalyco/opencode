@@ -1,3 +1,5 @@
+import { scriptPath } from "./path.ts"
+
 // Fails when a generated file or a committed parity fixture no longer matches the TypeScript it came from.
 // Runs every generator in script/gen and every fixture-writing P-ORACLE in parity/oracle, then lists each file
 // under packages/cli-rs whose content changed. Needs `bun install`.
@@ -9,7 +11,7 @@
 // `--all` adds the two generators, `--recordings` adds the P-COMP and P-APP recordings.
 //
 // Run it on a clean tree. Files already dirty before the run count only if the run changes them again.
-const root = new URL("..", import.meta.url).pathname
+const root = scriptPath(import.meta.url, "..")
 const parity = `${root}parity/`
 const all = process.argv.includes("--all")
 const recordings = process.argv.includes("--recordings")

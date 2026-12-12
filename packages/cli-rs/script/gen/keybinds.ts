@@ -1,3 +1,5 @@
+import { scriptPath } from "../path.ts"
+
 // Writes crates/ui/src/keymap/generated.rs from the TUI's keybind definitions: every name in definition order,
 // its default as JSON text, and its description.
 import { TuiKeybind } from "../../../tui/src/config/keybind"
@@ -24,6 +26,6 @@ const lines = [
   "",
 ]
 
-const file = new URL("../../crates/ui/src/keymap/generated.rs", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../crates/ui/src/keymap/generated.rs")
 await Bun.write(file, lines.join("\n"))
 console.log(`keybinds: ${entries.length} definitions`)
