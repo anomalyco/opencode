@@ -57,6 +57,8 @@ export class VoiceTransport {
       event: (event: VoiceEvent) => void
       levels: (input: number, output: number) => void
       dropped: () => void
+      outputVoice?: string
+      delegatorModel?: string
     },
   ) {
     // A media element pulls the remote track in Chromium. A Web Audio-only
@@ -252,23 +254,30 @@ export class VoiceTransport {
   }
 
   private async negotiate(viewing: VoiceJoinTarget, tail: string) {
+    const baseResponses = {
+      instructions: delegatorInstructions(viewing, tail),
+      tools,
+      reasoning: { effort: "low" as const },
+    }
+
+    const responses = this.inputOptions.delegatorModel
+      ? { model: this.inputOptions.delegatorModel, ...baseResponses }
+      : baseResponses
+
+    const baseSession = {
+      model: this.model,
+      instructions: liveInstructions,
+      delegation: { type: "responses" as const, responses },
+    }
+
+    const session = this.inputOptions.outputVoice
+      ? { ...baseSession, audio: { output: { voice: this.inputOptions.outputVoice } } }
+      : baseSession
+
     const response = await this.inputOptions.voice.session(
       {
         model: this.model,
-        session: {
-          model: this.model,
-          instructions: liveInstructions,
-          audio: { output: { voice: "marin" } },
-          delegation: {
-            type: "responses",
-            responses: {
-              model: "gpt-6.1-sol",
-              instructions: delegatorInstructions(viewing, tail),
-              tools,
-              reasoning: { effort: "low" },
-            },
-          },
-        },
+        session,
         transport: { type: "webrtc", sdp: this.peer.localDescription!.sdp, dcid: 4 },
       },
       { signal: this.abort.signal },
