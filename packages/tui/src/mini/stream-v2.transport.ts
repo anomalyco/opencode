@@ -565,6 +565,16 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     write([], { phase: "idle", status })
   }
 
+  // The footer's cost is the session total; the tokens stay those of the last
+  // step rendered, since the session's own token count is cumulative.
+  const updateUsageCost = (cost: number | undefined) => {
+    state.usage = {
+      tokens: state.usage?.tokens ?? 0,
+      percent: state.usage?.percent,
+      cost: cost || undefined,
+    }
+  }
+
   const write = (commits: StreamCommit[], patch?: Pick<FooterPatch, "phase" | "status" | "usage">) => {
     if (state.closed || controller.signal.aborted || input.footer.isClosed) return
     if (!state.initial && state.buffered === undefined)
@@ -986,8 +996,9 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   const hydrate = async (attempt: Attempt, next: { render: boolean; reconnect?: boolean }) => {
     const client = attempt.client
     const options = { signal: attempt.signal }
-    const [projected, pending, permissions, forms, globals, active] = await Promise.all([
+    const [projected, session, pending, permissions, forms, globals, active] = await Promise.all([
       projectedMessages(client, attempt.signal),
+      client.session.get({ sessionID: input.sessionID }, options),
       client.session.inbox.list({ sessionID: input.sessionID }, options),
       client.permission.list({ sessionID: input.sessionID }, options),
       client.session.form.list({ sessionID: input.sessionID }, options),
@@ -1002,6 +1013,9 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       client.session.active(options),
     ])
     if (!current(attempt)) return
+    // The session total is durable; the last step's context tokens are not, so a
+    // reconnect keeps the tokens already on screen and refreshes only the cost.
+    if (session.cost || state.usage?.cost !== undefined) updateUsageCost(session.cost)
     state.pending = new Map(
       pending.flatMap((item) => {
         const prompt = pendingPrompt(item)
@@ -1032,6 +1046,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     write([], {
       phase: state.rootActive ? "running" : "idle",
       status: state.rootActive ? "assistant responding" : blockerStatus(state.view),
+      usage: state.usage,
     })
     if (!state.rootActive && !next.reconnect) await input.footer.idle()
     if (!current(attempt)) return
@@ -1416,11 +1431,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       return
     }
     if (event.type === "session.usage.updated") {
-      state.usage = {
-        tokens: state.usage?.tokens ?? 0,
-        percent: state.usage?.percent,
-        cost: event.data.cost || undefined,
-      }
+      updateUsageCost(event.data.cost)
       write([], { usage: state.usage })
       return
     }
