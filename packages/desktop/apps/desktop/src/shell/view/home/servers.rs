@@ -220,6 +220,7 @@ fn focus(s: &mut App, key: &ServerKey, tx: &mut Tx) {
     }
     home_state::focus(s, key);
     super::picked(s, tx);
+    crate::shell::memory_reclaim::on_navigation_cold_trim(s, tx);
 }
 
 /// An added server that rejects its saved sign-in opens its Edit server dialog, for a new

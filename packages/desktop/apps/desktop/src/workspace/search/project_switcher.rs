@@ -94,8 +94,12 @@ impl ProjectSwitcherHost for App {
         App::set_draft_base(self, base);
     }
 
-    fn set_draft_dir(&mut self, directory: String) {
+    fn set_draft_dir(&mut self, directory: String, tx: &mut Tx) {
+        let changed = self.draft_dir() != directory.as_str();
         App::set_draft_dir(self, directory);
+        if changed {
+            crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
+        }
     }
 
     fn note_existing_worktree(&mut self, project_id: &str, directory: String) {
@@ -211,11 +215,15 @@ impl ProjectSwitcherHost for App {
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
         {
             let draft_id = tab.id.clone();
+            let changed = tab.server != *server || tab.directory != directory;
             tab.server = server.clone();
             crate::servers::runtime::switch(self, server);
-            self.set_draft_dir(directory);
+            App::set_draft_dir(self, directory);
             self.save_tabs();
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+            if changed {
+                crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
+            }
             return;
         }
         crate::servers::runtime::switch(self, server);

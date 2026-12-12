@@ -450,7 +450,7 @@ pub fn open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_sessio
 
 /// Like [`open_project_dir`], returning `false` if the directory was empty or the live server
 /// write could not be queued (so Home's `Adding::Waiting` settles immediately instead of sticking).
-pub(crate) fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_session: bool, tx: &mut Tx) -> bool {
+pub fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_session: bool, tx: &mut Tx) -> bool {
     let dir = clean_dir(raw_dir);
     if dir.is_empty() {
         return false;

@@ -439,7 +439,7 @@ impl App {
         // Run after `show_draft()` so the incoming tab's composer queue is pinned; skip on
         // `KeepMotion` (first-message send from a draft whose echo is still being inserted).
         if route_changed && commit == OpenCommit::Settle {
-            crate::shell::memory_reclaim::on_tab_switched(self, Some(id));
+            crate::shell::memory_reclaim::on_tab_switched(self, Some(id), tx);
         }
         // Use `page_tab::root_of` so a restored subagent route keeps its held root tab before its
         // `SessionInfo` lands from `Request::Lookup`, rather than spawning a tab for the child id.

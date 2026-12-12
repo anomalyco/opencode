@@ -260,3 +260,162 @@ pub(super) fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEff
         }
     }
 }
+
+/// Minimum spacing between navigation-driven `Tx::request_cold_trim()` passes so rapid tab
+/// cycling (e.g. repeated `Ctrl+Tab` presses or fast clicks) coalesces into one trailing trim
+/// instead of trimming on every frame.
+const NAV_COLD_TRIM_COOLDOWN_SECS: f64 = 0.25;
+/// Sub-millisecond float tolerance for navigation cold-trim cooldown checks.
+const NAV_COLD_TRIM_EPS_SECS: f64 = 1e-4;
+/// Replaceable, cancellable per-window wake key for coalesced navigation cold trim (`"nav_trim"`).
+const NAV_COLD_TRIM_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6e61_765f_7472_696d);
+
+/// Explicit per-window state machine for event-driven navigation cold trims (tab switch, tab
+/// close, Home return, and project toggle/switch). Stored in a `Cell` on `SweepSlot` so
+/// navigation never bumps `SWEEP`'s tracked version stamp and idle windows arm zero wake timers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum NavColdTrim {
+    /// No recent navigation trim; the next navigation event trims immediately.
+    #[default]
+    Idle,
+    /// A navigation or close trim ran recently; further switches on different frames before
+    /// `until` coalesce into `Deferred` instead of thrashing.
+    Cooling { armed_at: f64, until: f64 },
+    /// One or more navigation events arrived during `Cooling`; drains once at `due`.
+    Deferred { due: f64 },
+}
+
+impl NavColdTrim {
+    pub(super) fn is_idle(self) -> bool {
+        matches!(self, Self::Idle)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum NavColdTrimEvent {
+    Navigate { now: f64 },
+    ImmediateTrim { now: f64 },
+    Poll { now: f64 },
+    Rested,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NavColdTrimEffect {
+    None,
+    TrimNow,
+    WakeAt(f64),
+}
+
+fn nav_trim_ready(now: f64, until: f64) -> bool {
+    !now.is_finite()
+        || !until.is_finite()
+        || now + NAV_COLD_TRIM_EPS_SECS >= until
+        || now + NAV_COLD_TRIM_COOLDOWN_SECS < until
+}
+
+fn deferred_due(now: f64) -> Option<f64> {
+    let clamped = now.max(0.0);
+    now.is_finite()
+        .then(|| clamped + NAV_COLD_TRIM_COOLDOWN_SECS)
+        .filter(|u| u.is_finite())
+}
+
+fn cooling_at(now: f64) -> NavColdTrim {
+    match deferred_due(now) {
+        Some(until) => NavColdTrim::Cooling { armed_at: now.max(0.0), until },
+        None => NavColdTrim::Idle,
+    }
+}
+
+fn step_nav_cold_trim(
+    state: &mut NavColdTrim,
+    event: NavColdTrimEvent,
+) -> NavColdTrimEffect {
+    match (*state, event) {
+        (_, NavColdTrimEvent::Rested) => {
+            *state = NavColdTrim::Idle;
+            NavColdTrimEffect::None
+        }
+        (_, NavColdTrimEvent::ImmediateTrim { now }) => {
+            *state = cooling_at(now);
+            NavColdTrimEffect::None
+        }
+        (NavColdTrim::Idle, NavColdTrimEvent::Navigate { now }) => {
+            *state = cooling_at(now);
+            NavColdTrimEffect::TrimNow
+        }
+        (NavColdTrim::Cooling { until, .. }, NavColdTrimEvent::Navigate { now })
+            if nav_trim_ready(now, until) =>
+        {
+            *state = cooling_at(now);
+            NavColdTrimEffect::TrimNow
+        }
+        (NavColdTrim::Cooling { armed_at, .. }, NavColdTrimEvent::Navigate { now })
+            if now <= armed_at + NAV_COLD_TRIM_EPS_SECS =>
+        {
+            // Another navigation hook fired on the same tick/handler that already requested a trim.
+            NavColdTrimEffect::None
+        }
+        (NavColdTrim::Cooling { .. }, NavColdTrimEvent::Navigate { now }) => match deferred_due(now) {
+            Some(due) => {
+                *state = NavColdTrim::Deferred { due };
+                NavColdTrimEffect::WakeAt(due)
+            }
+            None => {
+                *state = NavColdTrim::Idle;
+                NavColdTrimEffect::TrimNow
+            }
+        },
+        (NavColdTrim::Deferred { due }, NavColdTrimEvent::Navigate { now }) => match deferred_due(now) {
+            Some(new_due) if (new_due - due).abs() <= NAV_COLD_TRIM_EPS_SECS => {
+                NavColdTrimEffect::None
+            }
+            Some(new_due) => {
+                *state = NavColdTrim::Deferred { due: new_due };
+                NavColdTrimEffect::WakeAt(new_due)
+            }
+            None => {
+                *state = NavColdTrim::Idle;
+                NavColdTrimEffect::TrimNow
+            }
+        },
+        (NavColdTrim::Deferred { due }, NavColdTrimEvent::Poll { now })
+            if nav_trim_ready(now, due) =>
+        {
+            *state = cooling_at(now);
+            NavColdTrimEffect::TrimNow
+        }
+        (NavColdTrim::Cooling { until, .. }, NavColdTrimEvent::Poll { now })
+            if nav_trim_ready(now, until) =>
+        {
+            *state = NavColdTrim::Idle;
+            NavColdTrimEffect::None
+        }
+        (_, NavColdTrimEvent::Poll { .. }) => NavColdTrimEffect::None,
+    }
+}
+
+pub(super) fn apply_nav_cold_trim(s: &mut crate::App, event: NavColdTrimEvent, tx: &mut rune::Tx) {
+    let prev = s
+        .kernel
+        .slots
+        .try_untracked(&super::SWEEP)
+        .map_or(NavColdTrim::Idle, |sl| sl.nav_cold_trim.get());
+    let mut next = prev;
+    let effect = step_nav_cold_trim(&mut next, event);
+    if next != prev {
+        if let Some(sl) = s.kernel.slots.try_untracked(&super::SWEEP) {
+            sl.nav_cold_trim.set(next);
+        } else {
+            s.kernel.slots.get_or_default(&super::SWEEP).nav_cold_trim.set(next);
+        }
+    }
+    if matches!(prev, NavColdTrim::Deferred { .. }) && !matches!(next, NavColdTrim::Deferred { .. }) {
+        tx.cancel_wake(NAV_COLD_TRIM_WAKE_KEY);
+    }
+    match effect {
+        NavColdTrimEffect::None => {}
+        NavColdTrimEffect::TrimNow => tx.request_cold_trim(),
+        NavColdTrimEffect::WakeAt(due) => tx.wake_at_key(NAV_COLD_TRIM_WAKE_KEY, due),
+    }
+}

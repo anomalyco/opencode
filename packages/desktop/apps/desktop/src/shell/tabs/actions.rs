@@ -448,7 +448,7 @@ impl App {
         crate::tabs::strip_motion::cancel_user_close(self, &tab.uid());
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
         if changing && tab.server != *crate::servers::runtime::active(self) {
-            crate::shell::memory_reclaim::on_tab_switched(self, None);
+            crate::shell::memory_reclaim::on_tab_switched(self, None, tx);
         }
         // The window works against the tab's server from here on (`servers::runtime`).
         crate::servers::runtime::switch(self, &tab.server);
@@ -463,7 +463,7 @@ impl App {
         crate::session::meta::open::cancel_pending_side_effects(self, tx);
         let _ = self.show_draft();
         if changing {
-            crate::shell::memory_reclaim::on_tab_switched(self, None);
+            crate::shell::memory_reclaim::on_tab_switched(self, None, tx);
         }
         if !crate::auto_focus_composer(tx) {
             if rune::Tracked::untracked(&self.composer).focused { self.composer.focused = false; }
@@ -553,7 +553,9 @@ impl App {
                 }
             }
         }
+        let mut any_closed_session = false;
         for (server, id) in closed_sessions {
+            any_closed_session = true;
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown, tx);
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
                 || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
@@ -561,6 +563,9 @@ impl App {
                 self.leave_session_queue_edit(&id);
                 self.hibernate_browser_tabs_for_session(&id);
             }
+        }
+        if !any_closed_session {
+            crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
         }
         self.save_tabs();
     }

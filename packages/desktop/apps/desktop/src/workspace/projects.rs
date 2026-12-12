@@ -262,17 +262,22 @@ impl ProjectsHost for App {
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
         {
             let draft_id = tab.id.clone();
+            let changed = tab.server != *server || tab.directory != dir;
             tab.server = server.clone();
             crate::servers::runtime::switch(self, server);
             self.set_draft_dir(dir);
             self.save_tabs();
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+            if changed {
+                crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
+            }
             return;
         }
         crate::servers::runtime::switch(self, server);
         *self.default_dir = dir;
         let draft_id = self.open_draft_tab();
         crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
     }
 
     fn session_location_picked(&mut self, attempt: rune::machine::Attempt, directory: Option<String>, tx: &mut Tx) {
@@ -346,6 +351,7 @@ impl App {
         if let Some(dir) = removed_dir {
             crate::plugin_host::workspace_removed(&server, &dir);
         }
+        crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
     }
 
     /// Closes every open tab belonging to project `id` on `server` and hides the project from this
@@ -391,10 +397,12 @@ impl App {
 
     pub fn toggle_home_project(&mut self, id: &str, tx: &mut Tx) {
         toggle_home_project(self, id, tx);
+        crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
     }
 
     pub fn clear_home_project(&mut self, tx: &mut Tx) {
         clear_home_project(self, tx);
+        crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
     }
 
     pub fn project_at(&self, dir: &str) -> Option<&Project> {
@@ -414,7 +422,9 @@ impl App {
     }
 
     pub fn open_project_dir(&mut self, raw_dir: &str, start_session: bool, tx: &mut Tx) {
-        open_project_dir(self, raw_dir, start_session, tx);
+        if try_open_project_dir(self, raw_dir, start_session, tx) {
+            crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
+        }
     }
 
     pub(crate) fn apply_project_opened(

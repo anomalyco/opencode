@@ -178,6 +178,7 @@ pub(super) fn project_row(s: &App, p: &Pal, server: &ServerKey, proj: &model::Pr
             crate::projects::home::toggle(s, &server, &dir);
             s.project_state.home_menu_open = false;
             super::picked(s, tx);
+            crate::shell::memory_reclaim::on_navigation_cold_trim(s, tx);
         })
     };
     let mut r = row()

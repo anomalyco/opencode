@@ -266,6 +266,7 @@ impl App {
         let arrived = self.route != Route::Home;
         if arrived {
             *self.gestures.home_return_tab = self.current_tab();
+            crate::shell::memory_reclaim::on_navigation_cold_trim(self, tx);
         }
         self.close_settings();
         *self.opening = None;
