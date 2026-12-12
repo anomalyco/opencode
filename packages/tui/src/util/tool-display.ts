@@ -69,6 +69,13 @@ export function toolDisplayContent(state: SessionMessageAssistantTool["state"]) 
   return state.content ?? []
 }
 
+const HOSTED_TIMING_TOOLS = new Set(["reasoning_deadline", "current_time_reminder", "clock"])
+
+/** OpenAI persistent reasoning timing items are provider-executed bookkeeping, not user-facing tool calls. */
+export function isHostedTimingTool(part: { readonly name: string; readonly executed?: boolean }) {
+  return part.executed === true && HOSTED_TIMING_TOOLS.has(part.name)
+}
+
 export function nonEmptyToolContent<T>(content: ReadonlyArray<T> | undefined): [T, ...T[]] | undefined {
   if (!content) return undefined
   const [first, ...rest] = content

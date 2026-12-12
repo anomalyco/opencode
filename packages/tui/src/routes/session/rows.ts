@@ -22,6 +22,7 @@ import {
   defaultVerbosity,
 } from "./grouping/session"
 import { groupID } from "./anchors"
+import { isHostedTimingTool } from "../../util/tool-display"
 export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
 
 /**
@@ -408,6 +409,7 @@ export function reduceSessionRows(
     const ordinals = { text: 0, reasoning: 0 }
     message.content.forEach((part) => {
       const partID = part.type === "tool" ? part.id : `${part.type}:${ordinals[part.type]++}`
+      if (part.type === "tool" && isHostedTimingTool(part)) return
       if ((part.type === "text" || part.type === "reasoning") && !part.text.trim()) return
       rows.push({
         entry: { type: "part", ref: { messageID: message.id, partID } },

@@ -53,6 +53,8 @@ export type PlaceFact = {
   groupedRead: boolean
   /** Runs on after the call returns, reporting back as an outcome. */
   background: boolean
+  /** Provider-executed hosted tool call (e.g. OpenAI persistent reasoning timing items). */
+  executed?: boolean
   /** The changes a finished foreground script made to files, each placed like a direct edit's file. */
   changes: number
 }
@@ -91,6 +93,13 @@ export type Fact =
   | { kind: "text"; id: string }
   | { kind: "outcome"; id: string; outcome: FactOutcome }
   | { kind: "error"; id: string }
+
+const hostedTimingTools = new Set(["reasoning_deadline", "current_time_reminder", "clock"])
+
+/** OpenAI persistent reasoning emits timing items as provider-executed tools; hide them from timelines and summaries. */
+export function isHostedTimingTool(tool: { name: string; executed?: boolean }) {
+  return tool.executed === true && hostedTimingTools.has(tool.name)
+}
 
 const renamed = new Map([
   ["bash", "shell"],
@@ -141,6 +150,8 @@ function partFacts(part: FactPart, scriptDiffs: boolean, scriptSteps: boolean): 
   if (part.type === "notice") return []
 
   if (part.type === "outcome") return [{ kind: "outcome", id, outcome: part.outcome }]
+
+  if (part.type === "tool" && isHostedTimingTool(part)) return []
 
   if (part.type === "shell")
     return [
@@ -226,6 +237,7 @@ function placeFact(tool: Tool, id: string, read: Reads, scriptDiffs = true): Pla
       !currentToolHasLoadedFiles(tool) &&
       !(Predicate.isNumber(repeat) && repeat > 1),
     background: name === "subagent" || (name === "shell" && read.input().background === true),
+    executed: tool.executed === true,
     changes: name === "execute" && scriptDiffs ? scriptChanges(tool, read).length : 0,
   }
 }

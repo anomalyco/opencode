@@ -19,7 +19,7 @@ import { toolImageCommits, userImageCommits, type ImageCommit } from "./stream-v
 import { messagePrompt } from "./session.shared"
 import { createSubagentTracker, toolCommit, toolFinalPhase } from "./stream-v2.subagent"
 import { normalizeTool, toolOutputText } from "./tool"
-import { toolDisplayContent } from "../util/tool-display"
+import { isHostedTimingTool, toolDisplayContent } from "../util/tool-display"
 import type {
   FooterApi,
   FooterPatch,
@@ -721,6 +721,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   }
 
   const renderTool = (messageID: string, item: SessionMessageAssistantTool, render = true) => {
+    if (isHostedTimingTool(item)) return
     if (!showTools()) {
       rememberToolMessage(messageID)
       render = false

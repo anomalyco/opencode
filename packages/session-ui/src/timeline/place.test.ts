@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { labTool } from "../lab/current-session-scenarios"
 import { timelinePresets, type TimelineDetail } from "./detail"
-import { placeFactOf, type PlaceFact } from "./facts"
+import { factsOf, placeFactOf, type PlaceFact } from "./facts"
 import { place, placeContent, placeNotice, placer } from "./place"
 
 const preset = (id: string) => timelinePresets.find((item) => item.id === id)!.value
@@ -90,6 +90,22 @@ describe("place", () => {
     expect(placeOf(tool)).toBe(placeOf(tool))
     expect(reads).toBe(1)
     expect(placeOf(tool)).toEqual(placeContent(tool, preset("detailed"), "current"))
+  })
+
+  test("hides provider-executed persistent timing tools in both timelines without hiding local clock tools", () => {
+    for (const name of ["reasoning_deadline", "current_time_reminder", "clock"]) {
+      const hosted = { ...labTool(`hosted_${name}`, name, "completed", {}), executed: true }
+
+      expect(placeContent(hosted, preset("everything"), "current").placement).toBe("hidden")
+      expect(placeContent(hosted, preset("everything"), "next").placement).toBe("hidden")
+      expect(factsOf([hosted])).toEqual([])
+    }
+
+    const localClock = labTool("local_clock", "clock", "completed", {})
+
+    expect(placeContent(localClock, preset("everything"), "current").placement).toBe("separate")
+    expect(placeContent(localClock, preset("everything"), "next").placement).toBe("separate")
+    expect(factsOf([localClock])).toHaveLength(1)
   })
 })
 

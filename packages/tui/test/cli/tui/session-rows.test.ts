@@ -596,6 +596,35 @@ test("keeps an execution failure in place ahead of the prompt it left pending", 
   expect(reduceSessionRows([...messages.slice(1), messages[0]], new Set(["stranded"]))).toEqual(rows)
 })
 
+test("omits provider-executed persistent timing tools while keeping local clock tools", () => {
+  const tool = (id: string, name: string, executed?: boolean) => ({
+    type: "tool" as const,
+    id,
+    name,
+    ...(executed ? { executed } : {}),
+    state: {
+      status: "completed" as const,
+      input: {},
+      content: [{ type: "text" as const, text: "{}" }] as [{ type: "text"; text: string }],
+    },
+    time: { created: 1, ran: 1, completed: 2 },
+  })
+  const messages: SessionMessageInfo[] = [
+    assistant("msg_persistent", [
+      tool("rd_1", "reasoning_deadline", true),
+      tool("ctr_1", "current_time_reminder", true),
+      tool("cc_1", "clock", true),
+      tool("local_clock", "clock"),
+      { type: "text", text: "Done." },
+    ]),
+  ]
+
+  expect(reduceSessionRows(messages)).toEqual([
+    { type: "part", ref: { messageID: "msg_persistent", partID: "local_clock" } },
+    { type: "part", ref: { messageID: "msg_persistent", partID: "text:0" } },
+  ])
+})
+
 function failed(id: string, error: SessionMessageAssistant["error"]): SessionMessageInfo {
   return { type: "idle", id, outcome: "failed", error, time: { created: 2 } }
 }

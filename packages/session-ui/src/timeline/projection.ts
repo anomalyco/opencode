@@ -14,7 +14,7 @@ import { turnCommentary } from "./commentary"
 import { goAccess } from "./go-access"
 import { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap } from "./timeline-row"
 import { timelineNoticeRequired, type TimelineDetail } from "./detail"
-import { placeFactOf, type PlaceFact } from "./facts"
+import { isHostedTimingTool, placeFactOf, type PlaceFact } from "./facts"
 import {
   placeContent,
   placeNotice,
@@ -1009,6 +1009,8 @@ function renderable(
 
   if (content.type === "reasoning")
     return (detail ? detail.thinking.placement !== "hidden" : showReasoning) && !!content.text.trim()
+
+  if (isHostedTimingTool(content)) return false
 
   if (detail) return (placeOf?.(content) ?? placeContent(content, detail, "current")).placement !== "hidden"
 

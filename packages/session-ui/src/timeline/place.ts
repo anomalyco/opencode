@@ -1,7 +1,14 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
 import { untrack } from "solid-js"
 import { timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "./detail"
-import { placeFactOf, scriptChangePaths, scriptFilePartID, type Fact, type PlaceFact } from "./facts"
+import {
+  isHostedTimingTool,
+  placeFactOf,
+  scriptChangePaths,
+  scriptFilePartID,
+  type Fact,
+  type PlaceFact,
+} from "./facts"
 
 /**
  * Where each fact shows, under the Timeline detail setting: its category, whether it stands alone, joins a group or
@@ -151,7 +158,8 @@ function placeFact(fact: Placeable, detail: TimelineDetail, timeline: TimelineKi
     return { category, placement, group: placement === "grouped" ? "context" : "part", opens }
   }
 
-  if (!category) return { category, placement: "hidden", group: "part" }
+  if (!category || (fact.kind === "call" && isHostedTimingTool(fact)))
+    return { category, placement: "hidden", group: "part" }
 
   const setting = detail[category].placement
   const settled = fact.status !== "streaming" && fact.status !== "running"
