@@ -322,7 +322,7 @@ export function ModelSelectorDrawer(props: {
 
   const manage = async () => {
     const { DialogManageModels } = await import("./manage")
-    void dialog.show(() => <DialogManageModels />)
+    void dialog.show(() => <DialogManageModels directory={location().directory} />)
   }
 
   const connect = async () => {
@@ -686,7 +686,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
   const manage = async () => {
     const { DialogManageModels } = await import("./manage")
-    void dialog.show(() => <DialogManageModels />)
+    void dialog.show(() => <DialogManageModels directory={location().directory} />)
   }
 
   const connect = async () => {
