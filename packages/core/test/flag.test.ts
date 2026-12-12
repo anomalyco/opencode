@@ -39,6 +39,7 @@ const every = (
   todo: { enabled: false, source: "default" },
   env_secrets: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
+  openai_persistent_reasoning: { enabled: false, source: "default" },
   opencode_api: local,
 })
 
