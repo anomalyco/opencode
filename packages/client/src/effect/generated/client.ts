@@ -105,6 +105,8 @@ import type {
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
   ExperimentalSessionContextRawOutput,
+  ExperimentalSessionAssetInput,
+  ExperimentalSessionAssetOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -947,6 +949,23 @@ const EndpointExperimentalSessionContextRaw =
       ),
     )
 
+const EndpointExperimentalSessionAsset = (raw: RawClient["server.session"]) => (input: ExperimentalSessionAssetInput) =>
+  preserveEffect<ExperimentalSessionAssetOutput>()(
+    raw["session.asset"]({
+      params: { sessionID: input["sessionID"] },
+      query: {
+        type: input["type"],
+        order: input["order"],
+        counts: input["counts"],
+        source: input["source"],
+        messageID: input["messageID"],
+        distinct: input["distinct"],
+        limit: input["limit"],
+        cursor: input["cursor"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -994,6 +1013,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),
+  asset: EndpointExperimentalSessionAsset(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),
