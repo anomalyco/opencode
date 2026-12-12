@@ -18,6 +18,7 @@
     "generate": "cp ../../packages/protocol/openapi.json public/openapi.json && bun ../../packages/schema/script/config-schema.ts public/config.json && cp ../../packages/protocol/openapi.json public/docs/openapi.json && bun --cwd ../../packages/cli script/schema.ts ../../services/site/public/v2/cli.json && bun --cwd ../../packages/theme script/schema.ts ../../services/site/public/theme.json && cp ../../packages/ui/src/theme/desktop-theme.schema.json public/desktop-theme.json",
     "typecheck": "bun check --no-script && bun --cwd textjs check --no-script",
     "typecheck:tsc": "tsc --noEmit && tsc --noEmit -p textjs",
+    "sync:ai-examples": "bun src/docs/script/sync-ai-examples.ts",
     "test": "bun test --only-failures"
   },
   "dependencies": {
