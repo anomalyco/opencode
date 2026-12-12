@@ -503,6 +503,12 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     api: "responses",
     auth: "api-key",
   },
+  "@opencode/ai/providers/nearai": {
+    load: () => import("@opencode/ai/providers/nearai"),
+    provider: "nearai",
+    api: "chat-completions",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/openai": {
     load: () => import("@opencode/ai/providers/openai"),
     provider: "openai",

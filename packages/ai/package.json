@@ -112,6 +112,7 @@
     "./providers/moonshot/chat": "./src/providers/moonshot/chat.ts",
     "./providers/moonshot/messages": "./src/providers/moonshot/messages.ts",
     "./providers/moonshot/responses": "./src/providers/moonshot/responses.ts",
+    "./providers/nearai": "./src/providers/nearai.ts",
     "./providers/openai": "./src/providers/openai.ts",
     "./providers/openai-compatible": "./src/providers/openai-compatible.ts",
     "./providers/openai-compatible/decisions": "./src/providers/openai-compatible/decisions.ts",
@@ -177,6 +178,7 @@
   },
   "dependencies": {
     "@aws-sdk/credential-providers": "3.1057.0",
+    "@nearai/inference-sdk": "0.4.0",
     "@standard-schema/spec": "catalog:",
     "@smithy/eventstream-codec": "4.2.14",
     "@smithy/util-utf8": "4.2.2",
