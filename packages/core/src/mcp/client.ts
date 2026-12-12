@@ -414,6 +414,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
 
   // The SDK fails pending requests with a bare "Connection closed"; the transport error before it says why.
   let lastError: string | undefined
+  // True only when the most recent failed `initialize` call failed on the `initialize` request itself.
+  let failedDuringInitialize = false
   const explain = (error: unknown) =>
     error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed && lastError
       ? `${describe(error)}: ${lastError}`
@@ -437,7 +439,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     transport: Transport,
     protocol: ConfigMCP.Protocol,
     startup = timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT,
+    legacyElicitation = false,
   ) {
+    lastError = undefined
+    failedDuringInitialize = false
     // SDK callbacks run outside any fiber. They must run with this context so events they publish keep
     // the server's Location; clients drop unlocated `form.created` events and elicitations then hang.
     const context = yield* Effect.context()
@@ -445,7 +450,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const runPromise = Effect.runPromiseWith(context)
     const client = new Client(options.clientInfo ?? { name: "opencode", version: "unknown" }, {
       capabilities: {
-        ...(elicitation ? { elicitation: { form: {}, url: {} } } : {}),
+        // Older strict servers (such as mcp-java <= 0.17.0) reject `form`/`url` inside `elicitation` before
+        // negotiating; per the 2025-11-25 spec, `{}` advertises form-only backward compatibility.
+        ...(elicitation ? { elicitation: legacyElicitation ? {} : { form: {}, url: {} } } : {}),
         // Legacy era only: roots are deprecated as of 2026-07-28 and modern servers cannot request them.
         // Some legacy servers refuse to run without one (https://github.com/anomalyco/opencode/issues/2308).
         ...(options.roots === false ? {} : { roots: {} }),
@@ -459,10 +466,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             }
           : {}),
       },
-      versionNegotiation: negotiation(
-        protocol,
-        Math.min(yield* ProbeTimeout, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
-      ),
+      versionNegotiation: negotiation(protocol, Math.min(yield* ProbeTimeout, startup)),
       listChanged: {
         tools: listChanged("tools"),
         prompts: listChanged("prompts"),
@@ -519,15 +523,70 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         const create = (origin && callers.get(origin)) ?? elicitation.create
         return runPromise(create({ server, params: request.params, signal: ctx.mcpReq.signal }))
       })
-      client.setNotificationHandler("notifications/elicitation/complete", (notification) =>
-        runPromise(elicitation.complete({ server, elicitationID: notification.params.elicitationId })),
-      )
+      if (!legacyElicitation)
+        client.setNotificationHandler("notifications/elicitation/complete", (notification) =>
+          runPromise(elicitation.complete({ server, elicitationID: notification.params.elicitationId })),
+        )
     }
 
-    yield* Effect.tryPromise({
-      try: (signal) => client.connect(transport, { timeout: startup, signal }),
-      catch: (error) => error,
-    }).pipe(Effect.onError(() => Effect.promise(() => transport.close()).pipe(Effect.ignore)))
+    // Record which handshake message was in flight on transports we own so a failure after `initialize`
+    // succeeded (such as `notifications/initialized`) cannot trigger the legacy elicitation fallback.
+    const observeInitialize =
+      target.type !== "attached" && !legacyElicitation && elicitation !== undefined && protocol !== "2026-07-28"
+    const hadOwnSend = observeInitialize && Object.prototype.hasOwnProperty.call(transport, "send")
+    const originalSend = transport.send
+    let lastMethod: string | undefined
+    if (observeInitialize) {
+      transport.send = (message, sendOptions) => {
+        if ("method" in message) lastMethod = message.method
+        return originalSend.call(transport, message, sendOptions)
+      }
+    }
+    const controller = new AbortController()
+    let timedOut = false
+    const connect = Effect.tryPromise({
+      try: (signal) => {
+        const onAbort = () => controller.abort(signal.reason)
+        if (signal.aborted) onAbort()
+        signal.addEventListener("abort", onAbort, { once: true })
+        return client.connect(transport, { timeout: startup, signal: controller.signal }).finally(() => {
+          signal.removeEventListener("abort", onAbort)
+        })
+      },
+      catch: (error) => {
+        failedDuringInitialize = lastMethod === "initialize"
+        return timedOut ? new SdkError(SdkErrorCode.RequestTimeout, `Request timed out after ${startup}ms`) : error
+      },
+    })
+    const handshakeDeadline = Effect.sleep(Duration.millis(startup)).pipe(
+      Effect.flatMap(() =>
+        // Once a modern server has negotiated, leave its optional auto-opened `subscriptions/listen` to the SDK's
+        // own non-fatal timeout instead of aborting the connection.
+        client.getProtocolEra() !== undefined
+          ? Effect.never
+          : Effect.sync(() => {
+              timedOut = true
+              controller.abort()
+            }).pipe(
+              Effect.andThen(
+                Effect.fail(new SdkError(SdkErrorCode.RequestTimeout, `Request timed out after ${startup}ms`)),
+              ),
+            ),
+      ),
+    )
+    yield* Effect.raceFirst(connect, handshakeDeadline).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (!observeInitialize) return
+          if (hadOwnSend) {
+            transport.send = originalSend
+            return
+          }
+          delete (transport as { send?: Transport["send"] }).send
+        }),
+      ),
+      Effect.onError(() => Effect.promise(() => transport.close()).pipe(Effect.ignore)),
+    )
     return client
   })
 
@@ -572,9 +631,17 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
 
   const exit = yield* Effect.gen(function* () {
     if (target.type === "attached") return yield* initialize(target.transport, protocol)
+    const startupTimeout = timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT
+    // Every attempt shares one startup budget; no retry starts once the startup deadline has passed.
+    const deadline = (yield* Clock.currentTimeMillis) + startupTimeout
+    const remaining = <R>(error: unknown, next: (startup: number) => Effect.Effect<Client, unknown, R>) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) => (now < deadline ? next(deadline - now) : Effect.fail(error))),
+      )
+
     if (target.type === "local") {
       const command = target.command
-      const spawn = (protocol: ConfigMCP.Protocol) =>
+      const spawn = (protocol: ConfigMCP.Protocol, startup: number, legacyElicitation = false) =>
         McpStdio.make({
           server,
           command,
@@ -584,59 +651,97 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             ...(command === "opencode" ? { BUN_BE_BUN: "1" } : {}),
             ...target.config.environment,
           },
-        }).pipe(Effect.flatMap((transport) => initialize(transport, protocol)))
+        }).pipe(Effect.flatMap((transport) => initialize(transport, protocol, startup, legacyElicitation)))
       // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does), so respawn for initialize.
       // A shared connection (no roots) can't be legacy, so the pool opens its own private one instead.
-      return yield* spawn(protocol).pipe(
+      return yield* spawn(protocol, startupTimeout).pipe(
         Effect.catchIf(
           (error) =>
             protocol === "auto" &&
             options.roots !== false &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed),
-          () => spawn("legacy"),
+          (error) => remaining(error, (left) => spawn("legacy", left)),
+        ),
+        Effect.catchIf(
+          (error) =>
+            failedDuringInitialize &&
+            elicitation !== undefined &&
+            protocol !== "2026-07-28" &&
+            options.roots !== false &&
+            isLegacyElicitationRejection(error, true),
+          (error) =>
+            remaining(error, (left) =>
+              spawn("legacy", left, true).pipe(
+                Effect.tap(() => Effect.logInfo("mcp server accepted legacy elicitation capability", { server })),
+              ),
+            ),
         ),
       )
     }
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
     const fetch = yield* McpOAuth.loggedFetch({ server, directory: options.directory })
     const dialed = McpTarget.dialUrl(target.url, target.config.codemode)
-    const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
+    const open = Effect.fnUntraced(function* (
+      url: URL,
+      protocol: ConfigMCP.Protocol,
+      startup: number,
+      legacyElicitation = false,
+    ) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
         authProvider: options.authProvider,
         fetch,
       })
-      return yield* initialize(session.transport, protocol, startup)
+      return yield* initialize(session.transport, protocol, startup, legacyElicitation)
     })
-    // Every attempt opens a fresh transport; no retry starts once the startup timeout has passed.
-    const deadline = (yield* Clock.currentTimeMillis) + (timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT)
     // Over HTTP the SDK treats an unanswered auto probe as an outage and a 5xx answer as a failed connect, but slow
     // legacy servers may still initialize within what is left of the startup timeout, and many (Spring AI among
     // them) answer the unknown server/discover with a 500.
-    const negotiate = (url: URL) =>
-      open(url, protocol).pipe(
+    const negotiate = (url: URL, startup: number, allowGenericBadRequest: boolean) =>
+      open(url, protocol, startup).pipe(
         Effect.catchIf(
           (error) =>
             protocol === "auto" &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.RequestTimeout ||
               (error instanceof SdkHttpError && error.code === SdkErrorCode.EraNegotiationFailed)),
+          (error) => remaining(error, (left) => open(url, "legacy", left)),
+        ),
+        // Strict older servers (such as mcp-java <= 0.17.0) reject `elicitation.form`/`url` during legacy initialize
+        // before negotiating; retry once with the 2025-11-25 form-only `elicitation: {}` shape.
+        Effect.catchIf(
           (error) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((now) => (now < deadline ? open(url, "legacy", deadline - now) : Effect.fail(error))),
+            failedDuringInitialize &&
+            elicitation !== undefined &&
+            protocol !== "2026-07-28" &&
+            isLegacyElicitationRejection(error, allowGenericBadRequest),
+          (error) =>
+            remaining(error, (left) =>
+              open(url, "legacy", left, true).pipe(
+                Effect.tap(() => Effect.logInfo("mcp server accepted legacy elicitation capability", { server })),
+              ),
             ),
         ),
       )
 
     return yield* retrying(
       "MCP connect",
-      negotiate(dialed ?? target.url).pipe(
-        Effect.catch((error) => {
-          if (!dialed || !(error instanceof SdkHttpError) || (error.status !== 400 && error.status !== 404))
-            return Effect.fail(error)
-          // Servers that reject unknown query params get one retry at the configured URL.
-          return negotiate(target.url)
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) => {
+          const left = deadline - now
+          if (left <= 0)
+            return Effect.fail(
+              new SdkError(SdkErrorCode.RequestTimeout, `MCP startup timed out after ${startupTimeout}ms`),
+            )
+          return negotiate(dialed ?? target.url, left, !dialed).pipe(
+            Effect.catch((error) => {
+              if (!dialed || !(error instanceof SdkHttpError) || (error.status !== 400 && error.status !== 404))
+                return Effect.fail(error)
+              // Servers that reject unknown query params get one retry at the configured URL.
+              return remaining(error, (budget) => negotiate(target.url, budget, true))
+            }),
+          )
         }),
       ),
       deadline,
@@ -1132,6 +1237,26 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
 const decodeMethodNotFound = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.Literal(-32601) }) })),
 )
+
+const ELICITATION_REJECTION = /elicitation|(?:unrecognized|unknown)\s+(?:field|property)\s+["'`]?(?:form|url)\b/i
+
+// Older strict servers fail legacy initialize on `elicitation.form`/`url` with a JSON-RPC error, an HTTP 400/422
+// (including transports that strip exception details to a bare 400), or an HTTP 500 carrying the Jackson exception.
+// Auth, probe, and unrelated failures must not match.
+function isLegacyElicitationRejection(error: unknown, allowGenericBadRequest: boolean): boolean {
+  if (error instanceof ProtocolError) return ELICITATION_REJECTION.test(error.message)
+  if (!(error instanceof SdkHttpError)) return false
+  if (
+    error.code === SdkErrorCode.EraNegotiationFailed ||
+    error.code === SdkErrorCode.ClientHttpAuthentication ||
+    error.code === SdkErrorCode.ClientHttpForbidden
+  )
+    return false
+  const body = typeof error.data.text === "string" && error.data.text !== "" ? error.data.text : error.message
+  if (error.status === 400 || error.status === 422) return allowGenericBadRequest || ELICITATION_REJECTION.test(body)
+  if (error.status === 500) return ELICITATION_REJECTION.test(body)
+  return false
+}
 
 // A failed auto probe wraps the error it hit.
 function negotiated(error: unknown): unknown {
