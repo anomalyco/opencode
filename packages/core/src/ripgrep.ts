@@ -1,6 +1,6 @@
 export * as Ripgrep from "./ripgrep.js"
 
-import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, PlatformError, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { Entry, Match } from "@opencode/schema/filesystem"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -203,7 +203,12 @@ const layer = Layer.effect(
         Effect.mapError((cause) =>
           cause instanceof Error || cause instanceof InvalidPatternError
             ? cause
-            : failure("ripgrep execution failed", cause),
+            : failure(
+                PlatformError.isPlatformError(cause)
+                  ? `ripgrep execution failed: ${cause.reason.message}`
+                  : "ripgrep execution failed",
+                cause,
+              ),
         ),
       )
     }
