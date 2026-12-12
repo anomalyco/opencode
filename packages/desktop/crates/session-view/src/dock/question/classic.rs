@@ -20,6 +20,20 @@ pub(super) const LABEL: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).trackin
 /// `option-description` (`packages/session-ui/src/components/question-prompt.css`) & `question-custom-input` (`question-prompt.css:397-420`).
 pub(super) const DESC: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(0.05);
 pub(super) const INPUT: TextStyle = TextStyle::new(13.0, 440.0).lh(18.0);
+/// Compact question counter (`3 / 38`): muted tabular digits so width stays steady while stepping.
+const COUNTER: TextStyle = TextStyle::new(12.0, 440.0).lh(20.0).features("\"tnum\"");
+/// Maximum questions drawn as individual clickable dashes (`20 pt` + `2 pt` gap each) even on wide
+/// docks before switching to the compact stepper/counter.
+const MAX_PROGRESS_DASHES: usize = 8;
+/// Horizontal padding on the Composer body card (`pl(16) + pr(12)`) and header gap (`12`).
+pub(super) const COMPOSER_HEADER_CHROME: f32 = 28.0 + 12.0;
+/// Horizontal padding on the Classic body card (`pl(16) + pr(16)`), header gap (`12`), and fold chevron (`28 + 8`).
+const CLASSIC_HEADER_CHROME: f32 = 32.0 + 12.0 + 36.0;
+/// Minimum readable width reserved for the question prompt beside header actions before switching
+/// to compact progress or stacking actions above the prompt.
+pub(super) const MIN_PROMPT_W: f32 = 148.0;
+/// Minimum readable width reserved for the Classic `q-title` (`"1 of 8 questions"`) beside dashes.
+const MIN_CLASSIC_TITLE_W: f32 = 128.0;
 
 const TRAY_H: f32 = 53.0;
 const TUCK: f32 = 9.0;
@@ -190,9 +204,23 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .min_h(28.0)
         .gap(12.0)
         .center_y()
-        .child(text(title).key("q-title").font(HEAD).color(p.muted).wrap_anywhere().shrink())
-        .child(spacer())
-        .child(row().key("q-header-actions").gap(8.0).center_y().children((total > 1).then(|| progress(s, p, &f, tab, live))).child(chevron::<S>(p, minimized, live)));
+        .child(text(title).key("q-title").font(HEAD).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
+        .child(spacer().min_w(0.0))
+        .child(
+            row()
+                .key("q-header-actions")
+                .gap(8.0)
+                .center_y()
+                .children((total > 1).then(|| {
+                    let mode = if use_compact_progress(total, CLASSIC_HEADER_CHROME + MIN_CLASSIC_TITLE_W) {
+                        ProgressMode::Compact { show_counter: false }
+                    } else {
+                        ProgressMode::Dashes
+                    };
+                    progress(s, p, &f, tab, live, mode)
+                }))
+                .child(chevron::<S>(p, minimized, live)),
+        );
     let hint = if multi { opencode_i18n::t!("ui.question.classic.multiHint") } else { opencode_i18n::t!("ui.question.singleHint") };
     let text_and_hint = col()
         .w_full()
@@ -270,8 +298,129 @@ fn card(p: &Pal, picked: bool, ring: bool, keyboard: bool) -> El {
     c.child(el().key("wash").absolute(0.0, 0.0).w_full().h_full().radius(6.0).fill(p.layer2).opacity(if picked { 1.0 } else { 0.0 }).opacity_motion(feedback(keyboard)))
 }
 
-pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, live: bool) -> El {
-    row().key("q-progress").gap(2.0).center_y().children((0..f.fields.len()).map(|i| {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProgressMode {
+    Dashes,
+    Compact { show_counter: bool },
+}
+
+/// Evaluates whether the actual rendered question dock card is narrower than `min_w`.
+/// Queries `question` (or `composer` on the first frame before `question` lays out) via a
+/// threshold predicate so pane drags only invalidate memos on threshold crossings.
+pub(super) fn dock_narrower_than(min_w: f32) -> bool {
+    let pred = move |r: [f32; 4]| (r[2] > 0.0).then_some(r[2] < min_w);
+    rune::memo::layout_with("question", pred)
+        .flatten()
+        .or_else(|| rune::memo::layout_with("composer", pred).flatten())
+        .unwrap_or_else(|| {
+            let est = if crate::style::narrow() { crate::style::dock_w().min(360.0) } else { crate::style::dock_w() };
+            est < min_w
+        })
+}
+
+/// Stable pixel width reserved for the compact counter slot (`"{total} / {total}"` + `8 pt` pad)
+/// so stepping across digit boundaries (`9 -> 10`, `99 -> 100`) never shifts adjacent buttons.
+fn compact_counter_w(total: usize) -> f32 {
+    let max_label = format!("{total} / {total}");
+    rune::text::measure(&max_label, &[], COUNTER, None).0.ceil() + 8.0
+}
+
+/// Width of the progress indicator in either dash or compact stepper mode.
+pub(super) fn progress_w(total: usize, mode: ProgressMode) -> f32 {
+    match mode {
+        ProgressMode::Dashes => (total as f32 * 22.0 - 2.0).max(0.0),
+        ProgressMode::Compact { show_counter: true } => 44.0 + compact_counter_w(total),
+        ProgressMode::Compact { show_counter: false } => 42.0,
+    }
+}
+
+/// Whether `total` questions should use the compact stepper instead of individual dashes, given
+/// `other_w` (card padding + header gap + sibling buttons + minimum readable prompt/title width).
+pub(super) fn use_compact_progress(total: usize, other_w: f32) -> bool {
+    total > MAX_PROGRESS_DASHES || dock_narrower_than(other_w + progress_w(total, ProgressMode::Dashes))
+}
+
+fn progress_step_btn<S: DockHost>(
+    p: &Pal,
+    key: &'static str,
+    label: &'static str,
+    keys: Option<Vec<String>>,
+    glyph: El,
+    target: Option<usize>,
+) -> El {
+    let b = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .size(20.0, 20.0)
+        .radius(4.0)
+        .focus_inset(p)
+        .center()
+        .child(glyph);
+    if let Some(target) = target {
+        let b = b.hover(p.hover).press(p.pressed).help(label).help_above();
+        let b = match keys {
+            Some(k) => b.help_keys(k),
+            None => b,
+        };
+        b.on_press(move |s: &mut S, tx: &mut Tx| {
+            if let Some(f) = asking(s) {
+                s.dock().note_interacted(&f.id);
+                jump(s, &f, target, tx);
+            }
+        })
+    } else {
+        b.opacity(0.35).disabled(true).focusable(false).hit()
+    }
+}
+
+pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, live: bool, mode: ProgressMode) -> El {
+    let total = f.fields.len();
+    if let ProgressMode::Compact { show_counter } = mode {
+        let prev_glyph = icon(&ic::CHEVRON_RIGHT, 14.0)
+            .color(p.icon_muted)
+            .icon_rotation(PI)
+            .motion(Spring::NONE)
+            .mirror_in_rtl();
+        let next_glyph = icon(&ic::CHEVRON_RIGHT, 14.0)
+            .color(p.icon_muted)
+            .mirror_in_rtl();
+        let prev = progress_step_btn::<S>(
+            p,
+            "q-progress-prev",
+            opencode_i18n::t!("rune.question.previous"),
+            Some(crate::keymap::Bind::QuestionBack.keycaps()),
+            prev_glyph,
+            (live && tab > 0).then(|| tab - 1),
+        );
+        let next = progress_step_btn::<S>(
+            p,
+            "q-progress-next",
+            opencode_i18n::t!("rune.question.next"),
+            None,
+            next_glyph,
+            (live && tab + 1 < total).then(|| tab + 1),
+        );
+        let counter = show_counter.then(|| {
+            row()
+                .key("q-progress-count")
+                .min_w(compact_counter_w(total))
+                .h(20.0)
+                .center()
+                .help(opencode_i18n::t!("session.question.progress", current = tab + 1, total = total))
+                .help_above()
+                .child(text(format!("{} / {}", tab + 1, total)).dir(rune::Direction::Ltr).font(COUNTER).color(p.muted))
+        });
+        return row()
+            .key("q-progress")
+            .gap(2.0)
+            .center_y()
+            .hit()
+            .child(prev)
+            .children(counter)
+            .child(next);
+    }
+    row().key("q-progress").gap(2.0).center_y().children((0..total).map(|i| {
         let color = if i == tab { p.icon_muted } else if answered(s, f, i) { p.bg_accent } else { p.q.layer4 };
         let seg = el()
             .key(format!("q-seg-{i}"))

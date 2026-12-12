@@ -323,6 +323,8 @@
   "rune.notice.effortSwitched": "Switched effort to {{effort}}",
   "rune.openIn.failed": "Couldn't open",
   "rune.openIn.powershell7": "PowerShell 7",
+  "rune.question.next": "Next question",
+  "rune.question.previous": "Previous question",
   "rune.queue.changeFailed": "Couldn't change the queue",
   "rune.queue.label": "Queued prompts",
   "rune.queue.restoreFailed": "Couldn't put it back in the queue",

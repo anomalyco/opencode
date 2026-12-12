@@ -113,6 +113,7 @@ const ORDER: &[&str] = &[
     "settings-sidebar-closed",
     "question",
     "question-composer",
+    "question-composer-many",
     "question-morph",
     "question-long",
     "sidebar-closed",

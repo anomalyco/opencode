@@ -8,7 +8,10 @@ use rune::machine::Effects;
 use rune::{Anim, Curve, Easing, El, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
-use super::classic::{FOLD, header_icon_btn, progress};
+use super::classic::{
+    COMPOSER_HEADER_CHROME, FOLD, MIN_PROMPT_W, ProgressMode, dock_narrower_than, header_icon_btn,
+    progress, progress_w, use_compact_progress,
+};
 use super::*;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -321,9 +324,24 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
     let tint = header_tint(s, &f.id, live);
     let fold_focused = s.dock().state.for_form(&f.id).is_some_and(|a| a.fold == FoldPhase::Open { fold_key_focused: true });
 
+    let sibling_actions_w = if total > 1 {
+        if minimized { 72.0 } else { 36.0 }
+    } else if minimized {
+        64.0
+    } else {
+        60.0
+    };
+    let progress_mode = if total > 1 && use_compact_progress(total, COMPOSER_HEADER_CHROME + sibling_actions_w + MIN_PROMPT_W) {
+        ProgressMode::Compact { show_counter: true }
+    } else {
+        ProgressMode::Dashes
+    };
+    let actions_w = sibling_actions_w + if total > 1 { progress_w(total, progress_mode) } else { 0.0 };
+    let stacked = dock_narrower_than(COMPOSER_HEADER_CHROME + actions_w + MIN_PROMPT_W);
+
     let mut actions = row().key("q-header-actions").mr(-3.0).gap(8.0).center_y().hit();
     if total > 1 {
-        let dashes = progress(s, p, f, tab, live)
+        let dashes = progress(s, p, f, tab, live, progress_mode)
             .opacity(if !minimized && fold_focused { 0.0 } else { 1.0 })
             .opacity_motion(tint_ease());
         // Keep `q-fold-swap/q-fold-overlay/q-minimize/chevron` at the same hierarchical `NodePath`
@@ -342,7 +360,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
             }
             // Progress sits after the hidden fold button so dashes catch all pointer hovers/clicks;
             // keyboard focus on `q-minimize` raises the chevron and hides the dashes.
-            row().key("q-fold-swap").min_h(24.0).center_y().child(fold_overlay).child(dashes)
+            row().key("q-fold-swap").min_h(24.0).min_w(24.0).center_y().child(fold_overlay).child(dashes)
         };
         actions = actions.child(swap).child(dismiss_button::<S>(p, live, false));
     } else if minimized {
@@ -358,7 +376,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
 
     let v_pad = if minimized { 4.0 } else { 2.0 };
     let tint_bg = el().key("q-header-tint").absolute(0.0, 0.0).w_full().h_full().radius(8.0).fill(p.layer1).opacity(if tint { 1.0 } else { 0.0 }).opacity_motion(tint_ease());
-    let header_row = row()
+    let base = if stacked { col().gap(2.0) } else { row().gap(12.0).items_start() }
         .key("q-header")
         .ml(-10.0)
         .mr(-6.0)
@@ -366,11 +384,15 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, details:
         .pr(6.0)
         .my(-v_pad)
         .py(v_pad)
-        .gap(12.0)
-        .items_start()
-        .child(tint_bg)
-        .child(col().key("q-details-wrap").grow(1.0).shrink().min_w(0.0).child(details))
-        .child(actions);
+        .clip_x()
+        .child(tint_bg);
+    let header_row = if stacked {
+        base.child(row().key("q-header-bar").w_full().justify_end().child(actions))
+            .child(col().key("q-details-wrap").w_full().min_w(0.0).child(details))
+    } else {
+        base.child(col().key("q-details-wrap").grow(1.0).shrink().min_w(0.0).child(details))
+            .child(actions)
+    };
 
     if live {
         header_row
